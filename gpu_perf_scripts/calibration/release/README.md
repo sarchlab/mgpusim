@@ -168,7 +168,9 @@ layout and the copies per iteration are parameters of each case, which the
 report shows like series parameters; grouping them keeps the workflow within
 256 jobs. Each series runs its cases in order of increasing iterations. The
 report names the hardware value of these benchmarks "MI300X VF kernel time
-(median, supplementary collection)". The file records the provenance of both
+(median, supplementary collection)", under the series key
+`mi300x_supplementary`. The report requires one name per series key in a run,
+so the v1.2 series keep `mi300x`. The file records the provenance of both
 collections.
 
 ```sh
@@ -195,7 +197,8 @@ Each configuration ran in 7 fresh processes. A process queries the kernel's
 attributes, runs the suite's vector-add warmer and launches the kernel once.
 The reference stores the median dispatch duration that `rocprofv3
 --kernel-trace` records for that launch. The report names the hardware value of
-this benchmark "MI300X VF kernel time (median, supplementary collection)". The
+this benchmark "MI300X VF kernel time (median, supplementary collection)",
+under the series key `mi300x_supplementary`. The
 file records the benchmark revision, machine, clock cap, toolchain, driver and
 profiler versions, the timing source and the SHA-256 of its raw input next to
 the series.
