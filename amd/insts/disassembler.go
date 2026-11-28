@@ -202,24 +202,24 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 
 // sdwaSource decodes a source of a GFX9 SDWA instruction from its 8-bit
 // field and its scalar flag. Without the flag the field numbers a vector
-// register. With it the field is an ISA operand code: an SGPR, a special
-// register such as VCC, M0 or EXEC, or an inline constant. A code that is
-// not assigned is an error, and so is the code of a 32-bit literal, which an
-// SDWA instruction has no room for.
+// register. With it the field is an ISA operand code, of which this decodes
+// the SGPRs (0 to 101) and the special registers VCC_LO (106), M0 (124) and
+// EXEC_LO (126): the ones that the emulator and the timing model both read
+// correctly as a 32-bit source. GFX9 allows more scalar-flagged sources:
+// VCC_HI, EXEC_HI, the TTMP registers and the inline constants. Those are
+// not supported here and are decode errors, as are the unassigned codes and
+// the 32-bit literal.
 func sdwaSource(field int, isScalar bool) (*Operand, error) {
 	if !isScalar {
 		return NewVRegOperand(field, field, 0), nil
 	}
 
-	operand, err := getOperand(uint16(field))
-	if err != nil {
-		return nil, err
+	switch {
+	case field <= 101, field == 106, field == 124, field == 126:
+		return getOperand(uint16(field))
+	default:
+		return nil, fmt.Errorf("unsupported SDWA scalar source %d", field)
 	}
-	if operand.OperandType == LiteralConstant {
-		return nil, fmt.Errorf("SDWA source %d asks for a literal constant", field)
-	}
-
-	return operand, nil
 }
 
 //nolint:gocyclo,funlen,gocognit

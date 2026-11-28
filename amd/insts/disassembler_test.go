@@ -1,6 +1,7 @@
 package insts_test
 
 import (
+	"fmt"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -79,31 +80,36 @@ var _ = Describe("GCN3 Disassembler", func() {
 		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.VCCLO]))
 	})
 
-	It("should decode an inline constant as a gfx9 SDWA source", func() {
+	It("should decode m0 as a gfx9 SDWA source", func() {
 		disassembler.IsCDNA3 = true
-		// v_and_b32_sdwa v2, 1, v6: scalar-flagged source 0 with operand
-		// code 129, the inline constant 1.
-		constSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06}
-
-		inst, err := disassembler.Decode(constSrc0)
+		// v_and_b32_sdwa v2, m0, v6: scalar source 0 with operand code 124.
+		inst, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0x7c, 0x06, 0x86, 0x06})
 
 		Expect(err).To(BeNil())
-		Expect(inst.Src0.OperandType).To(BeEquivalentTo(insts.IntOperand))
-		Expect(inst.Src0.IntValue).To(Equal(int64(1)))
-		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.V6]))
-		Expect(inst.ByteSize).To(Equal(8))
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.M0]))
 	})
 
-	It("should reject a gfx9 SDWA source with an unassigned or literal operand code", func() {
-		disassembler.IsCDNA3 = true
-		// Scalar-flagged source 0 with operand code 125, which is unassigned.
-		_, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0x7d, 0x06, 0x86, 0x06})
-		Expect(err).To(HaveOccurred())
+	DescribeTable("should reject a gfx9 SDWA scalar source that it does not support",
+		func(code byte) {
+			disassembler.IsCDNA3 = true
+			// v_and_b32_sdwa v2, <code>, v6 with the scalar flag of source 0.
+			_, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, code, 0x06, 0x86, 0x06})
+			Expect(err).To(MatchError(fmt.Sprintf("unsupported SDWA scalar source %d", code)))
 
-		// The same with code 255, a 32-bit literal the encoding cannot hold.
-		_, err = disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0xff, 0x06, 0x86, 0x06})
-		Expect(err).To(HaveOccurred())
-	})
+			// v_and_b32_sdwa v2, v2, <code> with the scalar flag of source 1.
+			word := uint32(0x260400f9) | uint32(code)<<9
+			_, err = disassembler.Decode([]byte{byte(word), byte(word >> 8), byte(word >> 16), byte(word >> 24),
+				0x02, 0x06, 0x06, 0x86})
+			Expect(err).To(MatchError(fmt.Sprintf("unsupported SDWA scalar source %d", code)))
+		},
+		Entry("vcc_hi", byte(107)),
+		Entry("ttmp0, tba_lo in the operand table", byte(108)),
+		Entry("an unassigned code", byte(125)),
+		Entry("exec_hi", byte(127)),
+		Entry("the inline integer constant 1", byte(129)),
+		Entry("the inline float constant 1/(2*pi)", byte(248)),
+		Entry("a 32-bit literal", byte(255)),
+	)
 
 	It("should decode BE801D04 without a destination", func() {
 		// s_setpc_b64 as it closes a long loop in code_fetch_latency.
