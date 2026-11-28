@@ -101,6 +101,18 @@ var _ = Describe("IssueArbiter", func() {
 			return out
 		}
 
+		It("should issue two fast VALU instructions in a turn", func() {
+			Expect(issued(valu(true), valu(true), valu(true))).To(Equal([]bool{true, true, false}))
+		})
+
+		It("should issue one slow VALU instruction in a turn", func() {
+			Expect(issued(valu(false), valu(true), valu(false))).To(Equal([]bool{true, false, false}))
+		})
+
+		It("should fill the slot a slow VALU instruction does not fit with a younger fast one", func() {
+			Expect(issued(valu(true), valu(false), valu(true))).To(Equal([]bool{true, false, true}))
+		})
+
 		It("should issue every special instruction", func() {
 			Expect(issued(special(), valu(false), special(), special())).
 				To(Equal([]bool{true, true, true, true}))

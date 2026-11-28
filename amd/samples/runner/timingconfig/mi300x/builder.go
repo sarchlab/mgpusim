@@ -576,6 +576,11 @@ func (b *Builder) buildSAs() {
 		// clock, so its four SIMDs take turns. A VALU instruction is one
 		// operand stage and four execute cycles; the last one overlaps the
 		// operand stage of the wavefront's next instruction.
+		// instruction_cost at 512 and 1024 threads per block, with two and
+		// four wavefronts on a SIMD: in its turn a SIMD issues two VALU
+		// instructions that read two 32-bit vector registers (v_add_f32,
+		// v_mul_lo_u32), or one of any other kind (v_fma_f32, v_mov_b64, a
+		// scalar register or constant source), and any number of s_nop.
 		WithIssueRotation(true).
 		WithVALUIssueOverlap(true).
 		WithUniformVALUCycles(true).

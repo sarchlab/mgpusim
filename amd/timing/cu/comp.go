@@ -112,8 +112,11 @@ type Spec struct {
 
 	// IssueRotation makes the scheduler serve one SIMD's wavefronts per
 	// cycle, in rotation over the compute unit's four wavefront pools, so a
-	// wavefront issues at most one instruction every four cycles. It requires
-	// SIMDCount to be 4.
+	// wavefront issues at most one instruction every four cycles. In its turn
+	// a SIMD issues two fast VALU instructions or one slow one, oldest
+	// wavefront first; a fast one reads two 32-bit vector registers and
+	// writes one (see isFastVALU). With RegisterScoreboard the SIMD executes
+	// the two of a turn side by side. It requires SIMDCount to be 4.
 	IssueRotation bool `json:"issue_rotation"`
 
 	// VALUIssueOverlap lets a wavefront issue its next instruction during the

@@ -2,7 +2,25 @@ package cu
 
 import (
 	"encoding/binary"
+	"slices"
 	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+)
+
+// gfx942 encodings of the VALU instructions that share a SIMD's issue turn.
+var (
+	encVAddF32   = []uint32{0x02040D02}             // v_add_f32_e32 v2, v2, v6
+	encVAddU32   = []uint32{0x68040D02}             // v_add_u32_e32 v2, v2, v6
+	encVMulF32   = []uint32{0x0A040902}             // v_mul_f32_e32 v2, v2, v4
+	encVMulLoU32 = []uint32{0xD2850002, 0x00020902} // v_mul_lo_u32 v2, v2, v4
+	encVAddU32S  = []uint32{0x68040C06}             // v_add_u32_e32 v2, s6, v6
+	encVAddU32K  = []uint32{0x68040C81}             // v_add_u32_e32 v2, 1, v6
+	encVFmaF64   = []uint32{0xD1CC0008, 0x041A0902} // v_fma_f64 v[8:9], v[2:3], v[4:5], v[6:7]
+	encVPkFmaF32 = []uint32{0xD3B04008, 0x1C1A0902} // v_pk_fma_f32 v[8:9], v[2:3], v[4:5], v[6:7]
+	encVMovB64   = []uint32{0x7E107102}             // v_mov_b64 v[8:9], v[2:3]
+	encVPackF16  = []uint32{0xD2A00002, 0x00020502} // v_pack_b32_f16 v2, v2, v2
+	encVPkAddF16 = []uint32{0xD38F4001, 0x18020302} // v_pk_add_f16 v1, v2, v1
 )
 
 // straightLine is n copies of an instruction and an s_endpgm.
@@ -63,6 +81,67 @@ func mostPerTurn(turns map[uint64][]int) int {
 	return most
 }
 
+// Two fast VALU instructions issue in one turn of a SIMD, and no more than
+// two: with two waves on the SIMD the younger keeps up with the older, and a
+// third wave waits.
+func TestTwoFastVALUIssuePerSIMDTurn(t *testing.T) {
+	fast := map[string][]uint32{
+		"v_add_f32": encVAddF32, "v_add_u32": encVAddU32,
+		"v_mul_f32": encVMulF32, "v_mul_lo_u32": encVMulLoU32,
+	}
+	for name, enc := range fast {
+		t.Run(name, func(t *testing.T) {
+			const n = 24
+			h := newOneSIMDHarness(t, straightLine(enc, n), 2)
+			turns := h.issuesPerTurn()
+			// Wave 1 issues every instruction in the turn in which wave 0
+			// issues the same one.
+			if !slices.Equal(h.issues[0][:n], h.issues[1][:n]) {
+				t.Fatalf("two waves issued at\n%v\n%v\nwant the same turns", h.issues[0], h.issues[1])
+			}
+			if got := mostPerTurn(turns); got != 2 {
+				t.Fatalf("at most %d waves issued in one turn, want 2", got)
+			}
+
+			h = newOneSIMDHarness(t, straightLine(enc, n), 3)
+			if got := mostPerTurn(h.issuesPerTurn()); got != 2 {
+				t.Fatalf("with three waves, at most %d issued in one turn, want 2", got)
+			}
+		})
+	}
+}
+
+// A slow VALU instruction takes the whole turn of its SIMD: one with three
+// sources, with 64-bit operands, with a scalar register or a constant as a
+// source, though the same opcode with two vector registers is fast, or with
+// packed or 16-bit elements.
+func TestOneSlowVALUIssuesPerSIMDTurn(t *testing.T) {
+	slow := map[string][]uint32{
+		"v_fma_f32, three sources":      encVFma,
+		"v_fma_f64":                     encVFmaF64,
+		"v_pk_fma_f32":                  encVPkFmaF32,
+		"v_mov_b64":                     encVMovB64,
+		"v_add_u32, a scalar register":  encVAddU32S,
+		"v_add_u32, an inline constant": encVAddU32K,
+		"v_mov_b32, a constant":         encVMov,
+		"v_pack_b32_f16":                encVPackF16,
+		"v_pk_add_f16":                  encVPkAddF16,
+	}
+	for name, enc := range slow {
+		t.Run(name, func(t *testing.T) {
+			const n = 24
+			h := newOneSIMDHarness(t, straightLine(enc, n), 2)
+			turns := h.issuesPerTurn()
+			if got := mostPerTurn(turns); got != 1 {
+				t.Fatalf("%d waves issued in one turn, want 1", got)
+			}
+			if len(turns) != 2*n {
+				t.Fatalf("%d issue turns, want %d", len(turns), 2*n)
+			}
+		})
+	}
+}
+
 // Special instructions run in no execution unit and take no slot of the turn:
 // every wave of a SIMD issues an s_nop in each of the SIMD's turns, whatever
 // the other waves issue. The waves' first blocks arrive a cycle apart, so the
@@ -83,5 +162,47 @@ func TestSNopTakesNoSlotOfTheTurn(t *testing.T) {
 	}
 	if len(turns) != n+1 {
 		t.Fatalf("%d issue turns, want %d", len(turns), n+1)
+	}
+}
+
+// The fast class is read off the decoded operands.
+func TestFastVALUClass(t *testing.T) {
+	cases := []struct {
+		name string
+		enc  []uint32
+		fast bool
+	}{
+		{"v_add_f32 v2, v2, v6", encVAddF32, true},
+		{"v_add_u32 v2, v2, v6", encVAddU32, true},
+		{"v_mul_f32 v2, v2, v4", encVMulF32, true},
+		{"v_mul_lo_u32 v2, v2, v4", encVMulLoU32, true},
+		{"v_add_u32 v2, s6, v6", encVAddU32S, false},
+		{"v_add_u32 v2, 1, v6", encVAddU32K, false},
+		{"v_mov_b32 v4, 0", encVMov, false},
+		{"v_fma_f32 v2, v2, v4, v6", encVFma, false},
+		{"v_fma_f64", encVFmaF64, false},
+		{"v_pk_fma_f32", encVPkFmaF32, false},
+		{"v_mov_b64", encVMovB64, false},
+		{"v_pack_b32_f16 v2, v2, v2", encVPackF16, false},
+		{"v_pk_add_f16 v1, v2, v1", encVPkAddF16, false},
+	}
+	decoder := insts.NewDisassembler()
+	decoder.IsCDNA3 = true
+	for _, c := range cases {
+		var raw []byte
+		for _, w := range c.enc {
+			raw = binary.LittleEndian.AppendUint32(raw, w)
+		}
+		raw = append(raw, 0, 0, 0, 0)
+		inst, err := decoder.Decode(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if inst.ExeUnit != insts.ExeUnitVALU {
+			t.Fatalf("%s decoded as %s, not a VALU instruction", c.name, inst.InstName)
+		}
+		if got := isFastVALU(inst); got != c.fast {
+			t.Fatalf("%s (%s): fast %v, want %v", c.name, inst.InstName, got, c.fast)
+		}
 	}
 }

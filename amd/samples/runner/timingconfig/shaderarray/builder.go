@@ -267,7 +267,7 @@ func (b Builder) WithRegisterScoreboard(enabled bool) Builder {
 }
 
 // WithIssueRotation makes each CU serve one SIMD's wavefronts per cycle, in
-// rotation.
+// rotation. A SIMD's turn issues two fast VALU instructions or one slow one.
 func (b Builder) WithIssueRotation(enabled bool) Builder {
 	b.issueRotation = enabled
 	return b
