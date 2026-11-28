@@ -79,13 +79,29 @@ var _ = Describe("GCN3 Disassembler", func() {
 		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.VCCLO]))
 	})
 
-	It("should reject a gfx9 SDWA scalar source that is not a register", func() {
+	It("should decode an inline constant as a gfx9 SDWA source", func() {
 		disassembler.IsCDNA3 = true
-		// Scalar source 0 with operand code 129, the inline constant 1.
+		// v_and_b32_sdwa v2, 1, v6: scalar-flagged source 0 with operand
+		// code 129, the inline constant 1.
 		constSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06}
 
-		_, err := disassembler.Decode(constSrc0)
+		inst, err := disassembler.Decode(constSrc0)
 
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.OperandType).To(BeEquivalentTo(insts.IntOperand))
+		Expect(inst.Src0.IntValue).To(Equal(int64(1)))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.V6]))
+		Expect(inst.ByteSize).To(Equal(8))
+	})
+
+	It("should reject a gfx9 SDWA source with an unassigned or literal operand code", func() {
+		disassembler.IsCDNA3 = true
+		// Scalar-flagged source 0 with operand code 125, which is unassigned.
+		_, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0x7d, 0x06, 0x86, 0x06})
+		Expect(err).To(HaveOccurred())
+
+		// The same with code 255, a 32-bit literal the encoding cannot hold.
+		_, err = disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0xff, 0x06, 0x86, 0x06})
 		Expect(err).To(HaveOccurred())
 	})
 

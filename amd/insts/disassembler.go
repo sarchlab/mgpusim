@@ -202,9 +202,10 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 
 // sdwaSource decodes a source of a GFX9 SDWA instruction from its 8-bit
 // field and its scalar flag. Without the flag the field numbers a vector
-// register. With it the field is the ISA operand code of a scalar register:
-// an SGPR, or a special register such as VCC, M0 or EXEC. SDWA takes no
-// constant sources, so the constant codes are rejected.
+// register. With it the field is an ISA operand code: an SGPR, a special
+// register such as VCC, M0 or EXEC, or an inline constant. A code that is
+// not assigned is an error, and so is the code of a 32-bit literal, which an
+// SDWA instruction has no room for.
 func sdwaSource(field int, isScalar bool) (*Operand, error) {
 	if !isScalar {
 		return NewVRegOperand(field, field, 0), nil
@@ -214,8 +215,8 @@ func sdwaSource(field int, isScalar bool) (*Operand, error) {
 	if err != nil {
 		return nil, err
 	}
-	if operand.OperandType != RegOperand {
-		return nil, fmt.Errorf("SDWA scalar source %d is not a register", field)
+	if operand.OperandType == LiteralConstant {
+		return nil, fmt.Errorf("SDWA source %d asks for a literal constant", field)
 	}
 
 	return operand, nil
