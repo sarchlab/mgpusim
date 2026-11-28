@@ -93,11 +93,14 @@ func (f *vmuFixture) useCoalescedRead(w *Wavefront, id uint64) {
 	}}}
 }
 
-// queueRead admits a read that coalesced the given number of lanes.
+// queueRead admits a dword read that coalesced the given number of lanes.
 func (f *vmuFixture) queueRead(lanes int) uint64 {
+	f.t.Helper()
+	w := checkpointGroup(f.c).waves()[0]
+	w.setTestInst(lifecycleInstruction(f.t, f.c, []byte{0, 0, 0x50, 0xdc, 0, 0, 0, 0}))
 	req := messaging.Msg{ID: f.c.comp.NewID(), Src: "CU.VectorMem", Dst: "VectorMem",
 		Payload: memprotocol.ReadReq{AccessByteSize: 64}}
-	access := VectorAccessState{Read: req, Lanes: make([]LaneState, lanes)}
+	access := VectorAccessState{Read: req, Inst: w.InstID(), WF: handleOf(w), Lanes: make([]LaneState, lanes)}
 	f.c.admitVector(access)
 	f.unit.state().Waiting = append(f.unit.state().Waiting, access)
 	return req.ID

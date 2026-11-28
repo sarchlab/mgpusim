@@ -168,11 +168,21 @@ func (u *VectorMemoryUnit) insertTransactionToPipeline() bool {
 func (u *VectorMemoryUnit) computeCoalescingPenalty(
 	txn VectorAccessState,
 ) int {
-	if txn.Read.ID == 0 {
+	if u.maxCoalescingPenalty == 0 || txn.Read.ID == 0 {
 		return 0
 	}
 
-	maxLanes := 64 / 4 // 64B cacheline / 4B elements = 16
+	// The coalescer records one lane entry per destination dword, including
+	// each dword of a wide load. Sub-dword loads occupy only part of that
+	// register, so each entry contributes fewer bytes to the 64-byte line.
+	bytesPerEntry := 4
+	switch u.cu.instruction(txn.Inst).Opcode {
+	case 16, 17: // FLAT/GLOBAL_LOAD_UBYTE, SBYTE
+		bytesPerEntry = 1
+	case 18, 19: // FLAT/GLOBAL_LOAD_USHORT, SSHORT
+		bytesPerEntry = 2
+	}
+	maxLanes := 64 / bytesPerEntry
 	usedLanes := len(txn.Lanes)
 
 	if usedLanes >= maxLanes {

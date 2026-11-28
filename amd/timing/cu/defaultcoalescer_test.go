@@ -69,6 +69,37 @@ var _ = Describe("Default Coalescer", func() {
 		Expect(memTransactions[3].laneInfo).To(HaveLen(16))
 	})
 
+	DescribeTable("uses the load width for the coalescing penalty", func(
+		opcode insts.Opcode, lanes, stride, wantEntries, wantPenalty int,
+	) {
+		inst := insts.NewInst()
+		inst.FormatType = insts.FLAT
+		inst.Opcode = opcode
+		inst.Dst = insts.NewVRegOperand(0, 0, 1)
+		inst.Addr = insts.NewVRegOperand(4, 4, 2)
+		wf.setTestInst(testInst(testIDs.NewID(), inst))
+		wf.SetEXEC((uint64(1) << lanes) - 1)
+		for i := 0; i < lanes; i++ {
+			addr := uint64(0x1000 + i*stride)
+			regAccessor.setRegValue(insts.VReg(4), 2, i, wf.execution().VRegOffset, insts.Uint64ToBytes(addr))
+		}
+
+		transactions := c.generateMemTransactions(wf)
+		Expect(transactions).To(HaveLen(1))
+		txn := wf.cu.vectorState(transactions[0])
+		Expect(txn.Lanes).To(HaveLen(wantEntries))
+		unit := VectorMemoryUnit{cu: wf.cu, maxCoalescingPenalty: 8}
+		Expect(unit.computeCoalescingPenalty(txn)).To(Equal(wantPenalty))
+	},
+		Entry("strided unsigned bytes", insts.Opcode(16), 16, 4, 16, 6),
+		Entry("strided signed bytes", insts.Opcode(17), 16, 4, 16, 6),
+		Entry("contiguous bytes", insts.Opcode(16), 64, 1, 64, 0),
+		Entry("strided unsigned shorts", insts.Opcode(18), 16, 4, 16, 4),
+		Entry("strided signed shorts", insts.Opcode(19), 16, 4, 16, 4),
+		Entry("contiguous dwords", insts.Opcode(20), 16, 4, 16, 0),
+		Entry("strided dword pairs", insts.Opcode(21), 4, 16, 8, 4),
+	)
+
 	It("should not generate cross-cache-line requests", func() {
 		inst := insts.NewInst()
 		inst.FormatType = insts.FLAT
