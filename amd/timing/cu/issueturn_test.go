@@ -26,6 +26,7 @@ var (
 	encVAddCoU32 = []uint32{0x32040D02}             // v_add_co_u32_e32 v2, vcc, v2, v6
 	encVSubCoE64 = []uint32{0xD11A0A02, 0x00020D02} // v_sub_co_u32_e64 v2, s[10:11], v2, v6
 	encVAndSdwaW = []uint32{0x26040CF9, 0x06040602} // v_and_b32_sdwa v2, v2, v6, src0_sel WORD_0
+	encVAndSdwaS = []uint32{0x26040CF9, 0x06860602} // v_and_b32_sdwa v2, s2, v6, all DWORD
 	encVAndSdwaD = []uint32{0x26040CF9, 0x06060602} // v_and_b32_sdwa v2, v2, v6, all DWORD
 )
 
@@ -138,6 +139,7 @@ func TestOneSlowVALUIssuesPerSIMDTurn(t *testing.T) {
 		"v_add_co_u32, writes VCC":      encVAddCoU32,
 		"v_sub_co_u32, scalar result":   encVSubCoE64,
 		"v_and_b32_sdwa, word select":   encVAndSdwaW,
+		"v_and_b32_sdwa, scalar src0":   encVAndSdwaS,
 	}
 	for name, enc := range slow {
 		t.Run(name, func(t *testing.T) {
@@ -202,6 +204,7 @@ func TestFastVALUClass(t *testing.T) {
 		{"v_add_co_u32_e32 v2, vcc, v2, v6", encVAddCoU32, false},
 		{"v_sub_co_u32_e64 v2, s[10:11], v2, v6", encVSubCoE64, false},
 		{"v_and_b32_sdwa, src0_sel WORD_0", encVAndSdwaW, false},
+		{"v_and_b32_sdwa v2, s2, v6, all DWORD", encVAndSdwaS, false},
 		{"v_and_b32_sdwa, all DWORD", encVAndSdwaD, true},
 	}
 	decoder := insts.NewDisassembler()

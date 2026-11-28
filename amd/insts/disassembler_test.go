@@ -34,6 +34,30 @@ var _ = Describe("GCN3 Disassembler", func() {
 		Expect(printer.Print(inst)).To(Equal("s_waitcnt vmcnt(0)"))
 	})
 
+	It("should decode the scalar source 0 of a gfx9 SDWA instruction", func() {
+		// v_and_b32_sdwa v2, s2, v6 with DWORD selects: bit 23 of the SDWA
+		// word marks source 0 as a scalar register, bit 31 source 1.
+		disassembler.IsCDNA3 = true
+		scalarSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x02, 0x06, 0x86, 0x06}
+
+		inst, err := disassembler.Decode(scalarSrc0)
+
+		Expect(err).To(BeNil())
+		Expect(inst.IsSdwa).To(BeTrue())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.S2]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.V6]))
+		Expect(inst.Dst.Register).To(Equal(insts.Regs[insts.V2]))
+
+		// The same with source 1 scalar instead: v_and_b32_sdwa v2, v2, s6.
+		scalarSrc1 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x02, 0x06, 0x06, 0x86}
+
+		inst, err = disassembler.Decode(scalarSrc1)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.V2]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.S6]))
+	})
+
 	It("should decode BE801D04 without a destination", func() {
 		// s_setpc_b64 as it closes a long loop in code_fetch_latency.
 		buf := []byte{0x04, 0x1d, 0x80, 0xbe}

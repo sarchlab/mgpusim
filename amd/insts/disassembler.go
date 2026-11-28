@@ -344,12 +344,13 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 
 	bits := int(extractBits(bytes, 9, 16))
 	if inst.IsSdwa {
-		// In GFX9+ VOP_SDWA_B, bit 31 of the SDWA dword indicates whether
-		// VSRC1 is an SGPR (1) or VGPR (0). Bit 30 indicates whether SRC0
-		// is an SGPR (1) or VGPR (0).
+		// In the GFX9 SDWA word, bit 31 tells whether VSRC1 is an SGPR (1)
+		// or a VGPR (0), and bit 23 tells the same for SRC0. Both bits are
+		// reserved, and zero, in the GFX8 SDWA word, whose sources are
+		// always VGPRs.
 		sdwaBytes := binary.LittleEndian.Uint32(buf[4:8])
 		src1IsSgpr := extractBits(sdwaBytes, 31, 31) != 0
-		src0IsSgpr := extractBits(sdwaBytes, 30, 30) != 0
+		src0IsSgpr := extractBits(sdwaBytes, 23, 23) != 0
 
 		if src1IsSgpr {
 			inst.Src1 = NewSRegOperand(bits, bits, 0)
