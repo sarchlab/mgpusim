@@ -18,6 +18,7 @@ from workflow import (
     HARDWARE_VALUE_NAME,
     REFERENCES,
     SERIES_BUDGET_SKIP_REASON,
+    SUPPLEMENTARY_HARDWARE_KEY,
     WRITE_DEADLINE_SECONDS,
     benchmark_definitions,
     case_points,
@@ -364,10 +365,40 @@ class ReferenceTest(unittest.TestCase):
             {"id": 2, "benchmark": "second", "sample": "example"},
         ])
         definitions = benchmark_definitions(reference["series"])
-        names = {name: row["values"]["mi300x"]["name"] for name, row in definitions.items()}
-        self.assertEqual(
-            names, {"first": HARDWARE_VALUE_NAME, "second": "Other machine (median)"}
-        )
+        hardware = {
+            name: {key: value["name"] for key, value in row["values"].items()
+                   if value["role"] == "hardware_measurement"}
+            for name, row in definitions.items()
+        }
+        self.assertEqual(hardware, {
+            "first": {"mi300x": HARDWARE_VALUE_NAME},
+            "second": {SUPPLEMENTARY_HARDWARE_KEY: "Other machine (median)"},
+        })
+        point = point_for(second, [SIMULATED])
+        self.assertEqual(point["values"], {SUPPLEMENTARY_HARDWARE_KEY: 2000, "mgpusim": 1500})
+
+    def test_one_hardware_key_has_one_name_per_run(self):
+        # The report rejects a run that declares one series key with two names.
+        first = {**SERIES, "benchmark": "first", "hardware": "One machine (median)"}
+        second = {**SERIES, "benchmark": "second", "hardware": "Other machine (median)"}
+        with self.assertRaisesRegex(ValueError, "differently"):
+            benchmark_definitions([first, second])
+        with self.assertRaisesRegex(ValueError, "mixes hardware collections"):
+            benchmark_definitions([SERIES, {**SERIES, "hardware": "One machine (median)"}])
+
+    def test_checked_in_references_declare_consistent_hardware_series(self):
+        definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
+        names = {}
+        for row in definitions.values():
+            for key, value in row["values"].items():
+                names.setdefault(key, set()).add(value["name"])
+        self.assertEqual(names, {
+            "mi300x": {HARDWARE_VALUE_NAME},
+            SUPPLEMENTARY_HARDWARE_KEY: {
+                "MI300X VF kernel time (median, supplementary collection)"
+            },
+            "mgpusim": {"MGPUSim kernel time"},
+        })
 
     def test_checked_in_references_keep_the_v12_series_first(self):
         self.assertEqual(
