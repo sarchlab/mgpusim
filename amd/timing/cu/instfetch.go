@@ -35,12 +35,14 @@ func (s *SchedulerImpl) doBlockFetch() bool {
 }
 
 // blockFetchCandidate returns the wavefront that requests a block in this
-// cycle: of those with a free buffer block, the one that has waited longest
-// for an instruction fetch. A wavefront held back only by the least time
-// between its block requests wakes the compute unit when that time is up.
+// cycle, of those with a free buffer block. A redirected fetch stream goes
+// first: one that has requested nothing yet, which is the target of a taken
+// branch or the start of a new wavefront, and which its wavefront cannot issue
+// without. The streams that only read ahead come after. Within either class
+// the oldest wavefront goes first. A wavefront held back only by the least
+// time between its block requests wakes the compute unit when that time is up.
 func (s *SchedulerImpl) blockFetchCandidate() *Wavefront {
 	now := s.cu.CurrentTime()
-	oldestTime := timing.VTimeInPicoSec(math.MaxUint64)
 	var toFetch *Wavefront
 
 	for _, wfPool := range s.cu.WfPools {
@@ -56,14 +58,31 @@ func (s *SchedulerImpl) blockFetchCandidate() *Wavefront {
 				continue
 			}
 
-			if state.LastFetchTime < oldestTime {
+			if toFetch == nil || fetchesBlockBefore(wf, toFetch) {
 				toFetch = wf
-				oldestTime = state.LastFetchTime
 			}
 		}
 	}
 
 	return toFetch
+}
+
+// fetchesBlockBefore reports whether wavefront a requests its next block
+// before wavefront b when both have a free buffer block: a redirected fetch
+// stream before one that reads ahead, then the older wavefront.
+func fetchesBlockBefore(a, b *Wavefront) bool {
+	if ra, rb := isRedirectedStream(a), isRedirectedStream(b); ra != rb {
+		return ra
+	}
+
+	return a.UID < b.UID
+}
+
+// isRedirectedStream reports whether the wavefront's fetch stream has
+// requested nothing yet: it starts at the wavefront's PC, the target of a
+// taken branch or the first instruction of a new wavefront.
+func isRedirectedStream(wf *Wavefront) bool {
+	return wf.execution().NextFetchPC == 0
 }
 
 // hasFreeBlock reports whether the wavefront's instruction buffer has a free
@@ -99,11 +118,11 @@ func (s *SchedulerImpl) hasFreeBlock(wf *Wavefront) bool {
 // its fetch stream: the block holding the PC when the stream has requested
 // nothing yet.
 func (s *SchedulerImpl) nextBlockPC(wf *Wavefront) uint64 {
-	if next := wf.execution().NextFetchPC; next != 0 {
-		return next
+	if isRedirectedStream(wf) {
+		return wf.PC() &^ (s.cu.fetchUnitByteSize() - 1)
 	}
 
-	return wf.PC() &^ (s.cu.fetchUnitByteSize() - 1)
+	return wf.execution().NextFetchPC
 }
 
 // sendBlockFetch requests the next block of the wavefront's fetch stream.

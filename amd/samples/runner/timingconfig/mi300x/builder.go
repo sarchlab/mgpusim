@@ -586,7 +586,10 @@ func (b *Builder) buildSAs() {
 		// that hits in the L1 instruction cache reaches the CU 16 cycles after
 		// its request and can issue in the cycle after. A taken branch requests
 		// its target block 3 cycles after it issues, so the target issues on
-		// the SIMD's turn 20 cycles after the branch.
+		// the SIMD's turn 20 cycles after the branch. That holds with 16
+		// wavefronts on the CU too (s_branch chains cost the same at 64 to
+		// 1024 threads per block): of the CU's one block request per cycle, a
+		// branch target goes before the blocks that wavefronts read ahead.
 		WithInstBlockFetch(32, 2, 16).
 		WithL1IBankLatency(7).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the

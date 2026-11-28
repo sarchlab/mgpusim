@@ -149,8 +149,12 @@ type Spec struct {
 	// memory as soon as one is free. A block is free once the wavefront has
 	// issued the instruction that holds its last byte. A taken branch empties
 	// the buffer and starts a new fetch stream at its target; a branch that
-	// is not taken keeps the buffer. It must be a multiple of 4 that divides
-	// the cache line size (Log2CachelineSize). With block fetch, the demand
+	// is not taken keeps the buffer. The compute unit sends one block request
+	// per cycle: a stream that has requested nothing since it started, at a
+	// branch target or in a new wavefront, goes before the streams that read
+	// ahead, and the oldest wavefront goes first among each. The size must be
+	// a multiple of 4 that divides the cache line size (Log2CachelineSize).
+	// With block fetch, the demand
 	// replies from InstMem must arrive in the order of their requests: the
 	// compute unit panics on a block that arrives out of order within a fetch
 	// stream. The stock assembly sends demand fetches through the L1I reorder
