@@ -109,27 +109,50 @@ func valuSlotsTaken(inst *insts.Inst) int {
 }
 
 // isFastVALU reports whether a VALU instruction is of the fast class, two of
-// which issue in one turn of a SIMD: it reads exactly two sources, each one
-// 32-bit vector register, and writes one 32-bit vector register of 32-bit
-// elements, as v_add_f32 v2, v2, v6 and v_mul_lo_u32 v2, v2, v4 do. An
-// instruction with three sources (v_fma_f32), with a 64-bit operand
-// (v_mov_b64, v_fma_f64, v_pk_fma_f32), with a scalar register or a constant
-// as a source (v_add_u32 v1, s6, v1), or with packed or 16-bit elements
-// (v_pk_add_f16) is slow.
+// which issue in one turn of a SIMD: all it reads is two sources, each one
+// 32-bit vector register, and all it writes is one 32-bit vector register of
+// 32-bit elements, as v_add_f32 v2, v2, v6 and v_mul_lo_u32 v2, v2, v4 do.
+// Anything else is slow: an instruction with three sources (v_fma_f32), with
+// a 64-bit operand (v_mov_b64, v_fma_f64, v_pk_fma_f32), with a scalar
+// register or a constant as a source (v_add_u32 v1, s6, v1), with VCC as an
+// unwritten operand (v_cndmask_b32, v_addc_co_u32), with a second, scalar
+// result (v_sub_co_u32 v2, s[10:11], v2, v6), or with packed, 16-bit or 8-bit
+// elements (v_pk_add_f16, v_and_b32_sdwa with a word select).
 func isFastVALU(inst *insts.Inst) bool {
-	if inst.Src0 == nil || inst.Src1 == nil || inst.Src2 != nil {
+	if inst.Src0 == nil || inst.Src1 == nil || inst.Src2 != nil || inst.SDst != nil {
 		return false
 	}
 
 	return isOneVReg(inst.Src0) && isOneVReg(inst.Src1) && isOneVReg(inst.Dst) &&
-		!hasPackedElements(inst)
+		!usesVCCImplicitly(inst) && !hasNarrowElements(inst)
 }
 
-// hasPackedElements reports whether the instruction works on elements
-// narrower than its 32-bit registers: 16-bit ones, or several packed into a
-// register. The decode table records the width of the operand registers only,
-// so the instruction's name has to tell.
-func hasPackedElements(inst *insts.Inst) bool {
+// usesVCCImplicitly reports whether the instruction reads or writes VCC
+// without naming it as an operand. These are the VOP2 encodings of
+// v_cndmask_b32, which selects on VCC, and of the carry instructions
+// v_add_co_u32, v_sub_co_u32, v_subrev_co_u32, v_addc_co_u32, v_subb_co_u32
+// and v_subbrev_co_u32, which write the carry to VCC and, the last three,
+// read it. Their VOP3 encodings name the scalar operand as Src2 or SDst.
+func usesVCCImplicitly(inst *insts.Inst) bool {
+	if inst.FormatType != insts.VOP2 {
+		return false
+	}
+
+	return inst.Opcode == 0 || (inst.Opcode >= 25 && inst.Opcode <= 30)
+}
+
+// hasNarrowElements reports whether the instruction works on elements
+// narrower than its 32-bit registers. An SDWA instruction says so when it
+// selects a word or a byte of a source or of the destination. For the other
+// opcodes with 16-bit elements, or several elements packed into a register,
+// the decode table records the width of the operand registers only, so the
+// instruction's name has to tell.
+func hasNarrowElements(inst *insts.Inst) bool {
+	if inst.IsSdwa && (inst.Src0Sel != insts.SDWASelectDWord ||
+		inst.Src1Sel != insts.SDWASelectDWord || inst.DstSel != insts.SDWASelectDWord) {
+		return true
+	}
+
 	name := inst.InstName
 
 	return strings.Contains(name, "16") || strings.Contains(name, "_pk_") ||

@@ -21,6 +21,11 @@ var (
 	encVMovB64   = []uint32{0x7E107102}             // v_mov_b64 v[8:9], v[2:3]
 	encVPackF16  = []uint32{0xD2A00002, 0x00020502} // v_pack_b32_f16 v2, v2, v2
 	encVPkAddF16 = []uint32{0xD38F4001, 0x18020302} // v_pk_add_f16 v1, v2, v1
+	encVCndmask  = []uint32{0x00040D02}             // v_cndmask_b32_e32 v2, v2, v6
+	encVAddCoU32 = []uint32{0x32040D02}             // v_add_co_u32_e32 v2, vcc, v2, v6
+	encVSubCoE64 = []uint32{0xD11A0A02, 0x00020D02} // v_sub_co_u32_e64 v2, s[10:11], v2, v6
+	encVAndSdwaW = []uint32{0x26040CF9, 0x06040602} // v_and_b32_sdwa v2, v2, v6, src0_sel WORD_0
+	encVAndSdwaD = []uint32{0x26040CF9, 0x06060602} // v_and_b32_sdwa v2, v2, v6, all DWORD
 )
 
 // straightLine is n copies of an instruction and an s_endpgm.
@@ -113,8 +118,9 @@ func TestTwoFastVALUIssuePerSIMDTurn(t *testing.T) {
 
 // A slow VALU instruction takes the whole turn of its SIMD: one with three
 // sources, with 64-bit operands, with a scalar register or a constant as a
-// source, though the same opcode with two vector registers is fast, or with
-// packed or 16-bit elements.
+// source, though the same opcode with two vector registers is fast, with VCC
+// as an implicit operand, with a second, scalar result, or with packed,
+// 16-bit or 8-bit elements.
 func TestOneSlowVALUIssuesPerSIMDTurn(t *testing.T) {
 	slow := map[string][]uint32{
 		"v_fma_f32, three sources":      encVFma,
@@ -126,6 +132,10 @@ func TestOneSlowVALUIssuesPerSIMDTurn(t *testing.T) {
 		"v_mov_b32, a constant":         encVMov,
 		"v_pack_b32_f16":                encVPackF16,
 		"v_pk_add_f16":                  encVPkAddF16,
+		"v_cndmask_b32, reads VCC":      encVCndmask,
+		"v_add_co_u32, writes VCC":      encVAddCoU32,
+		"v_sub_co_u32, scalar result":   encVSubCoE64,
+		"v_and_b32_sdwa, word select":   encVAndSdwaW,
 	}
 	for name, enc := range slow {
 		t.Run(name, func(t *testing.T) {
@@ -185,6 +195,11 @@ func TestFastVALUClass(t *testing.T) {
 		{"v_mov_b64", encVMovB64, false},
 		{"v_pack_b32_f16 v2, v2, v2", encVPackF16, false},
 		{"v_pk_add_f16 v1, v2, v1", encVPkAddF16, false},
+		{"v_cndmask_b32_e32 v2, v2, v6", encVCndmask, false},
+		{"v_add_co_u32_e32 v2, vcc, v2, v6", encVAddCoU32, false},
+		{"v_sub_co_u32_e64 v2, s[10:11], v2, v6", encVSubCoE64, false},
+		{"v_and_b32_sdwa, src0_sel WORD_0", encVAndSdwaW, false},
+		{"v_and_b32_sdwa, all DWORD", encVAndSdwaD, true},
 	}
 	decoder := insts.NewDisassembler()
 	decoder.IsCDNA3 = true
