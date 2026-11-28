@@ -58,6 +58,37 @@ var _ = Describe("GCN3 Disassembler", func() {
 		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.S6]))
 	})
 
+	It("should decode special scalar registers as gfx9 SDWA sources", func() {
+		disassembler.IsCDNA3 = true
+		// v_and_b32_sdwa v2, exec_lo, v6: scalar source 0 with operand code 126.
+		execSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x7e, 0x06, 0x86, 0x06}
+
+		inst, err := disassembler.Decode(execSrc0)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.EXECLO]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.V6]))
+
+		// v_and_b32_sdwa v2, v2, vcc_lo: scalar source 1 with operand code 106.
+		vccSrc1 := []byte{0xf9, 0xd4, 0x04, 0x26, 0x02, 0x06, 0x06, 0x86}
+
+		inst, err = disassembler.Decode(vccSrc1)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.V2]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.VCCLO]))
+	})
+
+	It("should reject a gfx9 SDWA scalar source that is not a register", func() {
+		disassembler.IsCDNA3 = true
+		// Scalar source 0 with operand code 129, the inline constant 1.
+		constSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06}
+
+		_, err := disassembler.Decode(constSrc0)
+
+		Expect(err).To(HaveOccurred())
+	})
+
 	It("should decode BE801D04 without a destination", func() {
 		// s_setpc_b64 as it closes a long loop in code_fetch_latency.
 		buf := []byte{0x04, 0x1d, 0x80, 0xbe}

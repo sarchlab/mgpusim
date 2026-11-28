@@ -200,6 +200,27 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	return nil
 }
 
+// sdwaSource decodes a source of a GFX9 SDWA instruction from its 8-bit
+// field and its scalar flag. Without the flag the field numbers a vector
+// register. With it the field is the ISA operand code of a scalar register:
+// an SGPR, or a special register such as VCC, M0 or EXEC. SDWA takes no
+// constant sources, so the constant codes are rejected.
+func sdwaSource(field int, isScalar bool) (*Operand, error) {
+	if !isScalar {
+		return NewVRegOperand(field, field, 0), nil
+	}
+
+	operand, err := getOperand(uint16(field))
+	if err != nil {
+		return nil, err
+	}
+	if operand.OperandType != RegOperand {
+		return nil, fmt.Errorf("SDWA scalar source %d is not a register", field)
+	}
+
+	return operand, nil
+}
+
 //nolint:gocyclo,funlen,gocognit
 func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
@@ -352,16 +373,14 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 		src1IsSgpr := extractBits(sdwaBytes, 31, 31) != 0
 		src0IsSgpr := extractBits(sdwaBytes, 23, 23) != 0
 
-		if src1IsSgpr {
-			inst.Src1 = NewSRegOperand(bits, bits, 0)
-		} else {
-			inst.Src1 = NewVRegOperand(bits, bits, 0)
+		var err error
+		if inst.Src1, err = sdwaSource(bits, src1IsSgpr); err != nil {
+			return err
 		}
 
-		// Also fix SRC0 if it's an SGPR
-		if src0IsSgpr {
-			src0Bits := int(extractBits(sdwaBytes, 0, 7))
-			inst.Src0 = NewSRegOperand(src0Bits, src0Bits, 0)
+		src0Bits := int(extractBits(sdwaBytes, 0, 7))
+		if inst.Src0, err = sdwaSource(src0Bits, src0IsSgpr); err != nil {
+			return err
 		}
 	} else {
 		inst.Src1 = NewVRegOperand(bits, bits, 0)
