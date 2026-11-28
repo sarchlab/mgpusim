@@ -14,6 +14,7 @@ var (
 	encVAddU32   = []uint32{0x68040D02}             // v_add_u32_e32 v2, v2, v6
 	encVMulF32   = []uint32{0x0A040902}             // v_mul_f32_e32 v2, v2, v4
 	encVMulLoU32 = []uint32{0xD2850002, 0x00020902} // v_mul_lo_u32 v2, v2, v4
+	encVLdexpF32 = []uint32{0xD2880002, 0x00020902} // v_ldexp_f32 v2, v2, v4
 	encVAddU32S  = []uint32{0x68040C06}             // v_add_u32_e32 v2, s6, v6
 	encVAddU32K  = []uint32{0x68040C81}             // v_add_u32_e32 v2, 1, v6
 	encVFmaF64   = []uint32{0xD1CC0008, 0x041A0902} // v_fma_f64 v[8:9], v[2:3], v[4:5], v[6:7]
@@ -93,6 +94,7 @@ func TestTwoFastVALUIssuePerSIMDTurn(t *testing.T) {
 	fast := map[string][]uint32{
 		"v_add_f32": encVAddF32, "v_add_u32": encVAddU32,
 		"v_mul_f32": encVMulF32, "v_mul_lo_u32": encVMulLoU32,
+		"v_ldexp_f32": encVLdexpF32,
 	}
 	for name, enc := range fast {
 		t.Run(name, func(t *testing.T) {
@@ -186,6 +188,7 @@ func TestFastVALUClass(t *testing.T) {
 		{"v_add_u32 v2, v2, v6", encVAddU32, true},
 		{"v_mul_f32 v2, v2, v4", encVMulF32, true},
 		{"v_mul_lo_u32 v2, v2, v4", encVMulLoU32, true},
+		{"v_ldexp_f32 v2, v2, v4", encVLdexpF32, true},
 		{"v_add_u32 v2, s6, v6", encVAddU32S, false},
 		{"v_add_u32 v2, 1, v6", encVAddU32K, false},
 		{"v_mov_b32 v4, 0", encVMov, false},

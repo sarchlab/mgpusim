@@ -115,7 +115,7 @@ func valuSlotsTaken(inst *insts.Inst) int {
 // Anything else is slow: an instruction with three sources (v_fma_f32), with
 // a 64-bit operand (v_mov_b64, v_fma_f64, v_pk_fma_f32), with a scalar
 // register or a constant as a source (v_add_u32 v1, s6, v1), with VCC as an
-// unwritten operand (v_cndmask_b32, v_addc_co_u32), with a second, scalar
+// implicit operand (v_cndmask_b32, v_addc_co_u32), with a second, scalar
 // result (v_sub_co_u32 v2, s[10:11], v2, v6), or with packed, 16-bit or 8-bit
 // elements (v_pk_add_f16, v_and_b32_sdwa with a word select).
 func isFastVALU(inst *insts.Inst) bool {
