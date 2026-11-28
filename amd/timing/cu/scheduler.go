@@ -2,6 +2,7 @@ package cu
 
 import (
 	"log"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -360,25 +361,26 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 
 	madeProgress := false
 
+	// released holds the waves that left the list because their barrier
+	// opened while another wave of their work-group was evaluated.
+	released := make(map[waveHandle]bool)
 	newExecuting := make([]waveHandle, 0)
 	for _, id := range s.state().Internal {
+		if released[id] {
+			continue
+		}
+
 		executing := s.cu.wave(id)
 		instruction := executing.InstID()
 		instProgress := false
 		instCompleted := false
-		passBarrier := false
+		opensBarrier := false
 
 		switch executing.Inst().Opcode {
 		case 1: // S_ENDPGM
-			instProgress, instCompleted = s.evalSEndPgm(executing)
+			instProgress, instCompleted, opensBarrier = s.evalSEndPgm(executing)
 		case 10: // S_BARRIER
-			instProgress, instCompleted, passBarrier = s.evalSBarrier(executing)
-
-			if passBarrier {
-				s.removeAllWfFromInternalExecuting(executing.group(), &newExecuting)
-				s.removeAllWfFromInternalExecuting(
-					executing.group(), &s.state().Internal)
-			}
+			instProgress, instCompleted, opensBarrier = s.evalSBarrier(executing)
 		case 12: // S_WAITCNT
 			instProgress, instCompleted = s.evalSWaitCnt(executing)
 		default:
@@ -388,6 +390,10 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 			instCompleted = true
 		}
 		madeProgress = instProgress || madeProgress
+
+		if opensBarrier {
+			s.openBarrier(executing, released)
+		}
 
 		if instCompleted {
 			s.cu.completeInstruction(executing, instruction)
@@ -399,18 +405,22 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 		}
 	}
 
-	s.state().Internal = newExecuting
+	s.state().Internal = slices.DeleteFunc(newExecuting,
+		func(id waveHandle) bool { return released[id] })
 
 	return madeProgress
 }
 
+// evalSEndPgm ends the wavefront once its memory accesses have drained. It
+// reports whether that opens the barrier its work-group waits at: the
+// wavefront was the last one the others at the barrier waited for.
 func (s *SchedulerImpl) evalSEndPgm(
 	wf *Wavefront,
-) (madeProgress bool, instCompleted bool) {
+) (madeProgress bool, instCompleted bool, opensBarrier bool) {
 	wf.state().StopFetch = true
 	if wf.execution().OutstandingVectorMemAccess > 0 ||
 		wf.execution().OutstandingScalarMemAccess > 0 {
-		return false, false
+		return false, false, false
 	}
 
 	// sampling
@@ -427,16 +437,15 @@ func (s *SchedulerImpl) evalSEndPgm(
 
 	s.markMemDrained(wf, "s_endpgm")
 	s.cu.markWfMilestone(wf, tasks.MilestoneKindWork, "execution")
-	if s.areAllOtherWfsInWGAtBarrier(wf.group(), wf) && !s.areAllOtherWfsExecutionEnded(wf.group(), wf) {
-		s.passBarrier(wf.group())
-	}
+	opensBarrier = s.areAllOtherWfsInWGAtBarrier(wf.group(), wf) &&
+		!s.areAllOtherWfsExecutionEnded(wf.group(), wf)
 	s.resetRegisterValue(wf)
 	wf.execution().State = wavefront.WfCompleted
 	if wf.execution().IsFetching {
 		wf.execution().State = wavefront.WfDraining
 	}
 
-	return true, true
+	return true, true, opensBarrier
 }
 
 func (s *SchedulerImpl) areAllOtherWfsExecutionEnded(
@@ -495,16 +504,17 @@ func (s *SchedulerImpl) resetRegisterValue(wf *Wavefront) {
 	}
 }
 
+// evalSBarrier brings the wavefront to the barrier. When every wavefront of
+// its work-group that still runs is there, the barrier opens: the wavefront's
+// s_barrier completes, and the caller releases the others. Otherwise the
+// wavefront waits in the barrier buffer, with its s_barrier completed, or, if
+// the buffer is full, stays in the scheduler with its s_barrier pending.
 func (s *SchedulerImpl) evalSBarrier(
 	wf *Wavefront,
-) (madeProgress bool, instCompleted bool, passBarrier bool) {
+) (madeProgress bool, instCompleted bool, opensBarrier bool) {
 	wf.execution().State = wavefront.WfAtBarrier
 
-	wg := wf.group()
-	allAtBarrier := s.areAllWfInWGAtBarrier(wg)
-
-	if allAtBarrier {
-		s.passBarrier(wg)
+	if s.areAllLiveWfInWGAtBarrier(wf.group()) {
 		return true, true, true
 	}
 
@@ -516,34 +526,45 @@ func (s *SchedulerImpl) evalSBarrier(
 	return false, false, false
 }
 
-func (s *SchedulerImpl) areAllWfInWGAtBarrier(wg *WorkGroup) bool {
+// areAllLiveWfInWGAtBarrier reports whether every wavefront of the work-group
+// whose execution has not ended is at the barrier. A wavefront that ran
+// s_endpgm never reaches the barrier, and the others do not wait for it.
+func (s *SchedulerImpl) areAllLiveWfInWGAtBarrier(wg *WorkGroup) bool {
 	for _, wf := range wg.waves() {
-		if wf.execution().State != wavefront.WfAtBarrier {
+		state := wf.execution().State
+		if state != wavefront.WfAtBarrier && !executionEnded(state) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *SchedulerImpl) passBarrier(
-	wg *WorkGroup,
-) {
-	s.removeAllWfFromBarrierBuffer(wg)
-	s.setAllWfStateToReady(wg)
-}
-
-func (s *SchedulerImpl) setAllWfStateToReady(
-	wg *WorkGroup,
-) {
+// openBarrier releases the wavefronts of the opener's work-group that wait at
+// the barrier: each continues after its s_barrier. The opener is the
+// wavefront that reached the barrier last, or the one whose s_endpgm the
+// others waited for; the caller completes its instruction. An s_barrier
+// completes once: when its wavefront enters the barrier buffer or opens the
+// barrier, or here, for a wavefront that found the buffer full and still
+// holds its s_barrier in the scheduler. Those wavefronts are recorded as
+// released, so that the caller drops them from the scheduler. The wavefronts
+// whose execution has ended are left alone.
+func (s *SchedulerImpl) openBarrier(opener *Wavefront, released map[waveHandle]bool) {
+	wg := opener.group()
 	for _, wf := range wg.waves() {
-		s.cu.completeInstruction(wf, wf.InstID())
-
-		if executionEnded(wf.execution().State) {
+		if wf.execution().State != wavefront.WfAtBarrier {
 			continue
+		}
+
+		buffered := slices.Contains(s.state().Barrier, wf.handle)
+		if !buffered && wf.handle != opener.handle {
+			s.cu.completeInstruction(wf, wf.InstID())
+			released[wf.handle] = true
 		}
 
 		s.cu.UpdatePCAndSetReady(wf)
 	}
+
+	s.removeAllWfFromBarrierBuffer(wg)
 }
 
 func (s *SchedulerImpl) removeAllWfFromBarrierBuffer(wg *WorkGroup) {
@@ -555,20 +576,6 @@ func (s *SchedulerImpl) removeAllWfFromBarrierBuffer(wg *WorkGroup) {
 		}
 	}
 	s.state().Barrier = newBarrierBuffer
-}
-
-func (s *SchedulerImpl) removeAllWfFromInternalExecuting(
-	wg *WorkGroup,
-	internalExecuting *[]waveHandle,
-) {
-	newInternalExecuting := make([]waveHandle, 0)
-	for _, id := range *internalExecuting {
-		wavefront := s.cu.wave(id)
-		if wavefront.group().UID != wg.UID {
-			newInternalExecuting = append(newInternalExecuting, id)
-		}
-	}
-	*internalExecuting = newInternalExecuting
 }
 
 func (s *SchedulerImpl) evalSWaitCnt(
