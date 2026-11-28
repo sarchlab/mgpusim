@@ -112,8 +112,11 @@ type Spec struct {
 
 	// IssueRotation makes the scheduler serve one SIMD's wavefronts per
 	// cycle, in rotation over the compute unit's four wavefront pools, so a
-	// wavefront issues at most one instruction every four cycles. It requires
-	// SIMDCount to be 4.
+	// wavefront issues at most one instruction every four cycles. In its turn
+	// a SIMD issues two fast VALU instructions or one slow one, oldest
+	// wavefront first; a fast one reads two 32-bit vector registers and
+	// writes one (see isFastVALU). With RegisterScoreboard the SIMD executes
+	// the two of a turn side by side. It requires SIMDCount to be 4.
 	IssueRotation bool `json:"issue_rotation"`
 
 	// VALUIssueOverlap lets a wavefront issue its next instruction during the
@@ -149,8 +152,12 @@ type Spec struct {
 	// memory as soon as one is free. A block is free once the wavefront has
 	// issued the instruction that holds its last byte. A taken branch empties
 	// the buffer and starts a new fetch stream at its target; a branch that
-	// is not taken keeps the buffer. It must be a multiple of 4 that divides
-	// the cache line size (Log2CachelineSize). With block fetch, the demand
+	// is not taken keeps the buffer. The compute unit sends one block request
+	// per cycle: a stream that has requested nothing since it started, at a
+	// branch target or in a new wavefront, goes before the streams that read
+	// ahead, and the oldest wavefront goes first among each. The size must be
+	// a multiple of 4 that divides the cache line size (Log2CachelineSize).
+	// With block fetch, the demand
 	// replies from InstMem must arrive in the order of their requests: the
 	// compute unit panics on a block that arrives out of order within a fetch
 	// stream. The stock assembly sends demand fetches through the L1I reorder

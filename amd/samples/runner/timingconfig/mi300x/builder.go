@@ -576,6 +576,11 @@ func (b *Builder) buildSAs() {
 		// clock, so its four SIMDs take turns. A VALU instruction is one
 		// operand stage and four execute cycles; the last one overlaps the
 		// operand stage of the wavefront's next instruction.
+		// instruction_cost at 512 and 1024 threads per block, with two and
+		// four wavefronts on a SIMD: in its turn a SIMD issues two VALU
+		// instructions that read two 32-bit vector registers (v_add_f32,
+		// v_mul_lo_u32), or one of any other kind (v_fma_f32, v_mov_b64, a
+		// scalar register or constant source), and any number of s_nop.
 		WithIssueRotation(true).
 		WithVALUIssueOverlap(true).
 		WithUniformVALUCycles(true).
@@ -586,7 +591,10 @@ func (b *Builder) buildSAs() {
 		// that hits in the L1 instruction cache reaches the CU 16 cycles after
 		// its request and can issue in the cycle after. A taken branch requests
 		// its target block 3 cycles after it issues, so the target issues on
-		// the SIMD's turn 20 cycles after the branch.
+		// the SIMD's turn 20 cycles after the branch. That holds with 16
+		// wavefronts on the CU too (s_branch chains cost the same at 64 to
+		// 1024 threads per block): of the CU's one block request per cycle, a
+		// branch target goes before the blocks that wavefronts read ahead.
 		WithInstBlockFetch(32, 2, 16).
 		WithL1IBankLatency(7).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the

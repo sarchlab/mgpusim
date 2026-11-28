@@ -96,7 +96,7 @@ func TestSEndPgmMilestoneEmittedOnceNotOnAceRetry(t *testing.T) {
 	// retain the hardware slot and must not replay instruction milestones.
 	cu.Scheduler = s
 	ace.full = true
-	if _, completed := s.evalSEndPgm(wf); !completed {
+	if _, completed, _ := s.evalSEndPgm(wf); !completed {
 		t.Fatal("execution should finish before ACE delivery")
 	}
 	cu.completeInstruction(wf, wf.InstID())
@@ -175,7 +175,7 @@ func TestSEndPgmMilestoneEmittedBeforeInstTasks(t *testing.T) {
 	rec := &orderedEndRecorder{instID: startTestInst(cu, wf.InstID())}
 	cu.comp.TaskTracker().Subscribe(rec, cu.comp)
 
-	if _, completed := s.evalSEndPgm(wf); !completed {
+	if _, completed, _ := s.evalSEndPgm(wf); !completed {
 		t.Fatal("S_ENDPGM should retire on the executing branch")
 	}
 

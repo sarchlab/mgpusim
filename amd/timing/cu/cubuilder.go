@@ -189,6 +189,10 @@ func (b *Builder) equipSIMDUnits(cu *ComputeUnit, name string) {
 		simdUnit.uniformCycles = b.spec.UniformVALUCycles
 		if b.spec.RegisterScoreboard {
 			simdUnit.pipelineCapacity = 1
+			if b.spec.IssueRotation {
+				// The instructions of one issue turn execute together.
+				simdUnit.pipelineCapacity = simdTurnVALUSlots
+			}
 			simdUnit.issueOverlap = b.spec.VALUIssueOverlap
 		}
 		vectorDecoder.AddExecutionUnit(simdUnit)
