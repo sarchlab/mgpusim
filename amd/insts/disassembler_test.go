@@ -1,7 +1,12 @@
 package insts_test
 
 import (
+	"bytes"
+	"debug/elf"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -110,6 +115,61 @@ var _ = Describe("GCN3 Disassembler", func() {
 		Entry("the inline float constant 1/(2*pi)", byte(248)),
 		Entry("a 32-bit literal", byte(255)),
 	)
+
+	It("should report an unsupported instruction with its size", func() {
+		disassembler.IsCDNA3 = true
+		// v_and_b32_sdwa v2, 1, v6: scalar-flagged constant source 0.
+		_, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06})
+
+		var unsupported *insts.UnsupportedInstError
+		Expect(errors.As(err, &unsupported)).To(BeTrue())
+		Expect(unsupported.ByteSize).To(Equal(8))
+
+		// With only its first word the instruction is incomplete, which is
+		// not the same error.
+		_, err = disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.As(err, &unsupported)).To(BeFalse())
+	})
+
+	It("should stay aligned after an unsupported instruction when disassembling", func() {
+		disassembler.IsCDNA3 = true
+		hsaco, err := os.ReadFile("../benchmarks/microbench/fp16throughput/kernels_gfx942.hsaco")
+		Expect(err).To(BeNil())
+		disassemble := func(image []byte) []string {
+			file, err := elf.NewFile(bytes.NewReader(image))
+			Expect(err).To(BeNil())
+			var out bytes.Buffer
+			disassembler.Disassemble(file, "kernels.hsaco", &out)
+			return strings.Split(out.String(), "\n")
+		}
+		original := disassemble(hsaco)
+
+		// Overwrite the 8-byte v_fma_f32 at offset 0x18 of .text with
+		// v_and_b32_sdwa v2, 1, v6, which the decoder does not support.
+		file, err := elf.NewFile(bytes.NewReader(hsaco))
+		Expect(err).To(BeNil())
+		at := file.Section(".text").Offset + 0x18
+		Expect(hsaco[at : at+8]).To(Equal([]byte{0x04, 0x00, 0xcb, 0xd1, 0x02, 0x09, 0xc8, 0x03}))
+		patched := bytes.Clone(hsaco)
+		copy(patched[at:], []byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06})
+		got := disassemble(patched)
+
+		// Only that instruction's line differs: every later instruction
+		// still decodes at its own address.
+		Expect(got).To(HaveLen(len(original)))
+		differing := 0
+		for i := range got {
+			if got[i] != original[i] {
+				differing++
+				Expect(original[i]).To(ContainSubstring("000000000018: D1CB0004 03C80902"))
+				Expect(got[i]).To(ContainSubstring("<unsupported SDWA scalar source 129>"))
+				Expect(got[i]).To(ContainSubstring("000000000018: 26040CF9 06860681"))
+			}
+		}
+		Expect(differing).To(Equal(1))
+	})
 
 	It("should decode BE801D04 without a destination", func() {
 		// s_setpc_b64 as it closes a long loop in code_fetch_latency.

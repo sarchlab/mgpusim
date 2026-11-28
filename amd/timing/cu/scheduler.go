@@ -1,6 +1,7 @@
 package cu
 
 import (
+	"errors"
 	"log"
 	"slices"
 
@@ -166,6 +167,7 @@ func (s *SchedulerImpl) DecodeNextInst() bool {
 
 			inst, err := s.cu.Decoder.Decode(
 				wf.execution().InstBuffer[wf.PC()-wf.execution().InstBufferStartPC:])
+			s.mustBeSupported(wf, err)
 			if err == nil {
 				start := wf.PC() - wf.execution().InstBufferStartPC
 				next := InstructionState{ID: s.cu.comp.NewID(), PC: inst.PC,
@@ -177,6 +179,23 @@ func (s *SchedulerImpl) DecodeNextInst() bool {
 		}
 	}
 	return madeProgress
+}
+
+// mustBeSupported stops the simulation when the decoder reports that the
+// wavefront's next instruction is complete but not supported. Any other
+// decode error means that the instruction's bytes are not all fetched yet,
+// and the scheduler decodes again when more arrive; this one would leave the
+// wavefront at its PC for ever.
+func (s *SchedulerImpl) mustBeSupported(wf *Wavefront, err error) {
+	var unsupported *insts.UnsupportedInstError
+	if !errors.As(err, &unsupported) {
+		return
+	}
+
+	start := wf.PC() - wf.execution().InstBufferStartPC
+	log.Panicf("%s: failed to decode instruction at PC=0x%x: %v (bytes: %x)",
+		s.cu.comp.Name(), wf.PC(), err,
+		wf.execution().InstBuffer[start:start+uint64(unsupported.ByteSize)])
 }
 
 func (s *SchedulerImpl) wfHasAtLeast4BytesInInstBuffer(

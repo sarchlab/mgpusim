@@ -200,6 +200,19 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	return nil
 }
 
+// An UnsupportedInstError reports an instruction that is complete and whose
+// encoding is recognized, but that the decoder does not support. More bytes
+// do not help: a caller that retries a failed decode when more of the code
+// arrives must not retry this one.
+type UnsupportedInstError struct {
+	// ByteSize is the size of the rejected instruction.
+	ByteSize int
+	// Reason says what is not supported.
+	Reason string
+}
+
+func (e *UnsupportedInstError) Error() string { return e.Reason }
+
 // sdwaSource decodes a source of a GFX9 SDWA instruction from its 8-bit
 // field and its scalar flag. Without the flag the field numbers a vector
 // register. With it the field is an ISA operand code, of which this decodes
@@ -374,14 +387,16 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 		src1IsSgpr := extractBits(sdwaBytes, 31, 31) != 0
 		src0IsSgpr := extractBits(sdwaBytes, 23, 23) != 0
 
+		// The whole instruction is here, so a source that is not supported
+		// is final.
 		var err error
 		if inst.Src1, err = sdwaSource(bits, src1IsSgpr); err != nil {
-			return err
+			return &UnsupportedInstError{ByteSize: inst.ByteSize, Reason: err.Error()}
 		}
 
 		src0Bits := int(extractBits(sdwaBytes, 0, 7))
 		if inst.Src0, err = sdwaSource(src0Bits, src0IsSgpr); err != nil {
-			return err
+			return &UnsupportedInstError{ByteSize: inst.ByteSize, Reason: err.Error()}
 		}
 	} else {
 		inst.Src1 = NewVRegOperand(bits, bits, 0)
@@ -967,6 +982,14 @@ func (d *Disassembler) Disassemble(
 		}
 
 		inst, err := d.Decode(buf)
+		if unsupported := (*UnsupportedInstError)(nil); errors.As(err, &unsupported) {
+			// Skip the whole instruction, so that the next one decodes at
+			// its own address.
+			printUnsupported(unsupported, pc, buf, w)
+			buf = buf[unsupported.ByteSize:]
+			pc += uint64(unsupported.ByteSize)
+			continue
+		}
 		if err != nil {
 			fmt.Printf("Instruction not decodable\n")
 			buf = buf[4:]
@@ -979,6 +1002,22 @@ func (d *Disassembler) Disassemble(
 		buf = buf[inst.ByteSize:]
 		pc += uint64(inst.ByteSize)
 	}
+}
+
+// printUnsupported prints the line of an instruction that the decoder
+// rejected as unsupported: the reason in place of the assembly, then the
+// address and the instruction's words, as for a decoded instruction.
+func printUnsupported(e *UnsupportedInstError, pc uint64, buf []byte, w io.Writer) {
+	fmt.Fprintf(w, "\t<%s>", e.Reason)
+	for i := len(e.Reason) + 2; i < 59; i++ {
+		fmt.Fprint(w, " ")
+	}
+
+	fmt.Fprintf(w, "// %012X:", pc)
+	for i := 0; i+4 <= e.ByteSize; i += 4 {
+		fmt.Fprintf(w, " %08X", binary.LittleEndian.Uint32(buf[i:]))
+	}
+	fmt.Fprintf(w, "\n")
 }
 
 func (d *Disassembler) printInstruction(

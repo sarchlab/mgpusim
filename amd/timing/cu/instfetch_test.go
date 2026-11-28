@@ -197,6 +197,13 @@ func (h *fetchHarness) cycle() uint64 {
 // step answers the requests that are due and runs the compute unit for one
 // cycle.
 func (h *fetchHarness) step() {
+	if err := h.tryStep(); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// tryStep is step, returning the error that stops the simulation, if any.
+func (h *fetchHarness) tryStep() error {
 	next := h.cu.comp.Spec.Freq.NextTick(h.engine.CurrentTime())
 	nextCycle := h.cu.comp.Spec.Freq.Cycle(next)
 	h.answerDue(nextCycle)
@@ -204,7 +211,7 @@ func (h *fetchHarness) step() {
 	// The fake port does not notify the compute unit, so tick every edge.
 	h.cu.comp.TickLater()
 	if err := h.engine.RunUntil(next); err != nil {
-		h.t.Fatal(err)
+		return err
 	}
 
 	for len(h.sentAt) < len(h.port.sent) {
@@ -219,6 +226,8 @@ func (h *fetchHarness) step() {
 		replaceCUState(h.t, h.cu)
 		h.cu.comp.State.AfterCheckpointLoad(h.cu.comp)
 	}
+
+	return nil
 }
 
 // runEventDriven runs the compute unit for the given number of cycles, as the
