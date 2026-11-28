@@ -43,8 +43,9 @@ func (a *IssueArbiter) Arbitrate(
 	return wfToIssue
 }
 
-// arbitratePool picks, for one SIMD, at most one ready wavefront per
-// execution unit type, oldest wavefront first.
+// arbitratePool picks the wavefronts of one SIMD that issue, oldest wavefront
+// first: at most one per type of execution unit. A special instruction, such
+// as s_nop, runs in no execution unit, so every ready one issues.
 func (a *IssueArbiter) arbitratePool(
 	wfPool *WavefrontPool,
 	wfToIssue []*Wavefront,
@@ -70,7 +71,10 @@ func (a *IssueArbiter) arbitratePool(
 			}
 		}
 
-		if !typeMask[next.ExeUnit] {
+		switch {
+		case next.ExeUnit == insts.ExeUnitSpecial:
+			wfToIssue = append(wfToIssue, wf)
+		case !typeMask[next.ExeUnit]:
 			wfToIssue = append(wfToIssue, wf)
 			typeMask[next.ExeUnit] = true
 		}
