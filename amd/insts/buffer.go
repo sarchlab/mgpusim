@@ -5,6 +5,9 @@ import (
 	"fmt"
 )
 
+// BufferLoadDWord is the gfx942 MUBUF opcode for a 32-bit load.
+const BufferLoadDWord Opcode = 20
+
 func decodeIndexedBufferLoad(inst *Inst, buf []byte) error {
 	lo, hi := binary.LittleEndian.Uint32(buf), binary.LittleEndian.Uint32(buf[4:])
 	if lo&0x1f000 != 0x2000 || hi&0xe00000 != 0 {

@@ -13,34 +13,30 @@ type defaultCoalescer struct {
 
 func (c defaultCoalescer) generateMemTransactions(
 	wf *Wavefront,
-) []VectorMemAccessInfo {
+) ([]VectorMemAccessInfo, uint64) {
 	op := wf.emulation()
-	c.mustBeAFlatLoadOrStore(op)
-	var transactions []VectorMemAccessInfo
+	c.validateVectorMemoryInstruction(op.Inst())
 	if c.isLoadInst(op.Inst()) {
 		addresses, active := c.readLaneAddresses(op)
 		reqs := c.generateReadReqs(op, &addresses, active)
-		transactions = c.generateReadTransactions(op, reqs, &addresses, active)
-	} else {
-		reqs := c.generateWriteReqs(op)
-		transactions = c.generateWriteTransactions(op, reqs)
+		return c.generateReadTransactions(op, reqs, &addresses, active), op.EXEC() &^ active
 	}
-	return transactions
+	reqs := c.generateWriteReqs(op)
+	return c.generateWriteTransactions(op, reqs), 0
 }
 
-func (c defaultCoalescer) mustBeAFlatLoadOrStore(
-	wf *operationWave,
-) {
-	if wf.Inst().FormatType == insts.MUBUF && wf.Inst().Opcode == 20 {
-		return
+func (c defaultCoalescer) validateVectorMemoryInstruction(inst *insts.Inst) {
+	switch inst.FormatType {
+	case insts.MUBUF:
+		if inst.Opcode == insts.BufferLoadDWord {
+			return
+		}
+	case insts.FLAT:
+		if inst.Opcode >= 16 && inst.Opcode <= 31 {
+			return
+		}
 	}
-	if wf.Inst().FormatType != insts.FLAT {
-		panic("must be a flat instruction")
-	}
-
-	if wf.Inst().Opcode < 16 || wf.Inst().Opcode > 31 {
-		panic("must be a load or store instruction")
-	}
+	panic("unsupported vector memory instruction")
 }
 
 func (c defaultCoalescer) generateReadReqs(
@@ -309,10 +305,13 @@ func (c defaultCoalescer) addrOffsetInCacheLine(addr uint64) uint64 {
 }
 
 func (c defaultCoalescer) isLoadInst(inst *insts.Inst) bool {
-	return inst.Opcode >= 6 && inst.Opcode <= 23
+	return inst.FormatType == insts.MUBUF || inst.Opcode >= 6 && inst.Opcode <= 23
 }
 
 func (c defaultCoalescer) instRegCount(inst *insts.Inst) int {
+	if inst.FormatType == insts.MUBUF {
+		return 1
+	}
 	switch inst.Opcode {
 	case 16, 17, 18, 19, 20:
 		return 1

@@ -192,7 +192,8 @@ def same_kernel(hardware, simulated):
     return base_kernel_name(hardware) == base_kernel_name(simulated)
 
 
-# These code objects export C symbols; ROCprof records their C++ namespaces.
+# Names verified against each measured workload. ROCprof retains C++ namespaces
+# for CFD/LBM and records the historical global strided-load symbol.
 KERNEL_ALIASES = {
     "strided_access": {"strided_access": "byte_load_coalescing"},
     "altis_cfd": {
