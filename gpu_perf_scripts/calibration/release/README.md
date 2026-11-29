@@ -130,7 +130,7 @@ the order of `REFERENCES` in `workflow.py`: the main reference first, then
 position, so a new reference only appends series. Pass `--reference` once per
 file to use other files. The release workflow runs one job per series and
 GitHub allows at most 256, so the references together must stay within 256
-series; they have 246.
+series; they have 238.
 
 ### Supplementary `byte_load_coalescing` collection
 
@@ -153,9 +153,8 @@ or cold-fetch subtraction is used by release calibration.
 The 670 cases run automatically with the other reference cases and can be
 selected in a preview with `benchmark=byte_load_coalescing`. The fixed report
 parameters are wave count and load policy, with stride in bytes on the x axis.
-The 8- and 16-wave cases are spread across multiple jobs to fit more points
-within the existing per-job time budget. Those jobs share the report series
-parameters, so the viewer can show the complete stride sweep in one series.
+Each of the ten combinations of wave count and load policy runs as one job
+under the existing 5.5-hour time budget.
 
 ```sh
 python3 gpu_perf_scripts/calibration/release/build_byte_load_coalescing_reference.py \

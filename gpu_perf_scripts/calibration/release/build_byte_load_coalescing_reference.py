@@ -15,9 +15,6 @@ READS = 1024
 FIRST_CASE = 300_001
 REPETITIONS = {"T": 7, "NT": 5}
 HARDWARE = "MI300X VF kernel time (median, supplementary collection)"
-# Spread the more expensive wave counts across the 5.5-hour jobs. Stride
-# shards share the same report parameters and appear as a single series.
-SHARDS = {8: 2, 16: 4}
 
 
 def median_ns(row, column):
@@ -46,14 +43,13 @@ def build(rows):
     for waves in WAVES:
         threads = 64 * waves
         for policy, reps in REPETITIONS.items():
-            shard_count = SHARDS.get(waves, 1)
-            shards = [[] for _ in range(shard_count)]
-            for index, stride in enumerate(STRIDES):
+            cases = []
+            for stride in STRIDES:
                 args = [
                     f"-num-waves={waves}", f"-lane-stride-bytes={stride}",
                     f"-reads-per-lane={READS}", f"-non-temporal={str(policy == 'NT').lower()}",
                 ]
-                shards[index % shard_count].append({
+                cases.append({
                     "case": case_id,
                     "x": stride,
                     "args": args,
@@ -61,14 +57,14 @@ def build(rows):
                     "launches": [[BENCHMARK, threads, 1, 1, threads, 1, 1, cells[waves, stride][policy]]],
                 })
                 case_id += 1
-            series.extend({
+            series.append({
                 "benchmark": BENCHMARK,
                 "sample": BENCHMARK,
                 "axis": "lane_stride_bytes",
                 "parameters": {"num_waves": waves, "cache_policy": policy, "reads_per_lane": READS},
                 "hardware": HARDWARE,
-                "cases": shard,
-            } for shard in shards)
+                "cases": cases,
+            })
     return series
 
 

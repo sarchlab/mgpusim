@@ -470,12 +470,15 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(series, build(csv.DictReader(raw.decode().splitlines())))
         expected = {(waves, policy, stride) for waves in WAVES for policy in REPETITIONS for stride in STRIDES}
         observed = Counter()
-        for shard in series:
-            waves = shard["parameters"]["num_waves"]
-            policy = shard["parameters"]["cache_policy"]
+        pairs = Counter((row["parameters"]["num_waves"], row["parameters"]["cache_policy"]) for row in series)
+        self.assertEqual(pairs, {(waves, policy): 1 for waves in WAVES for policy in REPETITIONS})
+        for row in series:
+            waves = row["parameters"]["num_waves"]
+            policy = row["parameters"]["cache_policy"]
             threads = 64 * waves
-            self.assertEqual(shard["axis"], "lane_stride_bytes")
-            for case in shard["cases"]:
+            self.assertEqual(row["axis"], "lane_stride_bytes")
+            self.assertEqual([case["x"] for case in row["cases"]], list(STRIDES))
+            for case in row["cases"]:
                 observed[waves, policy, case["x"]] += 1
                 self.assertEqual(case["repetitions"], REPETITIONS[policy])
                 self.assertIn(f"-non-temporal={str(policy == 'NT').lower()}", case["args"])
