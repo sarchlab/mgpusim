@@ -23,18 +23,18 @@ SERIES_BUDGET_SKIP_REASON = "Series budget expired before this configuration sta
 REASON_BYTES = 1000
 RUN_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
 SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
-# Later files append series; the v1.2 collection stays first.
-REFERENCES = [
-    Path(__file__).with_name(name)
-    for name in (
+# One logical hardware baseline. Source files retain collection-specific provenance.
+BASELINE_VERSION = "v1.2"
+BASELINE_SOURCES = {
+    "v1.2": (
         "mi300x-v1.2.json.gz",
         "mi300x-code-fetch-latency.json.gz",
         "mi300x-loop-kernels.json.gz",
         "mi300x-strided-access.json.gz",
-    )
-]
-HARDWARE_VALUE_NAME = "MI300X kernel time (median)"
-SUPPLEMENTARY_HARDWARE_KEY = "mi300x_supplementary"
+    ),
+}
+REFERENCES = [Path(__file__).with_name(name) for name in BASELINE_SOURCES[BASELINE_VERSION]]
+HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
 COMMON = [
     "-arch=cdna3",
     "-gpu=mi300x",
@@ -323,25 +323,10 @@ def report_header(version, revision):
     }
 
 
-def hardware_value(series):
-    """Return the report key and name of a series' hardware measurement.
-
-    The report requires one name per series key across a run. A supplementary
-    collection names its own hardware, so it gets its own key.
-    """
-    if "hardware" in series:
-        return SUPPLEMENTARY_HARDWARE_KEY, series["hardware"]
-    return "mi300x", HARDWARE_VALUE_NAME
-
-
 def benchmark_definitions(series_list):
     benchmarks = {}
-    hardware_names = {}
     for series in series_list:
         bench, axis, fixed = series["benchmark"], series["axis"], series["parameters"]
-        hardware_key, hardware_name = hardware_value(series)
-        if hardware_names.setdefault(hardware_key, hardware_name) != hardware_name:
-            raise ValueError(f"{bench} names hardware series {hardware_key!r} differently")
         # A case may add parameters of its own to those of its series.
         varied = (key for case in series["cases"] for key in case.get("parameters", {}))
         params = {
@@ -353,8 +338,8 @@ def benchmark_definitions(series_list):
                 "scaling_param": axis,
                 "params": params,
                 "values": {
-                    hardware_key: {
-                        "name": hardware_name,
+                    "mi300x": {
+                        "name": HARDWARE_VALUE_NAME,
                         "unit": "ns",
                         "role": "hardware_measurement",
                     },
@@ -366,8 +351,6 @@ def benchmark_definitions(series_list):
                 },
             },
         )
-        if hardware_key not in definition["values"]:
-            raise ValueError(f"{bench} mixes hardware collections")
         definition["params"].update(params)
     # Parameters are declared per benchmark. Keep every series of a benchmark
     # ungrouped if any of its reference traces is inconsistent.
@@ -445,7 +428,7 @@ def case_points(series, case, result, launch_groups=()):
                 **fixed,
                 **case.get("parameters", {}),
             },
-            "values": {hardware_value(series)[0]: real[-1], "mgpusim": paired[index]},
+            "values": {"mi300x": real[-1], "mgpusim": paired[index]},
         }
         if launch_groups:
             point["non_scaling_params"]["launch_group"] = launch_groups[index]

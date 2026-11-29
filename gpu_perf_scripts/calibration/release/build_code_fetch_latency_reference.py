@@ -26,7 +26,6 @@ from pathlib import Path
 from statistics import median
 
 BENCHMARK = "code_fetch_latency"
-HARDWARE = "MI300X VF kernel time (median, supplementary collection)"
 TIMING_SOURCE = "rocprofv3 --kernel-trace dispatch duration"
 # The main reference numbers its cases below this.
 FIRST_CASE = 100_001
@@ -124,7 +123,6 @@ def build(rows, repetitions):
             "sample": BENCHMARK,
             "axis": "body_ops",
             "parameters": {"loops": loops, "num_blocks": 1, "threads_per_block": THREADS},
-            "hardware": HARDWARE,
             "cases": cases,
         }
         for loops, cases in groups.items()

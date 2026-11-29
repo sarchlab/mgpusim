@@ -45,6 +45,13 @@ contains the writer.
 
 ## Reference data
 
+The release report uses one hardware baseline, **MI300X v1.2 kernel time
+(median)**, under the stable `mi300x` key for every benchmark. This includes
+`code_fetch_latency`, `instruction_cost`, `loop_wait` and `strided_access`.
+`BASELINE_VERSION` in `workflow.py` selects both the legend and the ordered
+source files from `BASELINE_SOURCES`. Collection dates, machine details,
+toolchain versions and input hashes describe the individual measurements.
+
 `mi300x-v1.2.json.gz` is the main reference. It holds the GPU Benchmarks v1.2
 tier 1/2 collection, taken from GPU Benchmarks revision
 `7f2c5552a43b16ad95b90fed88e61f0c80c5236b` with ROCm 10.2.0 (amdgpu 7.1.3) on
@@ -124,12 +131,12 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
-The workflow appends the supplementary references to the v1.2 collection in
+The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. Each series
 runs as one job with the existing 5.5-hour budget. Reusable workflow matrices
 contain at most 256 series each and share a total of 40 concurrent runners.
 
-### Supplementary `strided_access` collection
+### `strided_access` collection
 
 The sample implements GPU Benchmarks revision
 `26173dd59c1b57eb959e55240aa7392ea26c07ed`. A work-group of 1, 2, 4, 8 or
@@ -171,7 +178,59 @@ python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300
   --buffer-archive-sha256 159a1114ff239f0b1dd3a94c63a33d1a7be0292679f4ac05855c93e92667b066
 ```
 
-### Supplementary `instruction_cost` and `loop_wait` collection
+### Individual strided-access dispatches
+
+The two `mi300x-strided-access-*-dispatches.csv.gz` files contain every
+individual measurement in source order (8,400 global and 78,400 buffer).
+Their case columns identify the configuration, and `repetition` is zero-based
+within that case. `start_ns` and `end_ns` are the original profiler timestamps.
+`trace_ns` is their difference and supplies the release median. `event_ms`
+and `host_ms` retain the event and host timings as recorded.
+
+Run the following from this directory to reproduce the summaries and fit each
+series' four medians against 1, 8, 64 and 512 reads. Slopes use least squares
+with a free intercept and report ns/read and cycles/read at 1680 MHz.
+
+```sh
+for mode in global buffer; do
+  input="mi300x-strided-access-${mode}-dispatches.csv.gz"
+  python3 strided_dispatches.py medians "$mode" "$input" > "/tmp/${mode}-medians.csv"
+  cmp "/tmp/${mode}-medians.csv" "mi300x-strided-access-${mode}.csv"
+  python3 strided_dispatches.py slopes "$mode" "$input" > "/tmp/${mode}-slopes.csv"
+done
+```
+
+To recreate the compact dispatch files from their source archives, run
+`python3 strided_dispatches.py export MODE ARCHIVE OUTPUT.csv.gz`. The
+exporter checks the recorded archive SHA-256 and extracts the timing fields
+from `results/native.jsonl`.
+
+### Carrying measurements into the next baseline
+
+For a v1.3 baseline, add a `v1.3` entry in `BASELINE_SOURCES`. Reuse each
+unchanged v1.2 file at its existing position, and put a new file at the same
+position for each changed collection. Set `BASELINE_VERSION` to `v1.3` when the
+new baseline is ready. Keep earlier collection metadata on inherited series.
+New series append to the existing ordering so old series and case IDs persist.
+
+For example, suppose a buffer-kernel change affects only the 16 KiB,
+address-swizzled configurations. Collect all seven repetitions for each
+affected combination. Keep that collection's raw timing rows, source revision,
+kernel hashes, clock settings and archive digest. Starting with the v1.2 buffer
+CSV, replace exactly the matching rows using the six case columns (waves,
+stride, reads, policy, cache swizzle and address swizzle). Confirm the
+replacement keys are unique and equal the intended affected set. Feed the
+resulting complete grid to `build(rows, "buffer")` in
+`build_strided_access_reference.py`. This preserves each configuration's slot
+and validates all 11,200 medians. Keep the 700 global series from v1.2 as the
+prefix and append the rebuilt buffer series. Write this as a new reference with
+`build_reference.write`. Retain the v1.2 source entries and record the new
+collection metadata with the specific case IDs it replaces. Point only the
+strided-access slot of the v1.3 source list at the new file. Thus v1.3 can
+compare against inherited measurements while identifying exactly which cases
+were remeasured.
+
+### `instruction_cost` and `loop_wait` collection
 
 `mi300x-loop-kernels.json.gz` adds 1,564 configurations in 60 series for the
 `instruction_cost` and `loop_wait` samples, each a single measured `ic_*` or
@@ -204,12 +263,7 @@ taken in the same session as `loop_wait`, and lists the replaced v1.2 cases.
 
 A series is one benchmark, instruction and launch shape. The dependency or
 layout and the copies per iteration are parameters of each case, which the
-report shows like series parameters. Each series runs its cases in order of increasing iterations. The
-report names the hardware value of these benchmarks "MI300X VF kernel time
-(median, supplementary collection)", under the series key
-`mi300x_supplementary`. The report requires one name per series key in a run,
-so the v1.2 series keep `mi300x`. The file records the provenance of both
-collections.
+report shows like series parameters. Each series runs its cases in order of increasing iterations. The file records the provenance of both collections.
 
 ```sh
 python3 gpu_perf_scripts/calibration/release/build_loop_kernel_reference.py \
@@ -222,7 +276,7 @@ A configuration measured by a later collection replaces an earlier one. The
 builder checks that each measured kernel and launch shape is the one the
 sample launches for the recorded arguments.
 
-### Supplementary `code_fetch_latency` collection
+### `code_fetch_latency` collection
 
 `mi300x-code-fetch-latency.json.gz` adds 52 configurations in four series: 13
 loop-body sizes for each of 1, 4, 8 and 16 loops. They are the
@@ -234,10 +288,7 @@ cases.
 Each configuration ran in 7 fresh processes. A process queries the kernel's
 attributes, runs the suite's vector-add warmer and launches the kernel once.
 The reference stores the median dispatch duration that `rocprofv3
---kernel-trace` records for that launch. The report names the hardware value of
-this benchmark "MI300X VF kernel time (median, supplementary collection)",
-under the series key `mi300x_supplementary`. The
-file records the benchmark revision, machine, clock cap, toolchain, driver and
+--kernel-trace` records for that launch. The source file records the benchmark revision, machine, clock cap, toolchain, driver and
 profiler versions, the timing source and the SHA-256 of its raw input next to
 the series.
 

@@ -1,6 +1,7 @@
 import csv
 import gzip
 import hashlib
+import io
 import json
 import math
 import os
@@ -15,13 +16,13 @@ import psycopg
 import psycopg.errors
 
 import report_db
+import strided_dispatches
 from build_strided_access_reference import READS, build
 from workflow import (
     BUDGET_SECONDS,
     HARDWARE_VALUE_NAME,
     REFERENCES,
     SERIES_BUDGET_SKIP_REASON,
-    SUPPLEMENTARY_HARDWARE_KEY,
     WRITE_DEADLINE_SECONDS,
     benchmark_definitions,
     case_points,
@@ -376,19 +377,17 @@ class ReferenceTest(unittest.TestCase):
         }
         self.assertEqual(hardware, {
             "first": {"mi300x": HARDWARE_VALUE_NAME},
-            "second": {SUPPLEMENTARY_HARDWARE_KEY: "Other machine (median)"},
+            "second": {"mi300x": HARDWARE_VALUE_NAME},
         })
         point = point_for(second, [SIMULATED])
-        self.assertEqual(point["values"], {SUPPLEMENTARY_HARDWARE_KEY: 2000, "mgpusim": 1500})
+        self.assertEqual(point["values"], {"mi300x": 2000, "mgpusim": 1500})
 
-    def test_one_hardware_key_has_one_name_per_run(self):
-        # The report rejects a run that declares one series key with two names.
-        first = {**SERIES, "benchmark": "first", "hardware": "One machine (median)"}
-        second = {**SERIES, "benchmark": "second", "hardware": "Other machine (median)"}
-        with self.assertRaisesRegex(ValueError, "differently"):
-            benchmark_definitions([first, second])
-        with self.assertRaisesRegex(ValueError, "mixes hardware collections"):
-            benchmark_definitions([SERIES, {**SERIES, "hardware": "One machine (median)"}])
+    def test_mixed_origins_share_one_baseline_within_a_benchmark(self):
+        legacy = {**SERIES, "hardware": "MI300X VF kernel time (median, supplementary collection)"}
+        definition = benchmark_definitions([SERIES, legacy])["example"]
+        self.assertEqual(definition["values"]["mi300x"]["name"], "MI300X v1.2 kernel time (median)")
+        for source in (legacy, SERIES):
+            self.assertEqual(point_for(source, [SIMULATED])["values"], {"mi300x": 2000, "mgpusim": 1500})
 
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
@@ -398,9 +397,6 @@ class ReferenceTest(unittest.TestCase):
                 names.setdefault(key, set()).add(value["name"])
         self.assertEqual(names, {
             "mi300x": {HARDWARE_VALUE_NAME},
-            SUPPLEMENTARY_HARDWARE_KEY: {
-                "MI300X VF kernel time (median, supplementary collection)"
-            },
             "mgpusim": {"MGPUSim kernel time"},
         })
 
@@ -481,6 +477,23 @@ class ReferenceTest(unittest.TestCase):
                 build(rows[:-1], mode)
             all_series.extend(measured)
         self.assertEqual(all_series, data["series"])
+
+    def test_individual_dispatches_reproduce_measured_medians(self):
+        folder = REFERENCES[-1].parent
+        for mode, count in (("global", 8400), ("buffer", 78400)):
+            dispatches = folder / f"mi300x-strided-access-{mode}-dispatches.csv.gz"
+            cases = strided_dispatches.read_dispatches(mode, dispatches)
+            self.assertEqual(sum(len(samples) for samples in cases.values()), count)
+            result = io.StringIO(newline="")
+            strided_dispatches.summarize(mode, cases, result)
+            self.assertEqual(result.getvalue().encode(), (folder / f"mi300x-strided-access-{mode}.csv").read_bytes())
+
+    def test_v12_preserves_every_series_case_and_measurement(self):
+        # From the ordered measurements preceding the label unification (4bbe2b9).
+        digest = hashlib.sha256()
+        for series in read_reference(REFERENCES)["series"]:
+            digest.update(json.dumps(series, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+        self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
 
     def test_full_five_mode_matrix_and_concurrency_budget(self):
         reference = read_reference(REFERENCES)

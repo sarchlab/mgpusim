@@ -20,7 +20,6 @@ from pathlib import Path
 
 from build_reference import fixed_parameters, medians, provenance, repetitions, write
 
-HARDWARE = "MI300X VF kernel time (median, supplementary collection)"
 # Per benchmark, the series parameters other than the launch shape and the
 # case parameters. Each becomes the sample flag of the same name.
 PARAMETERS = {
@@ -91,7 +90,6 @@ def build(inputs, max_iterations=MAX_ITERATIONS):
                 "sample": benchmark,
                 "axis": "iterations",
                 "parameters": fixed,
-                "hardware": HARDWARE,
                 "cases": [],
             },
         )["cases"].append(

@@ -166,31 +166,34 @@ class DatabaseTest(unittest.TestCase):
         self.assertIn(failed["reason"], [case.get("reason") for case in saved["cases"].values()])
 
     def test_strided_access_pairs_historical_symbol(self):
-        measured = read_reference(REFERENCES[-1:])["series"][0]
-        reference = {"series": [measured]}
+        measured = read_reference(REFERENCES[-1:])["series"]
+        # Replay actual global and buffer series in the same benchmark, including
+        # a legacy source file with its former optional display name.
+        reference = {"series": [measured[0], {**measured[700], "hardware": "MI300X VF kernel time (median)"}]}
         tag = f"test-{uuid.uuid4().hex[:12]}"
         with patch("builtins.print") as output:
             plan(reference, Namespace(benchmark="strided_access", tag=tag, run_id="1",
                                       version=tag, revision="test"))
         lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
         key = lines["run_key"]
-        simulations = []
-        for case in measured["cases"]:
-            name, *shape, duration = case["launches"][0]
-            self.assertEqual(name, "byte_load_coalescing")
-            simulations.append({"status": "complete", "launches": [["strided_access", *shape, duration + 1]]})
-        with patch("workflow.run_case", side_effect=simulations):
-            sweep(reference, Namespace(series=0, binary=Path("sample"), output=self.folder / "series-0",
-                                       run_key=key, version=tag, revision="test"))
+        for index, series in enumerate(reference["series"]):
+            simulations = []
+            for case in series["cases"]:
+                name, *shape, duration = case["launches"][0]
+                self.assertEqual(name, "byte_load_coalescing" if index == 0 else "strided_access")
+                simulations.append({"status": "complete", "launches": [["strided_access", *shape, duration + 1]]})
+            with patch("workflow.run_case", side_effect=simulations):
+                sweep(reference, Namespace(series=index, binary=Path("sample"), output=self.folder / f"series-{index}",
+                                           run_key=key, version=tag, revision="test"))
         finalize(reference, Namespace(artifacts=self.folder, benchmark=None, run_key=key,
                                       started_at=lines["started_at"], sweep_result="success"))
-        self.assertEqual(self.run_state(key)[1]["completed"], len(simulations))
+        self.assertEqual(self.run_state(key)[1]["completed"], 8)
         counts = self.query(
-            """SELECT s.key, count(o.value) FROM cr.observations o
+            """SELECT s.key, s.name, count(o.value) FROM cr.observations o
                JOIN cr.series s ON s.id = o.series_id JOIN cr.points pt ON pt.id = o.point_id
                JOIN cr.plots pl ON pl.id = pt.plot_id JOIN cr.runs r ON r.id = pl.run_id
-               WHERE r.key = %s GROUP BY s.key ORDER BY s.key""", key)
-        self.assertEqual(counts, [("mgpusim", 4), ("mi300x_supplementary", 4)])
+               WHERE r.key = %s GROUP BY s.key, s.name ORDER BY s.key""", key)
+        self.assertEqual(counts, [("mgpusim", "MGPUSim kernel time", 8), ("mi300x", "MI300X v1.2 kernel time (median)", 8)])
 
     def test_rerun_reopens_a_failed_run(self):
         lines = self.plan()

@@ -13,7 +13,6 @@ STRIDES = (0, *range(4, 257, 4), 1024, 2048, 4096, 16384, 524288)
 READS = (1, 8, 64, 512)
 POLICIES = ("T", "NT")
 TARGET = "26173dd59c1b57eb959e55240aa7392ea26c07ed"
-HARDWARE = "MI300X VF kernel time (median, supplementary collection)"
 
 
 def build(rows, mode):
@@ -49,7 +48,7 @@ def build(rows, mode):
                               launches=[[kernel, waves * 64, 1, 1, waves * 64, 1, 1, ns]]))
             case_id += 1
         series.append(dict(benchmark="strided_access", sample="strided_access", axis="reads_per_lane",
-                           parameters=fixed, hardware=HARDWARE, cases=cases))
+                           parameters=fixed, cases=cases))
     if cells:
         raise ValueError(f"Unexpected measured cells: {list(cells)[:3]}")
     return series
