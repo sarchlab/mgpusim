@@ -12,6 +12,8 @@ import (
 )
 
 var timingFlag = flag.Bool("timing", false, "Run detailed timing simulation.")
+var kernelOnlyTracing = flag.Bool("kernel-only-tracing", false,
+	"With -timing, collect only kernel timing tasks. Detailed trace and metric flags restore full tracking.")
 var maxInstCount = flag.Uint64("max-inst", 0,
 	"Terminate the simulation after the given number of instructions is retired.")
 var parallelFlag = flag.Bool("parallel", false,

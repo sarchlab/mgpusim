@@ -38,6 +38,7 @@ COMMON = [
     "-arch=cdna3",
     "-gpu=mi300x",
     "-timing",
+    "-kernel-only-tracing",
     "-verify",
     "-disable-rtm",
     "-report-kernel-dispatches",
