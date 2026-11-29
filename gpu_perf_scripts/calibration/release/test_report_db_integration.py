@@ -17,7 +17,7 @@ from unittest.mock import patch
 import psycopg
 
 import report_db
-from workflow import REFERENCES, finalize, plan, read_reference, sweep
+from workflow import HARDWARE_VALUE_NAME, finalize, plan, read_reference, reference_paths, sweep
 
 INGEST = os.environ.get("CALIBRATION_REPORT_TEST_DSN")
 ADMIN = os.environ.get("CALIBRATION_REPORT_TEST_ADMIN_DSN")
@@ -166,7 +166,7 @@ class DatabaseTest(unittest.TestCase):
         self.assertIn(failed["reason"], [case.get("reason") for case in saved["cases"].values()])
 
     def test_strided_access_pairs_historical_symbol(self):
-        measured = read_reference(REFERENCES[-1:])["series"]
+        measured = read_reference(reference_paths("v1.2")[-1:])["series"]
         # Replay actual global and buffer series in the same benchmark, including
         # a legacy source file with its former optional display name.
         reference = {"series": [measured[0], {**measured[700], "hardware": "MI300X VF kernel time (median)"}]}
@@ -193,7 +193,7 @@ class DatabaseTest(unittest.TestCase):
                JOIN cr.series s ON s.id = o.series_id JOIN cr.points pt ON pt.id = o.point_id
                JOIN cr.plots pl ON pl.id = pt.plot_id JOIN cr.runs r ON r.id = pl.run_id
                WHERE r.key = %s GROUP BY s.key, s.name ORDER BY s.key""", key)
-        self.assertEqual(counts, [("mgpusim", "MGPUSim kernel time", 8), ("mi300x", "MI300X v1.2 kernel time (median)", 8)])
+        self.assertEqual(counts, [("mgpusim", "MGPUSim kernel time", 8), ("mi300x", HARDWARE_VALUE_NAME, 8)])
 
     def test_rerun_reopens_a_failed_run(self):
         lines = self.plan()

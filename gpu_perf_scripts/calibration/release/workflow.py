@@ -33,7 +33,13 @@ BASELINE_SOURCES = {
         "mi300x-strided-access.json.gz",
     ),
 }
-REFERENCES = [Path(__file__).with_name(name) for name in BASELINE_SOURCES[BASELINE_VERSION]]
+
+
+def reference_paths(version):
+    return [Path(__file__).parent / name for name in BASELINE_SOURCES[version]]
+
+
+REFERENCES = reference_paths(BASELINE_VERSION)
 HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
 COMMON = [
     "-arch=cdna3",

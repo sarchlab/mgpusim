@@ -19,6 +19,7 @@ import report_db
 import strided_dispatches
 from build_strided_access_reference import READS, build
 from workflow import (
+    BASELINE_SOURCES,
     BUDGET_SECONDS,
     HARDWARE_VALUE_NAME,
     REFERENCES,
@@ -32,12 +33,14 @@ from workflow import (
     matrix_rows,
     matrix_shards,
     read_reference,
+    reference_paths,
     run_key,
     run_series,
     series_launch_groups,
     sweep,
 )
 
+V12_REFERENCES = reference_paths("v1.2")
 SHAPE = [64, 64, 1, 16, 16, 1]
 HARDWARE = ["kernel(float*)", *SHAPE, 2000]
 SIMULATED = ["kernel", *SHAPE, 1500]
@@ -385,7 +388,7 @@ class ReferenceTest(unittest.TestCase):
     def test_mixed_origins_share_one_baseline_within_a_benchmark(self):
         legacy = {**SERIES, "hardware": "MI300X VF kernel time (median, supplementary collection)"}
         definition = benchmark_definitions([SERIES, legacy])["example"]
-        self.assertEqual(definition["values"]["mi300x"]["name"], "MI300X v1.2 kernel time (median)")
+        self.assertEqual(definition["values"]["mi300x"]["name"], HARDWARE_VALUE_NAME)
         for source in (legacy, SERIES):
             self.assertEqual(point_for(source, [SIMULATED])["values"], {"mi300x": 2000, "mgpusim": 1500})
 
@@ -400,25 +403,49 @@ class ReferenceTest(unittest.TestCase):
             "mgpusim": {"MGPUSim kernel time"},
         })
 
+    def test_new_baseline_can_replace_one_measurement_and_reuse_sources(self):
+        # Change one code-fetch case in a temporary successor to the v1.2 baseline.
+        with tempfile.TemporaryDirectory() as folder:
+            updated_path = Path(folder) / "code-fetch-v1.3.json.gz"
+            with gzip.open(V12_REFERENCES[1], "rt") as stream:
+                collection = json.load(stream)
+            launch = collection["series"][0]["cases"][0]["launches"][0]
+            original_duration = launch[-1]
+            launch[-1] += 1
+            with gzip.open(updated_path, "wt") as stream:
+                json.dump(collection, stream)
+
+            sources = list(BASELINE_SOURCES["v1.2"])
+            sources[1] = updated_path
+            with patch.dict(BASELINE_SOURCES, {"v1.3": sources}):
+                selected = reference_paths("v1.3")
+                self.assertEqual(reference_paths("v1.2"), V12_REFERENCES)
+                self.assertEqual(selected, [V12_REFERENCES[0], updated_path, *V12_REFERENCES[2:]])
+                revised = read_reference(selected[1:2])
+        changed = revised["series"][0]["cases"][0]["launches"][0]
+        self.assertEqual(changed[-1], original_duration + 1)
+        changed[-1] = original_duration
+        self.assertEqual(revised, read_reference(V12_REFERENCES[1:2]))
+
     def test_checked_in_references_keep_the_v12_series_first(self):
         self.assertEqual(
-            [path.name for path in REFERENCES],
+            [path.name for path in V12_REFERENCES],
             ["mi300x-v1.2.json.gz", "mi300x-code-fetch-latency.json.gz",
              "mi300x-loop-kernels.json.gz", "mi300x-strided-access.json.gz"],
         )
-        with gzip.open(REFERENCES[0], "rt") as file:
+        with gzip.open(V12_REFERENCES[0], "rt") as file:
             main = json.load(file)
         self.assertEqual(main["benchmark_revision"], "7f2c5552a43b16ad95b90fed88e61f0c80c5236b")
         self.assertEqual(main["core_clock_limit_mhz"], 1680)
         self.assertEqual(main["timer"], "rocprofv3")
         v12 = main["series"]
         self.assertEqual(sum(len(row["cases"]) for row in v12), 2861)
-        series = read_reference(REFERENCES)["series"]
+        series = read_reference(V12_REFERENCES)["series"]
         self.assertEqual(series[: len(v12)], v12)
-        fetch = read_reference(REFERENCES[1:2])["series"]
+        fetch = read_reference(V12_REFERENCES[1:2])["series"]
         self.assertEqual(series[len(v12): len(v12) + len(fetch)], fetch)
-        loops = read_reference(REFERENCES[2:3])["series"]
-        byte_load = read_reference(REFERENCES[3:4])["series"]
+        loops = read_reference(V12_REFERENCES[2:3])["series"]
+        byte_load = read_reference(V12_REFERENCES[3:4])["series"]
         self.assertEqual(series, v12 + fetch + loops + byte_load)
         self.assertEqual(
             {row["benchmark"] for row in loops}, {"instruction_cost", "loop_wait"}
@@ -457,7 +484,7 @@ class ReferenceTest(unittest.TestCase):
         self.assertTrue(all(len(shard["series"]) <= 256 for shard in matrix_shards(matrix_rows({"series": series}, ""))))
 
     def test_strided_reference_reproduces_every_measured_cell(self):
-        path = REFERENCES[-1]
+        path = V12_REFERENCES[-1]
         with gzip.open(path, "rt") as f:
             data = json.load(f)
         self.assertEqual(list(data["sources"]), ["global", "buffer"])
@@ -479,7 +506,7 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(all_series, data["series"])
 
     def test_individual_dispatches_reproduce_measured_medians(self):
-        folder = REFERENCES[-1].parent
+        folder = V12_REFERENCES[-1].parent
         for mode, count in (("global", 8400), ("buffer", 78400)):
             dispatches = folder / f"mi300x-strided-access-{mode}-dispatches.csv.gz"
             cases = strided_dispatches.read_dispatches(mode, dispatches)
@@ -491,12 +518,12 @@ class ReferenceTest(unittest.TestCase):
     def test_v12_preserves_every_series_case_and_measurement(self):
         # From the ordered measurements preceding the label unification (4bbe2b9).
         digest = hashlib.sha256()
-        for series in read_reference(REFERENCES)["series"]:
+        for series in read_reference(V12_REFERENCES)["series"]:
             digest.update(json.dumps(series, sort_keys=True, separators=(",", ":")).encode() + b"\n")
         self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
 
     def test_full_five_mode_matrix_and_concurrency_budget(self):
-        reference = read_reference(REFERENCES)
+        reference = read_reference(V12_REFERENCES)
         matrix = matrix_rows(reference, None)
         self.assertEqual(len(matrix), 3728)
         strided = matrix_rows(reference, "strided_access")
