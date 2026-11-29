@@ -26,6 +26,7 @@ from workflow import (
     final_progress,
     finalize,
     matrix_rows,
+    queued_progress,
     read_reference,
     run_key,
     run_series,
@@ -529,8 +530,17 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs, {"start": 1000})
         self.assertLess(BUDGET_SECONDS, WRITE_DEADLINE_SECONDS)
 
+    def test_progress_declares_the_points_the_cases_write(self):
+        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE, HARDWARE]}]}
+        queued = {"status": "queued", "reason": "Not run yet."}
+        written = sum(len(case_points(s, c, queued)) for s in (SERIES, other) for c in s["cases"])
+        self.assertEqual(written, 5)
+        progress = queued_progress([SERIES, other])
+        self.assertEqual((progress["total"], progress["points"]), (4, 5))
+        self.assertEqual(final_progress({0: SERIES, 1: other}, {}, "")["points"], 5)
+
     def test_finalize_counts_configurations_and_sets_the_state(self):
-        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE]}]}
+        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE, HARDWARE]}]}
         reference = {"series": [SERIES, other]}
         with tempfile.TemporaryDirectory() as folder:
             artifact = Path(folder) / "series-0"
@@ -564,6 +574,7 @@ class RunTest(unittest.TestCase):
                             "queued": 0,
                             "completed": 1,
                             "unsuccessful": 3,
+                            "points": 5,
                         },
                     )
         self.assertEqual(final_progress({}, {}, "")["started_at"], None)
