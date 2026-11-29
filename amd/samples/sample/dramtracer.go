@@ -13,8 +13,6 @@ type dramTracer struct {
 	sync.Mutex
 	tasks.NopObserver
 
-	inflightTasks map[uint64]tasks.Task
-
 	readCount       int
 	writeCount      int
 	readAvgLatency  float64 // in seconds
@@ -24,39 +22,22 @@ type dramTracer struct {
 }
 
 func newDramTracer() *dramTracer {
-	return &dramTracer{
-		inflightTasks: make(map[uint64]tasks.Task),
-	}
+	return &dramTracer{}
 }
 
-// StartTask records the task start time
-func (t *dramTracer) TaskStarted(task tasks.Task) {
-	if task.Kind != "req_in" {
-		return
-	}
-
-	t.Lock()
-	defer t.Unlock()
-
-	t.inflightTasks[task.ID] = task
-}
-
-// EndTask records the end of the task
+// TaskEnded records DRAM bytes and latency from the completed request.
 func (t *dramTracer) TaskEnded(task tasks.Task) {
+	if task.Kind != tasks.KindReqIn {
+		return
+	}
+	msg, ok := task.Detail.(messaging.Msg)
+	if !ok {
+		return
+	}
+
+	taskTime := float64(task.EndTime-task.StartTime) * 1e-12
 	t.Lock()
 	defer t.Unlock()
-
-	originalTask, ok := t.inflightTasks[task.ID]
-	if !ok {
-		return
-	}
-
-	taskTime := float64(task.EndTime-originalTask.StartTime) * 1e-12
-
-	msg, ok := originalTask.Detail.(messaging.Msg)
-	if !ok {
-		return
-	}
 	switch req := msg.Payload.(type) {
 	case memprotocol.ReadReq:
 		t.readAvgLatency = (t.readAvgLatency*float64(t.readCount) +
@@ -69,6 +50,4 @@ func (t *dramTracer) TaskEnded(task tasks.Task) {
 		t.writeCount++
 		t.writeSize += uint64(len(req.Data))
 	}
-
-	delete(t.inflightTasks, task.ID)
 }
