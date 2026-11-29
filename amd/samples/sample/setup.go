@@ -77,7 +77,7 @@ func (r *assembly) initSimulation() {
 	// without report flags. Emulation needs tracking only for monitor/visual
 	// tracing, which the simulation builder enables with those options.
 	if r.Timing {
-		builder = builder.WithTaskTracking()
+		builder = builder.WithTaskSelection(timingTaskSelection())
 	}
 
 	if r.Parallel {

@@ -239,8 +239,18 @@ default), and every row within the limits of the sample.
 ## Comparison
 
 The simulator records individual dispatch intervals when
-`-report-kernel-dispatches` is enabled. A comparison requires matching kernel
-names, launch order and grid and workgroup dimensions. The report shows
+`-report-kernel-dispatches` is enabled.
+
+Batch timing runs pass `-kernel-only-tracing`. Driver launch intervals provide
+total kernel time. Each GPU's busy time includes the incoming launch's wait at
+the command processor and its handling interval. Per-dispatch rows report only
+the handling interval. Ordinary timing runs retain full task tracking. With
+`-kernel-only-tracing`, requesting detailed reports or visual tracing restores
+the full task stream. An enabled AkitaRTM monitor sees the selected tasks; the
+batch commands already pass `-disable-rtm`. Emulation ignores the timing option.
+
+A comparison requires matching kernel names, launch order and grid and
+workgroup dimensions. The report shows
 verification failures with a warning and includes their timing when it is
 available and matches the hardware launch sequence. For `cache_latency`,
 pairing omits the simulated cache primer from the comparison when both simulated

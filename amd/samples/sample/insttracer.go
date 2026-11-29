@@ -13,13 +13,14 @@ type instTracer struct {
 	simdCount uint64
 	maxCount  uint64
 
-	inflightInst map[uint64]tasks.Task
+	// Count only instructions whose start this reporter observed, including after restore.
+	inflightInst map[uint64]struct{}
 }
 
 // newInstTracer creates a tracer that can count the number of instructions.
 func newInstTracer() *instTracer {
 	t := &instTracer{
-		inflightInst: map[uint64]tasks.Task{},
+		inflightInst: make(map[uint64]struct{}),
 	}
 	return t
 }
@@ -29,7 +30,7 @@ func newInstTracer() *instTracer {
 func newInstStopper(maxInst uint64) *instTracer {
 	t := &instTracer{
 		maxCount:     maxInst,
-		inflightInst: map[uint64]tasks.Task{},
+		inflightInst: make(map[uint64]struct{}),
 	}
 	return t
 }
@@ -39,16 +40,16 @@ func (t *instTracer) TaskStarted(task tasks.Task) {
 		return
 	}
 
-	t.inflightInst[task.ID] = task
+	t.inflightInst[task.ID] = struct{}{}
 }
 
 func (t *instTracer) TaskEnded(task tasks.Task) {
-	orgTask, found := t.inflightInst[task.ID]
+	_, found := t.inflightInst[task.ID]
 	if !found {
 		return
 	}
 
-	if orgTask.What == "VALU" {
+	if task.What == "VALU" {
 		t.simdCount++
 	}
 
