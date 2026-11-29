@@ -28,12 +28,11 @@ type kernelTimingSimulation struct {
 func (s *kernelTimingSimulation) CurrentTime() timing.VTimeInPicoSec { return s.now }
 func (s *kernelTimingSimulation) TaskTracker() *tasks.Tracker        { return s.tracker }
 
-func TestKernelOnlyTracingPreservesQueuedLaunchTime(t *testing.T) {
+func buildKernelTimingSystem(
+	t *testing.T, selection tasks.Selection,
+) (*kernelTimingSimulation, *driver.Comp, *cp.Comp) {
+	t.Helper()
 	g := gomega.NewWithT(t)
-	old := *kernelOnlyTracing
-	*kernelOnlyTracing = true
-	t.Cleanup(func() { *kernelOnlyTracing = old })
-	selection := timingTaskSelection()
 	s := &kernelTimingSimulation{Simulation: sim.MakeBuilder().Build(), now: 3}
 	s.tracker = tasks.NewSelectiveTracker(s, s.NewID, func(naming.Named) bool { return true }, selection)
 	t.Cleanup(func() { g.Expect(s.Terminate()).To(gomega.Succeed()) })
@@ -42,6 +41,17 @@ func TestKernelOnlyTracingPreservesQueuedLaunchTime(t *testing.T) {
 	port := twowaybuffered.MakeBuilder().WithSimulation(s).Build()
 	processor.BindPort("ToDriver", port)
 	direct.NewConnection("Link", s, timing.GHz).BindPort(port)
+	return s, d, processor
+}
+
+func TestKernelOnlyTracingPreservesQueuedLaunchTime(t *testing.T) {
+	g := gomega.NewWithT(t)
+	old := *kernelOnlyTracing
+	*kernelOnlyTracing = true
+	t.Cleanup(func() { *kernelOnlyTracing = old })
+	selection := timingTaskSelection()
+	s, d, processor := buildKernelTimingSystem(t, selection)
+	port := processor.Ports.ToDriver
 	msg := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{}}
 	g.Expect(selection.PortBuffer(port, msg, true)).To(gomega.BeTrue())
 	g.Expect(selection.PortBuffer(port, msg, false)).To(gomega.BeFalse())
