@@ -213,22 +213,59 @@ position for each changed collection. Set `BASELINE_VERSION` to `v1.3` when the
 new baseline is ready. Keep earlier collection metadata on inherited series.
 New series append to the existing ordering so old series and case IDs persist.
 
-For example, suppose a buffer-kernel change affects only the 16 KiB,
-address-swizzled configurations. Collect all seven repetitions for each
-affected combination. Keep that collection's raw timing rows, source revision,
-kernel hashes, clock settings and archive digest. Starting with the v1.2 buffer
-CSV, replace exactly the matching rows using the six case columns (waves,
-stride, reads, policy, cache swizzle and address swizzle). Confirm the
-replacement keys are unique and equal the intended affected set. Feed the
-resulting complete grid to `build(rows, "buffer")` in
-`build_strided_access_reference.py`. This preserves each configuration's slot
-and validates all 11,200 medians. Keep the 700 global series from v1.2 as the
-prefix and append the rebuilt buffer series. Write this as a new reference with
-`build_reference.write`. Retain the v1.2 source entries and record the new
-collection metadata with the specific case IDs it replaces. Point only the
-strided-access slot of the v1.3 source list at the new file. Thus v1.3 can
-compare against inherited measurements while identifying exactly which cases
-were remeasured.
+For example, a buffer-kernel change may affect only some address-swizzled
+16 KiB cases. In the new collection, group its verified profiler durations by
+the six buffer case columns. Check that every planned case has seven distinct
+repetitions (0–6) and compute its minimum, median and maximum nanoseconds.
+Write just those rows to `new-medians.csv` using the existing buffer CSV's
+header. Keep the raw samples with that collection. The `strided_dispatches.py`
+export and median commands above are specific to the complete published grids.
+
+From this directory, the following example overlays the new medians, validates
+the complete buffer grid with the existing builder and writes a separate
+candidate file. Supply `new-collection.json` with the new source revision,
+measured kernel hashes, clock settings and verified raw archive digest.
+
+```sh
+python3 - new-medians.csv new-collection.json /tmp/mi300x-strided-access-v1.3.json.gz <<'PYTHON'
+import csv, gzip, json, sys
+from pathlib import Path
+from build_reference import write
+from build_strided_access_reference import build, source
+from strided_dispatches import case_fields
+
+updates_csv, provenance, output = map(Path, sys.argv[1:])
+fields = case_fields("buffer")
+def key(row):
+    return tuple(str(row[field]) for field in fields)
+
+with gzip.open("mi300x-strided-access.json.gz", "rt") as stream:
+    reference = json.load(stream)
+with Path(reference["sources"]["buffer"]["timings"]["name"]).open() as stream:
+    combined = {key(row): row for row in csv.DictReader(stream)}
+with updates_csv.open() as stream:
+    rows = list(csv.DictReader(stream))
+updates = {key(row): row for row in rows}
+if not rows or len(updates) != len(rows) or not updates.keys() <= combined.keys():
+    raise ValueError("Expected unique replacement rows matching existing buffer cases")
+
+combined.update(updates)
+buffer_series = build(combined.values(), "buffer")
+replaced = [case["case"] for series in buffer_series for case in series["cases"]
+            if key({**series["parameters"], "reads_per_lane": case["x"]}) in updates]
+reference["series"] = [s for s in reference["series"] if s["parameters"]["load_mode"] == "global"] + buffer_series
+reference.setdefault("updates", []).append({
+    "mode": "buffer", "case_ids": replaced, "timings": source(updates_csv),
+    "collection": json.loads(provenance.read_text()),
+})
+write(output, reference)
+PYTHON
+```
+
+The candidate retains both original `sources` entries. Its `updates` entry
+identifies the replacement evidence and the exact case IDs it supersedes. Put
+the candidate in the strided-access slot of the v1.3 source list and leave
+the v1.2 source list intact.
 
 ### `instruction_cost` and `loop_wait` collection
 
