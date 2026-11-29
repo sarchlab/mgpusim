@@ -5,7 +5,8 @@ the commit referenced by the release tag. Run it manually for a preview; the
 optional benchmark parameter limits a manual run to one benchmark.
 
 The `plan` job opens a run in the hosted calibration report and declares every
-selected benchmark. Each fixed-parameter series then runs on one standard Linux
+selected benchmark and the run's total number of points (one per hardware
+launch), so the report counts points not yet written as queued. Each fixed-parameter series then runs on one standard Linux
 GitHub-hosted runner, with at most 40 series jobs at once. A series processes
 increasing scaling values within a shared 5.5-hour simulation budget. When the
 budget expires, the active simulation is terminated and the remaining cases are

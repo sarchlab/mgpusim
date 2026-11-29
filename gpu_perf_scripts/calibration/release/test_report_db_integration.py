@@ -111,7 +111,8 @@ class DatabaseTest(unittest.TestCase):
         lines = self.plan()
         key = lines["run_key"]
         state, progress = self.run_state(key)
-        self.assertEqual((state, progress["total"], progress["queued"]), ("running", 8, 8))
+        self.assertEqual((state, progress["total"], progress["queued"], progress["points"]),
+                         ("running", 8, 8, 166))
         self.assertEqual(
             self.query("""SELECT b.key, array_agg(p.key ORDER BY p.ordinal) FROM cr.benchmarks b
                           JOIN cr.runs r ON r.id = b.run_id JOIN cr.params p ON p.benchmark_id = b.id
@@ -132,8 +133,9 @@ class DatabaseTest(unittest.TestCase):
         state, progress = self.run_state(key)
         self.assertEqual(state, "completed")
         self.assertEqual(
-            {k: progress[k] for k in ("started_at", "total", "completed", "unsuccessful")},
-            {"started_at": lines["started_at"], "total": 8, "completed": 4, "unsuccessful": 4},
+            {k: progress[k] for k in ("started_at", "total", "completed", "unsuccessful", "points")},
+            {"started_at": lines["started_at"], "total": 8, "completed": 4, "unsuccessful": 4,
+             "points": 166},
         )
         rows = self.query(
             """SELECT b.key, count(DISTINCT pl.id), count(DISTINCT pt.id),
@@ -169,7 +171,8 @@ class DatabaseTest(unittest.TestCase):
         key = lines["run_key"]
         self.sweep(key, 0, [COMPLETE] * 3)
         self.finalize(key, lines["started_at"], "failure")
-        self.assertEqual(self.run_state(key)[0], "failed")
+        state, progress = self.run_state(key)
+        self.assertEqual((state, progress["points"]), ("failed", 166))
 
         # Re-running a failed series job reopens the run before writing.
         self.sweep(key, 1, [COMPLETE] * 3)

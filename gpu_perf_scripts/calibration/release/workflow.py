@@ -367,6 +367,11 @@ def benchmark_definitions(series_list):
     return benchmarks
 
 
+def point_count(series_list):
+    # case_points writes one point per hardware launch.
+    return sum(len(case["launches"]) for series in series_list for case in series["cases"])
+
+
 def queued_progress(series_list):
     total = sum(len(series["cases"]) for series in series_list)
     now = timestamp()
@@ -378,6 +383,7 @@ def queued_progress(series_list):
         "queued": total,
         "completed": 0,
         "unsuccessful": 0,
+        "points": point_count(series_list),
     }
 
 
@@ -506,6 +512,7 @@ def final_progress(series_list, results, started_at):
         "queued": 0,
         "completed": completed,
         "unsuccessful": total - completed,
+        "points": point_count(series_list.values()),
     }
 
 
