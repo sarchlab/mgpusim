@@ -86,7 +86,12 @@ def main():
         with args.buffer_timings.open() as f:
             series.extend(build(csv.DictReader(f), "buffer"))
         sources["buffer"] = dict(revision=TARGET, timings=source(args.buffer_timings),
-                                 raw_archive_sha256=args.buffer_archive_sha256, kernel="strided_access")
+                                 raw_archive_sha256=args.buffer_archive_sha256, kernel="strided_access",
+                                 repetitions=7,
+                                 measured_hsaco_sha256={
+                                     "T": "da884b6d24365a56a95f681ca16097bcb041a744e2487a65a342487dd18fb12d",
+                                     "NT": "8fc5a09b527b87eb81aece6bddb84a5473a6c4d3fdc0e4a03993b1eeb27082d5",
+                                 })
     write(args.output, dict(benchmark_revision=TARGET, machine="AMD Instinct MI300X VF",
                             rocm_version="10.2.0", core_clock_limit_mhz=1680,
                             timing_source="rocprofv3 --kernel-trace dispatch duration",

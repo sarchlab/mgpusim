@@ -144,8 +144,19 @@ The global baseline contains 2,800 measured MI300X VF dispatch medians
 `byte_load_coalescing` at source revision `12fd9ed` and its replacement
 `strided_access` have identical global T and NT instruction bytes, launch
 geometry and argument layout. The newer host initializes all 32 data bits.
-The reference records the original symbol and hashes. Buffer measurements
-can be appended once all four descriptor combinations have a complete grid.
+The reference records the original symbol and hashes.
+
+The indexed buffer collection contains 11,200 medians across all four
+combinations of cache and address swizzling. Each median summarizes seven
+CPU-verified GPU dispatches, for 78,400 measured dispatches under the 1680 MHz
+cap. The measured T and NT buffer objects match the simulator embeds
+byte-for-byte. The two source CSVs preserve each minimum, median and maximum
+in nanoseconds. The reference records their SHA-256 digests and those of the
+raw evidence archives.
+
+The release matrix contains 228 earlier benchmark series, 700 global series
+and 2,800 buffer series. Its 3,728 jobs are distributed among 15 matrices with
+a combined concurrency budget of 40. The 700 global series retain IDs 228–927.
 
 The simulator implements indexed dword MUBUF addressing and architectural
 record bounds. Address swizzle (descriptor bit 63) selects the address
@@ -155,7 +166,9 @@ for these hints.
 
 ```sh
 cd gpu_perf_scripts/calibration/release
-python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300x-strided-access.json.gz
+python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300x-strided-access.json.gz \
+  --buffer-timings mi300x-strided-access-buffer.csv \
+  --buffer-archive-sha256 159a1114ff239f0b1dd3a94c63a33d1a7be0292679f4ac05855c93e92667b066
 ```
 
 ### Supplementary `instruction_cost` and `loop_wait` collection
@@ -191,8 +204,7 @@ taken in the same session as `loop_wait`, and lists the replaced v1.2 cases.
 
 A series is one benchmark, instruction and launch shape. The dependency or
 layout and the copies per iteration are parameters of each case, which the
-report shows like series parameters; grouping them keeps the workflow within
-256 jobs. Each series runs its cases in order of increasing iterations. The
+report shows like series parameters. Each series runs its cases in order of increasing iterations. The
 report names the hardware value of these benchmarks "MI300X VF kernel time
 (median, supplementary collection)", under the series key
 `mi300x_supplementary`. The report requires one name per series key in a run,

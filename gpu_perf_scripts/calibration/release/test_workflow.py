@@ -15,7 +15,7 @@ import psycopg
 import psycopg.errors
 
 import report_db
-from build_strided_access_reference import READS, STRIDES, WAVES, build
+from build_strided_access_reference import READS, build
 from workflow import (
     BUDGET_SECONDS,
     HARDWARE_VALUE_NAME,
@@ -464,39 +464,38 @@ class ReferenceTest(unittest.TestCase):
         path = REFERENCES[-1]
         with gzip.open(path, "rt") as f:
             data = json.load(f)
-        expected = []
-        for mode, source in data["sources"].items():
-            record = source["timings"]
+        self.assertEqual(list(data["sources"]), ["global", "buffer"])
+        all_series = []
+        for mode, repetitions, count in (("global", 3, 700), ("buffer", 7, 2800)):
+            record = data["sources"][mode]["timings"]
             raw = path.with_name(record["name"]).read_bytes()
             self.assertEqual(hashlib.sha256(raw).hexdigest(), record["sha256"])
-            expected.extend(build(csv.DictReader(raw.decode().splitlines()), mode))
-        self.assertEqual(expected, data["series"])
-        self.assertEqual(len(expected), 3500 if "buffer" in data["sources"] else 700)
+            rows = list(csv.DictReader(raw.decode().splitlines()))
+            measured = build(rows, mode)
+            self.assertEqual(len(measured), count)
+            self.assertTrue(all([case["x"] for case in series["cases"]] == list(READS)
+                                for series in measured))
+            self.assertTrue(all(case["repetitions"] == repetitions
+                                for series in measured for case in series["cases"]))
+            with self.assertRaisesRegex(ValueError, "Missing measured cell"):
+                build(rows[:-1], mode)
+            all_series.extend(measured)
+        self.assertEqual(all_series, data["series"])
 
     def test_full_five_mode_matrix_and_concurrency_budget(self):
-        rows = []
-        for cache in ("off", "on"):
-            for address in ("off", "on"):
-                for waves in WAVES:
-                    for stride in STRIDES:
-                        for policy in ("T", "NT"):
-                            for reads in READS:
-                                rows.append(dict(cache_swizzle=cache, address_swizzle=address,
-                                    num_waves=waves, lane_stride_bytes=stride, reads_per_lane=reads,
-                                    cache_policy=policy, repetitions=7, min_ns=100, median_ns=101, max_ns=102))
-        buffer = build(rows, "buffer")
-        self.assertEqual(len(buffer), 2800)
-        self.assertTrue(all([p["x"] for p in s["cases"]] == list(READS) for s in buffer))
-        historical = read_reference(REFERENCES)["series"]
-        release = [s for s in historical if s.get("parameters", {}).get("load_mode") != "buffer"] + buffer
-        matrix = matrix_rows({"series": release}, None)
+        reference = read_reference(REFERENCES)
+        matrix = matrix_rows(reference, None)
+        self.assertEqual(len(matrix), 3728)
+        strided = matrix_rows(reference, "strided_access")
+        self.assertEqual([row["id"] for row in strided], list(range(228, 3728)))
+        modes = [reference["series"][row["id"]]["parameters"]["load_mode"] for row in strided]
+        self.assertEqual(modes, ["global"] * 700 + ["buffer"] * 2800)
         shards = matrix_shards(matrix)
-        self.assertEqual(sorted(row["id"] for shard in shards for row in shard["series"]), list(range(len(release))))
+        self.assertEqual(len(shards), 15)
+        self.assertEqual(sorted(row["id"] for shard in shards for row in shard["series"]), list(range(3728)))
         self.assertEqual(sum(s["parallel"] for s in shards), 40)
         self.assertLessEqual(max(len(s["series"]) for s in shards), 256)
         self.assertLess(len(json.dumps(shards, separators=(",", ":")).encode("utf-16-le")), 1024**2)
-        with self.assertRaises(ValueError):
-            build(rows[:-1], "buffer")
 
 
 class RunTest(unittest.TestCase):
