@@ -31,9 +31,6 @@ func (p *InstPrinter) Print(i *Inst) string {
 		return p.vop2String(i)
 	case MUBUF:
 		s := fmt.Sprintf("%s %s, %s, %s, %s idxen", i.InstName, i.Dst, i.Addr, i.Base, i.Offset)
-		if i.Offset0 != 0 {
-			s += fmt.Sprintf(" offset:%d", i.Offset0)
-		}
 		if i.NonTemporal {
 			s += " nt"
 		}

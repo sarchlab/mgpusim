@@ -2,6 +2,8 @@ package insts_test
 
 import (
 	"encoding/binary"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -65,6 +67,22 @@ func TestCDNA3IndexedBufferLoad(t *testing.T) {
 				if valid != c.valid || valid && addr != 0x1100002000+c.want {
 					t.Fatalf("index %d swizzle %t: address %#x valid %t", c.idx, c.swizzle, addr, valid)
 				}
+			}
+		}
+	}
+}
+
+func TestCDNA3IndexedBufferLoadRejectsImmediateOffset(t *testing.T) {
+	decoder := insts.NewDisassembler()
+	decoder.IsCDNA3 = true
+	for _, opcode := range []uint32{0xe0502000, 0xe0522000} {
+		for _, offset := range []uint32{1, 4, 256, 4095} {
+			buf := []byte{0, 0, 0, 0, 1, 3, 3, 0x80}
+			binary.LittleEndian.PutUint32(buf, opcode|offset)
+			_, err := decoder.Decode(buf)
+			want := fmt.Sprintf("unsupported buffer_load_dword immediate offset %d:", offset)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("encoding %#x, offset %d: got %v", opcode, offset, err)
 			}
 		}
 	}

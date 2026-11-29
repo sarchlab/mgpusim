@@ -158,8 +158,8 @@ The release matrix contains 228 earlier benchmark series, 700 global series
 and 2,800 buffer series. Its 3,728 jobs are distributed among 15 matrices with
 a combined concurrency budget of 40. The 700 global series retain IDs 228–927.
 
-The simulator implements indexed dword MUBUF addressing and architectural
-record bounds. Address swizzle (descriptor bit 63) selects the address
+The simulator supports `buffer_load_dword idxen` with zero instruction
+offset and checks the record index against the descriptor bounds. Address swizzle (descriptor bit 63) selects the address
 transformation. Cache swizzle (bit 62) and the NT instruction bit use the
 existing vector-cache timing path. The timing model has no distinct policy
 for these hints.
