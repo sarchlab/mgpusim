@@ -1,4 +1,4 @@
-package byteloadcoalescing
+package stridedaccess
 
 import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
@@ -6,7 +6,7 @@ import (
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-// State is the saved continuation of the byte-load coalescing benchmark.
+// State is the saved continuation of the strided access benchmark.
 type State struct {
 	benchmarks.Progress
 	Context  gpuruntime.Context
@@ -19,6 +19,9 @@ type State struct {
 	NumWaves         int
 	LaneStrideBytes  int
 	ReadsPerLane     int
+	LoadMode         string
+	CacheSwizzle     bool
+	AddressSwizzle   bool
 	NonTemporal      bool
 	UseUnifiedMemory bool
 }

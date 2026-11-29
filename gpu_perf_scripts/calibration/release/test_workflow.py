@@ -15,7 +15,7 @@ import psycopg
 import psycopg.errors
 
 import report_db
-from build_byte_load_coalescing_reference import REPETITIONS, STRIDES, WAVES, build
+from build_strided_access_reference import READS, STRIDES, WAVES, build
 from workflow import (
     BUDGET_SECONDS,
     HARDWARE_VALUE_NAME,
@@ -29,6 +29,7 @@ from workflow import (
     final_progress,
     finalize,
     matrix_rows,
+    matrix_shards,
     read_reference,
     run_key,
     run_series,
@@ -407,7 +408,7 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(
             [path.name for path in REFERENCES],
             ["mi300x-v1.2.json.gz", "mi300x-code-fetch-latency.json.gz",
-             "mi300x-loop-kernels.json.gz", "mi300x-byte-load-coalescing.json.gz"],
+             "mi300x-loop-kernels.json.gz", "mi300x-strided-access.json.gz"],
         )
         with gzip.open(REFERENCES[0], "rt") as file:
             main = json.load(file)
@@ -457,39 +458,45 @@ class ReferenceTest(unittest.TestCase):
                 self.assertEqual(case["args"], [f"-body-ops={case['x']}", f"-loops={loops}"])
         cases = [case["case"] for row in series for case in row["cases"]]
         self.assertEqual(len(cases), len(set(cases)))
-        self.assertLessEqual(len(matrix_rows({"series": series}, "")), 256)
+        self.assertTrue(all(len(shard["series"]) <= 256 for shard in matrix_shards(matrix_rows({"series": series}, ""))))
 
-    def test_byte_load_calibration_includes_every_measured_wave_stride_and_policy(self):
+    def test_strided_reference_reproduces_every_measured_cell(self):
         path = REFERENCES[-1]
-        with gzip.open(path, "rt") as file:
-            data = json.load(file)
-        self.assertEqual(data["core_clock_limit_mhz"], 1680)
-        raw = path.with_name(data["raw_input"]["name"]).read_bytes()
-        self.assertEqual(hashlib.sha256(raw).hexdigest(), data["raw_input"]["sha256"])
-        series = data["series"]
-        self.assertEqual(series, build(csv.DictReader(raw.decode().splitlines())))
-        expected = {(waves, policy, stride) for waves in WAVES for policy in REPETITIONS for stride in STRIDES}
-        observed = Counter()
-        pairs = Counter((row["parameters"]["num_waves"], row["parameters"]["cache_policy"]) for row in series)
-        self.assertEqual(pairs, {(waves, policy): 1 for waves in WAVES for policy in REPETITIONS})
-        for row in series:
-            waves = row["parameters"]["num_waves"]
-            policy = row["parameters"]["cache_policy"]
-            threads = 64 * waves
-            self.assertEqual(row["axis"], "lane_stride_bytes")
-            self.assertEqual([case["x"] for case in row["cases"]], list(STRIDES))
-            for case in row["cases"]:
-                observed[waves, policy, case["x"]] += 1
-                self.assertEqual(case["repetitions"], REPETITIONS[policy])
-                self.assertIn(f"-non-temporal={str(policy == 'NT').lower()}", case["args"])
-                ((name, *shape, duration),) = case["launches"]
-                self.assertEqual(name, "byte_load_coalescing")
-                self.assertEqual(shape, [threads, 1, 1] * 2)
-                self.assertGreater(duration, 0)
-        self.assertEqual(observed, {key: 1 for key in expected})
-        reference = read_reference(REFERENCES)
-        self.assertEqual(len(matrix_rows(reference, "byte_load_coalescing")), len(series))
-        self.assertLessEqual(len(matrix_rows(reference, None)), 256)
+        with gzip.open(path, "rt") as f:
+            data = json.load(f)
+        expected = []
+        for mode, source in data["sources"].items():
+            record = source["timings"]
+            raw = path.with_name(record["name"]).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), record["sha256"])
+            expected.extend(build(csv.DictReader(raw.decode().splitlines()), mode))
+        self.assertEqual(expected, data["series"])
+        self.assertEqual(len(expected), 3500 if "buffer" in data["sources"] else 700)
+
+    def test_full_five_mode_matrix_and_concurrency_budget(self):
+        rows = []
+        for cache in ("off", "on"):
+            for address in ("off", "on"):
+                for waves in WAVES:
+                    for stride in STRIDES:
+                        for policy in ("T", "NT"):
+                            for reads in READS:
+                                rows.append(dict(cache_swizzle=cache, address_swizzle=address,
+                                    num_waves=waves, lane_stride_bytes=stride, reads_per_lane=reads,
+                                    cache_policy=policy, repetitions=7, min_ns=100, median_ns=101, max_ns=102))
+        buffer = build(rows, "buffer")
+        self.assertEqual(len(buffer), 2800)
+        self.assertTrue(all([p["x"] for p in s["cases"]] == list(READS) for s in buffer))
+        historical = read_reference(REFERENCES)["series"]
+        release = [s for s in historical if s.get("parameters", {}).get("load_mode") != "buffer"] + buffer
+        matrix = matrix_rows({"series": release}, None)
+        shards = matrix_shards(matrix)
+        self.assertEqual(sorted(row["id"] for shard in shards for row in shard["series"]), list(range(len(release))))
+        self.assertEqual(sum(s["parallel"] for s in shards), 40)
+        self.assertLessEqual(max(len(s["series"]) for s in shards), 256)
+        self.assertLess(len(json.dumps(shards, separators=(",", ":")).encode("utf-16-le")), 1024**2)
+        with self.assertRaises(ValueError):
+            build(rows[:-1], "buffer")
 
 
 class RunTest(unittest.TestCase):

@@ -30,7 +30,7 @@ REFERENCES = [
         "mi300x-v1.2.json.gz",
         "mi300x-code-fetch-latency.json.gz",
         "mi300x-loop-kernels.json.gz",
-        "mi300x-byte-load-coalescing.json.gz",
+        "mi300x-strided-access.json.gz",
     )
 ]
 HARDWARE_VALUE_NAME = "MI300X kernel time (median)"
@@ -70,8 +70,8 @@ def matrix_rows(reference, benchmark):
         for i, row in enumerate(reference["series"])
         if not benchmark or row["benchmark"] == benchmark
     ]
-    if not 1 <= len(rows) <= 256:
-        raise ValueError(f"Expected 1–256 calibration jobs, got {len(rows)}")
+    if not rows:
+        raise ValueError("No matching calibration jobs")
     for row in rows:
         if not all(
             re.fullmatch(r"[a-z][a-z0-9_]*", row[key])
@@ -79,6 +79,19 @@ def matrix_rows(reference, benchmark):
         ):
             raise ValueError(f"Invalid benchmark or sample path for series {row['id']}")
     return rows
+
+
+def matrix_shards(rows):
+    # Each reusable workflow owns one matrix. Divide the workflow's 40
+    # concurrent runners among those matrices, including the final partial one.
+    count = (len(rows) + 255) // 256
+    if not 1 <= count <= 40:
+        raise ValueError("Calibration requires between 1 and 40 matrix shards")
+    base, extra = divmod(40, count)
+    return [
+        {"id": i, "parallel": base + (i < extra), "series": rows[i::count]}
+        for i in range(count)
+    ]
 
 
 def timestamp():
@@ -181,6 +194,7 @@ def same_kernel(hardware, simulated):
 
 # These code objects export C symbols; ROCprof records their C++ namespaces.
 KERNEL_ALIASES = {
+    "strided_access": {"strided_access": "byte_load_coalescing"},
     "altis_cfd": {
         "compute_step_factor_kernel": "cfd_device::compute_step_factor_kernel",
         "compute_flux_kernel": "cfd_device::compute_flux_kernel",
@@ -529,7 +543,7 @@ def plan(reference, args):
     print(f"run_key={key}")
     print(f"started_at={progress['started_at']}")
     print(f"url={SITE_URL}{key}")
-    print("series=" + json.dumps(rows, separators=(",", ":")))
+    print("shards=" + json.dumps(matrix_shards(rows), separators=(",", ":")))
 
 
 def sweep(reference, args):

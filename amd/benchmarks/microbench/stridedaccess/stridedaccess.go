@@ -1,9 +1,8 @@
-// Package byteloadcoalescing measures repeated byte loads from one gfx942
+// Package stridedaccess measures repeated indexed buffer and global loads from one gfx942
 // work-group. All wavefronts read the same set of addresses.
-package byteloadcoalescing
+package stridedaccess
 
 import (
-	_ "embed" // embed the exact code objects measured on MI300X
 	"fmt"
 	"log"
 
@@ -14,26 +13,20 @@ import (
 )
 
 const (
-	waveSize            = 64
-	maxStride           = 256
-	inputBytes          = waveSize * maxStride
-	DefaultReadsPerLane = 1024
-	maxReadsPerLane     = 1 << 20
-	kernelName          = "byte_load_coalescing"
+	waveSize  = 64
+	maxStride = 256
+
+	loadBytes           = 4
+	DefaultReadsPerLane = 512
+	kernelName          = "strided_access"
 )
-
-//go:embed byte_load_coalescing.hsaco
-var temporalHSACO []byte
-
-//go:embed byte_load_coalescing_nt.hsaco
-var nonTemporalHSACO []byte
 
 type kernelArgs struct {
 	Input, Output gpuruntime.Ptr
 	Stride, Reads uint32
 }
 
-// Benchmark launches and optionally verifies byte_load_coalescing.
+// Benchmark launches and optionally verifies strided_access.
 type Benchmark struct {
 	*State
 	benchmarks.Checkpoint[State]
@@ -43,25 +36,46 @@ type Benchmark struct {
 // NewBenchmark returns a benchmark with the hardware sample's defaults.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	state := &State{
-		Context: rt.Init(), NumWaves: 1, LaneStrideBytes: 1, ReadsPerLane: DefaultReadsPerLane,
+		Context: rt.Init(), LoadMode: "global", NumWaves: 1, LaneStrideBytes: 4, ReadsPerLane: DefaultReadsPerLane,
 	}
 	return &Benchmark{State: state, Checkpoint: benchmarks.NewCheckpoint(state, nil), rt: rt}
 }
 
-// CheckParameters validates the supported GPU Benchmarks sweep and loop bounds.
-func CheckParameters(waves, stride, reads int) error {
+// CheckParameters validates the gfx942 strided access benchmark parameters.
+func CheckParameters(waves, stride, reads int, mode string, cache, address bool) error {
 	switch waves {
 	case 1, 2, 4, 8, 16:
 	default:
 		return fmt.Errorf("num-waves must be 1, 2, 4, 8, or 16; got %d", waves)
 	}
-	if stride < 0 || stride > maxStride || (stride > 2 && stride%4 != 0) {
-		return fmt.Errorf("lane-stride-bytes must be 0, 1, 2, or a multiple of 4 through %d; got %d", maxStride, stride)
+	if mode != "global" && mode != "buffer" {
+		return fmt.Errorf("unknown load mode %q", mode)
 	}
-	if reads < 1 || reads > maxReadsPerLane {
-		return fmt.Errorf("reads-per-lane must be in [1, %d]; got %d", maxReadsPerLane, reads)
+	if mode == "global" && (cache || address) {
+		return fmt.Errorf("swizzle controls require buffer mode")
+	}
+	if !smallStride(stride) && !largeStride(stride) {
+		return fmt.Errorf("unsupported lane-stride-bytes: %d", stride)
+	}
+	switch reads {
+	case 1, 8, 64, 512:
+	default:
+		return fmt.Errorf("reads-per-lane must be 1, 8, 64, or 512; got %d", reads)
 	}
 	return nil
+}
+
+func smallStride(stride int) bool {
+	return stride >= 0 && stride <= maxStride && stride%loadBytes == 0
+}
+
+func largeStride(stride int) bool {
+	switch stride {
+	case 1024, 2048, 4096, 16384, 524288:
+		return true
+	default:
+		return false
+	}
 }
 
 // SelectGPU selects the GPU on which to launch the single work-group.
@@ -70,7 +84,7 @@ func (b *Benchmark) SelectGPU(ids []int) { b.GPUs = ids }
 // SetUnifiedMemory selects unified memory for the input and output.
 func (b *Benchmark) SetUnifiedMemory() { b.UseUnifiedMemory = true }
 
-func inputAt(i int) byte { return byte(1 + (17*i+i/64)%251) }
+func inputAt(i int) uint32 { return 0x9e3779b9 ^ uint32(i/4) }
 
 func (b *Benchmark) threads() int { return waveSize * b.NumWaves }
 
@@ -85,14 +99,11 @@ func (b *Benchmark) submit() error {
 	if b.Arch != arch.CDNA3 {
 		return fmt.Errorf("%s requires gfx942; run with -arch cdna3 -gpu mi300x", kernelName)
 	}
-	if err := CheckParameters(b.NumWaves, b.LaneStrideBytes, b.ReadsPerLane); err != nil {
+	if err := CheckParameters(b.NumWaves, b.LaneStrideBytes, b.ReadsPerLane,
+		b.LoadMode, b.CacheSwizzle, b.AddressSwizzle); err != nil {
 		return err
 	}
-	binary := temporalHSACO
-	if b.NonTemporal {
-		binary = nonTemporalHSACO
-	}
-	code := insts.LoadKernelCodeObjectFromBytes(binary, kernelName)
+	code := insts.LoadKernelCodeObjectFromBytes(b.codeObject(), kernelName)
 	if code == nil {
 		return fmt.Errorf("failed to load %s kernel", kernelName)
 	}
@@ -101,18 +112,24 @@ func (b *Benchmark) submit() error {
 	input := b.initMemory()
 	grid := [3]uint32{uint32(b.threads()), 1, 1}
 	group := [3]uint16{uint16(b.threads()), 1, 1}
-	args := kernelArgs{input, b.GOut, uint32(b.LaneStrideBytes), uint32(b.ReadsPerLane)}
-	b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
+	if b.LoadMode == "buffer" {
+		if uint64(input)>>48 != 0 {
+			return fmt.Errorf("buffer base exceeds 48 bits")
+		}
+		layout := b.layout()
+		args := bufferKernelArgs{
+			layout.descriptor(input, b.CacheSwizzle), b.GOut, uint32(layout.indexStep), uint32(b.ReadsPerLane),
+		}
+		b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
+	} else {
+		args := kernelArgs{input, b.GOut, uint32(b.LaneStrideBytes), uint32(b.ReadsPerLane)}
+		b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
+	}
 	return nil
 }
 
 func (b *Benchmark) initMemory() gpuruntime.Ptr {
-	input := make([]byte, inputBytes)
-	for i := range input {
-		input[i] = inputAt(i)
-	}
-	gIn := b.allocate(inputBytes)
-	b.Upload(b.rt, b.Queue, gIn, input)
+	gIn := b.initInput()
 
 	output := make([]uint32, b.threads())
 	for i := range output {
@@ -123,14 +140,34 @@ func (b *Benchmark) initMemory() gpuruntime.Ptr {
 	return gIn
 }
 
+func (b *Benchmark) initInput() gpuruntime.Ptr {
+	stride := b.LaneStrideBytes
+	layout := b.layout()
+	span := layout.byteOffset(63) + loadBytes
+	gIn := b.allocate(uint64(span))
+	if span <= 63*maxStride+loadBytes {
+		data := make([]uint32, span/4)
+		for lane := range waveSize {
+			data[layout.byteOffset(lane)/4] = inputAt(lane * stride)
+		}
+		b.Upload(b.rt, b.Queue, gIn, data)
+	} else {
+		for lane := range waveSize {
+			b.Upload(b.rt, b.Queue, gIn+gpuruntime.Ptr(layout.byteOffset(lane)), []uint32{inputAt(lane * stride)})
+		}
+	}
+	return gIn
+}
+
 func (b *Benchmark) verify() error {
 	output := make([]uint32, b.threads())
 	if err := benchmarks.Read(b.rt, b.Readback, output); err != nil {
 		return err
 	}
+	loads := b.ReadsPerLane
+
 	for i, got := range output {
-		// The priming load also contributes to the result.
-		want := uint32(b.ReadsPerLane+1) * uint32(inputAt((i%waveSize)*b.LaneStrideBytes))
+		want := uint32(loads) * inputAt((i%waveSize)*b.LaneStrideBytes)
 		if got != want {
 			return fmt.Errorf("thread %d: expected %d, got %d", i, want, got)
 		}

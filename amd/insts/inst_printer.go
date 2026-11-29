@@ -29,6 +29,15 @@ func (p *InstPrinter) Print(i *Inst) string {
 		return p.vop1String(i)
 	case VOP2:
 		return p.vop2String(i)
+	case MUBUF:
+		s := fmt.Sprintf("%s %s, %s, %s, %s idxen", i.InstName, i.Dst, i.Addr, i.Base, i.Offset)
+		if i.Offset0 != 0 {
+			s += fmt.Sprintf(" offset:%d", i.Offset0)
+		}
+		if i.NonTemporal {
+			s += " nt"
+		}
+		return s
 	case FLAT:
 		return p.flatString(i)
 	case SOPP:
@@ -87,6 +96,9 @@ func (p *InstPrinter) flatString(i *Inst) string {
 			index := int(i.SAddr.IntValue)
 			s += ", " + NewSRegOperand(index, index, 2).String()
 		}
+	}
+	if i.NonTemporal {
+		s += " nt"
 	}
 	return s
 }

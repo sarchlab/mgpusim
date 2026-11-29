@@ -204,7 +204,7 @@ func (u *VectorMemoryUnit) execute() (madeProgress bool) {
 		return true
 	}
 	switch inst.FormatType {
-	case insts.FLAT:
+	case insts.FLAT, insts.MUBUF:
 		ok := u.executeFlatInsts(wave)
 		if !ok {
 			return false
@@ -265,17 +265,26 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 ) bool {
 	transactions := u.coalescer.generateMemTransactions(wave)
 
-	if len(transactions) == 0 {
-		u.cu.completeInstruction(wave,
-			wave.InstID())
-		return true
-	}
-
-	if len(transactions)+len(u.cu.comp.State.Vector) >
-		u.cu.InFlightVectorMemAccessLimit {
+	if len(transactions)+len(u.cu.comp.State.Vector) > u.cu.InFlightVectorMemAccessLimit {
 		return false
 	}
-
+	if wave.Inst().FormatType == insts.MUBUF {
+		state := wave.emulation()
+		inst := state.Inst()
+		resource := insts.ReadBufferDescriptor(state, inst.Base)
+		for lane := 0; lane < 64; lane++ {
+			if state.EXEC()&(1<<lane) == 0 {
+				continue
+			}
+			if _, valid := resource.IndexedAddress(state, inst, lane); !valid {
+				state.WriteOperand(inst.Dst, lane, 0)
+			}
+		}
+	}
+	if len(transactions) == 0 {
+		u.cu.completeInstruction(wave, wave.InstID())
+		return true
+	}
 	// The in-flight vector-memory-access budget admitted this instruction's
 	// transactions: mark the resolution of any wait for a free slot, then open
 	// the subtask that records the coalescing / transaction-issue work until
@@ -288,7 +297,9 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 	u.startIssueSubtask(wave.InstID())
 
 	wave.execution().OutstandingVectorMemAccess++
-	wave.execution().OutstandingScalarMemAccess++
+	if wave.Inst().FormatType == insts.FLAT {
+		wave.execution().OutstandingScalarMemAccess++
+	}
 
 	for _, t := range transactions {
 		payload := t.Read.Payload.(memprotocol.ReadReq)

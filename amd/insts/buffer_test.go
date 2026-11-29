@@ -1,0 +1,71 @@
+package insts_test
+
+import (
+	"encoding/binary"
+	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+)
+
+type bufferTestOperands struct {
+	index      uint64
+	descriptor [4]uint32
+}
+
+func (w bufferTestOperands) ReadOperand(op *insts.Operand, lane int) uint64 {
+	if op.OperandType == insts.IntOperand {
+		return uint64(op.IntValue)
+	}
+	return w.index
+}
+
+func (w bufferTestOperands) ReadOperandBytes(op *insts.Operand, lane, count int) []byte {
+	b := make([]byte, count)
+	for i, value := range w.descriptor {
+		binary.LittleEndian.PutUint32(b[4*i:], value)
+	}
+	return b
+}
+
+func TestCDNA3IndexedBufferLoad(t *testing.T) {
+	for _, nt := range []bool{false, true} {
+		buf := []byte{0, 0x20, 0x50, 0xe0, 1, 3, 3, 0x80}
+		expected := "buffer_load_dword v3, v1, s[12:15], 0 idxen"
+		if nt {
+			buf[2] |= 2
+			expected += " nt"
+		}
+		decoder := insts.NewDisassembler()
+		if _, err := decoder.Decode(buf); err == nil {
+			t.Fatal("GCN3 accepted gfx942 MUBUF opcode")
+		}
+		decoder.IsCDNA3 = true
+		inst, err := decoder.Decode(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := insts.NewInstPrinter(nil).Print(inst); got != expected {
+			t.Fatalf("got %q, want %q", got, expected)
+		}
+		for _, c := range []struct {
+			idx     uint64
+			swizzle bool
+			want    uint64
+			valid   bool
+		}{
+			{0, false, 0, true}, {62, false, 62 * 8192, true}, {62, true, 62 * 4, true},
+			{64, true, 64 * 8192, true}, {126, true, 64*8192 + 62*4, true}, {127, true, 0, false},
+		} {
+			for _, cache := range []uint32{0, 1 << 30} {
+				w := bufferTestOperands{index: c.idx, descriptor: [4]uint32{0x2000, 0x11 | 8192<<16 | cache, 127, 3<<21 | 4<<15}}
+				if c.swizzle {
+					w.descriptor[1] |= 1 << 31
+				}
+				addr, valid := insts.ReadBufferDescriptor(w, inst.Base).IndexedAddress(w, inst, 0)
+				if valid != c.valid || valid && addr != 0x1100002000+c.want {
+					t.Fatalf("index %d swizzle %t: address %#x valid %t", c.idx, c.swizzle, addr, valid)
+				}
+			}
+		}
+	}
+}

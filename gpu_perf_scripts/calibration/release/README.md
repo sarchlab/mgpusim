@@ -124,42 +124,38 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
-The workflow reads every checked-in reference and concatenates their series in
-the order of `REFERENCES` in `workflow.py`: the main reference first, then
-`code_fetch_latency`, the loop kernels and `byte_load_coalescing`. A series is identified by its
-position, so a new reference only appends series. Pass `--reference` once per
-file to use other files. The release workflow runs one job per series and
-GitHub allows at most 256, so the references together must stay within 256
-series; they have 238.
+The workflow appends the supplementary references to the v1.2 collection in
+`REFERENCES` order. Series IDs are their positions in that list. Each series
+runs as one job with the existing 5.5-hour budget. Reusable workflow matrices
+contain at most 256 series each and share a total of 40 concurrent runners.
 
-### Supplementary `byte_load_coalescing` collection
+### Supplementary `strided_access` collection
 
-`mi300x-byte-load-coalescing.csv` holds the verified MI300X VF timing summary
-from November 29, 2026 UTC. It covers 67 byte strides (0, 1, 2 and 4 through
-256 in steps of 4) at 1, 2, 4, 8 and 16 waves with the default (T) and
-non-temporal (NT) load policies. Each fresh process measured one work-group,
-with one priming load and 1024 loop loads per lane. ROCm 10.2.0 recorded the
-dispatch times with `rocprofv3 --kernel-trace` on instances with a
-1680 MHz SCLK cap. The reference uses the median of seven T repetitions
-or five NT repetitions. The CSV also retains each cell's minimum and maximum.
+The sample implements GPU Benchmarks revision
+`26173dd59c1b57eb959e55240aa7392ea26c07ed`. A work-group of 1, 2, 4, 8 or
+16 waves issues unprimed 4-byte loads. Every series fixes the logical byte
+stride, wave count, load mode, cache policy and two swizzle settings. Its four
+points vary reads per lane (1, 8, 64, 512). Stride 0 broadcasts. Larger strides
+include 1, 2, 4, 16 and 512 KiB. For indexed buffers the last two use an
+8192-byte descriptor stride with a record index step of 2 or 64.
 
-The release jobs use the separately embedded, hardware-measured T and NT
-gfx942 objects, whose hashes are recorded in the reference. The timing model
-currently routes both variants through the same vector-cache path, so this
-comparison also measures the gap in modeled NT behavior. The hardware
-reference retains dispatch time in nanoseconds; no per-iteration adjustment
-or cold-fetch subtraction is used by release calibration.
+The global baseline contains 2,800 measured MI300X VF dispatch medians
+(three repetitions, 1680 MHz cap, ROCm 10.2). The recorded symbol
+`byte_load_coalescing` at source revision `12fd9ed` and its replacement
+`strided_access` have identical global T and NT instruction bytes, launch
+geometry and argument layout. The newer host initializes all 32 data bits.
+The reference records the original symbol and hashes. Buffer measurements
+can be appended once all four descriptor combinations have a complete grid.
 
-The 670 cases run automatically with the other reference cases and can be
-selected in a preview with `benchmark=byte_load_coalescing`. The fixed report
-parameters are wave count and load policy, with stride in bytes on the x axis.
-Each of the ten combinations of wave count and load policy runs as one job
-under the existing 5.5-hour time budget.
+The simulator implements indexed dword MUBUF addressing and architectural
+record bounds. Address swizzle (descriptor bit 63) selects the address
+transformation. Cache swizzle (bit 62) and the NT instruction bit use the
+existing vector-cache timing path. The timing model has no distinct policy
+for these hints.
 
 ```sh
-python3 gpu_perf_scripts/calibration/release/build_byte_load_coalescing_reference.py \
-  gpu_perf_scripts/calibration/release/mi300x-byte-load-coalescing.csv \
-  gpu_perf_scripts/calibration/release/mi300x-byte-load-coalescing.json.gz
+cd gpu_perf_scripts/calibration/release
+python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300x-strided-access.json.gz
 ```
 
 ### Supplementary `instruction_cost` and `loop_wait` collection

@@ -17,7 +17,7 @@ from unittest.mock import patch
 import psycopg
 
 import report_db
-from workflow import finalize, plan, sweep
+from workflow import REFERENCES, finalize, plan, read_reference, sweep
 
 INGEST = os.environ.get("CALIBRATION_REPORT_TEST_DSN")
 ADMIN = os.environ.get("CALIBRATION_REPORT_TEST_ADMIN_DSN")
@@ -87,7 +87,8 @@ class DatabaseTest(unittest.TestCase):
                                       revision="sha"))
         lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
         self.assertEqual(lines["run_key"], f"mgpusim-mi300x-{tag}")
-        self.assertEqual([row["id"] for row in json.loads(lines["series"])], [0, 1, 2])
+        shards = json.loads(lines["shards"])
+        self.assertEqual([row["id"] for shard in shards for row in shard["series"]], [0, 1, 2])
         return lines
 
     def sweep(self, key, series, results):
@@ -163,6 +164,33 @@ class DatabaseTest(unittest.TestCase):
         self.assertTrue(failed["reason"].startswith(reason[:-1]))
         saved = json.loads((self.folder / "series-1" / "results.json").read_text())
         self.assertIn(failed["reason"], [case.get("reason") for case in saved["cases"].values()])
+
+    def test_strided_access_pairs_historical_symbol(self):
+        measured = read_reference(REFERENCES[-1:])["series"][0]
+        reference = {"series": [measured]}
+        tag = f"test-{uuid.uuid4().hex[:12]}"
+        with patch("builtins.print") as output:
+            plan(reference, Namespace(benchmark="strided_access", tag=tag, run_id="1",
+                                      version=tag, revision="test"))
+        lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
+        key = lines["run_key"]
+        simulations = []
+        for case in measured["cases"]:
+            name, *shape, duration = case["launches"][0]
+            self.assertEqual(name, "byte_load_coalescing")
+            simulations.append({"status": "complete", "launches": [["strided_access", *shape, duration + 1]]})
+        with patch("workflow.run_case", side_effect=simulations):
+            sweep(reference, Namespace(series=0, binary=Path("sample"), output=self.folder / "series-0",
+                                       run_key=key, version=tag, revision="test"))
+        finalize(reference, Namespace(artifacts=self.folder, benchmark=None, run_key=key,
+                                      started_at=lines["started_at"], sweep_result="success"))
+        self.assertEqual(self.run_state(key)[1]["completed"], len(simulations))
+        counts = self.query(
+            """SELECT s.key, count(o.value) FROM cr.observations o
+               JOIN cr.series s ON s.id = o.series_id JOIN cr.points pt ON pt.id = o.point_id
+               JOIN cr.plots pl ON pl.id = pt.plot_id JOIN cr.runs r ON r.id = pl.run_id
+               WHERE r.key = %s GROUP BY s.key ORDER BY s.key""", key)
+        self.assertEqual(counts, [("mgpusim", 4), ("mi300x_supplementary", 4)])
 
     def test_rerun_reopens_a_failed_run(self):
         lines = self.plan()
