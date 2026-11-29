@@ -30,6 +30,7 @@ REFERENCES = [
         "mi300x-v1.2.json.gz",
         "mi300x-code-fetch-latency.json.gz",
         "mi300x-loop-kernels.json.gz",
+        "mi300x-byte-load-coalescing.json.gz",
     )
 ]
 HARDWARE_VALUE_NAME = "MI300X kernel time (median)"
@@ -47,6 +48,7 @@ UNITS = {
     "array_bytes": "B",
     "buffer_size_mb": "MiB",
     "cacheline_bytes": "B",
+    "lane_stride_bytes": "B",
     "grid_spacing": "Å",
     "amb_temp": "°C",
 }

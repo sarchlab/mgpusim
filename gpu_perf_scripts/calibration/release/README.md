@@ -126,11 +126,42 @@ repetition or its repetitions disagree on the launch sequence.
 
 The workflow reads every checked-in reference and concatenates their series in
 the order of `REFERENCES` in `workflow.py`: the main reference first, then
-`code_fetch_latency`, then the loop kernels. A series is identified by its
+`code_fetch_latency`, the loop kernels and `byte_load_coalescing`. A series is identified by its
 position, so a new reference only appends series. Pass `--reference` once per
 file to use other files. The release workflow runs one job per series and
 GitHub allows at most 256, so the references together must stay within 256
-series; they have 228.
+series; they have 246.
+
+### Supplementary `byte_load_coalescing` collection
+
+`mi300x-byte-load-coalescing.csv` holds the verified MI300X VF timing summary
+from November 29, 2026 UTC. It covers 67 byte strides (0, 1, 2 and 4 through
+256 in steps of 4) at 1, 2, 4, 8 and 16 waves with the default (T) and
+non-temporal (NT) load policies. Each fresh process measured one work-group,
+with one priming load and 1024 loop loads per lane. ROCm 10.2.0 recorded the
+dispatch times with `rocprofv3 --kernel-trace` on instances with a
+1680 MHz SCLK cap. The reference uses the median of seven T repetitions
+or five NT repetitions. The CSV also retains each cell's minimum and maximum.
+
+The release jobs use the separately embedded, hardware-measured T and NT
+gfx942 objects, whose hashes are recorded in the reference. The timing model
+currently routes both variants through the same vector-cache path, so this
+comparison also measures the gap in modeled NT behavior. The hardware
+reference retains dispatch time in nanoseconds; no per-iteration adjustment
+or cold-fetch subtraction is used by release calibration.
+
+The 670 cases run automatically with the other reference cases and can be
+selected in a preview with `benchmark=byte_load_coalescing`. The fixed report
+parameters are wave count and load policy, with stride in bytes on the x axis.
+The 8- and 16-wave cases are spread across multiple jobs to fit more points
+within the existing per-job time budget. Those jobs share the report series
+parameters, so the viewer can show the complete stride sweep in one series.
+
+```sh
+python3 gpu_perf_scripts/calibration/release/build_byte_load_coalescing_reference.py \
+  gpu_perf_scripts/calibration/release/mi300x-byte-load-coalescing.csv \
+  gpu_perf_scripts/calibration/release/mi300x-byte-load-coalescing.json.gz
+```
 
 ### Supplementary `instruction_cost` and `loop_wait` collection
 

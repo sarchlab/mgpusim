@@ -1,4 +1,6 @@
+import csv
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -13,6 +15,7 @@ import psycopg
 import psycopg.errors
 
 import report_db
+from build_byte_load_coalescing_reference import REPETITIONS, STRIDES, WAVES, build
 from workflow import (
     BUDGET_SECONDS,
     HARDWARE_VALUE_NAME,
@@ -404,7 +407,7 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(
             [path.name for path in REFERENCES],
             ["mi300x-v1.2.json.gz", "mi300x-code-fetch-latency.json.gz",
-             "mi300x-loop-kernels.json.gz"],
+             "mi300x-loop-kernels.json.gz", "mi300x-byte-load-coalescing.json.gz"],
         )
         with gzip.open(REFERENCES[0], "rt") as file:
             main = json.load(file)
@@ -417,7 +420,9 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(series[: len(v12)], v12)
         fetch = read_reference(REFERENCES[1:2])["series"]
         self.assertEqual(series[len(v12): len(v12) + len(fetch)], fetch)
-        loops = series[len(v12) + len(fetch):]
+        loops = read_reference(REFERENCES[2:3])["series"]
+        byte_load = read_reference(REFERENCES[3:4])["series"]
+        self.assertEqual(series, v12 + fetch + loops + byte_load)
         self.assertEqual(
             {row["benchmark"] for row in loops}, {"instruction_cost", "loop_wait"}
         )
@@ -453,6 +458,35 @@ class ReferenceTest(unittest.TestCase):
         cases = [case["case"] for row in series for case in row["cases"]]
         self.assertEqual(len(cases), len(set(cases)))
         self.assertLessEqual(len(matrix_rows({"series": series}, "")), 256)
+
+    def test_byte_load_calibration_includes_every_measured_wave_stride_and_policy(self):
+        path = REFERENCES[-1]
+        with gzip.open(path, "rt") as file:
+            data = json.load(file)
+        self.assertEqual(data["core_clock_limit_mhz"], 1680)
+        raw = path.with_name(data["raw_input"]["name"]).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), data["raw_input"]["sha256"])
+        series = data["series"]
+        self.assertEqual(series, build(csv.DictReader(raw.decode().splitlines())))
+        expected = {(waves, policy, stride) for waves in WAVES for policy in REPETITIONS for stride in STRIDES}
+        observed = Counter()
+        for shard in series:
+            waves = shard["parameters"]["num_waves"]
+            policy = shard["parameters"]["cache_policy"]
+            threads = 64 * waves
+            self.assertEqual(shard["axis"], "lane_stride_bytes")
+            for case in shard["cases"]:
+                observed[waves, policy, case["x"]] += 1
+                self.assertEqual(case["repetitions"], REPETITIONS[policy])
+                self.assertIn(f"-non-temporal={str(policy == 'NT').lower()}", case["args"])
+                ((name, *shape, duration),) = case["launches"]
+                self.assertEqual(name, "byte_load_coalescing")
+                self.assertEqual(shape, [threads, 1, 1] * 2)
+                self.assertGreater(duration, 0)
+        self.assertEqual(observed, {key: 1 for key in expected})
+        reference = read_reference(REFERENCES)
+        self.assertEqual(len(matrix_rows(reference, "byte_load_coalescing")), len(series))
+        self.assertLessEqual(len(matrix_rows(reference, None)), 256)
 
 
 class RunTest(unittest.TestCase):
