@@ -32,6 +32,7 @@ CFD_NAMES = [
 def example(block_size):
     return {
         "benchmark": "example",
+        "kind": "micro",
         "sample": "example",
         "axis": "size",
         "parameters": {"block_size": block_size},
@@ -48,6 +49,7 @@ REFERENCE = {
         example(32),
         {
             "benchmark": "altis_cfd",
+            "kind": "full",
             "sample": "altis_cfd",
             "axis": "size",
             "parameters": {"block_size": 256},
@@ -121,6 +123,12 @@ class DatabaseTest(unittest.TestCase):
              ("example", ["size", "launch", "block_size"])],
         )
 
+        self.assertEqual(
+            self.query("""SELECT g.key, g.name, g.headline FROM cr.groups g
+                          JOIN cr.runs r ON r.id = g.run_id WHERE r.key = %s ORDER BY g.id""", key),
+            [("micro", "Micro benchmarks", False), ("full", "Full benchmarks", True)],
+        )
+
         timeout = {"status": "timeout", "reason": "Series budget expired during this configuration."}
         failed = {"status": "failed", "reason": "panic: " + "é" * 600}
         mismatch = {"status": "complete", "launches": [["other", *SHAPE, 1]]}
@@ -151,6 +159,13 @@ class DatabaseTest(unittest.TestCase):
             ("altis_cfd", 80, 160, 80, ["unsupported"]),
             ("example", 2, 6, 3, ["failed", "timeout", "unsupported"]),
         ])
+        self.assertEqual(
+            self.query(
+                """SELECT DISTINCT b.key, g.key FROM cr.plots pl JOIN cr.runs r ON r.id = pl.run_id
+                   JOIN cr.benchmarks b ON b.id = pl.benchmark_id
+                   JOIN cr.groups g ON g.id = pl.group_id WHERE r.key = %s ORDER BY b.key""", key),
+            [("altis_cfd", "full"), ("example", "micro")],
+        )
         labels = self.query(
             """SELECT DISTINCT pl.params ->> 'launch_group' FROM cr.plots pl
                JOIN cr.runs r ON r.id = pl.run_id JOIN cr.benchmarks b ON b.id = pl.benchmark_id

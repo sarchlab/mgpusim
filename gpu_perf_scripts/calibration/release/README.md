@@ -125,6 +125,17 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
+Each series has a `kind`, `micro` or `full`, which must be the same for every
+series of a benchmark. The report shows the kinds as two groups, "Micro
+benchmarks" and "Full benchmarks", and its accuracy summary covers the full
+benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
+(12 benchmarks, 118 series, 2,438 points) and the full benchmarks those of tier
+2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
+the `tier` that the plan gives each case, and fail on any other tier.
+`code_fetch_latency`, whose builder reads no plan, is always `micro`. Both
+groups are declared even in a run limited to one benchmark. In such a run of a
+micro benchmark the default summary is empty until its group is selected.
+
 The workflow reads every checked-in reference and concatenates their series in
 the order of `REFERENCES` in `workflow.py`: the main reference first, then
 `code_fetch_latency`, then the loop kernels. A series is identified by its
@@ -285,4 +296,4 @@ Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `c++filt`. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
-a database with the calibration-report migrations applied.
+a database with the calibration-report migrations (`0001` to `0004`) applied.
