@@ -168,7 +168,7 @@ func (u *VectorMemoryUnit) insertTransactionToPipeline() bool {
 func (u *VectorMemoryUnit) computeCoalescingPenalty(
 	txn VectorAccessState,
 ) int {
-	if txn.Read.ID == 0 {
+	if txn.Read.ID == 0 || txn.L1TagTiming {
 		return 0
 	}
 
@@ -290,6 +290,9 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 	wave.execution().OutstandingVectorMemAccess++
 	wave.execution().OutstandingScalarMemAccess++
 
+	// Both FLAT/GLOBAL and MUBUF encode a single-dword vector load with
+	// opcode 20 on gfx942. Classify once for the batch that passed admission.
+	useL1TagTiming := u.cu.comp.Spec.DwordCoalescingAtL1 && wave.Inst().Opcode == 20
 	for _, t := range transactions {
 		payload := t.Read.Payload.(memprotocol.ReadReq)
 
@@ -302,8 +305,10 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 		// The coalescer allocates IDs in slice order. If the capacity check
 		// above rejects a batch, a retry allocates newer IDs; admitted IDs
 		// therefore increase monotonically.
-		u.cu.admitVector(u.cu.vectorState(t))
-		u.state().Waiting = append(u.state().Waiting, u.cu.vectorState(t))
+		access := u.cu.vectorState(t)
+		access.L1TagTiming = useL1TagTiming
+		u.cu.admitVector(access)
+		u.state().Waiting = append(u.state().Waiting, access)
 	}
 
 	return true

@@ -61,6 +61,8 @@ type VectorAccessState struct {
 	WF          waveHandle
 	Inst        uint64
 	Lanes       []LaneState
+	// L1TagTiming charges this read at the tag banks instead of the CU.
+	L1TagTiming bool
 }
 type DecoderState struct {
 	ToDecode      []waveHandle

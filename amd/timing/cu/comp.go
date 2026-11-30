@@ -106,6 +106,10 @@ type Spec struct {
 	// poorly-coalesced read transactions. 0 disables the penalty.
 	MaxCoalescingPenalty int `json:"max_coalescing_penalty"`
 
+	// DwordCoalescingAtL1 charges single-dword vector reads at L1 tag admission
+	// instead of also applying the per-line CU coalescing penalty.
+	DwordCoalescingAtL1 bool `json:"dword_coalescing_at_l1"`
+
 	// RegisterScoreboard enables the register scoreboard and SIMD pipelining
 	// feature.
 	RegisterScoreboard bool `json:"register_scoreboard"`

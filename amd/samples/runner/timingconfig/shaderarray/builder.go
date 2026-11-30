@@ -7,6 +7,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache"
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/rob"
 	"github.com/sarchlab/akita/v5/mem/vm/addresstranslator"
@@ -16,6 +17,7 @@ import (
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
@@ -78,6 +80,10 @@ type Builder struct {
 	cuMemPipelineBufferSize   int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
+	l1vTagBanks               cache.TagBanks
+	l1vTagWindow              int
+	l1vTagCapacity            int
+	dwordCoalescingAtL1       bool
 	memPipelineBufferSize     int
 	maxCoalescingPenalty      int
 	registerScoreboard        bool
@@ -235,6 +241,20 @@ func (b Builder) WithCUMemPipelineBufferSize(n int) Builder {
 // WithL1VCacheSize sets the L1V cache size per CU in bytes.
 func (b Builder) WithL1VCacheSize(size uint64) Builder {
 	b.l1vCacheSize = size
+	return b
+}
+
+// WithL1VTagBanks configures the vector directory's tag lookup ports and input arbitration.
+func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Builder {
+	b.l1vTagBanks = banks
+	b.l1vTagWindow = window
+	b.l1vTagCapacity = capacity
+	return b
+}
+
+// WithDwordCoalescingAtL1 moves the timing of single-dword coalescing from the CU to the vector cache.
+func (b Builder) WithDwordCoalescingAtL1(enabled bool) Builder {
+	b.dwordCoalescingAtL1 = enabled
 	return b
 }
 
@@ -498,6 +518,7 @@ func (b *Builder) cuSpec() cu.Spec {
 		spec.MaxCoalescingPenalty = b.maxCoalescingPenalty
 	}
 
+	spec.DwordCoalescingAtL1 = b.dwordCoalescingAtL1
 	spec.RegisterScoreboard = b.registerScoreboard
 	spec.IssueRotation = b.issueRotation
 	spec.VALUIssueOverlap = b.valuIssueOverlap
@@ -703,6 +724,12 @@ func (b *Builder) buildL1VCaches() {
 	spec.NumMSHREntries = 128
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle
+	if b.l1vTagBanks.Enabled() {
+		spec.TagBanks = b.l1vTagBanks
+		spec.DirAdmitWindow = b.l1vTagWindow
+		spec.DirAdmitQueueCapacity = b.l1vTagCapacity
+		spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
+	}
 	spec.BankWidth = spec.NumReqPerCycle
 	spec.MaxInFlightRequests = 128
 	spec.NumSets = int((l1vSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
