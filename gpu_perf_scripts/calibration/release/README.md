@@ -6,16 +6,22 @@ optional benchmark parameter limits a manual run to one benchmark.
 
 The `plan` job opens a run in the hosted calibration report and declares every
 selected benchmark and the run's total number of points (one per hardware
-launch), so the report counts points not yet written as queued. Each fixed-parameter series then runs on one standard Linux
-GitHub-hosted runner, with at most 40 series jobs at once. A series processes
-increasing scaling values within a shared 5.5-hour simulation budget. When the
-budget expires, the active simulation is terminated and the remaining cases are
-recorded as unstarted. Each series job writes the points of every case to the
-report as soon as the case ends, so results appear while the workflow runs. The
-`finalize` job records the final progress and marks the run `completed` when
-every series job succeeded, or `failed` otherwise. A configuration counts as
-complete only after its points were written. Per-series `results.json` files
-and simulator logs remain available as workflow artifacts.
+launch), so the report counts points not yet written as queued. It also divides
+the fixed-parameter series into jobs: small series of the same sample share
+batch jobs, and every other series has its own job. Each job runs on one
+standard Linux GitHub-hosted runner, with at most 40 jobs at once. A job runs
+its series in order, each with increasing scaling values, within a shared
+5.5-hour simulation budget. When the budget expires, the active simulation is
+terminated and the remaining cases of all its series are recorded as unstarted.
+Each job writes the points of every simulated case to the report as soon as the
+case ends, so results appear while the workflow runs. The unstarted cases are
+written together in groups of points. The `finalize` job marks the run
+`completed` when every job succeeded, or `failed` otherwise. It leaves the
+declared progress unchanged, because the report counts the stored points.
+
+The workflow keeps no artifacts. For a case that is not complete, the job log
+shows the series ID, scaling value, status, full reason and the end of the
+simulator output.
 
 ## Live results
 
@@ -27,8 +33,8 @@ job links the run from its summary. A release uses the run key
 `^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$`, so a release tag containing other
 characters fails the `plan` job.
 
-**Re-run failed jobs** reruns the failed series jobs and `finalize`. A re-run
-series job reopens a `failed` run and overwrites the points of its own cases.
+**Re-run failed jobs** reruns the failed jobs and `finalize`. A re-run job
+reopens a `failed` run, runs all its series again and overwrites their points.
 A `completed` run cannot be changed. When the workflow is cancelled after
 `plan` succeeded, it attempts to run `finalize`, which marks the run `failed`
 and keeps the points already written; re-running the cancelled jobs reopens
@@ -38,11 +44,11 @@ does not, the run stays `running` and appears stale.
 The workflow needs the `CALIBRATION_REPORT_DSN` secret, a PostgreSQL connection
 string for the report database's `cr_ingest` role. Every database call uses a
 new connection and is retried for about 30 minutes when the connection fails
-or the statement times out. In a series job, no write attempt starts more than
-345 minutes after the series step starts, which follows checkout, setup and the
-build. The cutoff is meant to leave headroom for setup and the artifact uploads
-within the 360-minute job timeout, but does not guarantee it. `report_db.py`
-contains the writer.
+or the statement times out. In a calibration job, no write attempt starts
+more than 345 minutes after the series start to run, which follows checkout,
+setup and the build. The cutoff is meant to leave headroom for setup within the
+360-minute job timeout, but does not guarantee it. `report_db.py` contains the
+writer.
 
 ## Reference data
 
@@ -145,9 +151,11 @@ In such a run of a micro benchmark the default summary is empty until its group
 is selected.
 
 The workflow concatenates the sources of the selected baseline in
-`REFERENCES` order. Series IDs are their positions in that list. Each series
-runs as one job with the existing 5.5-hour budget. Reusable workflow matrices
-contain at most 256 series each and share a total of 40 concurrent runners.
+`REFERENCES` order. Series IDs are their positions in that list. A series
+with at most `SMALL_SERIES_CASES` cases shares a job with other small series of
+its sample: they are dealt in turn to at most `BATCHES_PER_SAMPLE` jobs. Every
+other series has its own job. One matrix holds all jobs, so `plan` fails when a
+run needs more than 256.
 
 ### `strided_access` collection
 
@@ -174,9 +182,9 @@ byte-for-byte. The two source CSVs preserve each minimum, median and maximum
 in nanoseconds. The reference records their SHA-256 digests and those of the
 raw evidence archives.
 
-The release matrix contains 228 earlier benchmark series, 700 global series
-and 2,800 buffer series. Its 3,728 jobs are distributed among 15 matrices with
-a combined concurrency budget of 40. The 700 global series retain IDs 228–927.
+The baseline contains 228 earlier benchmark series, 700 global series and 2,800
+buffer series. The 3,500 `strided_access` series share 19 of the release's 247
+jobs, 184 or 185 series each. The 700 global series retain IDs 228–927.
 
 The simulator supports `buffer_load_dword idxen` with zero instruction
 offset and checks the record index against the descriptor bounds. Address swizzle (descriptor bit 63) selects the address

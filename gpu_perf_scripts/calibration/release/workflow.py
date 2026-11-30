@@ -5,19 +5,34 @@ import gzip
 import json
 import math
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import report_db
 
 BUDGET_SECONDS = 5.5 * 60 * 60
 # Database retries end before the 360-minute job timeout, leaving time for
-# setup before the series starts and for the artifact uploads after it.
+# setup before the first series starts.
 WRITE_DEADLINE_SECONDS = 345 * 60
+# A series with at most this many cases shares a job with other small series of
+# its sample. The small series of a sample are dealt to this many jobs.
+SMALL_SERIES_CASES = 4
+# The count is coprime with the 140-series period of the strided_access strides and
+# cache policies, so that each batch gets the full mix.
+BATCHES_PER_SAMPLE = 19
+# GitHub's limit for one matrix.
+MAX_JOBS = 256
+# Cases skipped after the budget expired share writes of about this many points,
+# so that the job can record them all before the write deadline.
+SKIPPED_WRITE_POINTS = 500
+LOG_TAIL_LINES = 50
+LOG_TAIL_BYTES = 64 * 1024
 SERIES_BUDGET_SKIP_REASON = "Series budget expired before this configuration started."
 # cr.observations.reason holds at most this many UTF-8 bytes.
 REASON_BYTES = 1000
@@ -101,27 +116,33 @@ def matrix_rows(reference, benchmark):
     return rows
 
 
-def matrix_shards(rows):
-    # Each reusable workflow owns one matrix. Divide the workflow's 40
-    # concurrent runners among those matrices, including the final partial one.
-    count = (len(rows) + 255) // 256
-    if not 1 <= count <= 40:
-        raise ValueError("Calibration requires between 1 and 40 matrix shards")
-    base, extra = divmod(40, count)
-    return [
-        {"id": i, "parallel": base + (i < extra), "series": rows[i::count]}
-        for i in range(count)
-    ]
+def matrix_jobs(reference, benchmark):
+    """Group the selected series into the entries of one GitHub matrix."""
+    groups, small = [], {}
+    for row in matrix_rows(reference, benchmark):
+        if len(reference["series"][row["id"]]["cases"]) <= SMALL_SERIES_CASES:
+            small.setdefault(row["sample"], []).append(row)
+        else:
+            groups.append([row])
+    for rows in small.values():
+        count = min(BATCHES_PER_SAMPLE, len(rows))
+        groups += [rows[i::count] for i in range(count)]
+    if len(groups) > MAX_JOBS:
+        raise ValueError(f"The calibration needs {len(groups)} jobs, but one matrix holds {MAX_JOBS}")
+    jobs = []
+    for rows in groups:
+        first = rows[0]["id"]
+        ids = f"series {first}" if len(rows) == 1 else f"{len(rows)} series from {first}"
+        jobs.append({
+            "name": f"{', '.join(sorted({row['benchmark'] for row in rows}))} ({ids})",
+            "sample": rows[0]["sample"],
+            "series": " ".join(str(row["id"]) for row in rows),
+        })
+    return jobs
 
 
 def timestamp():
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def atomic_json(path, data):
-    pending = path.with_suffix(path.suffix + ".tmp")
-    pending.write_text(json.dumps(data, separators=(",", ":"), allow_nan=False) + "\n")
-    pending.replace(path)
 
 
 def simulated_launches(path):
@@ -474,117 +495,107 @@ def case_points(series, case, result, launch_groups=()):
     return points
 
 
-def run_series(series, binary, output, key, launch_groups=(), budget=BUDGET_SECONDS, start=None):
+def log_tail(path):
+    with path.open("rb") as file:
+        file.seek(max(path.stat().st_size - LOG_TAIL_BYTES, 0))
+        lines = file.read().decode(errors="replace").splitlines()
+    return "\n".join(lines[-LOG_TAIL_LINES:])
+
+
+def report_case(series_id, case, result, points, log):
+    """Print the status of a case and, unless it is complete, why."""
+    line = f"series {series_id}, x={case['x']}: {result['status']}"
+    reason = result.get("reason") or next(
+        (point["statuses"]["mgpusim"]["reason"] for point in points if "statuses" in point), None
+    )
+    print(f"{line}: {reason}" if reason else line, flush=True)
+    if reason and log.is_file():
+        print(log_tail(log), flush=True)
+
+
+def run_series(series_list, binary, output, key, launch_groups, budget=BUDGET_SECONDS, start=None):
+    """Run the cases of every series, given by ID, within one budget."""
     start = time.monotonic() if start is None else start
     deadline = start + budget
-    write_deadline = start + WRITE_DEADLINE_SECONDS
-    output.mkdir(parents=True, exist_ok=True)
-    runs = output / "runs"
-    runs.mkdir()
-    results = {}
-    started_at = timestamp()
-    status_file = output / "results.json"
-    atomic_json(status_file, {"started_at": started_at, "cases": results})
-    for case in sorted(series["cases"], key=lambda case: case["x"]):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            result = {
-                "status": "unsupported",
-                "reason": SERIES_BUDGET_SKIP_REASON,
-            }
-        else:
-            directory = runs / str(case["case"])
-            result = run_case(binary.resolve(), case, directory, remaining)
-            # The dispatch rows are already in the results artifact.
-            for file in directory.glob("timing.sqlite3*"):
-                file.unlink()
-        results[str(case["case"])] = result
-        atomic_json(status_file, {"started_at": started_at, "cases": results})
-        report_db.put_points(
-            key, case_points(series, case, result, launch_groups), deadline=write_deadline
-        )
-        result["published"] = True
-        atomic_json(status_file, {"started_at": started_at, "cases": results})
-        print(f"{case['x']}: {result['status']}", flush=True)
-
-
-def final_progress(series_list, results, started_at):
-    total = completed = 0
+    write = partial(report_db.put_points, key, deadline=start + WRITE_DEADLINE_SECONDS)
+    skipped = []
     for series_id, series in series_list.items():
-        cases = results.get(series_id, {}).get("cases", {})
-        for case in series["cases"]:
-            total += 1
-            result = cases.get(str(case["case"]), {})
-            # A case counts only once the database has its points.
-            if result.get("status") != "complete" or not result.get("published"):
+        directory = output / str(series_id)
+        directory.mkdir(parents=True)
+        for case in sorted(series["cases"], key=lambda case: case["x"]):
+            case_directory = directory / str(case["case"])
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                result = {
+                    "status": "unsupported",
+                    "reason": SERIES_BUDGET_SKIP_REASON,
+                }
+            else:
+                result = run_case(binary.resolve(), case, case_directory, remaining)
+            points = case_points(series, case, result, launch_groups[series_id])
+            report_case(series_id, case, result, points, case_directory / "stdout.log")
+            if remaining > 0:
+                shutil.rmtree(case_directory)
+                write(points)
                 continue
-            simulated = result["launches"]
-            paired = paired_timings(
-                series["benchmark"], case["launches"], simulated, kernel_names(simulated)
-            )
-            completed += None not in paired
-    return {
-        "started_at": started_at or None,
-        "updated_at": timestamp(),
-        "total": total,
-        "running": 0,
-        "queued": 0,
-        "completed": completed,
-        "unsuccessful": total - completed,
-        "points": point_count(series_list.values()),
-    }
-
-
-def selected_series(reference, benchmark):
-    return {row["id"]: reference["series"][row["id"]] for row in matrix_rows(reference, benchmark)}
+            # The budget stays expired, so every later case is skipped too.
+            if skipped and len(skipped) + len(points) > SKIPPED_WRITE_POINTS:
+                write(skipped)
+                skipped = []
+            skipped = skipped + points
+    if skipped:
+        write(skipped)
 
 
 def plan(reference, args):
     report_db.dsn()  # Fail before any work when the secret is missing.
     key = run_key(args.tag, args.run_id)
+    jobs = matrix_jobs(reference, args.benchmark)
     rows = matrix_rows(reference, args.benchmark)
     series_list = [reference["series"][row["id"]] for row in rows]
-    progress = queued_progress(series_list)
     report_db.open_run(
         key,
         report_header(args.version, args.revision),
         benchmark_definitions(series_list),
-        progress,
+        queued_progress(series_list),
     )
     print(f"run_key={key}")
-    print(f"started_at={progress['started_at']}")
     print(f"url={SITE_URL}{key}")
-    print("shards=" + json.dumps(matrix_shards(rows), separators=(",", ":")))
+    print("jobs=" + json.dumps(jobs, separators=(",", ":")))
 
 
 def sweep(reference, args):
     start = time.monotonic()
-    series = reference["series"][args.series]
-    # Every series of the benchmark declares the same definition.
+    series_list = {i: reference["series"][i] for i in args.series}
+    names = {series["benchmark"] for series in series_list.values()}
+    # Every series of a benchmark declares the same definition.
     benchmarks = benchmark_definitions(
-        [peer for peer in reference["series"] if peer["benchmark"] == series["benchmark"]]
+        [peer for peer in reference["series"] if peer["benchmark"] in names]
     )
     # Reopens the run if it was marked failed and a failed job is re-run.
     report_db.open_run(
         args.run_key,
         report_header(args.version, args.revision),
         benchmarks,
-        queued_progress([series]),
+        queued_progress(list(series_list.values())),
         deadline=start + WRITE_DEADLINE_SECONDS,
     )
-    labels = series_launch_groups(series, benchmarks[series["benchmark"]])
-    run_series(series, args.binary, args.output, args.run_key, labels, start=start)
+    labels = {
+        i: series_launch_groups(series, benchmarks[series["benchmark"]])
+        for i, series in series_list.items()
+    }
+    run_series(series_list, args.binary, args.output, args.run_key, labels, start=start)
 
 
 def finalize(reference, args):
-    results = {
-        int(path.parent.name.removeprefix("series-")): json.loads(path.read_text())
-        for path in args.artifacts.glob("series-*/results.json")
-    }
-    progress = final_progress(selected_series(reference, args.benchmark), results, args.started_at)
     state = "completed" if args.sweep_result == "success" else "failed"
-    report_db.finish_run(args.run_key, state, progress)
-    print(f"{state}: {progress['completed']}/{progress['total']} configurations complete")
+    # Keeps the progress that plan declared; the report counts the stored points.
+    report_db.finish_run(args.run_key, state, None)
+    print(state)
+
+
+def series_ids(text):
+    return [int(number) for number in text.split()]
 
 
 def main():
@@ -604,7 +615,7 @@ def main():
     plan_parser.add_argument("--run-id", required=True)
     run = sub.add_parser("run")
     run.set_defaults(function=sweep)
-    run.add_argument("series", type=int)
+    run.add_argument("series", type=series_ids, help="space-separated series IDs")
     run.add_argument("binary", type=Path)
     run.add_argument("output", type=Path)
     run.add_argument("--run-key", required=True)
@@ -613,10 +624,7 @@ def main():
         parser.add_argument("--revision", required=True)
     final = sub.add_parser("finalize")
     final.set_defaults(function=finalize)
-    final.add_argument("artifacts", type=Path)
-    final.add_argument("--benchmark")
     final.add_argument("--run-key", required=True)
-    final.add_argument("--started-at", default="")
     final.add_argument("--sweep-result", required=True)
     args = p.parse_args()
     args.function(read_reference(args.reference or REFERENCES), args)
