@@ -34,6 +34,12 @@ REFERENCES = [
 ]
 HARDWARE_VALUE_NAME = "MI300X kernel time (median)"
 SUPPLEMENTARY_HARDWARE_KEY = "mi300x_supplementary"
+# The report groups, by the kind that the reference gives each series. The
+# report's accuracy summary covers the headline group by default.
+GROUPS = {
+    "micro": {"name": "Micro benchmarks"},
+    "full": {"name": "Full benchmarks", "headline": True},
+}
 COMMON = [
     "-arch=cdna3",
     "-gpu=mi300x",
@@ -60,6 +66,13 @@ def read_reference(paths):
     for path in paths:
         with gzip.open(path, "rt") as file:
             series += json.load(file)["series"]
+    kinds = {}
+    for row in series:
+        bench, kind = row["benchmark"], row.get("kind")
+        if kind not in GROUPS:
+            raise ValueError(f"A series of {bench} has kind {kind!r}, not one of {list(GROUPS)}")
+        if kinds.setdefault(bench, kind) != kind:
+            raise ValueError(f"{bench} mixes kinds")
     return {"series": series}
 
 
@@ -303,7 +316,7 @@ def report_header(version, revision):
         "description": f"Simulation commit {revision}. Each chart compares one dispatch "
         "with its median timing on an MI300X.",
         "live": True,  # Required by the schema; the database derives it from the run state.
-        "groups": {"mi300x": {"name": "AMD MI300X"}},
+        "groups": GROUPS,
     }
 
 
@@ -428,7 +441,7 @@ def case_points(series, case, result, launch_groups=()):
     for index, real in enumerate(hardware):
         point = {
             "benchmark": bench,
-            "group": "mi300x",
+            "group": series["kind"],
             "x": case["x"],
             "non_scaling_params": {
                 "launch": f"#{index + 1} {base_kernel_name(real[0])}",
