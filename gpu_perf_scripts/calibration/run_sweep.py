@@ -94,6 +94,11 @@ SPECS = {
     "cache_latency":        {"sample": "cache_latency",        "scaling_flag": "-array-bytes",
                              "params": {"cacheline_bytes": "-cacheline-bytes",
                                         "measure_laps": "-measure-laps", "rng_seed": "-seed"}},
+    "cache_latency_vector": {"sample": "cache_latency_vector", "scaling_flag": "-array-bytes",
+                             "params": {"cacheline_bytes": "-cacheline-bytes", "measure_laps": "-measure-laps",
+                                        "rng_seed": "-seed", "active_lanes": "-active-lanes",
+                                        "num_accesses": "-num-accesses"},
+                             "measured_chase": "vector_pointer_chase_kernel"},
     # Launch-overhead microbench. The GT's kernel_ms_mean for empty_kernel is the
     # real launch_sync_us (per-launch round-trip; see summarize_ground_truth.py),
     # so the sim's single empty launch (kernel_time = the model's per-launch
@@ -239,10 +244,12 @@ def sample_args(spec, scaling_value, ns):
     return args
 
 
-def run_one(binary, args, work_dir, per_run_timeout):
+def run_one(binary, args, work_dir, per_run_timeout, measured_chase=None):
     """Run the sample under the per-run timeout; return kernel_time (s) or None."""
     run_dir = tempfile.mkdtemp(dir=work_dir)
     cmd = [binary] + COMMON + args + ["-metric-file-name", "t"]
+    if measured_chase:
+        cmd.append("-report-kernel-dispatches")
     try:
         subprocess.run(cmd, cwd=run_dir, timeout=per_run_timeout,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -255,6 +262,18 @@ def run_one(binary, args, work_dir, per_run_timeout):
         return None
     try:
         con = sqlite3.connect(db)
+        if measured_chase:
+            try:
+                launches = con.execute(
+                    "SELECT Kernel, GridX, GridY, GridZ, GroupX, GroupY, GroupZ, EndPS - StartPS "
+                    "FROM mgpusim_kernel_dispatches ORDER BY StartPS, TaskID"
+                ).fetchall()
+            finally:
+                con.close()
+            if (len(launches) == 2 and launches[0][:-1] == launches[1][:-1]
+                    and launches[1][0] == measured_chase and launches[1][-1] > 0):
+                return launches[1][-1] / 1e12
+            return None
         row = con.execute("SELECT Value FROM mgpusim_metrics "
                           "WHERE What='kernel_time' AND Location='Driver' LIMIT 1;").fetchone()
         con.close()
@@ -309,7 +328,7 @@ def main():
         sargs = sample_args(spec, sval, ns)
         key = tuple(sargs)
         cached = key in cache
-        kt = cache[key] if cached else run_one(binary, sargs, work_dir, per_run)
+        kt = cache[key] if cached else run_one(binary, sargs, work_dir, per_run, spec.get("measured_chase"))
         cache[key] = kt
         tag = f"[{i}/{len(configs)}] {sname}={sval} {_json.dumps(ns, separators=(',', ':'))}"
         if isinstance(kt, float):

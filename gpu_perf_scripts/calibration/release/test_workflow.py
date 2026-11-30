@@ -181,6 +181,31 @@ class PointTest(unittest.TestCase):
                     self.assertNotIn("statuses", point)
 
 
+    def test_vector_chase_pairs_the_second_dispatch_for_each_lane_count(self):
+        name = "vector_pointer_chase_kernel"
+        for lanes in (1, 64):
+            geometry = [lanes, 1, 1, lanes, 1, 1]
+            hardware = [name, *geometry, 2000]
+            primer = [name, *geometry, 100]
+            measured = [name, *geometry, 1500]
+            wrong_size = [name, 65 - lanes, *geometry[1:], 1500]
+            scalar = ["pointer_chase_kernel", *geometry, 1500]
+            for real, simulated, expected in (
+                (hardware, [primer, measured], 1500),
+                (hardware, [primer], None),
+                (hardware, [primer, measured, measured], None),
+                (hardware, [wrong_size, measured], None),
+                (hardware, [primer, wrong_size], None),
+                (hardware, [scalar, measured], None),
+                (hardware, [primer, scalar], None),
+                (scalar, [scalar, scalar], None),
+            ):
+                with self.subTest(lanes=lanes, real=real, simulated=simulated):
+                    series = {**SERIES, "benchmark": "cache_latency_vector",
+                              "cases": [{"case": 1, "x": 64, "launches": [real]}]}
+                    self.assertEqual(point_for(series, simulated)["values"]["mgpusim"], expected)
+
+
 class CfdLaunchGroupTest(unittest.TestCase):
     def setUp(self):
         self.hardware = [[f"{name}(int)", *SHAPE, 2000] for name in CFD_NAMES]

@@ -401,17 +401,23 @@ def queued_progress(series_list):
 
 
 def paired_timings(bench, hardware, simulated, demangled):
-    # The cache-latency sample launches a primer before the measured
-    # pointer chase. The hardware reference records only the latter.
+    # Hardware times only the second dispatch. A vector trace containing
+    # just the primer is indistinguishable from one containing just the chase.
+    paired = [None] * len(hardware)
+    chase_kernels = {
+        "cache_latency": "pointer_chase_kernel",
+        "cache_latency_vector": "vector_pointer_chase_kernel",
+    }
     if (
-        bench == "cache_latency"
+        bench in chase_kernels
         and len(hardware) == 1
         and len(simulated) == 2
-        and base_kernel_name(hardware[0][0]) == "pointer_chase_kernel"
+        and base_kernel_name(hardware[0][0]) == chase_kernels[bench]
         and same_dispatch(hardware[0], simulated[0], demangled)
     ):
         simulated = simulated[1:]
-    paired = [None] * len(hardware)
+    elif bench == "cache_latency_vector":
+        return paired
     if len(simulated) == len(hardware):
         for index, (real, sim) in enumerate(zip(hardware, simulated)):
             if (
