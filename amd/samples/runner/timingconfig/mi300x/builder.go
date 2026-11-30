@@ -21,6 +21,7 @@ import (
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/emu/cdna3"
@@ -88,6 +89,7 @@ type Builder struct {
 	numShaderArray                 int
 	l2CacheSize                    uint64
 	l2BankLatency                  int
+	l2DirIssueWindow               int
 	mallCacheSize                  uint64
 	mallBankLatency                int
 	numMemoryBank                  int
@@ -216,6 +218,13 @@ func (b Builder) WithNumShaderArray(numShaderArray int) Builder {
 // WithL2CacheSize sets the size of the L2 cache.
 func (b Builder) WithL2CacheSize(size uint64) Builder {
 	b.l2CacheSize = size
+	return b
+}
+
+// WithL2DirIssueWindow sets the number of L2 directory output entries visible
+// to arbitration. Zero selects the platform preset and one selects FIFO.
+func (b Builder) WithL2DirIssueWindow(window int) Builder {
+	b.l2DirIssueWindow = window
 	return b
 }
 
@@ -627,6 +636,12 @@ func (b *Builder) buildL2Caches() {
 	spec.NumReqPerCycle = 64
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
+	spec.DirIssueWindow = b.l2DirIssueWindow
+	if spec.DirIssueWindow == 0 {
+		// The Gaussian calibration compared all windows in the 64-entry output queue.
+		spec.DirIssueWindow = 31
+	}
+	spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
 	spec.BankLatency = b.l2BankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightFetches = 512

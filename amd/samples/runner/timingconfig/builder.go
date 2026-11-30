@@ -55,6 +55,8 @@ type Builder struct {
 	allocator          gpuruntime.AllocatorType
 	waferMesh          waferscale.Mesh
 
+	mi300xL2DirIssueWindow int
+
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
 }
@@ -124,6 +126,13 @@ func (b Builder) WithAllocator(allocator gpuruntime.AllocatorType) Builder {
 // has one GPU per non-host position of its mesh.
 func (b Builder) WithGPUType(gpuType string) Builder {
 	b.gpuType = gpuType
+	return b
+}
+
+// WithMI300XL2DirIssueWindow overrides the MI300X L2 directory issue window.
+// Zero uses the preset. Other GPU types ignore it.
+func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
+	b.mi300xL2DirIssueWindow = window
 	return b
 }
 
@@ -347,6 +356,7 @@ func (b *Builder) createGPUBuilder(
 	switch kind {
 	case "mi300x":
 		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)
