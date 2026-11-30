@@ -5,7 +5,8 @@ the commit referenced by the release tag. Run it manually for a preview; the
 optional benchmark parameter limits a manual run to one benchmark.
 
 The `plan` job opens a run in the hosted calibration report and declares every
-selected benchmark. Each fixed-parameter series then runs on one standard Linux
+selected benchmark and the run's total number of points (one per hardware
+launch), so the report counts points not yet written as queued. Each fixed-parameter series then runs on one standard Linux
 GitHub-hosted runner, with at most 40 series jobs at once. A series processes
 increasing scaling values within a shared 5.5-hour simulation budget. When the
 budget expires, the active simulation is terminated and the remaining cases are
@@ -130,6 +131,18 @@ Only plan cases with simulator `args` are used. The builder checks that the
 collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
+
+Each series has a `kind`, `micro` or `full`, which must be the same for every
+series of a benchmark. The report shows the kinds as two groups, "Micro
+benchmarks" and "Full benchmarks", and its accuracy summary covers the full
+benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
+(13 benchmarks, 3,618 series, 16,438 points) and the full benchmarks those of tier
+2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
+the `tier` that the plan gives each case, and fail on any other tier.
+`code_fetch_latency` and `strided_access`, whose builders read no plan, are
+always `micro`. Both groups are declared even in a run limited to one benchmark.
+In such a run of a micro benchmark the default summary is empty until its group
+is selected.
 
 The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. Each series
@@ -365,8 +378,18 @@ default), and every row within the limits of the sample.
 ## Comparison
 
 The simulator records individual dispatch intervals when
-`-report-kernel-dispatches` is enabled. A comparison requires matching kernel
-names, launch order and grid and workgroup dimensions. The report shows
+`-report-kernel-dispatches` is enabled.
+
+Batch timing runs pass `-kernel-only-tracing`. Driver launch intervals provide
+total kernel time. Each GPU's busy time includes the incoming launch's wait at
+the command processor and its handling interval. Per-dispatch rows report only
+the handling interval. Ordinary timing runs retain full task tracking. With
+`-kernel-only-tracing`, requesting detailed reports or visual tracing restores
+the full task stream. An enabled AkitaRTM monitor sees the selected tasks; the
+batch commands already pass `-disable-rtm`. Emulation ignores the timing option.
+
+A comparison requires matching kernel names, launch order and grid and
+workgroup dimensions. The report shows
 verification failures with a warning and includes their timing when it is
 available and matches the hardware launch sequence. For `cache_latency`,
 pairing omits the simulated cache primer from the comparison when both simulated
@@ -400,4 +423,4 @@ Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `c++filt`. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
-a database with the calibration-report migrations applied.
+a database with the calibration-report migrations (`0001` to `0004`) applied.

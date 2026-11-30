@@ -18,7 +18,7 @@ import argparse
 import json
 from pathlib import Path
 
-from build_reference import fixed_parameters, medians, provenance, repetitions, write
+from build_reference import fixed_parameters, kind, medians, provenance, repetitions, write
 
 # Per benchmark, the series parameters other than the launch shape and the
 # case parameters. Each becomes the sample flag of the same name.
@@ -64,7 +64,7 @@ def configurations(plan, directory, max_iterations):
         if len(launches) != 1 or launches[0][0].split("(")[0] != launch[0] \
                 or launches[0][1:-1] != launch[1:]:
             raise ValueError(f"Case {case_id} measured {launches}, expected {launch}")
-        found[(case["benchmark"], case["series"], case["x"])] = (case_id, p, result)
+        found[(case["benchmark"], case["series"], case["x"])] = (case, p, result)
     return found, dropped
 
 
@@ -72,21 +72,22 @@ def build(inputs, max_iterations=MAX_ITERATIONS):
     found, dropped, replaced = {}, {}, []
     for plan, directory in inputs:
         measured, lost = configurations(plan, directory, max_iterations)
-        replaced += sorted(found[key][0] for key in measured.keys() & found.keys())
+        replaced += sorted(found[key][0]["case"] for key in measured.keys() & found.keys())
         found.update(measured)
         for reason, cases in lost.items():
             dropped.setdefault(reason, []).extend(cases)
 
     groups = {}
-    for (benchmark, _, x), (case_id, p, result) in found.items():
+    for (benchmark, _, x), (case, p, result) in found.items():
         series_keys, case_keys = PARAMETERS[benchmark]
         fixed = {key: p[key] for key in (*series_keys, *SHAPE)}
         varied = {key: p[key] for key in case_keys}
         args = [f"-{key.replace('_', '-')}={value}" for key, value in {**fixed, **varied}.items()]
         groups.setdefault(
-            (benchmark, *fixed.values()),
+            (benchmark, kind(case), *fixed.values()),
             {
                 "benchmark": benchmark,
+                "kind": kind(case),
                 "sample": benchmark,
                 "axis": "iterations",
                 "parameters": fixed,
@@ -94,7 +95,7 @@ def build(inputs, max_iterations=MAX_ITERATIONS):
             },
         )["cases"].append(
             {
-                "case": case_id,
+                "case": case["case"],
                 "x": x,
                 "parameters": varied,
                 "args": [*args, f"-iterations={x}"],

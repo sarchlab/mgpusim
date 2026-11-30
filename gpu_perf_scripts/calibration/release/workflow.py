@@ -41,10 +41,17 @@ def reference_paths(version):
 
 REFERENCES = reference_paths(BASELINE_VERSION)
 HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
+# The report groups, by the kind that the reference gives each series. The
+# report's accuracy summary covers the headline group by default.
+GROUPS = {
+    "micro": {"name": "Micro benchmarks"},
+    "full": {"name": "Full benchmarks", "headline": True},
+}
 COMMON = [
     "-arch=cdna3",
     "-gpu=mi300x",
     "-timing",
+    "-kernel-only-tracing",
     "-verify",
     "-disable-rtm",
     "-report-kernel-dispatches",
@@ -67,6 +74,13 @@ def read_reference(paths):
     for path in paths:
         with gzip.open(path, "rt") as file:
             series += json.load(file)["series"]
+    kinds = {}
+    for row in series:
+        bench, kind = row["benchmark"], row.get("kind")
+        if kind not in GROUPS:
+            raise ValueError(f"A series of {bench} has kind {kind!r}, not one of {list(GROUPS)}")
+        if kinds.setdefault(bench, kind) != kind:
+            raise ValueError(f"{bench} mixes kinds")
     return {"series": series}
 
 
@@ -325,7 +339,7 @@ def report_header(version, revision):
         "description": f"Simulation commit {revision}. Each chart compares one dispatch "
         "with its median timing on an MI300X.",
         "live": True,  # Required by the schema; the database derives it from the run state.
-        "groups": {"mi300x": {"name": "AMD MI300X"}},
+        "groups": GROUPS,
     }
 
 
@@ -372,6 +386,11 @@ def benchmark_definitions(series_list):
     return benchmarks
 
 
+def point_count(series_list):
+    # case_points writes one point per hardware launch.
+    return sum(len(case["launches"]) for series in series_list for case in series["cases"])
+
+
 def queued_progress(series_list):
     total = sum(len(series["cases"]) for series in series_list)
     now = timestamp()
@@ -383,6 +402,7 @@ def queued_progress(series_list):
         "queued": total,
         "completed": 0,
         "unsuccessful": 0,
+        "points": point_count(series_list),
     }
 
 
@@ -427,7 +447,7 @@ def case_points(series, case, result, launch_groups=()):
     for index, real in enumerate(hardware):
         point = {
             "benchmark": bench,
-            "group": "mi300x",
+            "group": series["kind"],
             "x": case["x"],
             "non_scaling_params": {
                 "launch": f"#{index + 1} {base_kernel_name(real[0])}",
@@ -511,6 +531,7 @@ def final_progress(series_list, results, started_at):
         "queued": 0,
         "completed": completed,
         "unsuccessful": total - completed,
+        "points": point_count(series_list.values()),
     }
 
 

@@ -32,6 +32,8 @@ from workflow import (
     finalize,
     matrix_rows,
     matrix_shards,
+    plan,
+    queued_progress,
     read_reference,
     reference_paths,
     run_key,
@@ -46,6 +48,7 @@ HARDWARE = ["kernel(float*)", *SHAPE, 2000]
 SIMULATED = ["kernel", *SHAPE, 1500]
 SERIES = {
     "benchmark": "example",
+    "kind": "full",
     "sample": "example",
     "axis": "size",
     "parameters": {"block_size": 16},
@@ -89,6 +92,10 @@ class PointTest(unittest.TestCase):
         self.assertIsNone(unmatched["values"]["mgpusim"])
         self.assertEqual(unmatched["statuses"]["mgpusim"]["state"], "unsupported")
         self.assertNotIn("symbol", unmatched["statuses"]["mgpusim"])
+
+    def test_the_group_of_a_point_is_the_kind_of_its_series(self):
+        for kind in ("micro", "full"):
+            self.assertEqual(point_for({**SERIES, "kind": kind}, [SIMULATED])["group"], kind)
 
     def test_case_parameters_are_added_to_those_of_the_series(self):
         cases = [
@@ -392,6 +399,38 @@ class ReferenceTest(unittest.TestCase):
         for source in (legacy, SERIES):
             self.assertEqual(point_for(source, [SIMULATED])["values"], {"mi300x": 2000, "mgpusim": 1500})
 
+    def test_a_series_needs_a_known_kind_shared_by_its_benchmark(self):
+        unset = {key: value for key, value in SERIES.items() if key != "kind"}
+        micro = {**SERIES, "kind": "micro"}
+        for rows, message in (
+            ([SERIES, unset], "example has kind None"),
+            ([{**SERIES, "kind": "mi300x"}], "example has kind 'mi300x'"),
+            ([SERIES, micro], "example mixes kinds"),
+        ):
+            with self.subTest(message), tempfile.TemporaryDirectory() as folder:
+                # Across files, too.
+                paths = [Path(folder) / f"{i}.json.gz" for i in range(len(rows))]
+                for path, row in zip(paths, rows):
+                    with gzip.open(path, "wt") as file:
+                        json.dump({"series": [row]}, file)
+                with self.assertRaisesRegex(ValueError, message):
+                    read_reference(paths)
+
+    def test_checked_in_references_have_the_expected_kinds(self):
+        benchmarks, series, points = {}, Counter(), Counter()
+        for row in read_reference(V12_REFERENCES)["series"]:
+            benchmarks.setdefault(row["kind"], set()).add(row["benchmark"])
+            series[row["kind"]] += 1
+            points[row["kind"]] += sum(len(case["launches"]) for case in row["cases"])
+        self.assertEqual(benchmarks["micro"], {
+            "cache_latency", "code_fetch_latency", "empty_kernel", "fp16_throughput",
+            "fp32_throughput", "fp64_throughput", "instruction_cost", "int32_throughput",
+            "loop_wait", "memory_bandwidth", "mixbench", "shared_mem_bandwidth", "strided_access",
+        })
+        self.assertEqual(len(benchmarks["full"]), 34)
+        self.assertEqual(series, {"micro": 3618, "full": 110})
+        self.assertEqual(points, {"micro": 16438, "full": 454469})
+
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
         names = {}
@@ -516,9 +555,11 @@ class ReferenceTest(unittest.TestCase):
             self.assertEqual(result.getvalue().encode(), (folder / f"mi300x-strided-access-{mode}.csv").read_bytes())
 
     def test_v12_preserves_every_series_case_and_measurement(self):
-        # From the ordered measurements preceding the label unification (4bbe2b9).
+        # From the ordered measurements preceding the label unification (4bbe2b9)
+        # and the kinds, which are not measurements.
         digest = hashlib.sha256()
         for series in read_reference(V12_REFERENCES)["series"]:
+            series = {key: value for key, value in series.items() if key != "kind"}
             digest.update(json.dumps(series, sort_keys=True, separators=(",", ":")).encode() + b"\n")
         self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
 
@@ -545,6 +586,23 @@ class RunTest(unittest.TestCase):
         for tag in ("v1/2", "a b", "x" * 200):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 run_key(tag, "123")
+
+    def test_a_run_of_one_benchmark_declares_both_groups(self):
+        micro = {**SERIES, "benchmark": "micro_example", "kind": "micro"}
+        args = Namespace(benchmark="micro_example", tag="v1", run_id="1", version="v1",
+                         revision="sha")
+        with (
+            patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": "postgresql://test"}),
+            patch("workflow.report_db.open_run") as open_run,
+            patch("builtins.print"),
+        ):
+            plan({"series": [SERIES, micro]}, args)
+        _, report, benchmarks, _ = open_run.call_args.args
+        self.assertEqual(report["groups"], {
+            "micro": {"name": "Micro benchmarks"},
+            "full": {"name": "Full benchmarks", "headline": True},
+        })
+        self.assertEqual(list(benchmarks), ["micro_example"])
 
     def test_each_case_is_written_once_as_soon_as_it_ends(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -612,8 +670,17 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs, {"start": 1000})
         self.assertLess(BUDGET_SECONDS, WRITE_DEADLINE_SECONDS)
 
+    def test_progress_declares_the_points_the_cases_write(self):
+        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE, HARDWARE]}]}
+        queued = {"status": "queued", "reason": "Not run yet."}
+        written = sum(len(case_points(s, c, queued)) for s in (SERIES, other) for c in s["cases"])
+        self.assertEqual(written, 5)
+        progress = queued_progress([SERIES, other])
+        self.assertEqual((progress["total"], progress["points"]), (4, 5))
+        self.assertEqual(final_progress({0: SERIES, 1: other}, {}, "")["points"], 5)
+
     def test_finalize_counts_configurations_and_sets_the_state(self):
-        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE]}]}
+        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE, HARDWARE]}]}
         reference = {"series": [SERIES, other]}
         with tempfile.TemporaryDirectory() as folder:
             artifact = Path(folder) / "series-0"
@@ -647,6 +714,7 @@ class RunTest(unittest.TestCase):
                             "queued": 0,
                             "completed": 1,
                             "unsuccessful": 3,
+                            "points": 5,
                         },
                     )
         self.assertEqual(final_progress({}, {}, "")["started_at"], None)

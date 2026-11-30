@@ -27,7 +27,7 @@ from calib_common import parse_ns, xparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
-COMMON = ["-timing", "-arch", "cdna3", "-gpu", "mi300x", "-disable-rtm"]
+COMMON = ["-timing", "-kernel-only-tracing", "-arch", "cdna3", "-gpu", "mi300x", "-disable-rtm"]
 
 # benchmark -> {sample dir, scaling-value flag, ground-truth-param -> CLI flag}.
 #

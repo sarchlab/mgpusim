@@ -32,6 +32,7 @@ CFD_NAMES = [
 def example(block_size):
     return {
         "benchmark": "example",
+        "kind": "micro",
         "sample": "example",
         "axis": "size",
         "parameters": {"block_size": block_size},
@@ -48,6 +49,7 @@ REFERENCE = {
         example(32),
         {
             "benchmark": "altis_cfd",
+            "kind": "full",
             "sample": "altis_cfd",
             "axis": "size",
             "parameters": {"block_size": 256},
@@ -112,13 +114,20 @@ class DatabaseTest(unittest.TestCase):
         lines = self.plan()
         key = lines["run_key"]
         state, progress = self.run_state(key)
-        self.assertEqual((state, progress["total"], progress["queued"]), ("running", 8, 8))
+        self.assertEqual((state, progress["total"], progress["queued"], progress["points"]),
+                         ("running", 8, 8, 166))
         self.assertEqual(
             self.query("""SELECT b.key, array_agg(p.key ORDER BY p.ordinal) FROM cr.benchmarks b
                           JOIN cr.runs r ON r.id = b.run_id JOIN cr.params p ON p.benchmark_id = b.id
                           WHERE r.key = %s GROUP BY b.key ORDER BY b.key""", key),
             [("altis_cfd", ["size", "launch", "block_size", "launch_group"]),
              ("example", ["size", "launch", "block_size"])],
+        )
+
+        self.assertEqual(
+            self.query("""SELECT g.key, g.name, g.headline FROM cr.groups g
+                          JOIN cr.runs r ON r.id = g.run_id WHERE r.key = %s ORDER BY g.id""", key),
+            [("micro", "Micro benchmarks", False), ("full", "Full benchmarks", True)],
         )
 
         timeout = {"status": "timeout", "reason": "Series budget expired during this configuration."}
@@ -133,8 +142,9 @@ class DatabaseTest(unittest.TestCase):
         state, progress = self.run_state(key)
         self.assertEqual(state, "completed")
         self.assertEqual(
-            {k: progress[k] for k in ("started_at", "total", "completed", "unsuccessful")},
-            {"started_at": lines["started_at"], "total": 8, "completed": 4, "unsuccessful": 4},
+            {k: progress[k] for k in ("started_at", "total", "completed", "unsuccessful", "points")},
+            {"started_at": lines["started_at"], "total": 8, "completed": 4, "unsuccessful": 4,
+             "points": 166},
         )
         rows = self.query(
             """SELECT b.key, count(DISTINCT pl.id), count(DISTINCT pt.id),
@@ -150,6 +160,13 @@ class DatabaseTest(unittest.TestCase):
             ("altis_cfd", 80, 160, 80, ["unsupported"]),
             ("example", 2, 6, 3, ["failed", "timeout", "unsupported"]),
         ])
+        self.assertEqual(
+            self.query(
+                """SELECT DISTINCT b.key, g.key FROM cr.plots pl JOIN cr.runs r ON r.id = pl.run_id
+                   JOIN cr.benchmarks b ON b.id = pl.benchmark_id
+                   JOIN cr.groups g ON g.id = pl.group_id WHERE r.key = %s ORDER BY b.key""", key),
+            [("altis_cfd", "full"), ("example", "micro")],
+        )
         labels = self.query(
             """SELECT DISTINCT pl.params ->> 'launch_group' FROM cr.plots pl
                JOIN cr.runs r ON r.id = pl.run_id JOIN cr.benchmarks b ON b.id = pl.benchmark_id
@@ -200,7 +217,8 @@ class DatabaseTest(unittest.TestCase):
         key = lines["run_key"]
         self.sweep(key, 0, [COMPLETE] * 3)
         self.finalize(key, lines["started_at"], "failure")
-        self.assertEqual(self.run_state(key)[0], "failed")
+        state, progress = self.run_state(key)
+        self.assertEqual((state, progress["points"]), ("failed", 166))
 
         # Re-running a failed series job reopens the run before writing.
         self.sweep(key, 1, [COMPLETE] * 3)

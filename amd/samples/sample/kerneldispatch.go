@@ -38,7 +38,7 @@ func (r *reporter) injectKernelDispatchRecorder(s *simulation.Simulation) {
 // TaskEnded records the command processor's dispatch interval, independent of
 // time spent waiting in the simulated driver's queue or returning a completion.
 func (r *kernelDispatchRecorder) TaskEnded(task tasks.Task) {
-	if task.Kind != tasks.KindReqIn || task.What != "LaunchKernelReq" {
+	if task.Kind != tasks.KindReqIn || task.What != launchKernelRequest {
 		return
 	}
 	msg, ok := task.Detail.(messaging.Msg)

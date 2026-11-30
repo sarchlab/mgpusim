@@ -51,12 +51,12 @@ type cacheLatencyTracer struct {
 }
 
 type cacheHitRateTracer struct {
-	tracer *tracing.TagCountTracer
+	tracer *reportTagCounts
 	cache  naming.Named
 }
 
 type tlbHitRateTracer struct {
-	tracer *tracing.TagCountTracer
+	tracer *reportTagCounts
 	tlb    naming.Named
 }
 
@@ -148,7 +148,7 @@ func (r *reporter) injectKernelTimeTracer(s *simulation.Simulation) {
 
 	tracer := tracing.NewBusyTimeTracer(
 		func(task tasks.Task) bool {
-			return task.What == "*driver.LaunchKernelCommand"
+			return task.What == launchKernelCommand
 		})
 	s.TaskTracker().Subscribe(tracer, driverComp)
 	r.kernelTimeTracer = &kernelTimeTracer{tracer: tracer, comp: driverComp}
@@ -157,7 +157,7 @@ func (r *reporter) injectKernelTimeTracer(s *simulation.Simulation) {
 		if strings.Contains(comp.Name(), "CommandProcessor") {
 			tracer := tracing.NewBusyTimeTracer(
 				func(task tasks.Task) bool {
-					return task.What == "LaunchKernelReq"
+					return task.What == launchKernelRequest
 				})
 			s.TaskTracker().Subscribe(tracer, comp.(naming.Named))
 			r.perGPUKernelTimeTracers = append(
@@ -236,8 +236,7 @@ func (r *reporter) injectCacheHitRateTracer(s *simulation.Simulation) {
 
 	for _, comp := range s.Components() {
 		if strings.Contains(comp.Name(), "Cache") {
-			tracer := tracing.NewTagCountTracer(
-				func(task tasks.Task) bool { return true })
+			tracer := newReportTagCounts()
 			r.cacheHitRateTracers = append(r.cacheHitRateTracers,
 				&cacheHitRateTracer{
 					tracer: tracer,
@@ -255,8 +254,7 @@ func (r *reporter) injectTLBHitRateTracer(s *simulation.Simulation) {
 
 	for _, comp := range s.Components() {
 		if strings.Contains(comp.Name(), "TLB") {
-			tracer := tracing.NewTagCountTracer(
-				func(task tasks.Task) bool { return true })
+			tracer := newReportTagCounts()
 			r.tlbHitRateTracers = append(r.tlbHitRateTracers,
 				&tlbHitRateTracer{
 					tracer: tracer,
