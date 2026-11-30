@@ -4,7 +4,9 @@ import (
 	"log"
 	"math"
 
+	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
 //nolint:gocyclo,funlen
@@ -19,6 +21,8 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVSUBF32(state)
 	case 3:
 		u.runVSUBREVF32(state)
+	case 4:
+		u.runVFMACF64(state)
 	case 5:
 		u.runVMULF32(state)
 	case 6:
@@ -71,6 +75,8 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVADDU16(state)
 	case 42:
 		u.runVLSHLREVB16(state)
+	case 43:
+		u.runVLSHRREVB16(state)
 	case 52:
 		u.runVADDU32(state)
 	case 53:
@@ -298,6 +304,28 @@ func (u *ALU) runVLSHRREVB32(state emu.InstEmuState) {
 	}
 }
 
+func (u *ALU) runVLSHRREVB16(state emu.InstEmuState) {
+	inst := state.Inst()
+	exec := state.EXEC()
+	for lane := 0; lane < 64; lane++ {
+		if exec&(1<<uint(lane)) == 0 {
+			continue
+		}
+		shift := uint32(state.ReadOperand(inst.Src0, lane))
+		value := uint32(state.ReadOperand(inst.Src1, lane))
+		if inst.IsSdwa {
+			shift = u.sdwaRead(shift, inst.Src0Sel, inst.Src0Sext)
+			value = u.sdwaRead(value, inst.Src1Sel, inst.Src1Sext)
+		}
+		result := uint32(uint16(value) >> (shift & 15))
+		if inst.IsSdwa {
+			old := uint32(state.ReadOperand(inst.Dst, lane))
+			result = u.sdwaDstSelect(old, result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(result))
+	}
+}
+
 func (u *ALU) runVASHRREVI32(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
@@ -340,8 +368,8 @@ func (u *ALU) runVANDB32(state emu.InstEmuState) {
 			if exec&(1<<uint(i)) == 0 {
 				continue
 			}
-			src0 := u.sdwaSrcSelect(uint32(state.ReadOperand(inst.Src0, i)), inst.Src0Sel)
-			src1 := u.sdwaSrcSelect(uint32(state.ReadOperand(inst.Src1, i)), inst.Src1Sel)
+			src0 := u.sdwaRead(uint32(state.ReadOperand(inst.Src0, i)), inst.Src0Sel, inst.Src0Sext)
+			src1 := u.sdwaRead(uint32(state.ReadOperand(inst.Src1, i)), inst.Src1Sel, inst.Src1Sext)
 			dst := src0 & src1
 			dst = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), dst, inst.DstSel, inst.DstUnused)
 			state.WriteOperand(inst.Dst, i, uint64(dst))
@@ -365,8 +393,8 @@ func (u *ALU) runVORB32(state emu.InstEmuState) {
 			if exec&(1<<uint(i)) == 0 {
 				continue
 			}
-			src0 := u.sdwaSrcSelect(uint32(state.ReadOperand(inst.Src0, i)), inst.Src0Sel)
-			src1 := u.sdwaSrcSelect(uint32(state.ReadOperand(inst.Src1, i)), inst.Src1Sel)
+			src0 := u.sdwaRead(uint32(state.ReadOperand(inst.Src0, i)), inst.Src0Sel, inst.Src0Sext)
+			src1 := u.sdwaRead(uint32(state.ReadOperand(inst.Src1, i)), inst.Src1Sel, inst.Src1Sext)
 			dst := src0 | src1
 			dst = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), dst, inst.DstSel, inst.DstUnused)
 			state.WriteOperand(inst.Dst, i, uint64(dst))
@@ -390,8 +418,8 @@ func (u *ALU) runVXORB32(state emu.InstEmuState) {
 			if exec&(1<<uint(i)) == 0 {
 				continue
 			}
-			src0 := u.sdwaSrcSelect(uint32(state.ReadOperand(inst.Src0, i)), inst.Src0Sel)
-			src1 := u.sdwaSrcSelect(uint32(state.ReadOperand(inst.Src1, i)), inst.Src1Sel)
+			src0 := u.sdwaRead(uint32(state.ReadOperand(inst.Src0, i)), inst.Src0Sel, inst.Src0Sext)
+			src1 := u.sdwaRead(uint32(state.ReadOperand(inst.Src1, i)), inst.Src1Sel, inst.Src1Sext)
 			dst := src0 ^ src1
 			dst = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), dst, inst.DstSel, inst.DstUnused)
 			state.WriteOperand(inst.Dst, i, uint64(dst))
@@ -414,7 +442,7 @@ func (u *ALU) runVMACF32(state emu.InstEmuState) {
 	}
 }
 
-// runVFMAMKF32 implements v_fmamk_f32 / v_madmk_f32 (opcode 23)
+// runVFMAMKF32 implements CDNA3 v_fmamk_f32 (opcode 23)
 // D = S0 * K + S1
 func (u *ALU) runVFMAMKF32(state emu.InstEmuState) {
 	inst := state.Inst()
@@ -426,12 +454,12 @@ func (u *ALU) runVFMAMKF32(state emu.InstEmuState) {
 		}
 		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
 		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
-		dst := src0*k + src1
+		dst := bitops.FMAF32(src0, k, src1)
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
 	}
 }
 
-// runVFMAAKF32 implements v_fmaak_f32 / v_madak_f32 (opcode 24)
+// runVFMAAKF32 implements CDNA3 v_fmaak_f32 (opcode 24)
 // D = S0 * S1 + K
 func (u *ALU) runVFMAAKF32(state emu.InstEmuState) {
 	inst := state.Inst()
@@ -443,7 +471,7 @@ func (u *ALU) runVFMAAKF32(state emu.InstEmuState) {
 		}
 		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
 		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
-		dst := src0*src1 + k
+		dst := bitops.FMAF32(src0, src1, k)
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
 	}
 }
@@ -626,6 +654,37 @@ func (u *ALU) runVSUBREVU32(state emu.InstEmuState) {
 	}
 }
 
+// VOP2 expands a floating-point literal by placing its bits in the high word
+// of the double. Float inline constants are represented as Go float64 values.
+func readF64Operand(state emu.InstEmuState, operand *insts.Operand, lane int) float64 {
+	switch operand.OperandType {
+	case insts.FloatOperand:
+		if operand.Code == 248 {
+			// CDNA3 inline 1/(2π) uses the ISA's exact double encoding.
+			return math.Float64frombits(0x3fc45f306dc9c882)
+		}
+		return operand.FloatValue
+	case insts.LiteralConstant:
+		return math.Float64frombits(uint64(operand.LiteralConstant) << 32)
+	default:
+		return math.Float64frombits(state.ReadOperand(operand, lane))
+	}
+}
+
+func (u *ALU) runVFMACF64(state emu.InstEmuState) {
+	inst := state.Inst()
+	exec := state.EXEC()
+	for lane := 0; lane < 64; lane++ {
+		if exec&(1<<uint(lane)) == 0 {
+			continue
+		}
+		a := readF64Operand(state, inst.Src0, lane)
+		b := readF64Operand(state, inst.Src1, lane)
+		acc := readF64Operand(state, inst.Dst, lane)
+		state.WriteOperand(inst.Dst, lane, math.Float64bits(math.FMA(a, b, acc)))
+	}
+}
+
 // runVFMACF32 implements v_fmac_f32 (fused multiply-add, dst = src0 * src1 + dst)
 func (u *ALU) runVFMACF32(state emu.InstEmuState) {
 	inst := state.Inst()
@@ -637,7 +696,7 @@ func (u *ALU) runVFMACF32(state emu.InstEmuState) {
 		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
 		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
 		dst := math.Float32frombits(uint32(state.ReadOperand(inst.Dst, i)))
-		dst = src0*src1 + dst
+		dst = bitops.FMAF32(src0, src1, dst)
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
 	}
 }

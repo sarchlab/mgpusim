@@ -1,9 +1,12 @@
 package cdna3
 
 import (
+	"bytes"
+	"encoding/binary"
 	"math"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
@@ -239,7 +242,7 @@ func TestVOP3aPkAddF16(t *testing.T) {
 	alu := NewALU(nil)
 	state := newMockInstState()
 	state.inst.FormatType = insts.VOP3a
-	state.inst.Opcode = 929
+	state.inst.Opcode = 911
 	state.inst.Src0 = &insts.Operand{}
 	state.inst.Src1 = &insts.Operand{}
 	state.inst.Dst = &insts.Operand{}
@@ -341,5 +344,315 @@ func TestSOPKCmpK(t *testing.T) {
 			t.Fatalf("%s (opcode %d): expected SCC=%d, got %d",
 				c.name, c.opcode, c.want, state.scc)
 		}
+	}
+}
+
+func TestVOP2FMACF64(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	inst, err := d.Decode([]byte{0x08, 0x21, 0x00, 0x08})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := newMockInstState()
+	state.inst = inst
+	state.exec = 1
+
+	// Without fusion the product rounds to 1.0 and the result would be zero.
+	delta := math.Ldexp(1, -52)
+	state.setOperand(inst.Src0, 0, math.Float64bits(1+delta))
+	state.setOperand(inst.Src1, 0, math.Float64bits(1-delta))
+	state.setOperand(inst.Dst, 0, math.Float64bits(-1))
+	state.setOperand(inst.Dst, 1, 99)
+
+	NewALU(nil).Run(state)
+
+	if got, want := math.Float64frombits(state.operands[inst.Dst][0]), -delta*delta; got != want {
+		t.Fatalf("v_fmac_f64 returned %g, want %g", got, want)
+	}
+	if got := state.operands[inst.Dst][1]; got != 99 {
+		t.Fatalf("inactive lane was overwritten: got %#x", got)
+	}
+}
+
+func TestVOP3aPkAddF32BroadcastsInlineConstant(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	// v_pk_add_f32 v[14:15], v[6:7], 1.0 neg_lo:[1,0] neg_hi:[1,0]
+	inst, err := d.Decode([]byte{0x0e, 0x41, 0xb2, 0xd3, 0x06, 0xe5, 0x01, 0x38})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := newMockInstState()
+	state.inst = inst
+	state.exec = 1
+	state.setOperand(inst.Src0, 0, f32bits(0.25)|f32bits(0.5)<<32)
+	state.setOperand(inst.Src1, 0, f32bits(1))
+
+	NewALU(nil).Run(state)
+
+	want := f32bits(0.75) | f32bits(0.5)<<32
+	if got := state.operands[inst.Dst][0]; got != want {
+		t.Fatalf("v_pk_add_f32 returned %#x, want %#x", got, want)
+	}
+}
+
+type flatLoadTestStorage struct {
+	emu.StorageAccessor
+	data    []byte
+	address uint64
+	size    uint64
+}
+
+func (s *flatLoadTestStorage) Read(_ vm.PID, addr, size uint64) []byte {
+	s.address, s.size = addr, size
+	return s.data
+}
+
+type flatLoadTestWave struct {
+	*mockInstState
+	dst  *insts.Operand
+	lane int
+	data []byte
+}
+
+func (w *flatLoadTestWave) WriteOperandBytes(operand *insts.Operand, lane int, data []byte) {
+	w.dst, w.lane, w.data = operand, lane, data
+}
+
+func TestFlatLoadDWordX3ReadsTwelveBytes(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	// global_load_dwordx3 v[0:2], v[10:11], off
+	inst, err := d.Decode([]byte{0x00, 0x80, 0x58, 0xdc, 0x0a, 0x00, 0x7f, 0x00})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wave := &flatLoadTestWave{mockInstState: newMockInstState()}
+	wave.inst = inst
+	wave.exec = 2
+	wave.setOperand(inst.Addr, 1, 0x123456780)
+	storage := &flatLoadTestStorage{data: []byte("three dwords")}
+	NewALU(storage).Run(wave)
+
+	if storage.address != 0x123456780 || storage.size != 12 {
+		t.Fatalf("load address and size: got %#x %d", storage.address, storage.size)
+	}
+	if wave.dst != inst.Dst || wave.lane != 1 || !bytes.Equal(wave.data, storage.data) {
+		t.Fatalf("wrong destination write: %v, lane=%d, data=%x", wave.dst, wave.lane, wave.data)
+	}
+}
+
+func TestVOP3aFMAF64FusesProductAndAddend(t *testing.T) {
+	state := newMockInstState()
+	state.inst.FormatType = insts.VOP3a
+	state.inst.Opcode = 460 // v_fma_f64
+	state.exec = 1
+	state.inst.Src0 = &insts.Operand{}
+	state.inst.Src1 = &insts.Operand{}
+	state.inst.Src2 = &insts.Operand{}
+	state.inst.Dst = &insts.Operand{}
+
+	// Separate multiply and add would round the product to one.
+	delta := math.Ldexp(1, -52)
+	state.setOperand(state.inst.Src0, 0, math.Float64bits(1+delta))
+	state.setOperand(state.inst.Src1, 0, math.Float64bits(1-delta))
+	state.setOperand(state.inst.Src2, 0, math.Float64bits(-1))
+	NewALU(nil).Run(state)
+
+	if got, want := math.Float64frombits(state.operands[state.inst.Dst][0]), -delta*delta; got != want {
+		t.Fatalf("v_fma_f64 returned %g, want %g", got, want)
+	}
+}
+
+func TestVOP2FMACF64InlineInvTwoPi(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	inst, err := d.Decode([]byte{0xf8, 0x20, 0x00, 0x08})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := newMockInstState()
+	state.inst = inst
+	state.exec = 1
+	state.setOperand(inst.Src1, 0, math.Float64bits(1))
+	NewALU(nil).Run(state)
+
+	const want = uint64(0x3fc45f306dc9c882)
+	if got := state.operands[inst.Dst][0]; got != want {
+		t.Fatalf("FP64 inline 1/(2π) = %#x, want %#x", got, want)
+	}
+}
+
+func TestScalarShiftAdd(t *testing.T) {
+	alu := NewALU(nil)
+	disassembler := insts.NewDisassembler()
+	disassembler.IsCDNA3 = true
+	legacy := insts.NewDisassembler()
+
+	for _, tc := range []struct {
+		name   string
+		opcode uint32
+		want   uint64
+	}{
+		{"s_lshl1_add_u32", 46, 7},
+		{"s_lshl2_add_u32", 47, 11},
+		{"s_lshl3_add_u32", 48, 19},
+		{"s_lshl4_add_u32", 49, 35},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoding := binary.LittleEndian.AppendUint32(nil, 0x80000000|tc.opcode<<23|20<<16|18<<8|10)
+			inst, err := disassembler.Decode(encoding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inst.InstName != tc.name || inst.ExeUnit != insts.ExeUnitScalar {
+				t.Fatalf("decoded %s in execution unit %v, want scalar %s", inst.InstName, inst.ExeUnit, tc.name)
+			}
+			if inst.Dst.String() != "s20" || inst.Src1.String() != "s18" || inst.Src0.String() != "s10" {
+				t.Fatalf("unexpected operands: %s, %s, %s", inst.Dst, inst.Src0, inst.Src1)
+			}
+			if _, err := legacy.Decode(encoding); err == nil {
+				t.Fatal("GCN3 unexpectedly decoded the CDNA3 scalar shift-add encoding")
+			}
+
+			state := newMockInstState()
+			state.inst = inst
+			state.SetSCC(1)
+			shift := tc.opcode - 45
+			for _, vector := range []struct {
+				src0, src1, want uint64
+				scc              byte
+			}{
+				{2, 3, tc.want, 0},
+				{0x80000000, 3, 3, 1},
+				{0xffffffff >> shift, 1 << shift, 0, 1},
+				{0xffffffff, 0xffffffff, 0xffffffff - (1 << shift), 1},
+			} {
+				state.setOperand(inst.Src0, 0, vector.src0)
+				state.setOperand(inst.Src1, 0, vector.src1)
+				alu.Run(state)
+				if got := state.ReadOperand(inst.Dst, 0); got != vector.want || state.SCC() != vector.scc {
+					t.Fatalf("inputs %#x, %#x: result = %#x, SCC = %d; want %#x, %d",
+						vector.src0, vector.src1, got, state.SCC(), vector.want, vector.scc)
+				}
+			}
+		})
+	}
+}
+
+func TestVOP3aDivFixupF32UsesNumeratorAndDenominatorInOrder(t *testing.T) {
+	alu := NewALU(nil)
+	state := newMockInstState()
+	state.inst.FormatType = insts.VOP3a
+	state.inst.Opcode = 478
+	state.inst.Src0 = &insts.Operand{}
+	state.inst.Src1 = &insts.Operand{}
+	state.inst.Src2 = &insts.Operand{}
+	state.inst.Dst = &insts.Operand{}
+	state.exec = 3
+	state.setOperand(state.inst.Src0, 0, uint64(math.Float32bits(float32(math.NaN()))))
+	state.setOperand(state.inst.Src1, 0, uint64(math.Float32bits(-2)))
+	state.setOperand(state.inst.Src2, 0, 0)
+	state.setOperand(state.inst.Src0, 1, uint64(math.Float32bits(float32(math.NaN()))))
+	state.setOperand(state.inst.Src1, 1, 0)
+	state.setOperand(state.inst.Src2, 1, uint64(math.Float32bits(-2)))
+	alu.Run(state)
+	if got := state.ReadOperand(state.inst.Dst, 0); got != 0x80000000 {
+		t.Fatalf("0 / -2 returned 0x%x, want negative zero", got)
+	}
+	if got := state.ReadOperand(state.inst.Dst, 1); got != 0xff800000 {
+		t.Fatalf("-2 / 0 returned 0x%x, want negative infinity", got)
+	}
+}
+
+func TestVOP3aPkAddF32UsesIndependentSigns(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	// v_pk_add_f32 v[2:3], v[26:27], v[6:7] op_sel_hi:[0,0]
+	// neg_lo:[0,1] neg_hi:[1,1], as emitted for Parboil LBM.
+	inst, err := d.Decode([]byte{0x02, 0x43, 0xb2, 0xd3, 0x1a, 0x0d, 0x02, 0x40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newMockInstState()
+	state.inst = inst
+	state.exec = 1
+	state.setOperand(inst.Src0, 0, f32bits(2)|f32bits(5)<<32)
+	state.setOperand(inst.Src1, 0, f32bits(3)|f32bits(7)<<32)
+
+	NewALU(nil).Run(state)
+
+	want := f32bits(-1) | f32bits(-5)<<32
+	if got := state.operands[inst.Dst][0]; got != want {
+		t.Fatalf("v_pk_add_f32 returned %#x, want %#x", got, want)
+	}
+}
+
+func TestSOPKMovI32SignExtendsImmediate(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	// s_movk_i32 s21, 0xfce0 as emitted for a LavaMD LDS address.
+	inst, err := d.Decode([]byte{0xe0, 0xfc, 0x15, 0xb0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newMockInstState()
+	state.inst = inst
+	state.setOperand(inst.SImm16, 0, 0xfce0)
+
+	NewALU(nil).Run(state)
+
+	if got := state.operands[inst.Dst][0]; got != 0xfffffce0 {
+		t.Fatalf("s_movk_i32 returned %#x, want 0xfffffce0", got)
+	}
+}
+
+func TestVOPCNotGreaterF64ReadsRegisterPairs(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	// v_cmp_ngt_f64_e32 vcc, s[0:1], v[2:3], emitted for SRAD.
+	inst, err := d.Decode([]byte{0x00, 0x04, 0xd6, 0x7c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Src0.RegCount != 2 || inst.Src1.RegCount != 2 {
+		t.Fatalf("decoded sources %v, %v, want two register pairs", inst.Src0, inst.Src1)
+	}
+	state := newMockInstState()
+	state.inst = inst
+	state.exec = 0b111
+	state.setOperand(inst.Src0, 0, math.Float64bits(3))
+	state.setOperand(inst.Src1, 0, math.Float64bits(2))
+	state.setOperand(inst.Src0, 1, math.Float64bits(3))
+	state.setOperand(inst.Src1, 1, math.Float64bits(4))
+	state.setOperand(inst.Src0, 2, math.Float64bits(math.NaN()))
+	state.setOperand(inst.Src1, 2, math.Float64bits(2))
+
+	NewALU(nil).Run(state)
+
+	if state.vcc != 0b110 {
+		t.Fatalf("v_cmp_ngt_f64 returned mask %b, want 110", state.vcc)
+	}
+}
+
+// TestSOP1SetPC checks s_setpc_b64 (29): PC = S0.
+func TestSOP1SetPC(t *testing.T) {
+	alu := NewALU(nil)
+	state := newMockInstState()
+	state.inst.FormatType = insts.SOP1
+	state.inst.Opcode = 29
+	state.inst.Src0 = &insts.Operand{}
+	state.pc = 0x2000
+
+	state.setOperand(state.inst.Src0, 0, 0x1_0000_1234)
+	alu.Run(state)
+
+	if state.pc != 0x1_0000_1234 {
+		t.Fatalf("s_setpc_b64 expected PC=0x100001234, got 0x%x", state.pc)
 	}
 }

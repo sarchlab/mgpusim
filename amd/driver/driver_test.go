@@ -50,7 +50,14 @@ func newRuntimeConfiguredFixture(
 	t *testing.T, mixed bool, configure func(*Spec), configureRuntime func(*gpuruntime.RuntimeSpec),
 ) *fixture {
 	t.Helper()
-	f := &fixture{s: sim.MakeBuilder().Build()}
+	return newFixtureWithSimulation(t, mixed, configure, configureRuntime, sim.MakeBuilder())
+}
+
+func newFixtureWithSimulation(t *testing.T, mixed bool, configure func(*Spec),
+	configureRuntime func(*gpuruntime.RuntimeSpec), builder sim.Builder,
+) *fixture {
+	t.Helper()
+	f := &fixture{s: builder.Build()}
 	pageBits := uint64(12)
 	if mixed {
 		pageBits = 11
@@ -96,6 +103,7 @@ func newRuntimeConfiguredFixture(
 	}).Build()
 	f.c.BindPort(MigrationNotificationPortName, f.pn)
 	(&noopConn{}).BindPort(f.pn)
+	f.bindDetailedPorts(spec)
 	if err := f.s.Initialize(); err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +115,17 @@ func newRuntimeConfiguredFixture(
 	f.ctx = f.r.Init()
 	f.q = f.r.CreateCommandQueue(f.ctx)
 	return f
+}
+func (f *fixture) bindDetailedPorts(spec Spec) {
+	if len(spec.PageTables) > 0 {
+		for _, name := range []string{"PageFault[0]", "PageTable[0]"} {
+			port := twowaybuffered.MakeBuilder().WithSimulation(f.s).WithSpec(twowaybuffered.Spec{
+				IncomingCapacity: 16, OutgoingCapacity: 16,
+			}).Build()
+			f.c.BindPort(name, port)
+			(&noopConn{}).BindPort(port)
+		}
+	}
 }
 func tickDriver(c *Comp) bool { return c.Middlewares.Execute.Tick() }
 func (f *fixture) running(cmd gpuruntime.Command, reqs []messaging.Msg) gpuruntime.CommandID {
@@ -169,11 +188,17 @@ func TestCopyRequestPartitioning(t *testing.T) {
 			if len(e.Requests) != count || len(f.c.State.RequestsToSend) != count {
 				t.Fatalf("requests: %+v", e)
 			}
+			if read && e.Requests[0].TrafficBytes != 12 {
+				t.Fatalf("D2H request traffic=%d, want 12", e.Requests[0].TrafficBytes)
+			}
 			if !read {
 				want := []int{0x700, 0x800, 0x1000, 0x300}
 				for i, req := range e.Requests {
 					if got := len(req.Payload.(protocol.MemCopyH2DReq).SrcBuffer); got != want[i] {
 						t.Fatalf("chunk %d=%d, want %d", i, got, want[i])
+					}
+					if req.TrafficBytes != want[i]+12 {
+						t.Fatalf("chunk %d traffic=%d, want %d", i, req.TrafficBytes, want[i]+12)
 					}
 				}
 			}

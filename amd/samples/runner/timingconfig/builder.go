@@ -10,7 +10,6 @@ import (
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
-	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/timing"
@@ -19,6 +18,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/gpubuilder"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 )
 
@@ -45,11 +45,17 @@ type Builder struct {
 	log2PageSize       uint64
 	useMagicMemoryCopy bool
 	gpuType            string
-	switchLatency      int // PCIe/interconnect switch latency in cycles
+	switchLatency      int // latency of a PCIe switch or mesh hop in cycles
+	rootComplexLatency int // latency of the PCIe root complex in cycles
 	d2hCycles          int
 	h2dCycles          int
 	pageMigration      driver.PageMigrationSpec
+	pageTable          PageTableSpec
+	hostMemory         *HostMemorySpec
 	allocator          gpuruntime.AllocatorType
+	waferMesh          waferscale.Mesh
+
+	mi300xL2DirIssueWindow int
 
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
@@ -66,10 +72,13 @@ func MakeBuilder() Builder {
 		log2PageSize:       12,
 		useMagicMemoryCopy: false,
 		gpuType:            "r9nano",
-		switchLatency:      140, // default PCIe Gen4
+		switchLatency:      140,
+		rootComplexLatency: 140,
 		d2hCycles:          300,
 		h2dCycles:          500,
 		pageMigration:      driver.DefaultPageMigrationSpec(),
+		pageTable:          DefaultPageTableSpec(),
+		waferMesh:          waferscale.DefaultMesh,
 	}
 }
 
@@ -112,9 +121,27 @@ func (b Builder) WithAllocator(allocator gpuruntime.AllocatorType) Builder {
 	return b
 }
 
-// WithGPUType sets the GPU type for timing simulation (r9nano or mi300x).
+// WithGPUType sets the GPU type for timing simulation: r9nano, mi300x,
+// waferscale (R9 Nano tiles), or waferscale-<tile>. A wafer-scale GPU always
+// has one GPU per non-host position of its mesh.
 func (b Builder) WithGPUType(gpuType string) Builder {
 	b.gpuType = gpuType
+	return b
+}
+
+// WithMI300XL2DirIssueWindow overrides the MI300X L2 directory issue window.
+// Zero uses the preset. Other GPU types ignore it.
+func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
+	b.mi300xL2DirIssueWindow = window
+	return b
+}
+
+// WithWaferScaleMesh sets the mesh shape of a wafer-scale GPU. The host takes
+// the centre position and every other position holds a GPU tile, so a
+// width x height mesh has width*height-1 GPUs. The default is
+// waferscale.DefaultMesh (5x5). Other GPU types ignore it.
+func (b Builder) WithWaferScaleMesh(width, height int) Builder {
+	b.waferMesh = waferscale.Mesh{Width: width, Height: height}
 	return b
 }
 
@@ -135,15 +162,13 @@ func (b Builder) Build() *gpuruntime.Runtime {
 		WithCapacity(uint64(b.numGPUs)*b.gpuMemSize + b.cpuMemSize).
 		Build("GlobalStorage")
 
-	mmuComp, pageTable := b.createMMU()
-	gpuBuilder := b.createGPUBuilder(mmuComp)
-	interDeviceConn := directconnection.NewConnection("InterDeviceConn", b.simulation, timing.GHz)
-	interDeviceConn.BindPort(mmuComp.Ports.Top)
-	for _, p := range mmuComp.Ports.Notification {
-		interDeviceConn.BindPort(p)
-	}
+	pageTable := vm.MakePageTableBuilder().WithSimulation(b.simulation).WithLog2PageSize(b.log2PageSize).Build("PageTable")
+	network := b.createInterDeviceNetwork()
+	b.buildCPUMemory(network)
 	spec := driver.DefaultSpec()
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
+	legacy := b.configureTranslation(pageTable, network, &spec, &runtimeSpec)
+	b.createRDMAAddressMapper()
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
@@ -151,7 +176,10 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	spec.H2DCycles = b.h2dCycles
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
-		gpu := b.createGPU(i, gpuBuilder, interDeviceConn)
+		gpu := b.createGPU(i, b.createGPUBuilder(legacy, i), network)
+		if c := gpu.PageTableMMU; c != nil {
+			spec.PageTables = append(spec.PageTables, pageTableTarget(c))
+		}
 		spec.GPUs = append(spec.GPUs, gpu.CommandProcessorPort.AsRemote())
 		spec.MigrationAgents = append(spec.MigrationAgents,
 			gpu.PageMigrationPort.AsRemote())
@@ -167,13 +195,42 @@ func (b Builder) Build() *gpuruntime.Runtime {
 			PageTable:     pageTable,
 			GlobalStorage: b.globalStorage,
 		}).Build("Driver")
-	port := b.buildPort(comp, driver.GPUPortName, driverGPUPortBufSize)
-	interDeviceConn.BindPort(port)
-	interDeviceConn.BindPort(
-		b.buildPort(comp, driver.PageMigrationPortName, driverGPUPortBufSize))
-	interDeviceConn.BindPort(
-		b.buildPort(comp, driver.MigrationNotificationPortName, driverGPUPortBufSize))
+	b.bindDriverPorts(comp, network, legacy == nil)
+	network.Connect()
 	return runtime
+}
+
+// bindDriverPorts plugs the driver into the network. Detailed translation adds
+// a fault port and a page-table port that reaches every walker.
+func (b *Builder) bindDriverPorts(comp *driver.Comp, network interDeviceNetwork, detailedTranslation bool) {
+	for _, name := range []string{
+		driver.GPUPortName, driver.PageMigrationPortName, driver.MigrationNotificationPortName,
+	} {
+		network.BindHostPort(b.buildPort(comp, name, driverGPUPortBufSize))
+	}
+	if detailedTranslation {
+		network.BindHostPort(b.buildPort(comp, "PageFault[0]", driverGPUPortBufSize))
+		network.BindHostPort(b.buildPort(comp, "PageTable[0]", driverGPUPortBufSize))
+	}
+}
+
+func (b *Builder) configureTranslation(pageTable *vm.PageTable, network interDeviceNetwork,
+	spec *driver.Spec, runtimeSpec *gpuruntime.RuntimeSpec) *mmu.Comp {
+	var legacy *mmu.Comp
+	if b.pageTable.FixedLatency {
+		legacy = b.createMMU(pageTable)
+		network.BindHostPort(legacy.Ports.Top)
+		for _, p := range legacy.Ports.Notification {
+			network.BindHostPort(p)
+		}
+	} else {
+		io := b.buildIOMMU(network)
+		spec.PageTables = append(spec.PageTables, pageTableTarget(io))
+		spec.GlobalGPUPageTable = b.pageTable.GlobalGPU
+		runtimeSpec.CPUPageTableBytes = io.Spec.PoolNodes * 4096
+		runtimeSpec.GPUPageTableBytes = b.pageTable.GPU.PoolNodes * 4096
+	}
+	return legacy
 }
 
 // migrationNotificationPort is where the MMU reports the faults and the RDMA
@@ -192,12 +249,8 @@ func (b *Builder) adjustConfigForGPUType() {
 	case "mi300x":
 		b.numCUPerSA = mi300x.NumCUPerShaderArray
 		b.numSAPerGPU = mi300x.NumShaderArray
-		// Host-transfer latencies are inherited from the MI300A baseline. MI300X
-		// is a DISCRETE GPU (host link is PCIe Gen5, not the APU's on-die Infinity
-		// Fabric), so these want re-tuning for MI300X -- but the platform
-		// currently uses a direct connection that models no link latency anyway
-		// (see createConnection), so they have no effect until that is restored.
-		b.switchLatency = 15
+		// Host-transfer latencies are inherited from the MI300A baseline and are
+		// not tuned for the MI300X, a discrete GPU on PCIe Gen5.
 		b.d2hCycles = 150
 		b.h2dCycles = 250
 		// The ROCm/HIP runtime backs large device allocations with 2 MB
@@ -209,16 +262,38 @@ func (b *Builder) adjustConfigForGPUType() {
 		// for the MMU/page table and every TLB consistently.
 		b.log2PageSize = 21 // 2 MB huge pages
 	default:
-		// Keep defaults for r9nano
+		// Keep defaults for r9nano and the wafer-scale tiles
+	}
+	if b.pageTable.Log2PageSize != 0 {
+		b.log2PageSize = b.pageTable.Log2PageSize
+	}
+	// The wafer-scale IOMMU pool depends on the final page size.
+	if tile, ok := waferscale.ParseGPUType(b.gpuType); ok {
+		b.adjustConfigForWaferScale(waferscale.TileByName(tile))
 	}
 }
 
-func (b *Builder) createMMU() (*mmu.Comp, *vm.PageTable) {
-	pageTable := vm.MakePageTableBuilder().
-		WithSimulation(b.simulation).
-		WithLog2PageSize(b.log2PageSize).
-		Build("PageTable")
+func (b *Builder) adjustConfigForWaferScale(tile waferscale.Tile) {
+	b.waferMesh.MustBeValid()
+	// The wafer has a fixed number of tiles, whatever GPUs a run uses.
+	b.numGPUs = b.waferMesh.NumTiles()
+	b.numCUPerSA = tile.NumCUPerShaderArray
+	b.numSAPerGPU = tile.NumShaderArray
+	b.gpuMemSize = tile.DRAMSize
+	b.switchLatency = waferscale.SwitchLatency
+	// The default IOMMU pool cannot map the memory of all the tiles. Keep
+	// a pool size that WithPageTable set explicitly.
+	if b.pageTable.IOMMU.PoolNodes == DefaultPageTableSpec().IOMMU.PoolNodes {
+		b.pageTable.IOMMU.PoolNodes = max(b.pageTable.IOMMU.PoolNodes,
+			waferscale.IOMMUPoolNodes(b.waferMesh, tile, b.log2PageSize))
+	}
+	if b.pageTable.IOMMU.PoolNodes*4096 > b.cpuMemSize {
+		panic(fmt.Sprintf("timingconfig: the IOMMU pool of a %dx%d wafer does not fit in CPU memory",
+			b.waferMesh.Width, b.waferMesh.Height))
+	}
+}
 
+func (b *Builder) createMMU(pageTable *vm.PageTable) *mmu.Comp {
 	spec := mmu.DefaultSpec()
 	spec.Freq = 1 * timing.GHz
 	spec.Latency = 100 // v4: page walking latency
@@ -243,7 +318,7 @@ func (b *Builder) createMMU() (*mmu.Comp, *vm.PageTable) {
 		b.buildPort(mmuComponent, "Notification[0]", mmuTopPortBufSize)
 	}
 
-	return mmuComponent, pageTable
+	return mmuComponent
 }
 
 // buildPort creates a port instance for a declared port and assigns it to
@@ -263,32 +338,59 @@ func (b *Builder) buildPort(
 }
 
 func (b *Builder) createGPUBuilder(
-	mmuComponent *mmu.Comp,
+	mmuComponent *mmu.Comp, index int,
 ) gpubuilder.GPUBuilder {
-	b.createRDMAAddressMapper()
-
+	local := b.pageTable.GPU
+	local.PoolBase = uint64(index) * b.gpuMemSize
+	local.FaultHandler = "IOMMU.FaultIn"
+	local.ConsultRemote = b.pageTable.GlobalGPU
 	driverPort := messaging.RemotePort("Driver.GPU")
 
 	var gpuBuilder gpubuilder.GPUBuilder
 
-	switch b.gpuType {
-	case "mi300x":
-		gpuBuilder = mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
-			WithSimulation(b.simulation).
-			WithMMU(mmuComponent).
-			WithLog2PageSize(b.log2PageSize).
-			WithGlobalStorage(b.globalStorage).
-			WithDriverPort(driverPort)
-	default:
-		gpuBuilder = r9nano.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
-			WithSimulation(b.simulation).
-			WithMMU(mmuComponent).
-			WithLog2PageSize(b.log2PageSize).
-			WithGlobalStorage(b.globalStorage).
-			WithDriverPort(driverPort)
+	kind := b.gpuType
+	if tile, ok := waferscale.ParseGPUType(b.gpuType); ok {
+		kind = waferscale.GPUType + "-" + tile
 	}
 
-	return gpuBuilder.WithPageMigration(b.gpuPageMigrationConfig())
+	switch kind {
+	case "mi300x":
+		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
+			WithSimulation(b.simulation).
+			WithLog2PageSize(b.log2PageSize).
+			WithGlobalStorage(b.globalStorage)
+		if mmuComponent != nil {
+			gpu = gpu.WithMMU(mmuComponent)
+		} else {
+			gpu = gpu.WithPageTableMMU(local)
+		}
+		gpuBuilder = gpu
+	case waferscale.GPUType + "-" + waferscale.TileR9Nano:
+		gpu := waferscale.MakeR9NanoTileBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithSimulation(b.simulation).
+			WithLog2PageSize(b.log2PageSize).
+			WithGlobalStorage(b.globalStorage)
+		if mmuComponent != nil {
+			gpu = gpu.WithMMU(mmuComponent)
+		} else {
+			gpu = gpu.WithPageTableMMU(local)
+		}
+		gpuBuilder = gpu
+	default:
+		gpu := r9nano.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithSimulation(b.simulation).
+			WithLog2PageSize(b.log2PageSize).
+			WithGlobalStorage(b.globalStorage)
+		if mmuComponent != nil {
+			gpu = gpu.WithMMU(mmuComponent)
+		} else {
+			gpu = gpu.WithPageTableMMU(local)
+		}
+		gpuBuilder = gpu
+	}
+
+	return gpuBuilder.WithDriverPort(driverPort).WithPageMigration(b.gpuPageMigrationConfig())
 }
 
 // gpuPageMigrationConfig derives what each GPU needs from the
@@ -314,7 +416,7 @@ func (b *Builder) gpuPageMigrationConfig() gpubuilder.PageMigrationConfig {
 // that owns the address.
 func (b *Builder) createPeerMemoryMapper() mem.AddressMapper {
 	mapper := mem.AddressMapper{InterleavingSize: b.gpuMemSize}
-	mapper.Destinations = append(mapper.Destinations, messaging.RemotePort("CPU"))
+	mapper.Destinations = append(mapper.Destinations, cpuMemoryTop)
 
 	for i := 1; i <= b.numGPUs; i++ {
 		mapper.Destinations = append(mapper.Destinations,
@@ -328,7 +430,7 @@ func (b *Builder) createRDMAAddressMapper() {
 	b.rdmaAddressMapper = mem.AddressMapper{}
 	b.rdmaAddressMapper.InterleavingSize = b.gpuMemSize
 	b.rdmaAddressMapper.Destinations = append(b.rdmaAddressMapper.Destinations,
-		messaging.RemotePort("CPU"))
+		cpuMemoryTop)
 	for i := 1; i <= b.numGPUs; i++ {
 		b.rdmaAddressMapper.Destinations = append(b.rdmaAddressMapper.Destinations,
 			messaging.RemotePort(fmt.Sprintf("GPU[%d].RDMA.RDMADataOutside", i)))
@@ -338,7 +440,7 @@ func (b *Builder) createRDMAAddressMapper() {
 func (b *Builder) createGPU(
 	index int,
 	gpuBuilder gpubuilder.GPUBuilder,
-	interDeviceConn *directconnection.Connection,
+	network interDeviceNetwork,
 ) *gpubuilder.GPU {
 	name := fmt.Sprintf("GPU[%d]", index)
 	memAddrOffset := uint64(index) * b.gpuMemSize
@@ -349,7 +451,7 @@ func (b *Builder) createGPU(
 		Build(name)
 
 	for _, port := range gpu.ExternalPorts() {
-		interDeviceConn.BindPort(port)
+		network.BindGPUPort(index, port)
 	}
 
 	return gpu

@@ -1,6 +1,8 @@
 package cu
 
 import (
+	"slices"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -61,6 +63,74 @@ var _ = Describe("IssueArbiter", func() {
 		Expect(issueCandidate).To(ContainElement(Equal(wfs[7])))
 		Expect(issueCandidate).To(ContainElement(Equal(wfs[8])))
 		Expect(issueCandidate).NotTo(ContainElement(Equal(wfs[9])))
+	})
+
+	Context("with rotation", func() {
+		valu := func(fast bool) *insts.Inst {
+			inst := insts.NewInst()
+			inst.ExeUnit = insts.ExeUnitVALU
+			inst.Src0 = insts.NewVRegOperand(2, 2, 1)
+			inst.Src1 = insts.NewVRegOperand(6, 6, 1)
+			inst.Dst = insts.NewVRegOperand(2, 2, 1)
+			if !fast {
+				inst.Src0 = insts.NewSRegOperand(6, 6, 1)
+			}
+			return inst
+		}
+		special := func() *insts.Inst {
+			inst := insts.NewInst()
+			inst.ExeUnit = insts.ExeUnitSpecial
+			return inst
+		}
+		// issued returns which of the wavefronts, oldest first on SIMD 0,
+		// issue in the SIMD's turn.
+		issued := func(next ...*insts.Inst) []bool {
+			arbiter.rotation = true
+			wfs := make([]*Wavefront, len(next))
+			for i, inst := range next {
+				wfs[i] = newTestWave()
+				wfs[i].execution().State = wavefront.WfReady
+				wfs[i].setTestNextInst(testInst(testIDs.NewID(), inst))
+				testAddWave(wfPools[0], wfs[i])
+			}
+			picked := arbiter.Arbitrate(wfPools)
+			out := make([]bool, len(next))
+			for i, wf := range wfs {
+				out[i] = slices.ContainsFunc(picked, func(p *Wavefront) bool { return p.handle == wf.handle })
+			}
+			return out
+		}
+
+		It("should issue two fast VALU instructions in a turn", func() {
+			Expect(issued(valu(true), valu(true), valu(true))).To(Equal([]bool{true, true, false}))
+		})
+
+		It("should issue one slow VALU instruction in a turn", func() {
+			Expect(issued(valu(false), valu(true), valu(false))).To(Equal([]bool{true, false, false}))
+		})
+
+		It("should fill the slot a slow VALU instruction does not fit with a younger fast one", func() {
+			Expect(issued(valu(true), valu(false), valu(true))).To(Equal([]bool{true, false, true}))
+		})
+
+		It("should issue every special instruction", func() {
+			Expect(issued(special(), valu(false), special(), special())).
+				To(Equal([]bool{true, true, true, true}))
+		})
+	})
+
+	It("should issue every special instruction without rotation", func() {
+		wfs := make([]*Wavefront, 3)
+		for i := range wfs {
+			wfs[i] = newTestWave()
+			wfs[i].execution().State = wavefront.WfReady
+			inst := insts.NewInst()
+			inst.ExeUnit = insts.ExeUnitSpecial
+			wfs[i].setTestNextInst(testInst(testIDs.NewID(), inst))
+			testAddWave(wfPools[0], wfs[i])
+		}
+
+		Expect(arbiter.Arbitrate(wfPools)).To(ConsistOf(wfs[0], wfs[1], wfs[2]))
 	})
 
 	It("should issue from all SIMDs with wavefronts", func() {

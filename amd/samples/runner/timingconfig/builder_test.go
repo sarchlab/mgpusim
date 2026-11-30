@@ -6,6 +6,9 @@ import (
 
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
@@ -42,6 +45,12 @@ func buildPlatform(t *testing.T, gpuType string, numGPUs int) {
 	found := make(map[string]bool)
 	for _, c := range s.Components() {
 		found[c.Name()] = true
+		if unit, ok := c.(*cu.Comp); ok && gpuType == "mi300x" && unit.Spec.Freq != 1680*timing.MHz {
+			t.Fatalf("%s clock is %v; expected the 1680 MHz MI300X preset", unit.Name(), unit.Spec.Freq)
+		}
+		if unit, ok := c.(*cu.Comp); ok {
+			checkIssueTiming(t, unit, gpuType == "mi300x")
+		}
 		checkRouting(t, s, c, numGPUs)
 	}
 	if !found["Driver"] {
@@ -68,12 +77,18 @@ func TestBuildMI300XPlatform(t *testing.T) {
 
 func TestBuildMI300XMultiGPUPlatform(t *testing.T) { buildPlatform(t, "mi300x", 2) }
 
+// TestBuildWaferScalePlatform builds the 5x5 baseline wafer. The other
+// wafer-scale tests are in the waferscale package.
+func TestBuildWaferScalePlatform(t *testing.T) {
+	buildPlatform(t, "waferscale", waferscale.DefaultMesh.NumTiles())
+}
+
 func checkRouting(t *testing.T, s *simulation.Simulation, c any, numGPUs int) {
 	t.Helper()
 	switch c := c.(type) {
 	case *rdma.Comp:
 		mapper := c.Spec.RemoteRDMAAddressTable
-		if len(mapper.Destinations) != numGPUs+1 || mapper.Find(0) != "CPU" {
+		if len(mapper.Destinations) != numGPUs+1 || mapper.Find(0) != cpuMemoryTop {
 			t.Fatal("missing CPU/GPU routing slots")
 		}
 		for i := 1; i <= numGPUs; i++ {
@@ -100,5 +115,47 @@ func checkRouting(t *testing.T, s *simulation.Simulation, c any, numGPUs int) {
 		if len(c.Spec.LocalDataSource.Destinations) == 0 {
 			t.Fatal("missing DMA routes")
 		}
+	}
+}
+
+// issueTiming is the part of a compute unit's Spec that sets when
+// instructions issue.
+type issueTiming struct {
+	rotation, valuOverlap, uniformVALU bool
+	sccToBranch                        int
+	instBlock, instBuf, blockCycles    int
+	prefetchLines                      int
+}
+
+// checkIssueTiming verifies that only the MI300X preset uses the measured
+// issue cadence: one SIMD served per cycle, overlapped VALU issue, f64 at the
+// same cost, an 8-cycle wait from a scalar ALU instruction to a branch on
+// SCC, and two 32-byte instruction blocks per wavefront with eight lines read
+// ahead.
+func checkIssueTiming(t *testing.T, unit *cu.Comp, measured bool) {
+	t.Helper()
+
+	spec := unit.Spec
+	got := issueTiming{
+		rotation:      spec.IssueRotation,
+		valuOverlap:   spec.VALUIssueOverlap,
+		uniformVALU:   spec.UniformVALUCycles,
+		sccToBranch:   spec.SCCToBranchCycles,
+		instBlock:     spec.InstBlockByteSize,
+		blockCycles:   spec.InstBlockFetchCycles,
+		prefetchLines: spec.InstPrefetchLines,
+	}
+	if spec.InstBlockByteSize > 0 {
+		got.instBuf = spec.InstBufByteSize
+	}
+
+	want := issueTiming{}
+	if measured {
+		want = issueTiming{rotation: true, valuOverlap: true, uniformVALU: true, sccToBranch: 8,
+			instBlock: 32, instBuf: 64, blockCycles: 16, prefetchLines: 8}
+	}
+
+	if got != want {
+		t.Fatalf("%s issue timing is %+v; expected %+v", unit.Name(), got, want)
 	}
 }

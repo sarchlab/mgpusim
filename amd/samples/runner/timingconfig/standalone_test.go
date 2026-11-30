@@ -10,6 +10,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/mem/vm/mmu"
+	pt "github.com/sarchlab/akita/v5/mem/vm/pagetableprotocol"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
@@ -26,6 +27,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
 // standaloneGPU is one GPU that a caller assembles itself with the exported
@@ -46,6 +48,7 @@ func buildStandaloneGPU(
 	gpuType string,
 	log2PageSize uint64,
 	basePortsOnly bool,
+	configure func(gpubuilder.GPUBuilder) gpubuilder.GPUBuilder,
 ) standaloneGPU {
 	t.Helper()
 
@@ -92,6 +95,9 @@ func buildStandaloneGPU(
 			WithLog2PageSize(log2PageSize).WithGlobalStorage(storage).WithDriverPort("Driver.GPU")
 	}
 
+	if configure != nil {
+		builder = configure(builder)
+	}
 	gpu := builder.
 		WithGPUID(1).
 		WithMemAddrOffset(deviceBytes).
@@ -125,7 +131,9 @@ func buildStandaloneGPU(
 
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
 	runtimeSpec.Log2PageSize = log2PageSize
-	runtimeSpec.Devices = []gpuruntime.DeviceProperties{{CUCount: 1, DRAMSize: deviceBytes}}
+	runtimeSpec.Devices = []gpuruntime.DeviceProperties{
+		{CUCount: len(gpu.CommandProcessor.Spec.CUs), DRAMSize: deviceBytes},
+	}
 
 	rt := gpuruntime.NewRuntime(s, "Runtime", runtimeSpec, pageTable, storage)
 	d := driver.MakeBuilder().WithSimulation(s).WithSpec(spec).
@@ -136,10 +144,6 @@ func buildStandaloneGPU(
 		driver.GPUPortName, driver.PageMigrationPortName, driver.MigrationNotificationPortName,
 	} {
 		conn.BindPort(port(d, name))
-	}
-
-	if err := s.Initialize(); err != nil {
-		t.Fatal(err)
 	}
 
 	return standaloneGPU{sim: s, rt: rt, gpu: gpu, driver: d}
@@ -201,7 +205,10 @@ func TestAGPUBuiltOnItsOwnNeedsNoPageMigrationConfiguration(t *testing.T) {
 	for _, g := range gpuTypes {
 		for _, ports := range []string{"every-port", "ports-as-before"} {
 			t.Run(g.name+"/"+ports, func(t *testing.T) {
-				p := buildStandaloneGPU(t, g.name, g.log2PageSize, ports == "ports-as-before")
+				p := buildStandaloneGPU(t, g.name, g.log2PageSize, ports == "ports-as-before", nil)
+				if err := p.sim.Initialize(); err != nil {
+					t.Fatal(err)
+				}
 				p.mustHaveNoDataMover(t)
 				p.mustRunAKernel(t, g.name)
 			})
@@ -303,8 +310,7 @@ func TestThePlatformOfOneGPUHasAWorkingDataMover(t *testing.T) {
 					t.Fatalf("the data mover reads the memory of GPU 1 through %s", got)
 				}
 
-				// Only a driver that does not migrate leaves the answer of the
-				// command processor alone, so that the test can play the driver.
+				// Exercise the command and its reply from a separate test client.
 				if policy == driver.PageMigrationNone {
 					p.mustCopyAPageOfGPU1(t)
 				}
@@ -336,7 +342,7 @@ func (p migrationPlatform) mustCopyAPageOfGPU1(t *testing.T) {
 	migration := p.cps["GPU[1].CommandProcessor"].Ports.PageMigration
 	migration.Deliver(messaging.Msg{
 		ID:      p.sim.NewID(),
-		Src:     p.driver.Ports.PageMigration.AsRemote(),
+		Src:     p.client.AsRemote(),
 		Dst:     migration.AsRemote(),
 		Payload: protocol.PageCopyReq{SrcAddress: src, DstAddress: dst, PageSize: bytes},
 	})
@@ -349,7 +355,119 @@ func (p migrationPlatform) mustCopyAPageOfGPU1(t *testing.T) {
 		t.Fatalf("the data mover did not copy the page: % x...", got[:8])
 	}
 
-	if answers := p.driver.Ports.PageMigration.IncomingBuf().Size(); answers != 1 {
+	if answers := p.client.IncomingBuf().Size(); answers != 1 {
 		t.Fatalf("the command processor sent %d answers", answers)
 	}
+}
+
+// checkInstPrefetch checks that every compute unit reads the given number of
+// lines ahead of its block fetches, in blocks of the given size. Instruction
+// fetches keep their own size, whatever the cache line size.
+func checkInstPrefetch(t *testing.T, s *simulation.Simulation, blockBytes, lines int) {
+	t.Helper()
+
+	units := 0
+	for _, c := range s.Components() {
+		unit, ok := c.(*cu.Comp)
+		if !ok {
+			continue
+		}
+		units++
+		if unit.Spec.InstBlockByteSize != blockBytes || unit.Spec.InstPrefetchLines != lines {
+			t.Fatalf("%s fetches %d-byte blocks and reads %d lines ahead, want %d and %d", unit.Name(),
+				unit.Spec.InstBlockByteSize, unit.Spec.InstPrefetchLines, blockBytes, lines)
+		}
+	}
+	if units == 0 {
+		t.Fatal("no compute unit was built")
+	}
+}
+
+// Exercise each public builder with 32-byte L2 lines. The MI300X caller
+// explicitly asks for an even smaller transaction on the same physical path.
+func TestStandaloneWalkerWithSmallL2Lines(t *testing.T) {
+	for _, g := range gpuTypes {
+		t.Run(g.name, func(t *testing.T) {
+			s := simulation.MakeBuilder().Build()
+			t.Cleanup(func() {
+				if err := s.Terminate(); err != nil {
+					t.Error(err)
+				}
+			})
+			b := MakeBuilder().WithSimulation(s).WithNumGPUs(1).WithGPUType(g.name)
+			b.adjustConfigForGPUType()
+			b.globalStorage = mem.MakeStorageBuilder().WithSimulation(s).WithCapacity(2 * deviceBytes).Build("Storage")
+			b.sampler = sampling.NewSimulationEngine(s, 1, 0, false)
+			b.createRDMAAddressMapper()
+			b.pageTable.GPU.MaxZeroWriteSize = 0
+			wantSize := uint64(32)
+			wantBlock, wantPrefetch := 0, 0
+			if g.name == "mi300x" {
+				b.pageTable.GPU.MaxZeroWriteSize = 16
+				wantSize = 16
+				wantBlock, wantPrefetch = 32, 8
+			}
+			builder := b.createGPUBuilder(nil, 1)
+			switch gpu := builder.(type) {
+			case r9nano.Builder:
+				builder = gpu.WithLog2CacheLineSize(5)
+			case mi300x.Builder:
+				builder = gpu.WithLog2CacheLineSize(5)
+			}
+			conn := directconnection.NewConnection("External", s, timing.GHz)
+			walker := b.createGPU(1, builder, directTestNetwork{conn: conn}).PageTableMMU
+			client := twowaybuffered.MakeBuilder().WithSimulation(s).Build()
+			pageTestClient{s}.BindPort("Requests", client)
+			conn.BindPort(client)
+			if err := s.Initialize(); err != nil {
+				t.Fatal(err)
+			}
+			if walker.Spec.MaxZeroWriteSize != wantSize {
+				t.Fatalf("zero write limit %d, want %d", walker.Spec.MaxZeroWriteSize, wantSize)
+			}
+			checkInstPrefetch(t, s, wantBlock, wantPrefetch)
+			p := migrationPlatform{client: client, sim: s}
+			pageSize := uint64(1) << g.log2PageSize
+			page := vm.Page{PID: 1, VAddr: pageSize, PAddr: deviceBytes + 32<<20, PageSize: pageSize, DeviceID: 1, Valid: true}
+			for _, req := range []pt.Req{
+				{Command: pt.RegisterRoot, PID: 1, Root: walker.Spec.PoolBase},
+				{Command: pt.Map, PID: 1, VAddr: page.VAddr, Mapping: page},
+			} {
+				id := s.NewID()
+				walker.Ports.Control.Deliver(messaging.Msg{ID: id, Src: client.AsRemote(),
+					Dst: walker.Ports.Control.AsRemote(), Payload: req})
+				p.run(t)
+				if msg, ok := client.RetrieveIncoming(); !ok || msg.RspTo != id || msg.Payload.(pt.Rsp).Error != "" {
+					t.Fatalf("missing control ACK for %v: %+v", req.Command, msg)
+				}
+			}
+			if rsp := p.translate(t, walker.Ports.FaultIn, 1, page.VAddr, 1); rsp.Mapping != page {
+				t.Fatalf("unexpected small-line walk: %+v", rsp)
+			}
+		})
+	}
+}
+
+// directTestNetwork places a GPU on a bare connection.
+type directTestNetwork struct{ conn *directconnection.Connection }
+
+func (n directTestNetwork) BindHostPort(port messaging.Port) { n.conn.BindPort(port) }
+
+func (directTestNetwork) BindHostMemoryPort(messaging.Port)        {}
+func (n directTestNetwork) BindGPUPort(_ int, port messaging.Port) { n.conn.BindPort(port) }
+func (n directTestNetwork) Connect()                               {}
+
+// An MI300X built with 32-byte cache lines reads instructions ahead in lines
+// of that size: a kernel runs through its L1 instruction cache.
+func TestMI300XPrefetchesWithSmallCacheLines(t *testing.T) {
+	const log2PageSize = 21
+	p := buildStandaloneGPU(t, "mi300x", log2PageSize, false,
+		func(b gpubuilder.GPUBuilder) gpubuilder.GPUBuilder {
+			return b.(mi300x.Builder).WithLog2CacheLineSize(5)
+		})
+	if err := p.sim.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	checkInstPrefetch(t, p.sim, 32, 8)
+	p.mustRunAKernel(t, "mi300x")
 }

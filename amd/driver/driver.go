@@ -36,6 +36,9 @@ func (m *executionMW) Tick() bool {
 			continue
 		}
 		m.markers(q)
+		if !c.Middlewares.PageTable.ready(q) {
+			continue
+		}
 		cmd, ok := r.TakeCommand(q)
 		if !ok {
 			continue
@@ -45,6 +48,9 @@ func (m *executionMW) Tick() bool {
 		m.startTask(e)
 		switch cmd.Kind {
 		case gpuruntime.LaunchKernel:
+			if len(c.Spec.PageTables) != 0 {
+				c.State.PageTables.Dispatched[r.QueuePID(q)] = true
+			}
 			m.launch(e)
 		case gpuruntime.CopyH2D, gpuruntime.CopyD2H:
 			m.copyUnlessMigrating(len(c.State.Executing) - 1)
@@ -98,6 +104,7 @@ func (m *executionMW) startTask(e *Execution) {
 func (m *executionMW) request(e *Execution, gpu int, payload any, delayed bool) {
 	c := m.comp
 	req := messaging.Msg{ID: c.NewID(), Src: c.Ports.GPU.AsRemote(), Dst: c.Spec.GPUs[gpu-1], Payload: payload}
+	req.TrafficBytes = requestTrafficBytes(payload)
 	e.Requests = append(e.Requests, req)
 	if delayed {
 		c.State.CopyAwaiting = append(c.State.CopyAwaiting, req)
@@ -106,6 +113,19 @@ func (m *executionMW) request(e *Execution, gpu int, payload any, delayed bool) 
 	}
 	if tracker := c.TaskTracker(); tracker != nil {
 		c.State.RequestTasks[req.ID] = tracker.StartReqOut(c, req, c.State.CommandTasks[uint64(e.Command.ID)])
+	}
+}
+
+// requestTrafficBytes is the size of a host copy on the network, following the
+// memory-message convention of a 12-byte request header.
+func requestTrafficBytes(payload any) int {
+	switch p := payload.(type) {
+	case protocol.MemCopyH2DReq:
+		return len(p.SrcBuffer) + 12
+	case protocol.MemCopyD2HReq:
+		return 12
+	default:
+		return 0
 	}
 }
 func (m *executionMW) launch(e *Execution) {

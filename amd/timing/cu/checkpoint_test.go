@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
+	"github.com/sarchlab/mgpusim/v5/amd/emu/cdna3"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
@@ -97,8 +98,18 @@ func checkpointCUAndSimulation(t *testing.T, tracking bool, specs ...Spec) (*Com
 			spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{"VectorMem"}}
 		}
 	}
-	comp := MakeBuilder().WithSimulation(simulation).WithSpec(spec).Build("CU")
-	for _, name := range []string{DispatchPortName, InstMemPortName, ScalarMemPortName, VectorMemPortName} {
+	builderCU := MakeBuilder().WithSimulation(simulation).WithSpec(spec)
+	if spec.IsCDNA3 {
+		decoder := insts.NewDisassembler()
+		decoder.IsCDNA3 = true
+		builderCU = builderCU.WithResources(Resources{Decoder: decoder, ALU: cdna3.NewALU(nil)})
+	}
+	comp := builderCU.Build("CU")
+	names := []string{DispatchPortName, InstMemPortName, ScalarMemPortName, VectorMemPortName}
+	if spec.InstPrefetchLines > 0 {
+		names = append(names, InstPrefetchPortName)
+	}
+	for _, name := range names {
 		comp.BindPort(name, twowaybuffered.MakeBuilder().WithSimulation(simulation).
 			WithSpec(twowaybuffered.Spec{IncomingCapacity: 4, OutgoingCapacity: 4}).Build())
 	}
@@ -218,7 +229,9 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	scoreboard := wf.scoreboard()
 	scoreboard.VGPRBusyUntil[7] = 9
 	original.comp.State.InstTasks[wf.execution().InstID] = 0
-	original.comp.State.SIMDs[0].Slots = []SIMDSlotState{{WF: handleOf(wf), Cycles: 2}}
+	original.comp.State.SIMDs[0].Slots = []SIMDSlotState{
+		{WF: handleOf(wf), Cycles: 2, Inst: wf.execution().InstID},
+	}
 	var archive bytes.Buffer
 	if err := original.comp.SaveCheckpoint(&archive); err != nil {
 		t.Fatal(err)
@@ -248,6 +261,56 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	}
 }
 
+func TestCheckpointKeepsOverlappedSIMDSlot(t *testing.T) {
+	spec := DefaultSpec()
+	spec.RegisterScoreboard = true
+	spec.VALUIssueOverlap = true
+	original := checkpointCU(t, spec)
+	wf := checkpointGroup(original).waves()[0]
+
+	// The VALU instruction is in its last execute cycle: its wavefront was
+	// released and has already issued the next instruction.
+	executing := checkpointInstruction(t, original)
+	wf.setTestInst(executing)
+	original.beginInstruction(wf, executing.ID)
+	next := checkpointInstruction(t, original)
+	wf.setTestInst(next)
+	original.beginInstruction(wf, next.ID)
+	wf.execution().State = wavefront.WfRunning
+	original.comp.State.BranchTaken = true
+	original.comp.State.SIMDs[0].Slots = []SIMDSlotState{
+		{WF: handleOf(wf), Cycles: 1, Inst: executing.ID, Released: true},
+	}
+
+	restored := roundTripCUState(t, original)
+
+	view := restored.wave(handleOf(wf))
+	if !restored.comp.State.BranchTaken {
+		t.Fatal("branch outcome was lost")
+	}
+	slot := restored.comp.State.SIMDs[0].Slots[0]
+	if slot.Inst != executing.ID || !slot.Released {
+		t.Fatalf("overlapped slot was restored as %+v", slot)
+	}
+
+	alu := &mockALU{}
+	unit := restored.SIMDUnit[0].(*SIMDUnit)
+	unit.alu = alu
+	unit.Run()
+	if len(restored.comp.State.SIMDs[0].Slots) != 0 {
+		t.Fatal("overlapped slot did not complete")
+	}
+	if alu.wfExecuted != nil || view.PC() != 0 {
+		t.Fatal("a released instruction executed again")
+	}
+	if view.execution().InstID != next.ID || view.execution().InFlightInsts != 1 {
+		t.Fatal("completing the overlapped instruction disturbed the next one")
+	}
+	if _, pending := restored.comp.State.Instructions[executing.ID]; pending {
+		t.Fatal("the completed instruction is still registered")
+	}
+}
+
 func TestCompletedGroupRetiresAfterFetchAheadResponse(t *testing.T) {
 	c := checkpointCU(t)
 	wg := checkpointGroup(c)
@@ -271,6 +334,35 @@ func TestCompletedGroupRetiresAfterFetchAheadResponse(t *testing.T) {
 	c.retireGroups()
 	if liveTestGroups(&c.comp.State) != 0 || liveTestWaves(&c.comp.State) != 0 || len(c.comp.State.Instructions) != 0 {
 		t.Fatal("completed graph was retained")
+	}
+}
+
+func TestCheckpointKeepsBlockFetchState(t *testing.T) {
+	spec := DefaultSpec()
+	spec.RegisterScoreboard = true
+	original := checkpointCU(t, spec)
+	wf := checkpointGroup(original).waves()[0]
+	wf.execution().IssuedEnd = 0x1028
+	wf.execution().BlockFetchNotBefore = 12345
+	wf.execution().PrefetchPC = 0x10c0
+	wf.execution().SCCBranchNotBefore = 6789
+	original.comp.State.InstFetch = append(original.comp.State.InstFetch, FetchState{
+		Req: messaging.Msg{ID: 77, Payload: memprotocol.ReadReq{Address: 0x1080, AccessByteSize: 64}},
+		WF:  handleOf(wf), Address: 0x1080, Epoch: 3, Prefetch: true})
+
+	restored := roundTripCUState(t, original)
+
+	view := restored.wave(handleOf(wf))
+	if view.execution().IssuedEnd != 0x1028 || view.execution().BlockFetchNotBefore != 12345 ||
+		view.execution().PrefetchPC != 0x10c0 {
+		t.Fatalf("block fetch state was restored as %+v", *view.execution())
+	}
+	if view.execution().SCCBranchNotBefore != 6789 {
+		t.Fatal("SCC branch wait was lost")
+	}
+	fetch := restored.comp.State.InstFetch[len(restored.comp.State.InstFetch)-1]
+	if !fetch.Prefetch || fetch.Epoch != 3 || fetch.Address != 0x1080 {
+		t.Fatalf("prefetch was restored as %+v", fetch)
 	}
 }
 

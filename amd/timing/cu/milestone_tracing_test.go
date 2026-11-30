@@ -1,12 +1,14 @@
 package cu
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
@@ -94,7 +96,7 @@ func TestSEndPgmMilestoneEmittedOnceNotOnAceRetry(t *testing.T) {
 	// retain the hardware slot and must not replay instruction milestones.
 	cu.Scheduler = s
 	ace.full = true
-	if _, completed := s.evalSEndPgm(wf); !completed {
+	if _, completed, _ := s.evalSEndPgm(wf); !completed {
 		t.Fatal("execution should finish before ACE delivery")
 	}
 	cu.completeInstruction(wf, wf.InstID())
@@ -173,7 +175,7 @@ func TestSEndPgmMilestoneEmittedBeforeInstTasks(t *testing.T) {
 	rec := &orderedEndRecorder{instID: startTestInst(cu, wf.InstID())}
 	cu.comp.TaskTracker().Subscribe(rec, cu.comp)
 
-	if _, completed := s.evalSEndPgm(wf); !completed {
+	if _, completed, _ := s.evalSEndPgm(wf); !completed {
 		t.Fatal("S_ENDPGM should retire on the executing branch")
 	}
 
@@ -248,6 +250,108 @@ func TestFetchAheadDoesNotRecordFetcherMilestone(t *testing.T) {
 	}
 }
 
+// While a stalled wavefront requests several blocks, only the request for the
+// block it is waiting for is a wait on the fetcher. The requests issued behind
+// it must not move that milestone: the time until the first block returns is
+// spent waiting for its data.
+func TestOnlyTheDemandFetchRecordsFetcherMilestone(t *testing.T) {
+	engine := newFakeEngine()
+	cu := newTestComputeUnit("CU", engine)
+	cu.comp.Spec.InstMem = "InstMem"
+	cu.comp.Spec.InstBlockByteSize = 32
+	cu.comp.Spec.InstBufByteSize = 128
+	period := cu.comp.Spec.Freq.Period()
+	toInstMem := newFakePort("CU.ToInstMem")
+	cu.ToInstMem = toInstMem
+	rec := &cuMilestoneRecorder{}
+	cu.comp.TaskTracker().Subscribe(rec, cu.comp)
+
+	wf := newTestRawWave(kernels.NewWavefront(testIDs.NewID()))
+	startTestWave(cu, wf)
+	wf.SetPC(0x100)
+	wf.execution().InstBufferStartPC = 0x100
+	cu.WfPools = []*WavefrontPool{NewWavefrontPool(cu, 0, 10)}
+	cu.WfPools[0].AddWf(wf)
+	task := cu.comp.State.WFTasks[wf.UID]
+
+	fetchArbiter := newMockWfArbitor()
+	s := NewScheduler(cu, fetchArbiter, nil)
+	count := func(kind tasks.MilestoneKind, what string) int {
+		n := 0
+		for _, m := range rec.milestones {
+			if m.TaskID == task && m.Kind == kind && m.What == what {
+				n++
+			}
+		}
+		return n
+	}
+
+	for tick := 1; tick <= 3; tick++ {
+		engine.now = timing.VTimeInPicoSec(tick) * period
+		s.DoFetch()
+
+		if got := count(tasks.MilestoneKindHardwareResource, "CU.InstFetcher"); got != 1 {
+			t.Fatalf("after %d fetches the fetcher milestone was recorded %d times, got %+v",
+				tick, got, rec.milestones)
+		}
+	}
+	if len(toInstMem.sent) != 3 || len(cu.comp.State.InstFetch) != 3 {
+		t.Fatalf("issued %d requests, tracking %d; want 3", len(toInstMem.sent), len(cu.comp.State.InstFetch))
+	}
+
+	engine.now = 4 * period
+	cu.handleFetchReturn(messaging.Msg{ID: testIDs.NewID(),
+		RspTo: toInstMem.sent[0].ID, Payload: memprotocol.DataReadyRsp{Data: make([]byte, 32)}})
+	if got := count(tasks.MilestoneKindData, "inst_fetch"); got != 1 {
+		t.Fatalf("the first block's return recorded the data milestone %d times, got %+v",
+			got, rec.milestones)
+	}
+}
+
+// A line read ahead into the instruction cache neither starts nor ends a wait
+// of the wavefront.
+func TestPrefetchRecordsNoWaveMilestone(t *testing.T) {
+	engine := newFakeEngine()
+	cu := newTestComputeUnit("CU", engine)
+	cu.comp.Spec.InstMem = "InstMem"
+	cu.comp.Spec.InstBlockByteSize = 32
+	cu.comp.Spec.InstBufByteSize = 64
+	cu.comp.Spec.InstPrefetchLines = 1
+	toInstMem := newFakePort("CU.ToInstMem")
+	cu.ToInstMem = toInstMem
+	cu.ToInstPrefetch = toInstMem
+	rec := &cuMilestoneRecorder{}
+	cu.comp.TaskTracker().Subscribe(rec, cu.comp)
+
+	wf := newTestRawWave(kernels.NewWavefront(testIDs.NewID()))
+	startTestWave(cu, wf)
+	recordCodeEnd(wf, 0x100, 0x1000)
+	wf.SetPC(0x100)
+	wf.execution().InstBufferStartPC = 0x100
+	wf.execution().NextFetchPC = 0x140
+	wf.execution().IssuedEnd = 0x100
+	cu.WfPools = []*WavefrontPool{NewWavefrontPool(cu, 0, 10)}
+	cu.WfPools[0].AddWf(wf)
+	s := NewScheduler(cu, newMockWfArbitor(), nil)
+
+	s.DoFetch()
+
+	if len(toInstMem.sent) != 1 || !cu.comp.State.InstFetch[0].Prefetch {
+		t.Fatalf("expected one prefetch, sent %d requests", len(toInstMem.sent))
+	}
+	if req := toInstMem.sent[0].Payload.(memprotocol.ReadReq); req.Address != 0x180 || req.AccessByteSize != 64 {
+		t.Fatalf("prefetched %+v, want the 64-byte line at 0x180", req)
+	}
+	cu.handleFetchReturn(messaging.Msg{ID: testIDs.NewID(),
+		RspTo: toInstMem.sent[0].ID, Payload: memprotocol.DataReadyRsp{Data: make([]byte, 64)}})
+	if len(rec.milestones) != 0 {
+		t.Fatalf("a prefetch recorded %+v", rec.milestones)
+	}
+	if len(wf.execution().InstBuffer) != 0 || wf.execution().IsFetching {
+		t.Fatal("prefetched data entered the instruction buffer")
+	}
+}
+
 // If instruction bytes were already available before a prefetch response
 // arrived, that response did not unblock the wavefront. Do not stamp a
 // data/inst_fetch milestone over an execution-unit stall.
@@ -308,6 +412,146 @@ func TestBlockingFetchReturnRecordsDataMilestone(t *testing.T) {
 
 	if !rec.has(cu.comp.State.WFTasks[wf.UID], tasks.MilestoneKindData, "inst_fetch") {
 		t.Fatalf("blocking fetch return should be marked as data wait, got %+v",
+			rec.milestones)
+	}
+}
+
+// gfx942Decoder decodes the instructions MI300X runs.
+func gfx942Decoder() *insts.Disassembler {
+	decoder := insts.NewDisassembler()
+	decoder.IsCDNA3 = true
+	return decoder
+}
+
+// sNopBytes returns n bytes of s_nop instructions.
+func sNopBytes(n int) []byte {
+	var b []byte
+	for range n / 4 {
+		b = binary.LittleEndian.AppendUint32(b, encSNop[0])
+	}
+	return b
+}
+
+// An 8-byte instruction whose first half ends one block is not ready until the
+// next block brings its second half: the return of that block ends a wait on
+// instruction fetch, not one on an execution unit. Fetching whole lines, the
+// first 4 bytes count as ready, as they always have, so only the first line's
+// return ends a wait.
+func TestStraddlingInstructionWaitsForItsSecondBlock(t *testing.T) {
+	cases := []struct {
+		name           string
+		block          int // block size, or 0 to fetch whole lines
+		wantMilestones int
+	}{
+		{"block fetch", 32, 2},
+		{"line fetch", 0, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			checkStraddlingFetchMilestones(t, c.block, c.wantMilestones)
+		})
+	}
+}
+
+func checkStraddlingFetchMilestones(t *testing.T, block, want int) {
+	t.Helper()
+	engine := newFakeEngine()
+	cu := newTestComputeUnit("CU", engine)
+	cu.Decoder = gfx942Decoder()
+	cu.comp.Spec.InstBlockByteSize = block
+	unit := cu.fetchUnitByteSize()
+	period := cu.comp.Spec.Freq.Period()
+	rec := &cuMilestoneRecorder{}
+	cu.comp.TaskTracker().Subscribe(rec, cu.comp)
+
+	wf := newTestRawWave(kernels.NewWavefront(testIDs.NewID()))
+	startTestWave(cu, wf)
+	wf.SetPC(0x100 + unit - 4) // v_fma_f32 in the last 4 bytes of the first unit
+	cu.redirectFetch(wf)
+	task := cu.comp.State.WFTasks[wf.UID]
+
+	first := append(sNopBytes(int(unit)-4), binary.LittleEndian.AppendUint32(nil, encVFma[0])...)
+	second := append(binary.LittleEndian.AppendUint32(nil, encVFma[1]), sNopBytes(int(unit)-4)...)
+	fetch := func(address uint64, data []byte) messaging.Msg {
+		req := messaging.Msg{ID: testIDs.NewID(), Payload: memprotocol.ReadReq{Address: address,
+			AccessByteSize: unit}}
+		cu.comp.State.InstFetch = append(cu.comp.State.InstFetch, testFetchState(cu, &InstFetchReqInfo{
+			Wavefront: wf, Req: req, Address: address, Epoch: wf.execution().FetchEpoch,
+			FetchTaskID: testIDs.NewID(),
+		}))
+		return messaging.Msg{ID: testIDs.NewID(), RspTo: req.ID, Payload: memprotocol.DataReadyRsp{Data: data}}
+	}
+	firstRsp, secondRsp := fetch(0x100, first), fetch(0x100+unit, second)
+	fetchMilestones := func() []tasks.Milestone {
+		var ms []tasks.Milestone
+		for _, m := range rec.milestones {
+			if m.TaskID == task && m.Kind == tasks.MilestoneKindData && m.What == "inst_fetch" {
+				ms = append(ms, m)
+			}
+		}
+		return ms
+	}
+
+	engine.now = 16 * period
+	cu.handleFetchReturn(firstRsp)
+	if cu.hasCompleteInstruction(wf) {
+		t.Fatal("half of the 8-byte instruction counts as complete")
+	}
+
+	engine.now = 40 * period
+	cu.handleFetchReturn(secondRsp)
+	ms := fetchMilestones()
+	if len(ms) != want || ms[0].Time != 16*period || ms[len(ms)-1].Time != period*timing.VTimeInPicoSec(16+24*(want-1)) {
+		t.Fatalf("want %d inst_fetch milestones, from cycle 16; got %+v", want, ms)
+	}
+	if !cu.hasCompleteInstruction(wf) {
+		t.Fatal("the 8-byte instruction is not complete after its second unit")
+	}
+}
+
+// A line made obsolete by a taken branch ends no wait: the milestone belongs
+// to the line the wavefront is waiting for.
+func TestObsoleteFetchReturnDoesNotRecordDataMilestone(t *testing.T) {
+	cu := newTestComputeUnit("CU", newFakeEngine())
+	cu.comp.Spec.InstBlockByteSize = 32
+	rec := &cuMilestoneRecorder{}
+	cu.comp.TaskTracker().Subscribe(rec, cu.comp)
+
+	wf := newTestRawWave(kernels.NewWavefront(testIDs.NewID()))
+	startTestWave(cu, wf)
+	wf.SetPC(0x100)
+	cu.redirectFetch(wf)
+
+	fetch := func(address, epoch uint64) messaging.Msg {
+		req := messaging.Msg{ID: testIDs.NewID(), Payload: memprotocol.ReadReq{Address: address,
+			AccessByteSize: 32}}
+		cu.comp.State.InstFetch = append(cu.comp.State.InstFetch, testFetchState(cu, &InstFetchReqInfo{
+			Wavefront:   wf,
+			Req:         req,
+			Address:     address,
+			Epoch:       epoch,
+			FetchTaskID: testIDs.NewID(),
+		}))
+
+		return messaging.Msg{ID: testIDs.NewID(),
+			RspTo: req.ID, Payload: memprotocol.DataReadyRsp{Data: make([]byte, 32)}}
+	}
+	obsolete := fetch(0x100, wf.execution().FetchEpoch-1)
+	target := fetch(0x100, wf.execution().FetchEpoch)
+	task := cu.comp.State.WFTasks[wf.UID]
+
+	cu.handleFetchReturn(obsolete)
+	if rec.has(task, tasks.MilestoneKindData, "inst_fetch") {
+		t.Fatalf("an obsolete line should not be marked as the awaited data, got %+v",
+			rec.milestones)
+	}
+	if len(wf.execution().InstBuffer) != 0 {
+		t.Fatal("an obsolete line entered the instruction buffer")
+	}
+
+	cu.handleFetchReturn(target)
+	if !rec.has(task, tasks.MilestoneKindData, "inst_fetch") {
+		t.Fatalf("the target line should be marked as the awaited data, got %+v",
 			rec.milestones)
 	}
 }

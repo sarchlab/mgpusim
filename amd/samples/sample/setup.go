@@ -6,6 +6,7 @@ import (
 	"log"
 	_ "net/http/pprof"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/rs/xid"
@@ -24,7 +25,11 @@ type Config struct {
 	Timing, Verify, Parallel, UseUnifiedMemory bool
 	ArchType                                   arch.Type
 	GPUType                                    string
+	MI300XL2DirIssueWindow                     int
 	GPUIDs                                     []int
+	// WaferMeshWidth and WaferMeshHeight set the mesh of a waferscale GPU.
+	// Zero keeps the default mesh.
+	WaferMeshWidth, WaferMeshHeight int
 }
 
 func ParseConfig() Config { var c Config; c.parseFlag(); return c }
@@ -50,6 +55,9 @@ func (c *Config) Build() (*simulation.Simulation, *gpuruntime.Runtime, func() er
 	} else {
 		a.buildEmuPlatform()
 	}
+	if *waferConfigHTMLFlag != "" {
+		writeWaferConfigPageAndExit(*c, a.simulation)
+	}
 	a.createUnifiedGPUs()
 	c.GPUIDs = a.GPUIDs
 	s, r, report := a.simulation, a.gpuDriver, a.reporter
@@ -70,7 +78,7 @@ func (r *assembly) initSimulation() {
 	// without report flags. Emulation needs tracking only for monitor/visual
 	// tracing, which the simulation builder enables with those options.
 	if r.Timing {
-		builder = builder.WithTaskTracking()
+		builder = builder.WithTaskSelection(timingTaskSelection())
 	}
 
 	if r.Parallel {
@@ -115,7 +123,7 @@ func (r *assembly) initSimulation() {
 func (r *assembly) buildEmuPlatform() {
 	b := emusystem.MakeBuilder().
 		WithSimulation(r.simulation).
-		WithNumGPUs(r.GPUIDs[len(r.GPUIDs)-1]).
+		WithNumGPUs(slices.Max(r.GPUIDs)).
 		WithArchitecture(r.ArchType)
 
 	if *isaDebug {
@@ -128,8 +136,13 @@ func (r *assembly) buildEmuPlatform() {
 func (r *assembly) buildTimingPlatform() {
 	b := timingconfig.MakeBuilder().WithMonitor(r.monitor).
 		WithSimulation(r.simulation).
-		WithNumGPUs(r.GPUIDs[len(r.GPUIDs)-1]).
-		WithGPUType(r.GPUType)
+		WithNumGPUs(slices.Max(r.GPUIDs)).
+		WithGPUType(r.GPUType).
+		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow)
+
+	if r.WaferMeshWidth != 0 && r.WaferMeshHeight != 0 {
+		b = b.WithWaferScaleMesh(r.WaferMeshWidth, r.WaferMeshHeight)
+	}
 
 	if *magicMemoryCopy {
 		b = b.WithMagicMemoryCopy()

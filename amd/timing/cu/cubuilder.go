@@ -21,6 +21,7 @@ func DefaultSpec() Spec {
 		VGPRCounts:                   []int{16384, 16384, 16384, 16384},
 		SGPRCount:                    3200,
 		LDSBytes:                     64 * 1024,
+		LDSReturnCycles:              44,
 		Log2CachelineSize:            6,
 		NumSinglePrecisionUnits:      16,
 		VecMemInstPipelineStages:     6,
@@ -30,7 +31,7 @@ func DefaultSpec() Spec {
 		MaxCoalescingPenalty:         0,
 		RegisterScoreboard:           false,
 		InFlightVectorMemAccessLimit: 512,
-		InstBufByteSize:              256,
+		InstBufByteSize:              DefaultInstBufByteSize,
 	}
 }
 
@@ -90,8 +91,47 @@ func (b Builder) Build(name string) *Comp {
 }
 
 func (b *Builder) mustHaveValidSpec() {
+	if b.spec.LDSReturnCycles < 0 {
+		panic("cu: LDSReturnCycles must be non-negative")
+	}
 	if len(b.spec.VGPRCounts) != b.spec.SIMDCount {
 		panic("cu: VGPRCounts must have a length that equals to the SIMDCount")
+	}
+	if b.spec.IssueRotation && b.spec.SIMDCount != numWfPools {
+		panic("cu: IssueRotation requires SIMDCount to equal the number of wavefront pools, 4")
+	}
+	if b.spec.SCCToBranchCycles < 0 {
+		panic("cu: SCCToBranchCycles must be non-negative")
+	}
+	b.validateBlockFetch()
+}
+
+func (b *Builder) validateBlockFetch() {
+	block := b.spec.InstBlockByteSize
+	if block < 0 || b.spec.InstBlockFetchCycles < 0 || b.spec.InstPrefetchLines < 0 {
+		panic("cu: InstBlockByteSize, InstBlockFetchCycles, and InstPrefetchLines must be non-negative")
+	}
+	if b.spec.InstPrefetchLines > 0 && b.spec.InstPrefetchMem == "" {
+		panic("cu: InstPrefetchLines requires InstPrefetchMem")
+	}
+	if block == 0 {
+		if b.spec.InstBlockFetchCycles != 0 || b.spec.InstPrefetchLines != 0 {
+			panic("cu: InstBlockFetchCycles and InstPrefetchLines require InstBlockByteSize")
+		}
+		return
+	}
+	// Instructions are 4-byte aligned and at most 8 bytes long, so with whole
+	// 4-byte multiples an instruction spans at most two blocks, and a buffer
+	// of two blocks can always hold the next one. A block must lie in one
+	// cache line, which the instruction cache serves whole. The multiples of 4
+	// that divide a power of two are powers of two, as the alignment needs.
+	line := 1 << b.spec.Log2CachelineSize
+	if block%4 != 0 || line%block != 0 {
+		panic("cu: InstBlockByteSize must be a multiple of 4 that divides the cache line size")
+	}
+	if b.spec.InstBufByteSize%block != 0 || b.spec.InstBufByteSize < 2*block {
+		panic("cu: with block fetch, InstBufByteSize must be a multiple of InstBlockByteSize " +
+			"and hold at least two blocks")
 	}
 }
 
@@ -110,13 +150,18 @@ func (b *Builder) equipScheduler(cu *ComputeUnit) {
 	fetchArbitor.InstBufByteSize = b.spec.InstBufByteSize
 	issueArbitor := NewIssueArbiter(cu)
 	issueArbitor.scoreboardEnabled = b.spec.RegisterScoreboard
+	issueArbitor.rotation = b.spec.IssueRotation
 	scheduler := NewScheduler(cu, fetchArbitor, issueArbitor)
 	scheduler.scoreboardEnabled = b.spec.RegisterScoreboard
+	scheduler.uniformVALUCycles = b.spec.UniformVALUCycles
+	scheduler.issueRotation = b.spec.IssueRotation
+	scheduler.sccToBranchCycles = b.spec.SCCToBranchCycles
 	cu.Scheduler = scheduler
 }
 
 func (b *Builder) equipScalarUnits(cu *ComputeUnit) {
-	cu.BranchUnit = NewBranchUnit(cu, b.resources.ALU)
+	branchUnit := NewBranchUnit(cu, b.resources.ALU)
+	cu.BranchUnit = branchUnit
 
 	scalarDecoder := NewDecodeUnit(cu)
 	scalarDecoder.stage = "decode_scalar"
@@ -141,8 +186,14 @@ func (b *Builder) equipSIMDUnits(cu *ComputeUnit, name string) {
 		simdUnit.index = i
 		simdUnit.NumSinglePrecisionUnit = b.spec.NumSinglePrecisionUnits
 		simdUnit.scoreboardEnabled = b.spec.RegisterScoreboard
+		simdUnit.uniformCycles = b.spec.UniformVALUCycles
 		if b.spec.RegisterScoreboard {
 			simdUnit.pipelineCapacity = 1
+			if b.spec.IssueRotation {
+				// The instructions of one issue turn execute together.
+				simdUnit.pipelineCapacity = simdTurnVALUSlots
+			}
+			simdUnit.issueOverlap = b.spec.VALUIssueOverlap
 		}
 		vectorDecoder.AddExecutionUnit(simdUnit)
 		cu.SIMDUnit = append(cu.SIMDUnit, simdUnit)
@@ -155,11 +206,13 @@ func (b *Builder) equipLDSUnit(cu *ComputeUnit) {
 	ldsDecoder.index = 2
 	cu.LDSDecoder = ldsDecoder
 
-	ldsUnit := NewLDSUnit(cu, b.resources.ALU)
-	cu.LDSUnit = ldsUnit
+	cu.LDSUnit = NewLDSUnit(cu, b.resources.ALU)
+	if b.spec.IsCDNA3 {
+		cu.LDSUnit = &cdna3LDSUnit{cu: cu, alu: b.resources.ALU}
+	}
 
 	for i := 0; i < b.spec.SIMDCount; i++ {
-		ldsDecoder.AddExecutionUnit(ldsUnit)
+		ldsDecoder.AddExecutionUnit(cu.LDSUnit)
 	}
 }
 
@@ -175,6 +228,7 @@ func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 	}
 	vectorMemoryUnit := NewVectorMemoryUnit(cu, coalescer)
 	vectorMemoryUnit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
+	vectorMemoryUnit.sharedAperture = b.resources.ALU.ArchName() == "CDNA3"
 	cu.VectorMemUnit = vectorMemoryUnit
 
 	for i := 0; i < b.spec.SIMDCount; i++ {
@@ -186,8 +240,12 @@ func (b *Builder) equipRegisterFiles(cu *ComputeUnit) {
 	sRegFile := &SimpleRegisterFile{owner: cu.comp, vectorIndex: -1}
 	cu.SRegFile = sRegFile
 
-	for i := 0; i < b.spec.SIMDCount; i++ {
-		vRegFile := &SimpleRegisterFile{owner: cu.comp, vectorIndex: i, ByteSizePerLane: 1024}
+	const lanesPerWave, bytesPerRegister = 64, 4
+	for i, registerCount := range b.spec.VGPRCounts {
+		vRegFile := &SimpleRegisterFile{
+			owner: cu.comp, vectorIndex: i,
+			ByteSizePerLane: registerCount / lanesPerWave * bytesPerRegister,
+		}
 		cu.VRegFile = append(cu.VRegFile, vRegFile)
 	}
 }

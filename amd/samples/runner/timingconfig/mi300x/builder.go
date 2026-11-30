@@ -14,12 +14,14 @@ import (
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
 	"github.com/sarchlab/akita/v5/mem/vm/mmu"
+	"github.com/sarchlab/akita/v5/mem/vm/pagetablemmu"
 	"github.com/sarchlab/akita/v5/mem/vm/tlb"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/emu/cdna3"
@@ -87,6 +89,7 @@ type Builder struct {
 	numShaderArray                 int
 	l2CacheSize                    uint64
 	l2BankLatency                  int
+	l2DirIssueWindow               int
 	mallCacheSize                  uint64
 	mallBankLatency                int
 	numMemoryBank                  int
@@ -96,7 +99,9 @@ type Builder struct {
 	memAddrOffset                  uint64
 	dramSize                       uint64
 	globalStorage                  *mem.Storage
-	mmu                            *mmu.Comp
+	translation                    messaging.RemotePort
+	walkerSpec                     *pagetablemmu.Spec
+	walker                         *pagetablemmu.Comp
 	rdmaAddressMapper              mem.AddressMapper
 	driverPort                     messaging.RemotePort
 	pageMigration                  gpubuilder.PageMigrationConfig
@@ -125,30 +130,23 @@ func (b Builder) WithSampler(s *sampling.SampledEngine) Builder { b.sampler = s;
 // MakeBuilder creates a new builder with MI300X default configuration.
 func MakeBuilder() Builder {
 	return Builder{
-		// MI300X boost clock (TechPowerUp). CUs, caches, and the dispatcher run
-		// in this clock domain. The cycle-denominated latencies below were
-		// re-derived for 2.1 GHz (scaled x2100/1700 from the old 1.7 GHz values)
-		// so their nanosecond targets are preserved. NOTE: the DRAM controllers
-		// are pinned at 1 GHz (see buildDRAMControllers), so HBM bandwidth is
-		// independent of this clock and was not rescaled.
-		freq:                2100 * timing.MHz,
+		// The MI300X reference measurements ran with the core clock capped at 1680 MHz.
+		// CUs, caches and command dispatch share this clock. The independent
+		// DRAM controllers run at 1 GHz (see buildDRAMControllers).
+		freq:                1680 * timing.MHz,
 		numCUPerShaderArray: NumCUPerShaderArray,
 		numShaderArray:      NumShaderArray,
 		// MI300X L2 is a per-XCD 4 MB cache (16-way, 16x256 KB channels). A
 		// single work-item touches only its own XCD's L2, so the cache_latency
 		// pointer chase sees 4 MB here, not the device-wide aggregate.
 		l2CacheSize: 4 * mem.MB,
-		// L2 bank latency in cycles. Tuned so an L1-miss/L2-hit dependent load
-		// lands near the ~60-100 ns the real MI300X L2 shows in cache_latency.
-		// 124 cyc / 2.1 GHz = ~59 ns (was 100 cyc / 1.7 GHz = ~59 ns).
+		// At the reference clock, 124 cycles of L2 bank latency are about 74 ns.
 		l2BankLatency: 124,
 		// MI300X adds a 256 MB MALL (Memory-Attached Last-Level / Infinity
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
 		mallCacheSize: 256 * mem.MB,
-		// MALL bank latency in cycles. Tuned so an L2-miss/MALL-hit dependent
-		// load lands near the ~170-330 ns the real MI300X MALL shows.
-		// 371 cyc / 2.1 GHz = ~177 ns (was 300 cyc / 1.7 GHz = ~176 ns).
+		// At the reference clock, 371 cycles of MALL bank latency are about 221 ns.
 		mallBankLatency:                371,
 		numMemoryBank:                  16,
 		log2CacheLineSize:              6,
@@ -223,6 +221,13 @@ func (b Builder) WithL2CacheSize(size uint64) Builder {
 	return b
 }
 
+// WithL2DirIssueWindow sets the number of L2 directory output entries visible
+// to arbitration. Zero selects the platform preset and one selects FIFO.
+func (b Builder) WithL2DirIssueWindow(window int) Builder {
+	b.l2DirIssueWindow = window
+	return b
+}
+
 // WithL2BankLatency sets the L2 cache bank latency in cycles.
 func (b Builder) WithL2BankLatency(latency int) Builder {
 	b.l2BankLatency = latency
@@ -256,7 +261,15 @@ func (b Builder) WithDramSize(size uint64) Builder {
 
 // WithMMU sets the MMU that can provide the ultimate address translation.
 func (b Builder) WithMMU(mmu *mmu.Comp) Builder {
-	b.mmu = mmu
+	b.walkerSpec = nil
+	b.translation = mmu.Ports.Top.AsRemote()
+	return b
+}
+
+// WithPageTableMMU builds a local walker whose PTE requests use this GPU's
+// ordinary L2 banks. The platform configures its pool and fault handler.
+func (b Builder) WithPageTableMMU(spec pagetablemmu.Spec) Builder {
+	b.walkerSpec = &spec
 	return b
 }
 
@@ -314,6 +327,13 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	b.buildDMAEngine()
 	b.buildDataMover()
 	b.buildRDMAEngine()
+	if b.walkerSpec != nil {
+		spec := *b.walkerSpec
+		spec.Memory = *b.l1AddressMapper
+		spec.Log2PageSize = uint(b.log2PageSize)
+		b.walker = gpubuilder.BuildLocalPageTableMMU(b.simulation, name+".GMMU", spec, b.log2CacheLineSize)
+		b.translation = b.walker.Ports.Top.AsRemote()
+	}
 	b.buildL2TLB()
 	b.buildSAs()
 	b.buildCP()
@@ -348,6 +368,7 @@ func (b *Builder) buildPort(
 func (b *Builder) populateGPU() {
 	b.gpu = &gpubuilder.GPU{
 		Name:                 b.name,
+		PageTableMMU:         b.walker,
 		CommandProcessor:     b.cp,
 		CommandProcessorPort: b.cp.Ports.ToDriver,
 		RDMARequestPort:      b.rdmaEngine.Ports.RDMARequestOutside,
@@ -441,6 +462,9 @@ func (b *Builder) connectCPWithDRAMControllers() {
 func (b *Builder) connectL1ToL2() {
 	l1ToL2Conn := directconnection.NewConnection(b.name+".L1ToL2", b.simulation, b.freq)
 
+	if b.walker != nil {
+		l1ToL2Conn.BindPort(b.walker.Ports.Memory)
+	}
 	l1ToL2Conn.BindPort(b.rdmaEngine.Ports.RDMARequestInside)
 	l1ToL2Conn.BindPort(b.rdmaEngine.Ports.RDMADataInside)
 
@@ -483,6 +507,13 @@ func (b *Builder) connectL2AndMALL() {
 	}
 
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.MigrationInside)
+	if b.walker != nil {
+		local := directconnection.NewConnection(b.name+".Translation", b.simulation, b.freq)
+		local.BindPort(b.walker.Ports.Top)
+		for _, t := range b.l2TLBs {
+			local.BindPort(t.Ports.Bottom)
+		}
+	}
 }
 
 func (b *Builder) connectMALLAndDRAM() {
@@ -543,11 +574,47 @@ func (b *Builder) buildSAs() {
 		WithVecMemTransPipelineStages(4).
 		WithVecMemTransPipelineWidth(8).
 		WithCUMemPipelineBufferSize(64).
-		WithL1VCacheSize(32 * mem.KB).
-		WithL1VBankLatency(9). // ~4.3 ns at 2.1 GHz (was 7 cyc / 1.7 GHz)
+		WithL1VCacheSize(32*mem.KB).
+		WithL1VBankLatency(9). // About 5.4 ns at the reference clock.
 		WithMemPipelineBufferSize(64).
 		WithMaxCoalescingPenalty(3).
-		WithRegisterScoreboard(true)
+		WithRegisterScoreboard(true).
+		// instruction_cost on MI300X: a wavefront issues one instruction every
+		// 4 cycles whatever the instruction, f64 included, and a dependent
+		// instruction is not delayed. A CU accepts one SIMD instruction per
+		// clock, so its four SIMDs take turns. A VALU instruction is one
+		// operand stage and four execute cycles; the last one overlaps the
+		// operand stage of the wavefront's next instruction.
+		// instruction_cost at 512 and 1024 threads per block, with two and
+		// four wavefronts on a SIMD: in its turn a SIMD issues two VALU
+		// instructions that read two 32-bit vector registers (v_add_f32,
+		// v_mul_lo_u32), or one of any other kind (v_fma_f32, v_mov_b64, a
+		// scalar register or constant source), and any number of s_nop.
+		WithIssueRotation(true).
+		WithVALUIssueOverlap(true).
+		WithUniformVALUCycles(true).
+		// instruction_cost and loop_wait on MI300X: a wavefront buffers two
+		// 32-byte instruction blocks and requests the next block once it has
+		// issued the instruction holding the last byte of one, at most one
+		// request every 16 cycles. With a bank latency of 7 cycles, a block
+		// that hits in the L1 instruction cache reaches the CU 16 cycles after
+		// its request and can issue in the cycle after. A taken branch requests
+		// its target block 3 cycles after it issues, so the target issues on
+		// the SIMD's turn 20 cycles after the branch. That holds with 16
+		// wavefronts on the CU too (s_branch chains cost the same at 64 to
+		// 1024 threads per block): of the CU's one block request per cycle, a
+		// branch target goes before the blocks that wavefronts read ahead.
+		WithInstBlockFetch(32, 2, 16).
+		WithL1IBankLatency(7).
+		// A conditional branch on SCC issues no earlier than 8 cycles after the
+		// scalar ALU instruction before it: one idle turn after s_cmp.
+		WithSCCToBranchCycles(8).
+		// code_fetch_latency on MI300X: the first pass over cold code costs
+		// 11 to 16 ns per 64-byte line on top of executing it, far less than
+		// one L2 and MALL round trip per line. The CU reads eight lines ahead
+		// of a wavefront's block fetches into the L1 instruction cache, which
+		// gives 13 to 14 ns per line; the depth is fitted to this benchmark.
+		WithInstPrefetchLines(8)
 
 	for i := 0; i < b.numShaderArray; i++ {
 		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
@@ -569,6 +636,12 @@ func (b *Builder) buildL2Caches() {
 	spec.NumReqPerCycle = 64
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
+	spec.DirIssueWindow = b.l2DirIssueWindow
+	if spec.DirIssueWindow == 0 {
+		// The Gaussian calibration compared all windows in the 64-entry output queue.
+		spec.DirIssueWindow = 31
+	}
+	spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
 	spec.BankLatency = b.l2BankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightFetches = 512
@@ -740,6 +813,8 @@ func (b *Builder) buildRDMAEngine() {
 func (b *Builder) buildDMAEngine() {
 	spec := dma.DefaultSpec()
 	spec.LocalDataSource = *b.dmaLocalDataSource
+	// The DMA engine writes the MALL, which serves one cache line at most.
+	spec.Log2AccessSize = b.log2CacheLineSize
 	b.dmaEngine = dma.MakeBuilder().
 		WithSimulation(b.simulation).
 		WithSpec(spec).
@@ -752,25 +827,21 @@ func (b *Builder) buildDMAEngine() {
 func (b *Builder) buildCP() {
 	spec := cp.DefaultSpec()
 	spec.Freq = b.freq
-	// No fixed kernel launch/teardown overhead is modeled. The empty_kernel floor
-	// (~8.66 us at 1 WG) is launch_sync_us -- a host round-trip (CPU launch + API +
-	// device sync) that is NOT GPU time. Modeling it as a fixed GPU launch latency
-	// would fake host cost as device cost; the calibration metric anchors the floor
-	// out (error is measured relative to the smallest-grid point), so only the
-	// per-WG dispatch slope matters and it is unaffected. Leave all three overheads
-	// at zero unless/until a GPU-side launch measurement exists.
+	// This calibration changes the sustained dispatch rates only. The
+	// fixed launch and completion delays are separate from those rates.
 	spec.ConstantKernelLaunchOverhead = 0
 	spec.SubsequentKernelLaunchOverhead = 0
 	spec.ConstantKernelOverhead = 0
 
-	// Per-die (per-XCD) dispatch: a kernel's work-groups are split into NumXCD
-	// contiguous blocks (one per die) and dispatched across the 8 XCDs in
-	// parallel, each XCD dispatching 1 wavefront / 2 cycles. For a 256-thread
-	// (4-wavefront) WG that is 8 cycles/WG per die, so 8 dies aggregate to ~1
-	// WG/cycle = ~0.48 ns/WG at 2.1 GHz, matching the empty_kernel sweep slope.
+	// These per-XCD dispatch periods were calibrated in cycles using the
+	// empty-kernel sweep. At 1680 MHz across eight XCDs, 10 and 21 cycles
+	// correspond to about 0.74 and 1.56 ns, respectively, per work-group
+	// for one- and sixteen-wave work-groups.
 	spec.Alg = "per-die"
 	spec.NumDies = NumXCD
-	spec.WavefrontDispatchCycles = 2
+	spec.WavefrontDispatchCycles = 21
+	spec.WavefrontsPerDispatchPeriod = 16
+	spec.MinWorkGroupDispatchCycles = 10
 
 	spec.Driver = b.driverPort
 	spec.DMAEngine = b.dmaEngine.Ports.ToCP.AsRemote()
@@ -842,7 +913,7 @@ func (b *Builder) buildL2TLB() {
 	spec.NumReqPerCycle = 1024
 	spec.Log2PageSize = b.log2PageSize
 
-	spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.mmu.Ports.Top.AsRemote()}}
+	spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.translation}}
 	l2TLB := modeling.MakeBuilder[*tlb.Comp](spec).WithSimulation(b.simulation).
 		Build(fmt.Sprintf("%s.L2TLB", b.name))
 

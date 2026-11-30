@@ -1,6 +1,12 @@
 package insts_test
 
 import (
+	"bytes"
+	"debug/elf"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -32,6 +38,163 @@ var _ = Describe("GCN3 Disassembler", func() {
 
 		Expect(err).To(BeNil())
 		Expect(printer.Print(inst)).To(Equal("s_waitcnt vmcnt(0)"))
+	})
+
+	It("should decode the scalar source 0 of a gfx9 SDWA instruction", func() {
+		// v_and_b32_sdwa v2, s2, v6 with DWORD selects: bit 23 of the SDWA
+		// word marks source 0 as a scalar register, bit 31 source 1.
+		disassembler.IsCDNA3 = true
+		scalarSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x02, 0x06, 0x86, 0x06}
+
+		inst, err := disassembler.Decode(scalarSrc0)
+
+		Expect(err).To(BeNil())
+		Expect(inst.IsSdwa).To(BeTrue())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.S2]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.V6]))
+		Expect(inst.Dst.Register).To(Equal(insts.Regs[insts.V2]))
+
+		// The same with source 1 scalar instead: v_and_b32_sdwa v2, v2, s6.
+		scalarSrc1 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x02, 0x06, 0x06, 0x86}
+
+		inst, err = disassembler.Decode(scalarSrc1)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.V2]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.S6]))
+	})
+
+	It("should decode special scalar registers as gfx9 SDWA sources", func() {
+		disassembler.IsCDNA3 = true
+		// v_and_b32_sdwa v2, exec_lo, v6: scalar source 0 with operand code 126.
+		execSrc0 := []byte{0xf9, 0x0c, 0x04, 0x26, 0x7e, 0x06, 0x86, 0x06}
+
+		inst, err := disassembler.Decode(execSrc0)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.EXECLO]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.V6]))
+
+		// v_and_b32_sdwa v2, v2, vcc_lo: scalar source 1 with operand code 106.
+		vccSrc1 := []byte{0xf9, 0xd4, 0x04, 0x26, 0x02, 0x06, 0x06, 0x86}
+
+		inst, err = disassembler.Decode(vccSrc1)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.V2]))
+		Expect(inst.Src1.Register).To(Equal(insts.Regs[insts.VCCLO]))
+	})
+
+	It("should decode m0 as a gfx9 SDWA source", func() {
+		disassembler.IsCDNA3 = true
+		// v_and_b32_sdwa v2, m0, v6: scalar source 0 with operand code 124.
+		inst, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0x7c, 0x06, 0x86, 0x06})
+
+		Expect(err).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.M0]))
+	})
+
+	DescribeTable("should reject a gfx9 SDWA scalar source that it does not support",
+		func(code byte) {
+			disassembler.IsCDNA3 = true
+			// v_and_b32_sdwa v2, <code>, v6 with the scalar flag of source 0.
+			_, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, code, 0x06, 0x86, 0x06})
+			Expect(err).To(MatchError(fmt.Sprintf("unsupported SDWA scalar source %d", code)))
+
+			// v_and_b32_sdwa v2, v2, <code> with the scalar flag of source 1.
+			word := uint32(0x260400f9) | uint32(code)<<9
+			_, err = disassembler.Decode([]byte{byte(word), byte(word >> 8), byte(word >> 16), byte(word >> 24),
+				0x02, 0x06, 0x06, 0x86})
+			Expect(err).To(MatchError(fmt.Sprintf("unsupported SDWA scalar source %d", code)))
+		},
+		Entry("vcc_hi", byte(107)),
+		Entry("ttmp0, tba_lo in the operand table", byte(108)),
+		Entry("an unassigned code", byte(125)),
+		Entry("exec_hi", byte(127)),
+		Entry("the inline integer constant 1", byte(129)),
+		Entry("the inline float constant 1/(2*pi)", byte(248)),
+		Entry("a 32-bit literal", byte(255)),
+	)
+
+	It("should report an unsupported instruction with its size", func() {
+		disassembler.IsCDNA3 = true
+		// v_and_b32_sdwa v2, 1, v6: scalar-flagged constant source 0.
+		_, err := disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06})
+
+		var unsupported *insts.UnsupportedInstError
+		Expect(errors.As(err, &unsupported)).To(BeTrue())
+		Expect(unsupported.ByteSize).To(Equal(8))
+
+		// With only its first word the instruction is incomplete, which is
+		// not the same error.
+		_, err = disassembler.Decode([]byte{0xf9, 0x0c, 0x04, 0x26})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.As(err, &unsupported)).To(BeFalse())
+	})
+
+	It("should stay aligned after an unsupported instruction when disassembling", func() {
+		disassembler.IsCDNA3 = true
+		hsaco, err := os.ReadFile("../benchmarks/microbench/fp16throughput/kernels_gfx942.hsaco")
+		Expect(err).To(BeNil())
+		disassemble := func(image []byte) []string {
+			file, err := elf.NewFile(bytes.NewReader(image))
+			Expect(err).To(BeNil())
+			var out bytes.Buffer
+			disassembler.Disassemble(file, "kernels.hsaco", &out)
+			return strings.Split(out.String(), "\n")
+		}
+		original := disassemble(hsaco)
+
+		// Overwrite the 8-byte v_fma_f32 at offset 0x18 of .text with
+		// v_and_b32_sdwa v2, 1, v6, which the decoder does not support.
+		file, err := elf.NewFile(bytes.NewReader(hsaco))
+		Expect(err).To(BeNil())
+		at := file.Section(".text").Offset + 0x18
+		Expect(hsaco[at : at+8]).To(Equal([]byte{0x04, 0x00, 0xcb, 0xd1, 0x02, 0x09, 0xc8, 0x03}))
+		patched := bytes.Clone(hsaco)
+		copy(patched[at:], []byte{0xf9, 0x0c, 0x04, 0x26, 0x81, 0x06, 0x86, 0x06})
+		got := disassemble(patched)
+
+		// Only that instruction's line differs: every later instruction
+		// still decodes at its own address.
+		Expect(got).To(HaveLen(len(original)))
+		differing := 0
+		for i := range got {
+			if got[i] != original[i] {
+				differing++
+				Expect(original[i]).To(ContainSubstring("000000000018: D1CB0004 03C80902"))
+				Expect(got[i]).To(ContainSubstring("<unsupported SDWA scalar source 129>"))
+				Expect(got[i]).To(ContainSubstring("000000000018: 26040CF9 06860681"))
+			}
+		}
+		Expect(differing).To(Equal(1))
+	})
+
+	It("should decode BE801D04 without a destination", func() {
+		// s_setpc_b64 as it closes a long loop in code_fetch_latency.
+		buf := []byte{0x04, 0x1d, 0x80, 0xbe}
+
+		inst, err := disassembler.Decode(buf)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Dst).To(BeNil())
+		Expect(inst.Src0.Register).To(Equal(insts.Regs[insts.S4]))
+		Expect(inst.Src0.RegCount).To(Equal(2))
+		Expect(inst.AssignsPC()).To(BeTrue())
+		Expect(printer.Print(inst)).To(Equal("s_setpc_b64 s[4:5]"))
+	})
+
+	It("should decode BE841C00 with a destination", func() {
+		// s_getpc_b64, the instruction before it in that sequence.
+		buf := []byte{0x00, 0x1c, 0x84, 0xbe}
+
+		inst, err := disassembler.Decode(buf)
+
+		Expect(err).To(BeNil())
+		Expect(inst.Dst.Register).To(Equal(insts.Regs[insts.S4]))
+		Expect(inst.Dst.RegCount).To(Equal(2))
+		Expect(inst.AssignsPC()).To(BeFalse())
 	})
 
 	It("should decode BF8C0171", func() {
@@ -354,3 +517,37 @@ var _ = Describe("CDNA3 Disassembler", func() {
 		Expect(printer.Print(inst)).To(Equal("global_store_dword v[0:1], v2, off"))
 	})
 })
+
+func TestCDNA3OverridesLegacyVOPEncodings(t *testing.T) {
+	d := insts.NewDisassembler()
+	cases := []struct {
+		bytes     []byte
+		cdna3Name string
+		gcnName   string
+	}{
+		{[]byte{0x08, 0x21, 0x00, 0x08}, "v_fmac_f64_e32", "v_mul_legacy_f32"},
+		{[]byte{0x12, 0x71, 0x00, 0x7e}, "v_mov_b64_e32", "v_movrelsd_b32"},
+	}
+	for _, tc := range cases {
+		d.IsCDNA3 = false
+		legacy, err := d.Decode(tc.bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if legacy.InstName != tc.gcnName || legacy.Dst.RegCount > 1 {
+			t.Fatalf("unexpected legacy decode: %s %s", legacy.InstName, legacy.Dst)
+		}
+
+		d.IsCDNA3 = true
+		native, err := d.Decode(tc.bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if native.InstName != tc.cdna3Name || native.Dst.RegCount != 2 || native.Src0.RegCount != 2 {
+			t.Fatalf("unexpected CDNA3 decode: %s %s %s", native.InstName, native.Dst, native.Src0)
+		}
+		if native.FormatType == insts.VOP2 && (native.Src1.RegCount != 2 || native.Src2 != native.Dst) {
+			t.Fatalf("invalid FMAC source operands: %s %s", native.Src1, native.Src2)
+		}
+	}
+}

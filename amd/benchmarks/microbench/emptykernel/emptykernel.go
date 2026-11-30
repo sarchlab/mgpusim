@@ -2,10 +2,10 @@
 // ported from sarchlab/gpu_benchmarks (tier1/empty_kernel) for the MGPUSim MI300X
 // (CDNA3 / gfx942) model.
 //
-// The kernel does no work, so the simulated kernel time for a single launch is the
-// model's pure launch / dispatch / grid-scheduling / completion overhead --
-// directly comparable to the real benchmark's launch_sync_us (the round-trip
-// launch+synchronize cost per launch). The kernel binary is compiled for gfx942
+// The kernel does no application work. Calibration compares the simulator's
+// command-processor dispatch interval with the GPU-side profiler duration for
+// the corresponding launch. The hardware benchmark also reports a separate
+// host launch-and-synchronize time. The kernel binary is compiled for gfx942
 // only (see native/), so the benchmark must be run with `-arch cdna3`.
 package emptykernel
 
@@ -19,13 +19,6 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
-
-// emptyArgs is the kernel argument struct: one unused pointer, present only so
-// the kernarg segment is non-zero (Runtime cannot allocate 0 bytes). The
-// kernel never dereferences it.
-type emptyArgs struct {
-	Out gpuruntime.Ptr // offset 0
-}
 
 // Benchmark defines the empty_kernel benchmark.
 type Benchmark struct {
@@ -90,23 +83,13 @@ func (b *Benchmark) exec() {
 		b.BlockSize = 256
 	}
 
-	// A tiny unused buffer just to give the kernel a valid (non-zero) kernarg.
-	var out gpuruntime.Ptr
-	if b.UseUnifiedMemory {
-		out = b.rt.AllocateUnifiedMemory(b.Context, 4)
-	} else {
-		out = b.rt.AllocateMemory(b.Context, 4)
-	}
-
 	globalX := uint32(b.NumBlocks * b.BlockSize)
-	args := emptyArgs{Out: out}
-
 	b.rt.EnqueueLaunchKernel(
 		b.Queue,
 		b.hsaco,
 		[3]uint32{globalX, 1, 1},
 		[3]uint16{uint16(b.BlockSize), 1, 1},
-		&args,
+		nil,
 	)
 }
 

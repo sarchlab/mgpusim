@@ -1,7 +1,9 @@
 package cu
 
 import (
+	"errors"
 	"log"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -29,6 +31,16 @@ type SchedulerImpl struct {
 	stopTickingAfterNCyclesNoProgress int
 
 	scoreboardEnabled bool
+
+	// uniformVALUCycles drops the longer register-busy time of f64
+	// instructions.
+	uniformVALUCycles bool
+
+	// issueRotation is set when the issue arbiter serves one SIMD per cycle.
+	issueRotation bool
+
+	// sccToBranchCycles is Spec.SCCToBranchCycles.
+	sccToBranchCycles int
 }
 
 // NewScheduler returns a newly created scheduler, injecting dependency
@@ -59,6 +71,9 @@ func (s *SchedulerImpl) Run() bool {
 	madeProgress = s.EvaluateInternalInst() || madeProgress
 	madeProgress = s.DecodeNextInst() || madeProgress
 	madeProgress = s.DoIssue() || madeProgress
+	if s.issueRotation {
+		s.wakeForIssueTurns()
+	}
 	madeProgress = s.DoFetch() || madeProgress
 	if !madeProgress {
 		s.state().NoProgress++
@@ -70,6 +85,44 @@ func (s *SchedulerImpl) Run() bool {
 		return false
 	}
 	return true
+}
+
+// wakeForIssueTurns schedules a tick at the next turn of every SIMD, other
+// than the one served in this cycle, that has an instruction its execution
+// unit could accept. Without it the compute unit could go idle while such an
+// instruction only waits for its SIMD's turn.
+func (s *SchedulerImpl) wakeForIssueTurns() {
+	served := s.cu.servedSIMD()
+	now := s.cu.CurrentTime()
+
+	for simd, wfPool := range s.cu.WfPools {
+		if simd != served && s.hasIssuableInst(wfPool) {
+			s.cu.comp.TickAt(s.cu.nextIssueTurn(simd, now))
+		}
+	}
+}
+
+// hasIssuableInst reports whether a wavefront in the pool could issue now if
+// it were the pool's turn.
+func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
+	for _, handle := range wfPool.ids() {
+		wf := wfPool.cu.wave(handle)
+		if wf.execution().State != wavefront.WfReady {
+			continue
+		}
+
+		inst := wf.NextInst()
+		if inst == nil || s.cu.sccBranchWaits(wf, inst) {
+			continue
+		}
+
+		if inst.ExeUnit == insts.ExeUnitSpecial ||
+			s.getUnitToIssueTo(inst.ExeUnit).CanAcceptWave() {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *SchedulerImpl) tickScoreboards() bool {
@@ -96,7 +149,7 @@ func (s *SchedulerImpl) DecodeNextInst() bool {
 		for _, handle := range wfPool.ids() {
 			wf := wfPool.cu.wave(handle)
 			if len(wf.execution().InstBuffer) == 0 {
-				wf.execution().InstBufferStartPC = wf.PC() & 0xffffffffffffffc0
+				wf.execution().InstBufferStartPC = wf.PC() &^ (s.cu.fetchUnitByteSize() - 1)
 				continue
 			}
 
@@ -114,6 +167,7 @@ func (s *SchedulerImpl) DecodeNextInst() bool {
 
 			inst, err := s.cu.Decoder.Decode(
 				wf.execution().InstBuffer[wf.PC()-wf.execution().InstBufferStartPC:])
+			s.mustBeSupported(wf, err)
 			if err == nil {
 				start := wf.PC() - wf.execution().InstBufferStartPC
 				next := InstructionState{ID: s.cu.comp.NewID(), PC: inst.PC,
@@ -127,6 +181,23 @@ func (s *SchedulerImpl) DecodeNextInst() bool {
 	return madeProgress
 }
 
+// mustBeSupported stops the simulation when the decoder reports that the
+// wavefront's next instruction is complete but not supported. Any other
+// decode error means that the instruction's bytes are not all fetched yet,
+// and the scheduler decodes again when more arrive; this one would leave the
+// wavefront at its PC for ever.
+func (s *SchedulerImpl) mustBeSupported(wf *Wavefront, err error) {
+	var unsupported *insts.UnsupportedInstError
+	if !errors.As(err, &unsupported) {
+		return
+	}
+
+	start := wf.PC() - wf.execution().InstBufferStartPC
+	log.Panicf("%s: failed to decode instruction at PC=0x%x: %v (bytes: %x)",
+		s.cu.comp.Name(), wf.PC(), err,
+		wf.execution().InstBuffer[start:start+uint64(unsupported.ByteSize)])
+}
+
 func (s *SchedulerImpl) wfHasAtLeast4BytesInInstBuffer(
 	wf *Wavefront,
 ) bool {
@@ -134,9 +205,13 @@ func (s *SchedulerImpl) wfHasAtLeast4BytesInInstBuffer(
 }
 
 // DoFetch function of the scheduler will fetch instructions from the
-// instruction memory. It fetches for up to 4 wavefronts per cycle to
-// reduce startup latency for streaming workloads.
+// instruction memory. Without block fetch it requests the next line of the
+// one wavefront that has waited longest.
 func (s *SchedulerImpl) DoFetch() bool {
+	if s.cu.comp.Spec.InstBlockByteSize > 0 {
+		return s.doBlockFetch()
+	}
+
 	madeProgress := false
 	wfs := s.fetchArbiter.Arbitrate(s.cu.WfPools)
 
@@ -144,57 +219,86 @@ func (s *SchedulerImpl) DoFetch() bool {
 	for idx := 0; idx < fetchLimit; idx++ {
 		wf := wfs[idx]
 
-		if len(wf.execution().InstBuffer) == 0 {
-			wf.execution().InstBufferStartPC = wf.PC() & 0xffffffffffffffc0
-		}
-		addr := wf.execution().InstBufferStartPC + uint64(len(wf.execution().InstBuffer))
-		addr = addr & 0xffffffffffffffc0
-		req := messaging.Msg{ID: s.cu.comp.NewID(),
-			Src: s.cu.instMemPort().AsRemote(),
-			Dst: s.cu.comp.Spec.InstMem, Payload: memprotocol.ReadReq{Address: addr,
-				AccessByteSize: 64,
-				PID:            wf.PID()}}
-
 		if !s.cu.instMemPort().CanSend() {
 			continue
 		}
 
-		info := new(InstFetchReqInfo)
-		info.Wavefront = wf
-		info.Req = req
-		info.Address = addr
-
-		wf.execution().IsFetching = true
-
-		madeProgress = true
-
-		info.FetchTaskID = s.cu.comp.TaskTracker().StartTask(s.cu.comp, tasks.StartInfo{
-			ParentID: s.cu.comp.State.WFTasks[wf.UID],
-			Kind:     "fetch",
-			What:     "fetch",
-			// Give instruction fetch its own unit location instead of letting it
-			// fall back to the bare CU name (singleKindLocation's default). That
-			// keeps "one location, one kind": the bare CU name is no longer a task
-			// row, and fetch can't collide with the sampled wavefront task (which
-			// also used to fall back to the bare CU name).
-			Location: s.cu.comp.Name() + ".InstFetcher",
-		})
-		if wf.execution().InFlightInsts == 0 && !wfHasInstructionReady(wf) {
-			// Fetching while nothing is in flight: the wavefront is stalled with no
-			// instruction available, waiting on the fetch path. (A prefetch issued
-			// while an instruction executes leaves InFlightInsts > 0 and is silent;
-			// a fetch-ahead with decoded/available bytes is also silent because the
-			// real blocker is the execution unit that has not accepted the ready
-			// instruction yet.
-			s.cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource,
-				s.cu.comp.Name()+".InstFetcher")
+		if len(wf.execution().InstBuffer) == 0 {
+			wf.execution().InstBufferStartPC = wf.PC() &^ (InstFetchByteSize - 1)
 		}
-		s.cu.comp.State.InstFetch = append(s.cu.comp.State.InstFetch, s.cu.fetchState(info))
-		s.cu.startRequest(req, info.FetchTaskID)
-		s.cu.instMemPort().Send(req)
+		addr := nextFetchPC(wf.execution())
+		s.sendInstFetch(wf, addr, InstFetchByteSize, false)
+		wf.execution().NextFetchPC = addr + InstFetchByteSize
+		madeProgress = true
 	}
 
 	return madeProgress
+}
+
+// sendInstFetch sends one instruction-memory read for the wavefront: a fetch
+// into its instruction buffer, or a prefetch whose data is dropped.
+func (s *SchedulerImpl) sendInstFetch(wf *Wavefront, addr uint64, byteSize uint64, prefetch bool) {
+	port, dst := s.cu.instMemPort(), s.cu.comp.Spec.InstMem
+	if prefetch {
+		port, dst = s.cu.instPrefetchPort(), s.cu.comp.Spec.InstPrefetchMem
+	}
+	req := messaging.Msg{ID: s.cu.comp.NewID(),
+		Src: port.AsRemote(),
+		Dst: dst, Payload: memprotocol.ReadReq{Address: addr,
+			AccessByteSize: byteSize,
+			PID:            wf.PID()}}
+
+	info := new(InstFetchReqInfo)
+	info.Req = req
+	info.Address = addr
+	info.Epoch = wf.execution().FetchEpoch
+	info.Prefetch = prefetch
+
+	// A prefetch belongs to no wavefront: the wavefront may end, and its slot
+	// be reused, before the reply arrives, which is then dropped.
+	if !prefetch {
+		info.Wavefront = wf
+		wf.execution().IsFetching = true
+	}
+
+	// Give instruction fetch its own unit location instead of letting it fall
+	// back to the bare CU name (singleKindLocation's default). That keeps "one
+	// location, one kind": the bare CU name is no longer a task row, and fetch
+	// can't collide with the sampled wavefront task (which also used to fall
+	// back to the bare CU name). A prefetch is a task kind of its own, at its
+	// own location: it stalls no wavefront, so consumers that account for
+	// wavefront time, such as the CPI stack tracer, must not count it as a
+	// fetch. Its parent is the wavefront whose fetch stream issued it, which
+	// may end first, as a memory request may outlive its instruction.
+	kind, location := "fetch", s.cu.comp.Name()+".InstFetcher"
+	if prefetch {
+		kind, location = "prefetch", s.cu.comp.Name()+".InstPrefetcher"
+	}
+	info.FetchTaskID = s.cu.comp.TaskTracker().StartTask(s.cu.comp, tasks.StartInfo{
+		ParentID: s.cu.comp.State.WFTasks[wf.UID],
+		Kind:     kind,
+		What:     kind,
+		Location: location,
+	})
+
+	// The demand fetch is the one for the bytes right after the buffer; those
+	// requested while it is in flight, and prefetches, wait for nothing.
+	state := wf.execution()
+	bufferEnd := state.InstBufferStartPC + uint64(len(state.InstBuffer))
+	isDemandFetch := !prefetch && addr == bufferEnd&^(byteSize-1)
+	if isDemandFetch && state.InFlightInsts == 0 && !s.cu.hasInstructionReady(wf) {
+		// Fetching while nothing is in flight: the wavefront is stalled with no
+		// instruction available, waiting on the fetch path. (A fetch issued
+		// while an instruction executes leaves InFlightInsts > 0 and is silent;
+		// one with decoded/available bytes is also silent because the real
+		// blocker is the execution unit that has not accepted the ready
+		// instruction yet.)
+		s.cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource,
+			s.cu.comp.Name()+".InstFetcher")
+	}
+	s.cu.comp.State.InstFetch = append(s.cu.comp.State.InstFetch, s.cu.fetchState(info))
+	s.cu.startRequest(req, info.FetchTaskID)
+	port.Send(req)
 }
 
 // DoIssue function of the scheduler issues fetched instruction to the decoding
@@ -218,11 +322,16 @@ func (s *SchedulerImpl) DoIssue() bool {
 			s.cu.beginInstruction(wf, wf.InstID())
 
 			if s.scoreboardEnabled && wf.scoreboard() != nil {
-				latency := GetScoreboardLatency(inst)
+				latency := scoreboardLatency(inst, s.uniformVALUCycles)
 				if latency > 0 {
 					wf.scoreboard().MarkBusy(
 						inst, latency)
 				}
+			}
+
+			if s.sccToBranchCycles > 0 && isScalarALU(inst) {
+				wf.execution().SCCBranchNotBefore = s.cu.comp.Spec.Freq.NCyclesLater(
+					s.sccToBranchCycles, s.cu.CurrentTime())
 			}
 
 			unit.AcceptWave(wf)
@@ -271,25 +380,26 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 
 	madeProgress := false
 
+	// released holds the waves that left the list because their barrier
+	// opened while another wave of their work-group was evaluated.
+	released := make(map[waveHandle]bool)
 	newExecuting := make([]waveHandle, 0)
 	for _, id := range s.state().Internal {
+		if released[id] {
+			continue
+		}
+
 		executing := s.cu.wave(id)
 		instruction := executing.InstID()
 		instProgress := false
 		instCompleted := false
-		passBarrier := false
+		opensBarrier := false
 
 		switch executing.Inst().Opcode {
 		case 1: // S_ENDPGM
-			instProgress, instCompleted = s.evalSEndPgm(executing)
+			instProgress, instCompleted, opensBarrier = s.evalSEndPgm(executing)
 		case 10: // S_BARRIER
-			instProgress, instCompleted, passBarrier = s.evalSBarrier(executing)
-
-			if passBarrier {
-				s.removeAllWfFromInternalExecuting(executing.group(), &newExecuting)
-				s.removeAllWfFromInternalExecuting(
-					executing.group(), &s.state().Internal)
-			}
+			instProgress, instCompleted, opensBarrier = s.evalSBarrier(executing)
 		case 12: // S_WAITCNT
 			instProgress, instCompleted = s.evalSWaitCnt(executing)
 		default:
@@ -299,6 +409,10 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 			instCompleted = true
 		}
 		madeProgress = instProgress || madeProgress
+
+		if opensBarrier {
+			s.openBarrier(executing, released)
+		}
 
 		if instCompleted {
 			s.cu.completeInstruction(executing, instruction)
@@ -310,18 +424,22 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 		}
 	}
 
-	s.state().Internal = newExecuting
+	s.state().Internal = slices.DeleteFunc(newExecuting,
+		func(id waveHandle) bool { return released[id] })
 
 	return madeProgress
 }
 
+// evalSEndPgm ends the wavefront once its memory accesses have drained. It
+// reports whether that opens the barrier its work-group waits at: the
+// wavefront was the last one the others at the barrier waited for.
 func (s *SchedulerImpl) evalSEndPgm(
 	wf *Wavefront,
-) (madeProgress bool, instCompleted bool) {
+) (madeProgress bool, instCompleted bool, opensBarrier bool) {
 	wf.state().StopFetch = true
 	if wf.execution().OutstandingVectorMemAccess > 0 ||
 		wf.execution().OutstandingScalarMemAccess > 0 {
-		return false, false
+		return false, false, false
 	}
 
 	// sampling
@@ -338,16 +456,15 @@ func (s *SchedulerImpl) evalSEndPgm(
 
 	s.markMemDrained(wf, "s_endpgm")
 	s.cu.markWfMilestone(wf, tasks.MilestoneKindWork, "execution")
-	if s.areAllOtherWfsInWGAtBarrier(wf.group(), wf) && !s.areAllOtherWfsExecutionEnded(wf.group(), wf) {
-		s.passBarrier(wf.group())
-	}
+	opensBarrier = s.areAllOtherWfsInWGAtBarrier(wf.group(), wf) &&
+		!s.areAllOtherWfsExecutionEnded(wf.group(), wf)
 	s.resetRegisterValue(wf)
 	wf.execution().State = wavefront.WfCompleted
 	if wf.execution().IsFetching {
 		wf.execution().State = wavefront.WfDraining
 	}
 
-	return true, true
+	return true, true, opensBarrier
 }
 
 func (s *SchedulerImpl) areAllOtherWfsExecutionEnded(
@@ -406,16 +523,17 @@ func (s *SchedulerImpl) resetRegisterValue(wf *Wavefront) {
 	}
 }
 
+// evalSBarrier brings the wavefront to the barrier. When every wavefront of
+// its work-group that still runs is there, the barrier opens: the wavefront's
+// s_barrier completes, and the caller releases the others. Otherwise the
+// wavefront waits in the barrier buffer, with its s_barrier completed, or, if
+// the buffer is full, stays in the scheduler with its s_barrier pending.
 func (s *SchedulerImpl) evalSBarrier(
 	wf *Wavefront,
-) (madeProgress bool, instCompleted bool, passBarrier bool) {
+) (madeProgress bool, instCompleted bool, opensBarrier bool) {
 	wf.execution().State = wavefront.WfAtBarrier
 
-	wg := wf.group()
-	allAtBarrier := s.areAllWfInWGAtBarrier(wg)
-
-	if allAtBarrier {
-		s.passBarrier(wg)
+	if s.areAllLiveWfInWGAtBarrier(wf.group()) {
 		return true, true, true
 	}
 
@@ -427,34 +545,45 @@ func (s *SchedulerImpl) evalSBarrier(
 	return false, false, false
 }
 
-func (s *SchedulerImpl) areAllWfInWGAtBarrier(wg *WorkGroup) bool {
+// areAllLiveWfInWGAtBarrier reports whether every wavefront of the work-group
+// whose execution has not ended is at the barrier. A wavefront that ran
+// s_endpgm never reaches the barrier, and the others do not wait for it.
+func (s *SchedulerImpl) areAllLiveWfInWGAtBarrier(wg *WorkGroup) bool {
 	for _, wf := range wg.waves() {
-		if wf.execution().State != wavefront.WfAtBarrier {
+		state := wf.execution().State
+		if state != wavefront.WfAtBarrier && !executionEnded(state) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *SchedulerImpl) passBarrier(
-	wg *WorkGroup,
-) {
-	s.removeAllWfFromBarrierBuffer(wg)
-	s.setAllWfStateToReady(wg)
-}
-
-func (s *SchedulerImpl) setAllWfStateToReady(
-	wg *WorkGroup,
-) {
+// openBarrier releases the wavefronts of the opener's work-group that wait at
+// the barrier: each continues after its s_barrier. The opener is the
+// wavefront that reached the barrier last, or the one whose s_endpgm the
+// others waited for; the caller completes its instruction. An s_barrier
+// completes once: when its wavefront enters the barrier buffer or opens the
+// barrier, or here, for a wavefront that found the buffer full and still
+// holds its s_barrier in the scheduler. Those wavefronts are recorded as
+// released, so that the caller drops them from the scheduler. The wavefronts
+// whose execution has ended are left alone.
+func (s *SchedulerImpl) openBarrier(opener *Wavefront, released map[waveHandle]bool) {
+	wg := opener.group()
 	for _, wf := range wg.waves() {
-		s.cu.completeInstruction(wf, wf.InstID())
-
-		if executionEnded(wf.execution().State) {
+		if wf.execution().State != wavefront.WfAtBarrier {
 			continue
+		}
+
+		buffered := slices.Contains(s.state().Barrier, wf.handle)
+		if !buffered && wf.handle != opener.handle {
+			s.cu.completeInstruction(wf, wf.InstID())
+			released[wf.handle] = true
 		}
 
 		s.cu.UpdatePCAndSetReady(wf)
 	}
+
+	s.removeAllWfFromBarrierBuffer(wg)
 }
 
 func (s *SchedulerImpl) removeAllWfFromBarrierBuffer(wg *WorkGroup) {
@@ -466,20 +595,6 @@ func (s *SchedulerImpl) removeAllWfFromBarrierBuffer(wg *WorkGroup) {
 		}
 	}
 	s.state().Barrier = newBarrierBuffer
-}
-
-func (s *SchedulerImpl) removeAllWfFromInternalExecuting(
-	wg *WorkGroup,
-	internalExecuting *[]waveHandle,
-) {
-	newInternalExecuting := make([]waveHandle, 0)
-	for _, id := range *internalExecuting {
-		wavefront := s.cu.wave(id)
-		if wavefront.group().UID != wg.UID {
-			newInternalExecuting = append(newInternalExecuting, id)
-		}
-	}
-	*internalExecuting = newInternalExecuting
 }
 
 func (s *SchedulerImpl) evalSWaitCnt(

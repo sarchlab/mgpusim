@@ -2,7 +2,12 @@ package cu
 
 import (
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
+
+// branchPipelineCycles is the number of cycles from issuing a branch to its
+// write stage.
+const branchPipelineCycles = 3
 
 // A BranchUnit performs branch operations
 type BranchUnit struct {
@@ -70,7 +75,11 @@ func (u *BranchUnit) runExecStage() bool {
 	}
 
 	if u.state().Write == 0 {
-		u.alu.Run(u.cu.wave(u.state().Exec).emulation())
+		// The ALU writes the PC only when the branch is taken, even if the
+		// target is the next instruction.
+		operation := u.cu.wave(u.state().Exec).emulation()
+		u.alu.Run(operation)
+		u.cu.comp.State.BranchTaken = operation.pcWritten
 
 		u.state().Write = u.state().Exec
 		u.state().Exec = 0
@@ -84,14 +93,35 @@ func (u *BranchUnit) runWriteStage() bool {
 		return false
 	}
 
-	u.cu.completeInstruction(u.cu.wave(u.state().Write), u.cu.wave(u.state().Write).InstID())
+	wave := u.cu.wave(u.state().Write)
+	u.cu.completeInstruction(wave, wave.InstID())
 
-	u.cu.wave(u.state().Write).execution().InstBuffer = nil
-	u.cu.UpdatePCAndSetReady(u.cu.wave(u.state().Write))
-	u.cu.wave(u.state().Write).execution().InstBufferStartPC = u.cu.wave(u.state().Write).PC() & 0xffffffffffffffc0
+	if u.cu.comp.Spec.InstBlockByteSize > 0 && !u.cu.comp.State.BranchTaken {
+		// Fetch continues in sequence, so the buffered instructions stay valid.
+		u.setReadyAtNextPC(wave)
+	} else {
+		// The buffered lines are not on the taken path; drop them before the
+		// PC update walks the buffer.
+		wave.execution().InstBuffer = nil
+		u.setReadyAtNextPC(wave)
+		u.cu.redirectFetch(wave)
+	}
+
 	u.state().Write = 0
 	u.state().Idle = false
 	return true
+}
+
+// setReadyAtNextPC readies the wavefront at the address it continues from.
+func (u *BranchUnit) setReadyAtNextPC(wave *Wavefront) {
+	if wave.Inst().AssignsPC() {
+		// The PC already holds the address to continue at. A PC-relative
+		// branch leaves it one instruction short of that address.
+		wave.execution().State = wavefront.WfReady
+		return
+	}
+
+	u.cu.UpdatePCAndSetReady(wave)
 }
 
 func (u *BranchUnit) state() *StageState { return &u.cu.comp.State.Branch }

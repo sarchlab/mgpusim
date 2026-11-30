@@ -57,7 +57,7 @@ func assertWaveDrainState(t *testing.T, c *ComputeUnit) {
 				fetches++
 			}
 		}
-		if fetches > 1 || state.IsFetching != (fetches == 1) {
+		if state.IsFetching != (fetches > 0) {
 			t.Fatalf("fetch state disagrees with transaction queue for %d", handle)
 		}
 		if executionEnded(state.State) && (!w.StopFetch ||
@@ -87,6 +87,12 @@ func testOperationHolders(c *ComputeUnit) map[waveHandle][]string {
 		add(stage.Read, "read stage")
 		add(stage.Exec, "exec stage")
 		add(stage.Write, "write stage")
+	}
+	for _, id := range s.BankedLDS.Waiting {
+		add(id, "LDS arbitration")
+	}
+	for _, r := range s.BankedLDS.Returns {
+		add(r.Wave, "LDS writeback")
 	}
 	for _, simd := range s.SIMDs {
 		add(simd.Exec, "SIMD")
@@ -183,6 +189,9 @@ func assertInstructionReferences(t *testing.T, c *ComputeUnit) {
 				check(id, makeWaveHandle(i, w.Generation), false)
 			}
 		}
+	}
+	for _, r := range c.comp.State.BankedLDS.Returns {
+		check(r.Inst, r.Wave, true)
 	}
 	for _, a := range c.comp.State.Scalar {
 		check(a.Inst, a.WF, true)

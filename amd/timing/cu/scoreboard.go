@@ -190,13 +190,32 @@ func (s *Scoreboard) Clear() {
 	s.EXECBusyUntil = 0
 }
 
-// GetScoreboardLatency returns the scoreboard latency for an instruction based
-// on its execution unit. LDS/VMem instructions return 0 (not tracked by
+// isSCCBranch reports whether the instruction is a conditional branch on SCC.
+func isSCCBranch(inst *insts.Inst) bool {
+	return inst.FormatType == insts.SOPP &&
+		(inst.InstName == "s_cbranch_scc0" || inst.InstName == "s_cbranch_scc1")
+}
+
+// isScalarALU reports whether the instruction runs on the scalar ALU, which
+// covers every instruction that writes SCC. Scalar memory instructions do not.
+func isScalarALU(inst *insts.Inst) bool {
+	switch inst.FormatType {
+	case insts.SOP1, insts.SOP2, insts.SOPK, insts.SOPC:
+		return true
+	default:
+		return false
+	}
+}
+
+// scoreboardLatency returns the number of cycles an instruction keeps its
+// destination registers busy, based on its execution unit. f64 VALU
+// instructions take twice as long as other VALU instructions unless
+// uniformVALUCycles is set. LDS/VMem instructions return 0 (not tracked by
 // scoreboard; handled by s_waitcnt).
-func GetScoreboardLatency(inst *insts.Inst) int {
+func scoreboardLatency(inst *insts.Inst, uniformVALUCycles bool) int {
 	switch inst.ExeUnit {
 	case insts.ExeUnitVALU:
-		if strings.Contains(inst.InstName, "f64") {
+		if !uniformVALUCycles && strings.Contains(inst.InstName, "f64") {
 			return 8
 		}
 		return 4
