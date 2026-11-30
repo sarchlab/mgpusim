@@ -267,7 +267,11 @@ verification failures with a warning and includes their timing when it is
 available and matches the hardware launch sequence. For `cache_latency`,
 pairing omits the simulated cache primer from the comparison when both simulated
 pointer-chase launches match the single measured hardware launch's name and
-geometry.
+geometry. The gfx942 `cache_latency_vector` sample likewise issues a primer and
+a measured `vector_pointer_chase_kernel` on one shared byte-offset chain.
+Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
+simulated launches in order and compares the second one. The sample omits the
+hardware harness's optional vector-add clock warm-up.
 
 Some benchmarks label repeated dispatches with a `launch_group` non-scaling
 parameter. The labels depend only on the hardware reference, so they are
