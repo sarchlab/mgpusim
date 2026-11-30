@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/mem/vm/mmu"
@@ -229,6 +231,39 @@ func (p standaloneGPU) mustHaveNoDataMover(t *testing.T) {
 		slices.Contains(p.gpu.ExternalPorts(), nil) {
 		t.Fatalf("the GPU hands out a data mover that it does not have: %q",
 			p.gpu.CommandProcessor.Spec.DataMover)
+	}
+}
+
+// The resource belongs to the MI300X vector L1, while other L1 paths and GPU
+// models keep their directory admission and CU coalescing timing.
+func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
+	for _, g := range gpuTypes {
+		t.Run(g.name, func(t *testing.T) {
+			p := buildStandaloneGPU(t, g.name, g.log2PageSize, false, nil)
+			var units, vectorCaches, otherCaches int
+			for _, component := range p.sim.Components() {
+				switch c := component.(type) {
+				case *cu.Comp:
+					units++
+					if c.Spec.DwordCoalescingAtL1 != (g.name == "mi300x") {
+						t.Errorf("%s: unexpected CU timing", c.Name())
+					}
+				case *writethrough.Comp:
+					vector := strings.Contains(c.Name(), ".L1VCache[")
+					if vector {
+						vectorCaches++
+					} else {
+						otherCaches++
+					}
+					if c.Spec.TagBanks.Enabled() != (vector && g.name == "mi300x") {
+						t.Errorf("%s: unexpected tag bank configuration %+v", c.Name(), c.Spec.TagBanks)
+					}
+				}
+			}
+			if units == 0 || vectorCaches == 0 || otherCaches == 0 {
+				t.Fatalf("missing components: %d CUs, %d vector and %d other L1s", units, vectorCaches, otherCaches)
+			}
+		})
 	}
 }
 
