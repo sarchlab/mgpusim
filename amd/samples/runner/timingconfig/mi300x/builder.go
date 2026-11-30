@@ -567,8 +567,7 @@ func (b *Builder) buildSAs() {
 		WithVecMemTransPipelineWidth(8).
 		WithCUMemPipelineBufferSize(64).
 		WithL1VCacheSize(32*mem.KB).
-		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1}, 2, 32).
-		WithDwordCoalescingAtL1(true).
+		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(9). // About 5.4 ns at the reference clock.
 		WithMemPipelineBufferSize(64).
 		WithMaxCoalescingPenalty(3).

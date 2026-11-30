@@ -290,8 +290,7 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 	wave.execution().OutstandingVectorMemAccess++
 	wave.execution().OutstandingScalarMemAccess++
 
-	// Both FLAT/GLOBAL and MUBUF encode a single-dword vector load with
-	// opcode 20 on gfx942. Classify once for the batch that passed admission.
+	// FLAT/GLOBAL opcode 20 reads one dword per active lane.
 	useL1TagTiming := u.cu.comp.Spec.DwordCoalescingAtL1 && wave.Inst().Opcode == 20
 	for _, t := range transactions {
 		payload := t.Read.Payload.(memprotocol.ReadReq)

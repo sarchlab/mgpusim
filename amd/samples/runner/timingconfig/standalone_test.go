@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache"
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -18,6 +19,7 @@ import (
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/heteromark/fir"
@@ -255,7 +257,9 @@ func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
 					} else {
 						otherCaches++
 					}
-					if c.Spec.TagBanks.Enabled() != (vector && g.name == "mi300x") {
+					if vector && g.name == "mi300x" {
+						checkMI300XVectorTags(t, c.Spec)
+					} else if c.Spec.TagBanks.Enabled() {
 						t.Errorf("%s: unexpected tag bank configuration %+v", c.Name(), c.Spec.TagBanks)
 					}
 				}
@@ -264,6 +268,20 @@ func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
 				t.Fatalf("missing components: %d CUs, %d vector and %d other L1s", units, vectorCaches, otherCaches)
 			}
 		})
+	}
+}
+
+func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
+	t.Helper()
+	banks := spec.TagBanks
+	if banks.NumBanks != 2 || banks.PortsPerBank != 1 || banks.Mapping != cache.TagBankMappingModulo ||
+		banks.Shift != 0 || len(banks.Bits) != 0 {
+		t.Errorf("unexpected MI300X vector tag banks: %+v", banks)
+	}
+	if spec.DirAdmitWindow != 2 || spec.DirAdmitQueueCapacity != 32 ||
+		spec.DirPipelineStall != queueing.PipelineStallLastStageBlocking {
+		t.Errorf("unexpected MI300X directory arbitration: window %d, capacity %d, stall %q",
+			spec.DirAdmitWindow, spec.DirAdmitQueueCapacity, spec.DirPipelineStall)
 	}
 }
 

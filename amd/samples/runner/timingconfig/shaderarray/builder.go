@@ -83,7 +83,6 @@ type Builder struct {
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
-	dwordCoalescingAtL1       bool
 	memPipelineBufferSize     int
 	maxCoalescingPenalty      int
 	registerScoreboard        bool
@@ -244,17 +243,12 @@ func (b Builder) WithL1VCacheSize(size uint64) Builder {
 	return b
 }
 
-// WithL1VTagBanks configures the vector directory's tag lookup ports and input arbitration.
+// WithL1VTagBanks configures vector directory lookup and input arbitration.
+// Enabled tag banks take over the CU coalescing timing for single-dword reads.
 func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Builder {
 	b.l1vTagBanks = banks
 	b.l1vTagWindow = window
 	b.l1vTagCapacity = capacity
-	return b
-}
-
-// WithDwordCoalescingAtL1 moves the timing of single-dword coalescing from the CU to the vector cache.
-func (b Builder) WithDwordCoalescingAtL1(enabled bool) Builder {
-	b.dwordCoalescingAtL1 = enabled
 	return b
 }
 
@@ -518,7 +512,7 @@ func (b *Builder) cuSpec() cu.Spec {
 		spec.MaxCoalescingPenalty = b.maxCoalescingPenalty
 	}
 
-	spec.DwordCoalescingAtL1 = b.dwordCoalescingAtL1
+	spec.DwordCoalescingAtL1 = b.l1vTagBanks.Enabled()
 	spec.RegisterScoreboard = b.registerScoreboard
 	spec.IssueRotation = b.issueRotation
 	spec.VALUIssueOverlap = b.valuIssueOverlap
