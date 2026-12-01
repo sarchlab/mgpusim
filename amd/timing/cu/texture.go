@@ -59,6 +59,7 @@ type textureBatch struct {
 	Wave           waveHandle
 	Members        []textureMember
 	Last           bool
+	ZeroLanes      uint64 // local BUFFER bounds result; these lanes issue no memory requests
 }
 type textureState struct {
 	Wave                waveHandle     // decoded wave waiting to generate addresses
@@ -87,7 +88,7 @@ func (u *textureUnit) CanAcceptWave() bool     { return u.state().Wave == 0 && l
 func (u *textureUnit) AcceptWave(w *Wavefront) { u.state().Wave = u.cu.useWave(w) }
 func (u *textureUnit) IsIdle() bool {
 	s := u.state()
-	return u.CanAcceptWave() && s.TA.Size() == 0 && s.InFlight == 0
+	return u.CanAcceptWave() && s.TA.Size() == 0 && len(s.Outstanding) == 0 && s.TD.Size() == 0
 }
 
 func (u *textureUnit) Run() bool {
@@ -114,10 +115,8 @@ func (u *textureUnit) prepare() bool {
 		return false
 	}
 	w := u.cu.wave(s.Wave)
-	if w.Inst().FormatType != insts.FLAT {
-		panic("cu: unsupported TA instruction")
-	}
-	if u.cu.comp.Resources.ALU.ArchName() == "CDNA3" && w.Inst().Segment == 0 && flatTargetsLDS(w) {
+	if w.Inst().FormatType == insts.FLAT && u.cu.comp.Resources.ALU.ArchName() == "CDNA3" &&
+		w.Inst().Segment == 0 && flatTargetsLDS(w) {
 		if !u.cu.LDSUnit.CanAcceptWave() {
 			return false
 		}
@@ -130,7 +129,9 @@ func (u *textureUnit) prepare() bool {
 		u.cu.completeInstruction(w, w.InstID())
 	} else {
 		w.execution().OutstandingVectorMemAccess++
-		w.execution().OutstandingScalarMemAccess++
+		if w.Inst().FormatType == insts.FLAT {
+			w.execution().OutstandingScalarMemAccess++
+		}
 		s.Pending[len(s.Pending)-1].Last = true
 	}
 	u.cu.UpdatePCAndSetReady(w)
@@ -165,6 +166,12 @@ func (u *textureUnit) issue() bool {
 		return false
 	}
 	c := u.cu.comp
+	c.TaskTracker().EndTask(b.Task)
+	if b.ZeroLanes != 0 {
+		s.Outstanding = append(s.Outstanding, b)
+		s.TA.Pop()
+		return true
+	}
 	msgs := make([]messaging.Msg, len(b.Members))
 	b.ID = c.NewID()
 	for i, member := range b.Members {
@@ -176,7 +183,6 @@ func (u *textureUnit) issue() bool {
 	} else {
 		envelope = batchmemprotocol.NewWriteReq(b.ID, msgs)
 	}
-	c.TaskTracker().EndTask(b.Task)
 	for _, m := range msgs {
 		u.cu.startRequest(m, c.State.InstTasks[b.Inst])
 	}
@@ -196,7 +202,7 @@ func (u *textureUnit) readyToIssue(b textureBatch) bool {
 	switch {
 	case s.InFlight+len(b.Members) > u.cu.InFlightVectorMemAccessLimit:
 		wait = tasks.MilestoneKindHardwareResource
-	case !u.port().CanSend():
+	case b.ZeroLanes == 0 && !u.port().CanSend():
 		wait = tasks.MilestoneKindNetworkBusy
 	}
 	if b.Task != 0 && (s.TAWait == "" || s.TAWait != wait) {
@@ -220,14 +226,31 @@ func (u *textureUnit) receive() bool {
 	if !s.TD.CanPush() {
 		return false
 	}
+	if len(s.Outstanding) == 0 {
+		if _, ok := u.port().PeekIncoming(); ok {
+			panic("cu: TD received an unexpected batch")
+		}
+		return false
+	}
+	b := s.Outstanding[0]
+	if b.ZeroLanes == 0 && !u.receiveMemoryReply(&b) {
+		return false
+	}
+	b.Task = u.pipelineTask(b.Inst, "TD")
+	s.TD.Push(b)
+	s.Outstanding[0] = textureBatch{}
+	s.Outstanding = s.Outstanding[1:]
+	return true
+}
+
+func (u *textureUnit) receiveMemoryReply(b *textureBatch) bool {
 	rsp, ok := u.port().PeekIncoming()
 	if !ok {
 		return false
 	}
-	if len(s.Outstanding) == 0 || rsp.RspTo != s.Outstanding[0].ID {
+	if rsp.RspTo != b.ID {
 		panic("cu: TD received an unexpected batch")
 	}
-	b := s.Outstanding[0]
 	switch p := rsp.Payload.(type) {
 	case batchmemprotocol.BatchDataReadyRsp:
 		if _, read := b.Members[0].Message.Payload.(memprotocol.ReadReq); !read || len(p.Members) != len(b.Members) {
@@ -247,10 +270,6 @@ func (u *textureUnit) receive() bool {
 		panic("cu: TD requires a batch memory response")
 	}
 	u.cu.completeRequest(b.ID)
-	b.Task = u.pipelineTask(b.Inst, "TD")
-	s.TD.Push(b)
-	s.Outstanding[0] = textureBatch{}
-	s.Outstanding = s.Outstanding[1:]
 	u.port().RetrieveIncoming()
 	return true
 }

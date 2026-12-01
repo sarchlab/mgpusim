@@ -42,7 +42,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(0x1000)[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(1))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(64))
@@ -63,7 +64,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(uint64(0x1000 + i*4))[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(4))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(16))
@@ -87,7 +89,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(uint64(0x1004 + i*4))[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(5))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(29))
@@ -116,7 +119,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint32ToBytes(1))
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(4))
 	})
@@ -137,8 +141,8 @@ func TestConventionalVectorLineGeometry(t *testing.T) {
 			w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(4*lane))
 		}
 		lineBytes := 1 << log2
-		txns := unit.coalescer.generateMemTransactions(w)
-		if len(txns) != 256/lineBytes {
+		txns, zeros := unit.coalescer.generateMemTransactions(w)
+		if zeros != 0 || len(txns) != 256/lineBytes {
 			t.Fatalf("%d B lines: %d dword requests", lineBytes, len(txns))
 		}
 		for i, txn := range txns {
@@ -153,8 +157,8 @@ func TestConventionalVectorLineGeometry(t *testing.T) {
 		w.SetEXEC(3)
 		w.emulation().WriteOperand(w.Inst().Addr, 0, 127)
 		w.emulation().WriteOperand(w.Inst().Addr, 1, 128)
-		txns = unit.coalescer.generateMemTransactions(w)
-		if len(txns) != 2 || txns[0].Read.Payload.(memprotocol.ReadReq).Address != uint64(128-lineBytes) ||
+		txns, zeros = unit.coalescer.generateMemTransactions(w)
+		if zeros != 0 || len(txns) != 2 || txns[0].Read.Payload.(memprotocol.ReadReq).Address != uint64(128-lineBytes) ||
 			txns[1].Read.Payload.(memprotocol.ReadReq).Address != 128 {
 			t.Fatalf("%d B lines: incorrect requests at byte 127/128: %+v", lineBytes, txns)
 		}

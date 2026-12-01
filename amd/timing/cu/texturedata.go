@@ -2,6 +2,7 @@ package cu
 
 import (
 	"encoding/binary"
+	"math/bits"
 	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -30,6 +31,9 @@ func (u *textureUnit) writeback() bool {
 		})
 	}
 	budget := u.cu.comp.Spec.Texture.WritebackWidth
+	if b.ZeroLanes != 0 && !u.writeBoundsZeros(b, budget) {
+		return true
+	}
 	for s.Member < len(b.Members) {
 		m := &b.Members[s.Member]
 		for s.Destination < len(m.Destinations) {
@@ -57,11 +61,36 @@ func (u *textureUnit) writeback() bool {
 	}
 	if b.Last {
 		w := u.cu.wave(b.Wave)
-		w.execution().OutstandingScalarMemAccess--
+		if u.cu.instruction(b.Inst).FormatType == insts.FLAT {
+			w.execution().OutstandingScalarMemAccess--
+		}
 		w.execution().OutstandingVectorMemAccess--
 		u.cu.markInstDataReturned(b.Inst, "TD")
 		u.cu.completeInstruction(w, b.Inst)
 	}
+	return true
+}
+
+// Destination is the next unexamined lane in this local zero-write batch.
+func (u *textureUnit) writeBoundsZeros(b textureBatch, budget int) bool {
+	s := u.state()
+	mask := b.ZeroLanes & (^uint64(0) << s.Destination)
+	w := u.cu.wave(b.Wave).execution()
+	dst := u.cu.instruction(b.Inst).Dst.Register
+	var zero [4]byte
+	for mask != 0 && budget > 0 {
+		lane := bits.TrailingZeros64(mask)
+		u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{
+			Reg: dst, RegCount: 1, WaveOffset: w.VRegOffset, LaneID: lane, Data: zero[:],
+		})
+		mask &= mask - 1
+		s.Destination = lane + 1
+		budget--
+	}
+	if mask != 0 {
+		return false
+	}
+	s.Destination = 0
 	return true
 }
 

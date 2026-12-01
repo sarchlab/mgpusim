@@ -27,8 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_key: ${{ steps.plan.outputs.run_key }}
-      started_at: ${{ steps.plan.outputs.started_at }}
-      series: ${{ steps.plan.outputs.series }}
+      jobs: ${{ steps.plan.outputs.jobs }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -56,14 +55,14 @@ jobs:
 
   sweep:
     needs: plan
-    name: "${{ matrix.series.benchmark }} (series ${{ matrix.series.id }})"
+    name: "${{ matrix.job.name }}"
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 40
       matrix:
-        series: ${{ fromJSON(needs.plan.outputs.series) }}
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -79,28 +78,12 @@ jobs:
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
           RUN_KEY: ${{ needs.plan.outputs.run_key }}
-          SAMPLE: ${{ matrix.series.sample }}
-          SERIES: ${{ matrix.series.id }}
+          SAMPLE: ${{ matrix.job.sample }}
+          SERIES: ${{ matrix.job.series }}
         run: |
           go build -o "$RUNNER_TEMP/sample" "./amd/samples/$SAMPLE"
           python "$CALIBRATION" run "$SERIES" "$RUNNER_TEMP/sample" result \
             --run-key "$RUN_KEY" --version "$VERSION" --revision "$GITHUB_SHA"
-      - name: Upload series results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: series-${{ matrix.series.id }}
-          path: result/results.json
-          if-no-files-found: ignore
-          overwrite: true
-      - name: Upload series logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sweep-logs-${{ matrix.series.id }}
-          path: result/runs/*/stdout.log
-          if-no-files-found: ignore
-          overwrite: true
 
   finalize:
     needs: [plan, sweep]
@@ -115,17 +98,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install "$PSYCOPG"
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: series-*
-          path: artifacts
       - name: Finish the calibration report run
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
-          BENCHMARK: ${{ inputs.benchmark }}
           RUN_KEY: ${{ needs.plan.outputs.run_key }}
-          STARTED_AT: ${{ needs.plan.outputs.started_at }}
           SWEEP_RESULT: ${{ needs.sweep.result }}
         run: |
-          python "$CALIBRATION" finalize artifacts --benchmark "$BENCHMARK" \
-            --run-key "$RUN_KEY" --started-at "$STARTED_AT" --sweep-result "$SWEEP_RESULT"
+          python "$CALIBRATION" finalize --run-key "$RUN_KEY" --sweep-result "$SWEEP_RESULT"

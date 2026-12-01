@@ -13,7 +13,9 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig"
 
+	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/sim"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/emusystem"
 )
 
@@ -212,6 +214,45 @@ func TestTaskTrackingFollowsConsumers(t *testing.T) {
 			t.Cleanup(func() { _ = a.simulation.Terminate() })
 			if got := a.simulation.TaskTracker() != nil; got != tc.want {
 				t.Fatalf("task tracking = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMI300XL2IssueWindow(t *testing.T) {
+	t.Chdir(t.TempDir())
+	oldWindow, oldDisableRTM := *mi300xL2DirIssueWindow, *disableAkitaRTM
+	*disableAkitaRTM = true
+	t.Cleanup(func() { *mi300xL2DirIssueWindow, *disableAkitaRTM = oldWindow, oldDisableRTM })
+
+	for _, tc := range []struct {
+		name   string
+		window int
+		want   int
+	}{
+		{"preset", 0, 31},
+		{"FIFO", 1, 1},
+		{"override", 4, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			*mi300xL2DirIssueWindow = tc.window
+			c := ParseConfig()
+			c.Timing, c.GPUType = true, "mi300x"
+			s, _, finish := c.Build()
+			defer func() { _ = finish() }()
+
+			count := 0
+			for _, comp := range s.Components() {
+				if l2, ok := comp.(*writeback.Comp); ok && strings.Contains(l2.Name(), ".L2Cache[") {
+					count++
+					if l2.Spec.DirIssueWindow != tc.want || l2.Spec.DirPipelineStall != queueing.PipelineStallLastStageBlocking {
+						t.Errorf("%s: got window %d, pipeline %q; want window %d and ordered directory output",
+							l2.Name(), l2.Spec.DirIssueWindow, l2.Spec.DirPipelineStall, tc.want)
+					}
+				}
+			}
+			if count == 0 {
+				t.Fatal("no MI300X L2 caches found")
 			}
 		})
 	}

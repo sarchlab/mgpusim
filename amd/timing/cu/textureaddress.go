@@ -13,15 +13,9 @@ import (
 // Each member covers a real configured cache block, even for unaligned accesses.
 func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	op := w.emulation()
-	u.addresses.mustBeAFlatLoadOrStore(op)
+	u.addresses.validateVectorMemoryInstruction(op.Inst())
 	size, words := textureAccessShape(op.Inst())
-	var addrs [64]uint64
-	mask := op.EXEC()
-	for lane := range addrs {
-		if laneMasked(mask, uint(lane)) {
-			addrs[lane] = u.addresses.readFlatAddr(op, op.Inst(), lane)
-		}
-	}
+	addrs, mask := u.addresses.readLaneAddresses(op)
 	var batches []textureBatch
 	for base := 0; base < 64; base += 16 {
 		interleave := 4
@@ -41,6 +35,11 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 				members = members[n:]
 			}
 		}
+	}
+	// Indexed BUFFER lanes outside the descriptor bounds write zero without a
+	// memory request. They share the CU's ordered return and register ports.
+	if zeros := op.EXEC() &^ mask; zeros != 0 {
+		batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, ZeroLanes: zeros})
 	}
 	return batches
 }
