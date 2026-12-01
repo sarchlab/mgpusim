@@ -59,6 +59,8 @@ func (u *ALU) Run(state emu.InstEmuState) {
 		u.runVOP3B(state)
 	case insts.VOPC:
 		u.runVOPC(state)
+	case insts.MUBUF:
+		u.runIndexedBufferLoad(state)
 	case insts.FLAT:
 		u.runFlat(state)
 	case insts.SOPP:
@@ -165,5 +167,21 @@ func (u *ALU) sdwaDstSelect(
 		return (dstOld & ^mask) | value
 	default:
 		return value
+	}
+}
+
+func (u *ALU) runIndexedBufferLoad(state emu.InstEmuState) {
+	inst := state.Inst()
+	descriptor := insts.ReadBufferDescriptor(state, inst.Base)
+	for lane := 0; lane < 64; lane++ {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		addr, valid := descriptor.IndexedAddress(state, inst, lane)
+		if valid {
+			state.WriteOperandBytes(inst.Dst, lane, u.storageAccessor.Read(state.PID(), addr, 4))
+		} else {
+			state.WriteOperand(inst.Dst, lane, 0)
+		}
 	}
 }

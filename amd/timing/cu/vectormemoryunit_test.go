@@ -18,9 +18,9 @@ type fakeCoalescer struct {
 
 func (c *fakeCoalescer) generateMemTransactions(
 	wf *Wavefront,
-) []VectorMemAccessInfo {
+) ([]VectorMemAccessInfo, uint64) {
 	c.received = append(c.received, wf)
-	return c.toReturn
+	return c.toReturn, 0
 }
 
 var _ = Describe("Vector Memory Unit", func() {

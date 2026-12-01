@@ -25,6 +25,7 @@ type Config struct {
 	Timing, Verify, Parallel, UseUnifiedMemory bool
 	ArchType                                   arch.Type
 	GPUType                                    string
+	MI300XL2DirIssueWindow                     int
 	GPUIDs                                     []int
 	// WaferMeshWidth and WaferMeshHeight set the mesh of a waferscale GPU.
 	// Zero keeps the default mesh.
@@ -136,7 +137,8 @@ func (r *assembly) buildTimingPlatform() {
 	b := timingconfig.MakeBuilder().WithMonitor(r.monitor).
 		WithSimulation(r.simulation).
 		WithNumGPUs(slices.Max(r.GPUIDs)).
-		WithGPUType(r.GPUType)
+		WithGPUType(r.GPUType).
+		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow)
 
 	if r.WaferMeshWidth != 0 && r.WaferMeshHeight != 0 {
 		b = b.WithWaferScaleMesh(r.WaferMeshWidth, r.WaferMeshHeight)

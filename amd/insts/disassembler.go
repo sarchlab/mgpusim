@@ -65,6 +65,10 @@ func (d *Disassembler) addInstType(info *InstType) {
 // differs from the legacy instruction in the shared table.
 func (d *Disassembler) addCDNA3InstType(info *InstType) {
 	table := d.decodeTables[info.Format.FormatType]
+	if table == nil {
+		table = newDecodeTable()
+		d.decodeTables[info.Format.FormatType] = table
+	}
 	if table.cdna3 == nil {
 		table.cdna3 = make(map[Opcode]*InstType)
 	}
@@ -462,9 +466,9 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 		inst.Offset0 = rawOffset
 	}
 
-	if extractBits(bytesLo, 17, 17) != 0 {
-		inst.SystemLevelCoherent = true
-	}
+	policyBit := extractBits(bytesLo, 17, 17) != 0
+	inst.NonTemporal = d.IsCDNA3 && policyBit
+	inst.SystemLevelCoherent = !d.IsCDNA3 && policyBit
 
 	if extractBits(bytesLo, 16, 16) != 0 {
 		inst.GlobalLevelCoherent = true
@@ -904,6 +908,8 @@ func (d *Disassembler) Decode(buf []byte) (*Inst, error) {
 		err = d.decodeVOP2(inst, buf)
 	case VOP1:
 		err = d.decodeVOP1(inst, buf)
+	case MUBUF:
+		err = decodeIndexedBufferLoad(inst, buf)
 	case FLAT:
 		err = d.decodeFLAT(inst, buf)
 	case SOPP:

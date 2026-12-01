@@ -50,7 +50,7 @@ OTHER = ["other(float*)", 64, 1, 1, 64, 1, 1]
 
 def planned(case_id, x, series="block_size=64", launches=(KERNEL,)):
     return {"benchmark": "example", "sample": "example", "axis": "size", "series": series,
-            "x": x, "case": case_id, "args": [f"-size={x}"],
+            "tier": "tier2", "x": x, "case": case_id, "args": [f"-size={x}"],
             "expected_launches": [list(launch) for launch in launches]}
 
 
@@ -81,11 +81,11 @@ class BuildReferenceTest(unittest.TestCase):
         self.assertEqual(dropped, {"no_successful_repetitions": [4],
                                    "inconsistent_launches": [5]})
         self.assertEqual(series, [
-            {"benchmark": "example", "sample": "example", "axis": "size",
+            {"benchmark": "example", "kind": "full", "sample": "example", "axis": "size",
              "parameters": {"block_size": 32, "mode": "fast"},
              "cases": [{"case": 3, "x": 64, "args": ["-size=64"], "repetitions": 2,
                         "launches": [[*KERNEL, 5.5], [*OTHER, 7.5]]}]},
-            {"benchmark": "example", "sample": "example", "axis": "size",
+            {"benchmark": "example", "kind": "full", "sample": "example", "axis": "size",
              "parameters": {"block_size": 64},
              "cases": [
                  {"case": 1, "x": 64, "args": ["-size=64"], "repetitions": 3,
@@ -99,6 +99,21 @@ class BuildReferenceTest(unittest.TestCase):
         self.assertEqual(info["collection_finished_at"], "2026-11-26T22:33:26+00:00")
         self.assertEqual(info["max_sampled_core_clock_mhz"], 1604)
         self.assertEqual((info["core_clock_limit_mhz"], info["timer"]), (1680, "rocprofv3"))
+
+    def test_the_kind_follows_the_tier_of_every_case(self):
+        kind = build_reference.kind
+        self.assertEqual(kind(planned(1, 64)), "full")
+        self.assertEqual(kind({**planned(1, 64), "tier": "tier1"}), "micro")
+        unknown = [{**planned(2, 128), "tier": "tier3"}, planned(2, 128)]
+        del unknown[1]["tier"]
+        for case in unknown:
+            plan = [planned(1, 64), case]
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                _, directory = collection(
+                    folder, "c", plan, {(1, 1): [[*KERNEL, 5]], (2, 1): [[*KERNEL, 5]]}
+                )
+                with self.assertRaisesRegex(ValueError, "example has no kind"):
+                    build_reference.build(plan, directory)
 
     def test_collections_that_do_not_fit_the_plan_are_rejected(self):
         for label, plan, reps in (
@@ -118,7 +133,7 @@ class BuildReferenceTest(unittest.TestCase):
 
 def loop_case(case_id, benchmark, series, x):
     return {"benchmark": benchmark, "axis": "iterations", "series": series, "x": x,
-            "case": case_id}
+            "tier": "tier1", "case": case_id}
 
 
 IC = 'instruction="v_fma_f32", dependency="chained", ops_per_iter={}, num_blocks=1, ' \
@@ -159,6 +174,7 @@ class BuildLoopKernelReferenceTest(unittest.TestCase):
         self.assertEqual(replaced, [10])
         self.assertEqual(dropped, {"no_successful_repetitions": [], "inconsistent_launches": []})
         self.assertEqual([row["benchmark"] for row in series], ["instruction_cost", "loop_wait"])
+        self.assertEqual([row["kind"] for row in series], ["micro", "micro"])
         ic, lw = series
         self.assertEqual(ic["parameters"],
                          {"instruction": "v_fma_f32", "num_blocks": 1, "threads_per_block": 256})
@@ -188,6 +204,15 @@ class BuildLoopKernelReferenceTest(unittest.TestCase):
                 _, directory = collection(folder, "a", plan, {(10, 1): [launch]})
                 with self.assertRaises(ValueError):
                     build_loop_kernel_reference.build([(plan, directory)])
+
+    def test_a_case_of_an_unknown_tier_is_rejected(self):
+        plan = [{**loop_case(10, "instruction_cost", IC.format(0), 4096), "tier": "tier9"}]
+        with tempfile.TemporaryDirectory() as folder:
+            _, directory = collection(
+                folder, "a", plan, {(10, 1): [["ic_empty", 256, 1, 1, 256, 1, 1, 9]]}
+            )
+            with self.assertRaisesRegex(ValueError, "instruction_cost has no kind"):
+                build_loop_kernel_reference.build([(plan, directory)])
 
     def test_kernel_names_follow_the_benchmarks(self):
         kernel = build_loop_kernel_reference.kernel

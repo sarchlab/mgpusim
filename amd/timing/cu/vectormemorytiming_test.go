@@ -186,7 +186,7 @@ func TestDwordCoalescingAtL1(t *testing.T) {
 			f.unit.coalescer.(*fakeCoalescer).toReturn[0].laneInfo = []vectorMemAccessLaneInfo{
 				{laneID: 3, reg: insts.VReg(0), regCount: 1},
 			}
-			if !f.unit.executeFlatLoad(w) {
+			if !f.unit.executeVectorLoad(w) {
 				t.Fatal("load was not admitted")
 			}
 			access := f.unit.state().Waiting[0]

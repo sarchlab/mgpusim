@@ -24,6 +24,8 @@ var gpuTypeFlag = flag.String("gpu", "r9nano",
 	`GPU model for timing simulation: r9nano, mi300x, or waferscale.
 waferscale is a mesh of R9 Nano-based tiles with the host in the centre (see
 -wafer-mesh); -gpus picks the tiles a benchmark runs on.`)
+var mi300xL2DirIssueWindow = flag.Int("mi300x-l2-dir-issue-window", 0,
+	"MI300X L2 directory issue window in entries (0: platform default, 1: FIFO).")
 var waferMeshFlag = flag.String("wafer-mesh", "5x5",
 	`Mesh shape of a waferscale GPU as WIDTHxHEIGHT. The host takes the centre
 position, so a WxH mesh has W*H-1 GPU tiles (5x5: 24, 7x7: 48).`)
@@ -135,6 +137,7 @@ func (r *Config) parseSimulationFlags() {
 
 	r.ArchType = parseArchFlag()
 	r.GPUType = parseGPUTypeFlag()
+	r.MI300XL2DirIssueWindow = *mi300xL2DirIssueWindow
 
 	width, height, err := parseMeshShape(*waferMeshFlag)
 	if err != nil {
