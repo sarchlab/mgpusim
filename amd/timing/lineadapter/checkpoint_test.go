@@ -1,0 +1,119 @@
+package lineadapter
+
+import (
+	"bytes"
+	"path/filepath"
+	"testing"
+
+	"github.com/onsi/gomega"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/messaging/direct"
+	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
+	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
+)
+
+func newAdapter(t *testing.T) (*sim.Simulation, *Comp) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	s := sim.MakeBuilder().Build()
+	t.Cleanup(func() { g.Expect(s.Terminate()).To(gomega.Succeed()) })
+	spec := DefaultSpec()
+	spec.Destination, spec.Width, spec.MaxOutstanding = "MALL.Top", 1, 1
+	c := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).Build("Adapter")
+	conn := direct.NewConnection("Link", s, spec.Freq)
+	for _, name := range []string{"Top", "Bottom"} {
+		p := twowaybuffered.MakeBuilder().WithSimulation(s).
+			WithSpec(twowaybuffered.Spec{IncomingCapacity: 4, OutgoingCapacity: 4}).Build()
+		c.BindPort(name, p)
+		conn.BindPort(p)
+	}
+	g.Expect(s.Initialize()).To(gomega.Succeed())
+	return s, c
+}
+
+func TestCheckpointPartialFillAndRejoin(t *testing.T) {
+	g := gomega.NewWithT(t)
+	s, a := newAdapter(t)
+	request := messaging.Msg{ID: a.NewID(), Src: "L2.Bottom",
+		Payload: memprotocol.ReadReq{Address: 256, AccessByteSize: 128, PID: 7}}
+	a.Ports.Top.Deliver(request)
+	g.Expect(modelingtest.Tick(a)).To(gomega.BeTrue())
+	g.Expect(a.State.NextOffset).To(gomega.Equal(64))
+	path := filepath.Join(t.TempDir(), "partial.zip")
+	g.Expect(s.SaveCheckpoint(path)).To(gomega.Succeed())
+	replay, b := newAdapter(t)
+	g.Expect(replay.LoadCheckpoint(path)).To(gomega.Succeed())
+	g.Expect(modelingtest.Tick(b)).To(gomega.BeTrue())
+	first, ok := b.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	last, ok := b.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(first.Dst).To(gomega.Equal(messaging.RemotePort("MALL.Top")))
+	g.Expect(last.Dst).To(gomega.Equal(first.Dst))
+	g.Expect(first.Payload).To(gomega.Equal(memprotocol.ReadReq{Address: 256, AccessByteSize: 64, PID: 7}))
+	g.Expect(last.Payload).To(gomega.Equal(memprotocol.ReadReq{Address: 320, AccessByteSize: 64, PID: 7}))
+
+	// The upper half arrives first and is checkpointed while the lower half is outstanding.
+	upper, lower := bytes.Repeat([]byte{1}, 64), bytes.Repeat([]byte{2}, 64)
+	b.Ports.Bottom.Deliver(messaging.Msg{ID: b.NewID(), RspTo: last.ID, Payload: memprotocol.DataReadyRsp{Data: upper}})
+	g.Expect(modelingtest.Tick(b)).To(gomega.BeTrue())
+	_, ok = b.Ports.Top.PeekOutgoing()
+	g.Expect(ok).To(gomega.BeFalse())
+	path = filepath.Join(t.TempDir(), "partial-response.zip")
+	g.Expect(replay.SaveCheckpoint(path)).To(gomega.Succeed())
+	resumed, c := newAdapter(t)
+	g.Expect(resumed.LoadCheckpoint(path)).To(gomega.Succeed())
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: first.ID, Payload: memprotocol.DataReadyRsp{Data: lower}})
+	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+	rsp, ok := c.Ports.Top.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(rsp.Dst).To(gomega.Equal(request.Src))
+	g.Expect(rsp.RspTo).To(gomega.Equal(request.ID))
+	g.Expect(rsp.Payload).To(gomega.Equal(memprotocol.DataReadyRsp{Data: append(lower, upper...)}))
+	g.Expect(c.State.Parents).To(gomega.BeEmpty())
+	g.Expect(c.State.Fragments).To(gomega.BeEmpty())
+}
+
+func TestWritebackWaitsForBothFragments(t *testing.T) {
+	g := gomega.NewWithT(t)
+	_, c := newAdapter(t)
+	id := c.NewID()
+	data := make([]byte, 128)
+	mask := make([]bool, 128)
+	for i := range mask {
+		data[i], mask[i] = byte(i), i%7 == 0
+	}
+	c.Ports.Top.Deliver(messaging.Msg{ID: id, Src: "L2.Bottom",
+		Payload: memprotocol.WriteReq{Address: 128, PID: 9, Data: data, DirtyMask: mask}})
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "L2.Bottom",
+		Payload: memprotocol.ReadReq{Address: 256, PID: 9, AccessByteSize: 128}})
+	var ids []uint64
+	for _, offset := range []int{0, 64} {
+		g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+		req, ok := c.Ports.Bottom.RetrieveOutgoing()
+		g.Expect(ok).To(gomega.BeTrue())
+		g.Expect(req.Payload).To(gomega.Equal(memprotocol.WriteReq{
+			Address: uint64(128 + offset), PID: 9, Data: data[offset : offset+64], DirtyMask: mask[offset : offset+64],
+		}))
+		ids = append(ids, req.ID)
+	}
+	g.Expect(modelingtest.Tick(c)).To(gomega.BeFalse()) // one outstanding parent
+	for i, fragmentID := range ids {
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: fragmentID, Payload: memprotocol.WriteDoneRsp{}})
+		g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+		rsp, ok := c.Ports.Top.RetrieveOutgoing()
+		if i == 0 {
+			g.Expect(ok).To(gomega.BeFalse())
+			continue
+		}
+		g.Expect(ok).To(gomega.BeTrue())
+		g.Expect(rsp.RspTo).To(gomega.Equal(id))
+		g.Expect(rsp.Payload).To(gomega.Equal(memprotocol.WriteDoneRsp{}))
+	}
+	next, ok := c.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(next.Payload).To(gomega.Equal(memprotocol.ReadReq{Address: 256, AccessByteSize: 64, PID: 9}))
+}

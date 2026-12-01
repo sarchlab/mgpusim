@@ -22,7 +22,8 @@ func TestSplitAlignedFillAndMaskedWriteback(t *testing.T) {
 		}
 		raw, _, _ = split(memprotocol.WriteReq{Address: 256, Data: data, DirtyMask: mask, PID: 7}, offset, 64)
 		write := raw.(memprotocol.WriteReq)
-		if write.Address != read.Address || write.PID != 7 || !bytes.Equal(write.Data, data[offset:offset+64]) || !slices.Equal(write.DirtyMask, mask[offset:offset+64]) {
+		if write.Address != read.Address || write.PID != 7 || !bytes.Equal(write.Data, data[offset:offset+64]) ||
+			!slices.Equal(write.DirtyMask, mask[offset:offset+64]) {
 			t.Fatalf("invalid fragment at %d", offset)
 		}
 	}
