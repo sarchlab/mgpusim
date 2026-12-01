@@ -222,9 +222,13 @@ func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 	vectorMemDecoder.index = 3
 	cu.VectorMemDecoder = vectorMemDecoder
 
+	vectorLine := b.spec.Log2VectorCachelineSize
+	if vectorLine == 0 {
+		vectorLine = b.spec.Log2CachelineSize
+	}
 	coalescer := &defaultCoalescer{
 		ids:               cu.comp,
-		log2CacheLineSize: b.spec.Log2CachelineSize,
+		log2CacheLineSize: vectorLine,
 	}
 	vectorMemoryUnit := NewVectorMemoryUnit(cu, coalescer)
 	vectorMemoryUnit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
