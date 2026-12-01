@@ -69,7 +69,7 @@ type textureState struct {
 	Wave                waveHandle     // decoded wave waiting to generate addresses
 	Pending             []textureBatch // unsent suffix of one wave
 	TA, TD              queueing.FastPipeline[textureBatch]
-	Outstanding         []textureBatch        // in issue order, from successful Send through TD admission
+	Outstanding         []textureBatch        // in issue order, from TA handoff through TD admission
 	InFlight            int                   // member slots from issue until writeback
 	Member, Destination int                   // cursor within the complete batch at TD's exit
 	TAWait              tasks.MilestoneKind   // current reason the head batch cannot leave TA
@@ -169,34 +169,51 @@ func (u *textureUnit) issue() bool {
 	if !ok || !u.readyToIssue(b) {
 		return false
 	}
-	c := u.cu.comp
-	c.TaskTracker().EndTask(b.Task)
-	b.Task = u.pipelineTask(b.Inst, "TD")
-	s.InFlight += b.slots()
 	if b.ZeroLanes != 0 {
-		s.Outstanding = append(s.Outstanding, b)
-		s.TA.Pop()
+		u.releaseTA(0)
 		return true
 	}
+	c := u.cu.comp
 	msgs := make([]messaging.Msg, len(b.Members))
-	b.ID = c.NewID()
 	for i, member := range b.Members {
 		msgs[i] = member.Message
 	}
 	var envelope messaging.Msg
 	if _, read := msgs[0].Payload.(memprotocol.ReadReq); read {
-		envelope = batchmemprotocol.NewReadReq(b.ID, msgs)
+		envelope = batchmemprotocol.NewReadReq(c.NewID(), msgs)
 	} else {
-		envelope = batchmemprotocol.NewWriteReq(b.ID, msgs)
+		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
 	}
 	for _, m := range msgs {
 		u.cu.startRequest(m, c.State.InstTasks[b.Inst])
 	}
 	u.cu.startRequest(envelope, c.State.InstTasks[b.Inst])
-	s.Outstanding = append(s.Outstanding, b)
-	u.port().Send(envelope)
-	s.TA.Pop()
+	port := u.port()
+	port.Send(envelope)
+	if _, holdsHead := port.(*taOutputPort); holdsHead {
+		s.TAWait = tasks.MilestoneKindNetworkBusy
+	} else {
+		// An ordinary buffered port takes ownership on Send.
+		u.releaseTA(envelope.ID)
+	}
 	return true
+}
+
+// releaseTA transfers ownership and the busy interval at the same edge.
+func (u *textureUnit) releaseTA(id uint64) {
+	s := u.state()
+	b, ok := s.TA.Pop()
+	if !ok {
+		panic("cu: transferred a batch without a ready TA head")
+	}
+	if s.TAWait != "" && b.Task != 0 {
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: s.TAWait, What: u.port().Name()})
+	}
+	s.TAWait = ""
+	u.cu.comp.TaskTracker().EndTask(b.Task)
+	b.ID, b.Task = id, u.pipelineTask(b.Inst, "TD")
+	s.InFlight += b.slots()
+	s.Outstanding = append(s.Outstanding, b)
 }
 
 // A TA task first accounts for pipeline work. Further intervals end when
