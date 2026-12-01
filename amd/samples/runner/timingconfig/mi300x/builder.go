@@ -573,6 +573,13 @@ func (b *Builder) connectL1TLBToL2TLB() {
 }
 
 func (b *Builder) buildSAs() {
+	// The conventional vector path includes the address and return timing in
+	// its calibrated L1 delay. TA/TD model those stages explicitly.
+	l1vBankLatency := 85
+	if b.texture != (cu.TextureSpec{}) {
+		l1vBankLatency = 13
+	}
+
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
 		WithSimulation(b.simulation).
 		WithFreq(b.freq).
@@ -607,9 +614,7 @@ func (b *Builder) buildSAs() {
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
-		// On the conventional CU, 85 bank cycles gave 117 cycles per dependent
-		// vector load (MI300X reference plateau: 116–120 cycles).
-		WithL1VBankLatency(85).
+		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).
 		WithRegisterScoreboard(true).
 		// instruction_cost on MI300X: a wavefront issues one instruction every

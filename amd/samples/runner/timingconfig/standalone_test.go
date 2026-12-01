@@ -262,7 +262,7 @@ func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
 						otherCaches++
 					}
 					if vector && g.name == "mi300x" {
-						checkMI300XVectorTags(t, c.Spec)
+						checkMI300XVectorTags(t, c.Spec, 13)
 					} else if c.Spec.TagBanks.Enabled() {
 						t.Errorf("%s: unexpected tag bank configuration %+v", c.Name(), c.Spec.TagBanks)
 					}
@@ -315,7 +315,7 @@ func TestMI300XConventionalVectorTiming(t *testing.T) {
 	checkVectorBatchPath(t, p, false)
 	for _, component := range p.sim.Components() {
 		if l1, ok := component.(*writethrough.Comp); ok && strings.Contains(l1.Name(), ".L1VCache[") {
-			checkMI300XVectorTags(t, l1.Spec)
+			checkMI300XVectorTags(t, l1.Spec, 85)
 		}
 		c, ok := component.(*cu.Comp)
 		if !ok {
@@ -329,10 +329,10 @@ func TestMI300XConventionalVectorTiming(t *testing.T) {
 	}
 }
 
-func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
+func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec, wantLatency int) {
 	t.Helper()
-	if spec.BankLatency != 85 {
-		t.Errorf("MI300X vector L1 bank latency = %d, want 85 cycles", spec.BankLatency)
+	if spec.BankLatency != wantLatency {
+		t.Errorf("MI300X vector L1 bank latency = %d, want %d cycles", spec.BankLatency, wantLatency)
 	}
 	banks := spec.TagBanks
 	if banks.NumBanks != 2 || banks.PortsPerBank != 1 || banks.Mapping != cache.TagBankMappingModulo ||
