@@ -33,6 +33,7 @@ instruction fetch, scalar reads and MALL. A full wave of dword loads at stride
 the wave generates 64 requests in 16 batches.
 Cache block counts need not equal TLB requests or page walks.
 
+Stores from different lanes that race on the same byte have no guaranteed winner.
 Temporal and non-temporal operations share this path. The scalar and
 instruction paths use their existing memory protocol. A conventional CU binds
 and uses `VectorMem`. A grouped CU also binds `VectorBatch[0]` and leaves the

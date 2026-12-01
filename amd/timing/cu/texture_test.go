@@ -3,6 +3,7 @@ package cu
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"slices"
 
 	"testing"
@@ -186,15 +187,24 @@ func verifyTextureRestore(t *testing.T, f *textureFixture, h waveHandle) {
 }
 
 func TestTextureUnalignedAndNarrowAccesses(t *testing.T) {
+	for _, log2Line := range []uint64{6, 7} {
+		t.Run(fmt.Sprintf("%dB", 1<<log2Line), func(t *testing.T) {
+			unalignedAndNarrowAccesses(t, log2Line)
+		})
+	}
+}
+
+func unalignedAndNarrowAccesses(t *testing.T, log2Line uint64) {
+	t.Helper()
 	for _, tc := range []struct {
 		op     byte
 		offset int
 		want   []uint32
 	}{
 		{16, 255, []uint32{0xff}}, {17, 255, []uint32{0xffffffff}}, {18, 191, []uint32{0xc0bf}},
-		{19, 191, []uint32{0xffffc0bf}}, {21, 63, []uint32{0x4241403f, 0x46454443}},
+		{19, 127, []uint32{0xffff807f}}, {21, 127, []uint32{0x8281807f, 0x86858483}},
 	} {
-		f := newTextureFixture(t, 6)
+		f := newTextureFixture(t, log2Line)
 		w := f.wave(tc.op, 1, tc.offset, 0)
 		f.u.AcceptWave(w)
 		for cycle := 0; cycle <= 25; cycle++ {
@@ -222,8 +232,18 @@ func TestTextureUnalignedAndNarrowAccesses(t *testing.T) {
 }
 
 func TestTextureCrossBlockHalfwordStore(t *testing.T) {
-	f := newTextureFixture(t, 6)
-	w := f.wave(26, 1, 63, 0)
+	for _, log2Line := range []uint64{6, 7} {
+		t.Run(fmt.Sprintf("%dB", 1<<log2Line), func(t *testing.T) {
+			crossBlockHalfwordStore(t, log2Line)
+		})
+	}
+}
+
+func crossBlockHalfwordStore(t *testing.T, log2Line uint64) {
+	t.Helper()
+	f := newTextureFixture(t, log2Line)
+	endOfLine := (1 << log2Line) - 1
+	w := f.wave(26, 1, endOfLine, 0)
 	w.emulation().WriteOperand(w.Inst().Data, 0, 0xedba)
 	f.u.AcceptWave(w)
 	for cycle := 0; cycle <= 25; cycle++ {
@@ -237,11 +257,14 @@ func TestTextureCrossBlockHalfwordStore(t *testing.T) {
 	}
 	var replies []messaging.Msg
 	for i, m := range ms {
-		offset := 63 * (1 - i)
+		offset := endOfLine * (1 - i)
 		for j, dirty := range m.Payload.DirtyMask {
 			if dirty != (j == offset) {
 				t.Fatalf("store %d wrong dirty mask", i)
 			}
+		}
+		if m.Payload.Address != uint64(i)<<log2Line || len(m.Payload.Data) != endOfLine+1 {
+			t.Fatalf("store fragment %d does not cover its vector line", i)
 		}
 		var data [2]byte
 		binary.LittleEndian.PutUint16(data[:], 0xedba)
@@ -401,10 +424,20 @@ func TestTextureAdmissionBackpressureTrace(t *testing.T) {
 }
 
 func TestTextureCheckpointBetweenRegisterFragments(t *testing.T) {
+	for _, log2Line := range []uint64{6, 7} {
+		t.Run(fmt.Sprintf("%dB", 1<<log2Line), func(t *testing.T) {
+			checkpointBetweenRegisterFragments(t, log2Line)
+		})
+	}
+}
+
+func checkpointBetweenRegisterFragments(t *testing.T, log2Line uint64) {
+	t.Helper()
 	spec := DefaultSpec()
+	spec.Log2VectorCachelineSize = log2Line
 	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 1, WritebackWidth: 4}
 	f := configuredTextureFixture(t, spec, false)
-	w := f.wave(20, 1, 63, 0) // low byte from block 0, other three from block 64
+	w := f.wave(20, 1, 127, 0) // one byte before the next line at both supported widths
 	f.u.AcceptWave(w)
 	for i := 0; i <= 2; i++ {
 		f.at(i)
@@ -417,7 +450,7 @@ func TestTextureCheckpointBetweenRegisterFragments(t *testing.T) {
 	f.u.Run()
 	f.at(4)
 	f.u.Run()
-	if len(f.u.state().Partial) != 1 || f.u.state().Partial[0].Data[0] != 63 || w.execution().InFlightInsts != 1 {
+	if len(f.u.state().Partial) != 1 || f.u.state().Partial[0].Data[0] != 127 || w.execution().InFlightInsts != 1 {
 		t.Fatal("first block must supply a partial value and hold retirement")
 	}
 	var saved bytes.Buffer
@@ -433,7 +466,7 @@ func TestTextureCheckpointBetweenRegisterFragments(t *testing.T) {
 	next.at(5)
 	next.u.Run()
 	w = next.u.cu.wave(w.handle)
-	if v := w.emulation().ReadOperand(w.Inst().Dst, 0); v != 0x4241403f {
+	if v := w.emulation().ReadOperand(w.Inst().Dst, 0); v != 0x8281807f {
 		t.Fatalf("restored dword: %x", v)
 	}
 	if len(next.u.state().Partial) != 0 || !next.u.IsIdle() || w.execution().InFlightInsts != 0 {
