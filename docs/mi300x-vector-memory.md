@@ -13,11 +13,12 @@ writeback width counts 32-bit VGPR values per CU per cycle.
    entrance width. All entries and any active fallback in the CU address mapper
    must route to the same batching ROB, which preserves issue order.
 2. One batch enters TA each cycle. The next wave can start once the previous
-   wave has supplied its last batch. At the exit, sending the batch and
-   reserving its return record are a single action. A busy port or insufficient
-   in-flight capacity leaves the batch at the exit.
+   wave has supplied its last batch. The last TA stage presents one batch directly to
+   the ROB. The batch occupies that stage until the ROB input port accepts it.
+   On that edge TA releases the stage, reserves the return slots and starts TD
+   accounting. Insufficient return slots also hold the batch at the TA exit.
 3. The vector ROB forwards the complete batch to the vector address translator
-   (AT). In each cycle the AT selects one line per bank from one batch, using
+   (AT). The ROB input and output each buffer two request batches. In each cycle the AT selects one line per bank from one batch, using
    the virtual line number modulo four. Within that round, members with the
    same PID and 4 KiB region share a request to the vector L1 TLB. For system
    pages smaller than 4 KiB, each system page forms a separate region.

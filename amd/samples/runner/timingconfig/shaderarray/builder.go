@@ -35,7 +35,8 @@ const (
 	cuScalarMemBufSize = 32
 	cuVectorMemBufSize = 64
 
-	ctrlPortBufSize = 1
+	vectorROBRequestDepth = 2
+	ctrlPortBufSize       = 1
 )
 
 // ShaderArray is the externally visible handle of a built shader array. It
@@ -407,9 +408,16 @@ func (b *Builder) buildPort(
 	name string,
 	bufSize int,
 ) messaging.Port {
+	return b.buildDirectionalPort(comp, name, bufSize, bufSize)
+}
+
+func (b *Builder) buildDirectionalPort(
+	comp interface{ BindPort(string, messaging.Port) },
+	name string, incoming, outgoing int,
+) messaging.Port {
 	port := twowaybuffered.MakeBuilder().
 		WithSimulation(b.simulation).
-		WithSpec(twowaybuffered.Spec{IncomingCapacity: bufSize, OutgoingCapacity: bufSize}).
+		WithSpec(twowaybuffered.Spec{IncomingCapacity: incoming, OutgoingCapacity: outgoing}).
 		Build()
 	comp.BindPort(name, port)
 
@@ -625,7 +633,7 @@ func (b *Builder) buildCUs() {
 		b.buildPort(computeUnit, cu.ScalarMemPortName, cuScalarMemBufSize)
 		b.buildPort(computeUnit, cu.VectorMemPortName, cuVectorMemBufSize)
 		if b.texture != (cu.TextureSpec{}) {
-			b.buildPort(computeUnit, cu.VectorBatchPortName, cuVectorMemBufSize)
+			computeUnit.BindPort(cu.VectorBatchPortName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
 		}
 
 		b.sa.CUs = append(b.sa.CUs, computeUnit)
@@ -671,8 +679,9 @@ func (b *Builder) buildL1VReorderBuffers() {
 			spec.Freq, spec.BufferSize, spec.NumReqPerCycle = b.freq, 512, b.texture.BatchWidth
 			spec.Bottom = b.sa.L1VBatchATs[i].Ports.Top.AsRemote()
 			r := modeling.MakeBuilder[*vectorrob.Comp](spec).WithSimulation(b.simulation).Build(name)
-			b.buildPort(r, "Top", 2*spec.NumReqPerCycle)
-			b.buildPort(r, "Bottom", 2*spec.NumReqPerCycle)
+			replyDepth := 2 * spec.NumReqPerCycle
+			b.buildDirectionalPort(r, "Top", vectorROBRequestDepth, replyDepth)
+			b.buildDirectionalPort(r, "Bottom", replyDepth, vectorROBRequestDepth)
 			b.buildPort(r, "Control", ctrlPortBufSize)
 			b.sa.L1VBatchROBs = append(b.sa.L1VBatchROBs, r)
 			continue
