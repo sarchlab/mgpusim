@@ -81,9 +81,9 @@ func TestCheckpointPartialFillAndRejoin(t *testing.T) {
 	g.Expect(c.State.Fragments).To(gomega.BeEmpty())
 }
 
-func TestWritebackWaitsForBothFragments(t *testing.T) {
+func TestCheckpointWritebackWaitsForBothFragments(t *testing.T) {
 	g := gomega.NewWithT(t)
-	_, c := newAdapter(t, false)
+	s, c := newAdapter(t, false)
 	id := c.NewID()
 	data := make([]byte, 128)
 	mask := make([]bool, 128)
@@ -111,6 +111,13 @@ func TestWritebackWaitsForBothFragments(t *testing.T) {
 		rsp, ok := c.Ports.Top.RetrieveOutgoing()
 		if i == 0 {
 			g.Expect(ok).To(gomega.BeFalse())
+			path := filepath.Join(t.TempDir(), "partial-writeback.zip")
+			g.Expect(s.SaveCheckpoint(path)).To(gomega.Succeed())
+			s, c = newAdapter(t, false)
+			g.Expect(s.LoadCheckpoint(path)).To(gomega.Succeed())
+			// Only reads own a data assembly buffer. A non-nil empty slice
+			// here would turn the final write acknowledgment into a read.
+			g.Expect(c.State.Parents[id].Data).To(gomega.BeNil())
 			continue
 		}
 		g.Expect(ok).To(gomega.BeTrue())

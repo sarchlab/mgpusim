@@ -197,7 +197,8 @@ func (b Builder) WithLog2MemoryBankInterleavingSize(size uint64) Builder {
 	return b
 }
 
-// WithLog2CacheLineSize sets the log2 cache line size.
+// WithLog2CacheLineSize overrides both the vector/L2 and instruction/scalar/MALL
+// log2 line sizes, giving callers a uniform geometry.
 func (b Builder) WithLog2CacheLineSize(size uint64) Builder {
 	b.log2CacheLineSize = size
 	b.log2DataCacheLineSize = size
