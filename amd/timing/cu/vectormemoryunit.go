@@ -172,7 +172,7 @@ func (u *VectorMemoryUnit) computeCoalescingPenalty(
 		return 0
 	}
 
-	maxLanes := 64 / 4 // 64B cacheline / 4B elements = 16
+	const maxLanes = 16 // Fixed legacy penalty threshold, independent of the configured line size.
 	usedLanes := len(txn.Lanes)
 
 	if usedLanes >= maxLanes {
