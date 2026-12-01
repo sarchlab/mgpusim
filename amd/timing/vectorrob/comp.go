@@ -19,8 +19,8 @@ type Spec struct {
 func DefaultSpec() Spec { return Spec{Freq: timing.GHz, BufferSize: 512, NumReqPerCycle: 4} }
 
 type Ports struct {
-	Top     messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.responder"`
-	Bottom  messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.requester"`
+	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.responder"`
+	Bottom  messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.requester"`
 	Control messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
 }
 
@@ -91,6 +91,9 @@ func (m *pipeline) issue() bool {
 		reqs[i] = sh
 	}
 	sh := vectorbatch.Request(t.Shadow, reqs)
+	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok {
+		sh = vectorbatch.WithReadWords(sh, masked.Words)
+	}
 	t.OutTask = c.TaskTracker().StartReqOut(c, sh, t.InTask)
 	c.Ports.Bottom.Send(sh)
 	c.State.Entries = append(c.State.Entries, t)

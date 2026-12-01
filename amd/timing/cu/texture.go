@@ -3,6 +3,8 @@
 package cu
 
 import (
+	"slices"
+
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -11,12 +13,14 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 )
 
 // TextureSpec configures the grouped vector memory path. The zero value selects
 // the conventional vector memory unit. Both pipelines admit one batch per cycle.
 type TextureSpec struct {
 	TALatency      int `json:"ta_latency"`
+	L1ReadBanks    int `json:"l1_read_banks"` // dword banks on the L1V return path; zero disables arbitration
 	TDLatency      int `json:"td_latency"`
 	BatchWidth     int `json:"batch_width"`     // maximum cache-line requests in an envelope
 	WritebackWidth int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
@@ -27,6 +31,9 @@ func (s TextureSpec) enabled() bool { return s != (TextureSpec{}) }
 func (s TextureSpec) validate(limit int) {
 	if !s.enabled() {
 		return
+	}
+	if s.L1ReadBanks < 0 {
+		panic("cu: negative L1 read bank count")
 	}
 	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
 		panic("cu: TA and TD require positive latencies and widths, and an in-flight limit that fits a batch")
@@ -55,6 +62,21 @@ type textureMember struct {
 	Message      messaging.Msg
 	Destinations []textureDest
 }
+
+// Duplicated lane reads of one word share its bank access. An unaligned
+// access can touch two words, including when the coalescer splits a value.
+func (m textureMember) readWords() []uint64 {
+	var words []uint64
+	for _, d := range m.Destinations {
+		for w := d.LineOffset / 4; w <= (d.LineOffset+d.Bytes-1)/4; w++ {
+			if !slices.Contains(words, uint64(w)) {
+				words = append(words, uint64(w))
+			}
+		}
+	}
+	return words
+}
+
 type textureBatch struct {
 	ID, Inst, Task uint64
 	Wave           waveHandle
@@ -183,6 +205,13 @@ func (u *textureUnit) issue() bool {
 	var envelope messaging.Msg
 	if _, read := msgs[0].Payload.(memprotocol.ReadReq); read {
 		envelope = batchmemprotocol.NewReadReq(c.NewID(), msgs)
+		if c.Spec.Texture.L1ReadBanks > 0 {
+			words := make([][]uint64, len(b.Members))
+			for i, member := range b.Members {
+				words[i] = member.readWords()
+			}
+			envelope = vectorbatch.WithReadWords(envelope, words)
+		}
 	} else {
 		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
 	}

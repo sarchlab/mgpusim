@@ -461,7 +461,9 @@ func (b *Builder) connectVectorMem() {
 		l1v := b.sa.L1VCaches[i]
 
 		vectorPort := cuComp.Ports.VectorMem
-		if len(cuComp.Ports.VectorBatch) != 0 {
+		if len(cuComp.Ports.VectorBanked) != 0 {
+			vectorPort = cuComp.Ports.VectorBanked[0]
+		} else if len(cuComp.Ports.VectorBatch) != 0 {
 			vectorPort = cuComp.Ports.VectorBatch[0]
 		}
 		b.connectWithDirectConnection(vectorPort, robTop)
@@ -633,7 +635,11 @@ func (b *Builder) buildCUs() {
 		b.buildPort(computeUnit, cu.ScalarMemPortName, cuScalarMemBufSize)
 		b.buildPort(computeUnit, cu.VectorMemPortName, cuVectorMemBufSize)
 		if b.texture != (cu.TextureSpec{}) {
-			computeUnit.BindPort(cu.VectorBatchPortName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
+			portName := cu.VectorBatchPortName
+			if b.texture.L1ReadBanks > 0 {
+				portName = cu.VectorBankedPortName
+			}
+			computeUnit.BindPort(portName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
 		}
 
 		b.sa.CUs = append(b.sa.CUs, computeUnit)
@@ -734,6 +740,7 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.Freq, spec.DeviceID = b.freq, b.gpuID
 			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
 			spec.BatchWidth = b.texture.BatchWidth
+			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}}
 			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
 			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)
