@@ -10,6 +10,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 )
 
 type Spec struct {
@@ -18,6 +19,7 @@ type Spec struct {
 	DeviceID                                    uint64
 	Log2LineSize, Log2PageSize, Log2CombineSize uint64
 	NumBanks, Width, BatchWidth                 int
+	ReadBanks                                   int // one dword per bank per cycle on the L1 return path
 }
 
 func DefaultSpec() Spec {
@@ -26,7 +28,7 @@ func DefaultSpec() Spec {
 }
 
 type Ports struct {
-	Top         messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.responder"`
+	Top         messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.responder"`
 	Bottom      messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	Translation messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol.requester"`
 	Control     messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
@@ -35,6 +37,8 @@ type Ports struct {
 type slot struct {
 	Req, Reply             messaging.Msg
 	InTask, MemID, MemTask uint64
+	PhysicalAddress        uint64
+	Words                  []uint64
 }
 
 type lookupPhase uint8
@@ -62,15 +66,17 @@ type group struct {
 	Slots                        []slot
 	Lookups                      []lookup
 	NextRound, Rounds, Completed int
+	DataReadyAt                  timing.VTimeInPicoSec
 }
 
 type State struct {
-	Groups       []group
-	ControlState controlState
-	Drain        messaging.Msg
-	Held         []pageSpan
-	Holds        []pendingHold
-	NumFaults    uint64
+	Groups         []group
+	ReadBankFreeAt []timing.VTimeInPicoSec
+	ControlState   controlState
+	Drain          messaging.Msg
+	Held           []pageSpan
+	Holds          []pendingHold
+	NumFaults      uint64
 }
 
 type Comp = ticking.Component[Spec, State, modeling.None, Ports, Middlewares]
@@ -80,7 +86,7 @@ type pipeline struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
 	s := c.Spec
-	if s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||
+	if s.ReadBanks < 0 || s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||
 		s.Log2PageSize >= 64 || s.Log2CombineSize >= 64 || s.Log2LineSize > min(s.Log2CombineSize, s.Log2PageSize) {
 		panic("invalid vector AT configuration")
 	}
@@ -112,6 +118,17 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 		panic("invalid vector AT batch width")
 	}
 	g := group{ID: env.ID, Src: env.Src, Slots: make([]slot, len(reqs))}
+	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok {
+		if len(masked.Words) != len(reqs) {
+			panic("vector read word selections do not match its members")
+		}
+		for i, words := range masked.Words {
+			if len(words) == 0 {
+				panic("empty vector read word selection")
+			}
+			g.Slots[i].Words = words
+		}
+	}
 	perBank := make([]int, spec.NumBanks)
 	for i, req := range reqs {
 		g.Slots[i].Req = req

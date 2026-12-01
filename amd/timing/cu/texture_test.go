@@ -612,3 +612,16 @@ func (r *textureTaskLog) TaskEnded(t tasks.Task) {
 		r.tdEnded = true
 	}
 }
+
+func TestTextureReadWords(t *testing.T) {
+	// An unaligned word uses two L1 dwords. Other lanes can broadcast
+	// either word, including a byte access to the same banked word.
+	m := textureMember{Destinations: []textureDest{
+		{LineOffset: 3, Bytes: 4}, {LineOffset: 4, Bytes: 4},
+		{LineOffset: 3, Bytes: 1}, {LineOffset: 124, Bytes: 4},
+	}}
+	got := m.readWords()
+	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 31 {
+		t.Fatalf("read words = %v, want [0 1 31]", got)
+	}
+}

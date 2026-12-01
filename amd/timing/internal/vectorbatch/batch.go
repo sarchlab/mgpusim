@@ -19,6 +19,8 @@ func unpack[T interface {
 
 func Requests(env messaging.Msg) []messaging.Msg {
 	switch p := env.Payload.(type) {
+	case ReadReq:
+		return unpack(env, p.Members)
 	case batchmemprotocol.BatchReadReq:
 		return unpack(env, p.Members)
 	case batchmemprotocol.BatchWriteReq:

@@ -152,7 +152,7 @@ func MakeBuilder() Builder {
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
 		numMemoryBank:   16,
-		texture:         cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4},
+		texture:         cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
 		// and 128 B for vector L1 and L2.
 		log2CacheLineSize:              6,

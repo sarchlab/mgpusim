@@ -734,6 +734,7 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.Freq, spec.DeviceID = b.freq, b.gpuID
 			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
 			spec.BatchWidth = b.texture.BatchWidth
+			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}}
 			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
 			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)

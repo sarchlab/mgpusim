@@ -185,7 +185,7 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 		req.Payload = p
 		req.TrafficBytes += len(p.Data)
 	}
-	s.MemID = req.ID
+	s.MemID, s.PhysicalAddress = req.ID, pa
 	c.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.InTask, Kind: tasks.MilestoneKindNetworkBusy,
 		What: c.Ports.Bottom.Name()})
 	s.MemTask = c.TaskTracker().StartReqOut(c, req, s.InTask)
@@ -213,6 +213,7 @@ func (m *pipeline) receiveMemory() bool {
 					panic("data response to vector write")
 				}
 				size += len(p.Data)
+				g.DataReadyAt = max(g.DataReadyAt, m.reserveReadBanks(s))
 				c.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.InTask, Kind: tasks.MilestoneKindData, What: "data"})
 			case memprotocol.WriteDoneRsp:
 				if read {
@@ -241,6 +242,10 @@ func (m *pipeline) retire() bool {
 	for i := range c.State.Groups {
 		g := &c.State.Groups[i]
 		if g.Completed != len(g.Slots) {
+			continue
+		}
+		if g.DataReadyAt > c.CurrentTime() {
+			c.TickAt(g.DataReadyAt)
 			continue
 		}
 		replies := make([]messaging.Msg, len(g.Slots))

@@ -2,7 +2,7 @@
 
 A timing CU shares one texture address (TA) pipeline and one texture data
 (TD) pipeline across its SIMD units. The MI300X builder configures them with
-`WithTexture(cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4})`.
+`WithTexture(cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8})`.
 The latencies are cycles, the batch width counts memory requests, and the
 writeback width counts 32-bit VGPR values per CU per cycle.
 
@@ -23,8 +23,13 @@ writeback width counts 32-bit VGPR values per CU per cycle.
    same PID and 4 KiB region share a request to the vector L1 TLB. For system
    pages smaller than 4 KiB, each system page forms a separate region.
    The AT sends a physical cache access for each member at its own offset
-   within the translated system page. It returns the original batch when all
-   of its members have replies. The ROB retires completed batches in CU issue order.
+   within the translated system page. Once L1 supplies a line, the return
+   interface serves the dwords selected by the active lanes. The default
+   timing hypothesis uses eight banks indexed by physical dword address
+   modulo eight. Each bank serves one distinct dword per CU cycle, shared
+   across batches and waves. Lanes reading the same word of a line in a
+   batch share that access. The AT returns the batch once its members have
+   replies and the last selected dword has been served. The ROB retires completed batches in CU issue order.
 4. One complete reply batch enters TD each cycle. A ready read remains at the
    exit until all its lane/register destinations have consumed writeback slots.
    Unaligned values are assembled from the returned blocks. Stores traverse TD
@@ -50,8 +55,9 @@ memory traffic. BUFFER loads use VMCNT; FLAT/GLOBAL also use LGKMCNT.
 Temporal and non-temporal loads share the same timing path. Cache swizzle is
 address-neutral and uses the configured L1 tag-bank mapping. The scalar and
 instruction paths use their existing memory protocol. A conventional CU binds
-and uses `VectorMem`. A grouped CU also binds `VectorBatch[0]` and leaves the
-legacy `VectorMem` slot disconnected.
+and uses `VectorMem`. A grouped CU uses `VectorBatch[0]` for reads and writes and leaves the legacy
+`VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
+sends ordinary batched reads and the return path skips bank arbitration.
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
 over the run. Each row names its CU or vector L1 TLB in `Location`.

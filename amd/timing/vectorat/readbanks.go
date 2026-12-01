@@ -1,0 +1,44 @@
+package vectorat
+
+import (
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/timing"
+)
+
+// Reserve read-port service only after the cache supplies the data. Each
+// L1V has one shared set of bank ports across all outstanding batches. The
+// first available service slot can overlap the normal cache-return cycle.
+func (m *pipeline) reserveReadBanks(s *slot) timing.VTimeInPicoSec {
+	c := m.c
+	now := c.CurrentTime()
+	if c.Spec.ReadBanks == 0 {
+		return now
+	}
+	free := c.State.ReadBankFreeAt
+	if len(free) == 0 {
+		free = make([]timing.VTimeInPicoSec, c.Spec.ReadBanks)
+		c.State.ReadBankFreeAt = free
+	}
+	ready := now
+	serve := func(word uint64) {
+		bank := word % uint64(len(free))
+		at := max(now, free[bank])
+		free[bank] = at + c.Spec.Freq.Period()
+		ready = max(ready, at)
+	}
+	size := s.Req.Payload.(memprotocol.ReadReq).AccessByteSize
+	first := s.PhysicalAddress / 4
+	if len(s.Words) == 0 {
+		for i := uint64(0); i < (s.PhysicalAddress%4+size+3)/4; i++ {
+			serve(first + i)
+		}
+	} else {
+		for _, word := range s.Words {
+			if word >= (size+3)/4 {
+				panic("vector read word outside cache line")
+			}
+			serve(first + word)
+		}
+	}
+	return ready
+}

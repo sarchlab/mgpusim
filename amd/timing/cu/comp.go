@@ -258,7 +258,7 @@ type Ports struct {
 	// Spec.InstPrefetchLines is positive, and nothing otherwise.
 	InstPrefetch []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	ScalarMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
-	VectorBatch  []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.requester"`
+	VectorBatch  []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.requester"`
 	VectorMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 }
 type Middlewares struct{ CU *cuMiddleware }
