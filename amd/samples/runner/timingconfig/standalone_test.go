@@ -314,6 +314,9 @@ func TestMI300XConventionalVectorTiming(t *testing.T) {
 	})
 	checkVectorBatchPath(t, p, false)
 	for _, component := range p.sim.Components() {
+		if l1, ok := component.(*writethrough.Comp); ok && strings.Contains(l1.Name(), ".L1VCache[") {
+			checkMI300XVectorTags(t, l1.Spec)
+		}
 		c, ok := component.(*cu.Comp)
 		if !ok {
 			continue

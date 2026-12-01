@@ -28,7 +28,7 @@ func newTextureFixture(t *testing.T, log2Line uint64) *textureFixture {
 	t.Helper()
 	spec := DefaultSpec()
 	spec.Texture = TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4}
-	spec.Log2CachelineSize = log2Line
+	spec.Log2VectorCachelineSize = log2Line
 	return configuredTextureFixture(t, spec, false)
 }
 
