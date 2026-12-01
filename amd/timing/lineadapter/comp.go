@@ -22,15 +22,17 @@ func DefaultSpec() Spec {
 }
 
 type parentRequest struct {
-	Src       messaging.RemotePort
-	Remaining int
-	Data      []byte
+	RecvTaskID uint64
+	Src        messaging.RemotePort
+	Remaining  int
+	Data       []byte
 }
 
 type fragment struct {
-	ParentID uint64
-	Offset   int
-	Size     int
+	SendTaskID uint64
+	ParentID   uint64
+	Offset     int
+	Size       int
 }
 
 type State struct {
@@ -85,7 +87,10 @@ func (m *forwarder) issue() bool {
 			s.Parents = make(map[uint64]parentRequest)
 			s.Fragments = make(map[uint64]fragment)
 		}
-		p := parentRequest{Src: req.Src, Remaining: (total + lower - 1) / lower}
+		p := parentRequest{
+			Src: req.Src, Remaining: (total + lower - 1) / lower,
+			RecvTaskID: c.TaskTracker().StartReqIn(c, req),
+		}
 		if _, ok := piece.(memprotocol.ReadReq); ok {
 			p.Data = make([]byte, total)
 		}
@@ -96,11 +101,13 @@ func (m *forwarder) issue() bool {
 	if _, write := piece.(memprotocol.WriteReq); write {
 		traffic += bytes
 	}
-	c.Ports.Bottom.Send(messaging.Msg{
+	msg := messaging.Msg{
 		ID: id, Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Destination,
 		Payload: piece, TrafficBytes: traffic,
-	})
-	s.Fragments[id] = fragment{req.ID, offset, bytes}
+	}
+	taskID := c.TaskTracker().StartReqOut(c, msg, s.Parents[req.ID].RecvTaskID)
+	c.Ports.Bottom.Send(msg)
+	s.Fragments[id] = fragment{ParentID: req.ID, Offset: offset, Size: bytes, SendTaskID: taskID}
 	s.NextOffset = offset + bytes
 	if s.NextOffset == total {
 		s.NextOffset = 0
@@ -168,6 +175,7 @@ func (m *forwarder) respond() bool {
 		panic("unexpected lower-cache response")
 	}
 	c.Ports.Bottom.RetrieveIncoming()
+	c.TaskTracker().EndReqOut(f.SendTaskID)
 	delete(s.Fragments, rsp.RspTo)
 	p.Remaining--
 	if p.Remaining > 0 {
@@ -182,6 +190,7 @@ func (m *forwarder) respond() bool {
 		ID: c.NewID(), RspTo: f.ParentID, Src: c.Ports.Top.AsRemote(), Dst: p.Src,
 		Payload: payload, TrafficBytes: 4 + len(p.Data),
 	})
+	c.TaskTracker().EndReqIn(p.RecvTaskID)
 	delete(s.Parents, f.ParentID)
 	return true
 }

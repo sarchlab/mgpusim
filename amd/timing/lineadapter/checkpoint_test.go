@@ -15,10 +15,14 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
 )
 
-func newAdapter(t *testing.T) (*sim.Simulation, *Comp) {
+func newAdapter(t *testing.T, tracking bool) (*sim.Simulation, *Comp) {
 	t.Helper()
 	g := gomega.NewWithT(t)
-	s := sim.MakeBuilder().Build()
+	builder := sim.MakeBuilder()
+	if tracking {
+		builder = builder.WithTaskTracking()
+	}
+	s := builder.Build()
 	t.Cleanup(func() { g.Expect(s.Terminate()).To(gomega.Succeed()) })
 	spec := DefaultSpec()
 	spec.Destination, spec.Width, spec.MaxOutstanding = "MALL.Top", 1, 1
@@ -36,7 +40,7 @@ func newAdapter(t *testing.T) (*sim.Simulation, *Comp) {
 
 func TestCheckpointPartialFillAndRejoin(t *testing.T) {
 	g := gomega.NewWithT(t)
-	s, a := newAdapter(t)
+	s, a := newAdapter(t, false)
 	request := messaging.Msg{ID: a.NewID(), Src: "L2.Bottom",
 		Payload: memprotocol.ReadReq{Address: 256, AccessByteSize: 128, PID: 7}}
 	a.Ports.Top.Deliver(request)
@@ -44,7 +48,7 @@ func TestCheckpointPartialFillAndRejoin(t *testing.T) {
 	g.Expect(a.State.NextOffset).To(gomega.Equal(64))
 	path := filepath.Join(t.TempDir(), "partial.zip")
 	g.Expect(s.SaveCheckpoint(path)).To(gomega.Succeed())
-	replay, b := newAdapter(t)
+	replay, b := newAdapter(t, false)
 	g.Expect(replay.LoadCheckpoint(path)).To(gomega.Succeed())
 	g.Expect(modelingtest.Tick(b)).To(gomega.BeTrue())
 	first, ok := b.Ports.Bottom.RetrieveOutgoing()
@@ -64,7 +68,7 @@ func TestCheckpointPartialFillAndRejoin(t *testing.T) {
 	g.Expect(ok).To(gomega.BeFalse())
 	path = filepath.Join(t.TempDir(), "partial-response.zip")
 	g.Expect(replay.SaveCheckpoint(path)).To(gomega.Succeed())
-	resumed, c := newAdapter(t)
+	resumed, c := newAdapter(t, false)
 	g.Expect(resumed.LoadCheckpoint(path)).To(gomega.Succeed())
 	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: first.ID, Payload: memprotocol.DataReadyRsp{Data: lower}})
 	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
@@ -79,7 +83,7 @@ func TestCheckpointPartialFillAndRejoin(t *testing.T) {
 
 func TestWritebackWaitsForBothFragments(t *testing.T) {
 	g := gomega.NewWithT(t)
-	_, c := newAdapter(t)
+	_, c := newAdapter(t, false)
 	id := c.NewID()
 	data := make([]byte, 128)
 	mask := make([]bool, 128)
