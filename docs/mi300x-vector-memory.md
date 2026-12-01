@@ -27,10 +27,10 @@ writeback width counts 32-bit VGPR values per CU per cycle.
    CU cycle, including store batches. The last batch releases the wave's
    wait counters and completes the instruction.
 
-The parent MI300X configuration uses 64-byte blocks. For example, a full wave
-of dword loads at stride 8 B generates 32 block requests in 16 batches. With
-128-byte blocks the same lane groups generate 16 requests. At strides 128 B
-and 160 B the wave generates 64 requests in 16 batches with either block size.
+MI300X uses 128-byte blocks for vector requests and L2, and 64-byte lines for
+instruction fetch, scalar reads and MALL. A full wave of dword loads at stride
+8 B generates 16 block requests in 16 batches. At strides 128 B and 160 B
+the wave generates 64 requests in 16 batches.
 Cache block counts need not equal TLB requests or page walks.
 
 Temporal and non-temporal operations share this path. The scalar and

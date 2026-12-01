@@ -31,6 +31,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
 
@@ -45,9 +46,7 @@ import (
 //
 // The L2/MALL cache hierarchy is still modeled as a single device-wide L2
 // (4 MB, address-interleaved over numMemoryBank banks) backed by a 256 MB MALL.
-// A true per-XCD L2 (8 x 4 MB = 32 MB) and 128 B cache lines are a separate
-// follow-up; they are entangled with the cache_latency calibration and are not
-// needed for per-die dispatch.
+// Per-XCD L2 capacity (8 x 4 MB = 32 MB) remains a separate calibration.
 const (
 	// NumCUPerShaderArray is the number of compute units per shader array
 	// (CDNA3: 2 CUs share one L1 instruction cache).
@@ -94,6 +93,7 @@ type Builder struct {
 	mallBankLatency                int
 	numMemoryBank                  int
 	log2CacheLineSize              uint64
+	log2DataCacheLineSize          uint64
 	log2PageSize                   uint64
 	log2MemoryBankInterleavingSize uint64
 	memAddrOffset                  uint64
@@ -114,6 +114,7 @@ type Builder struct {
 	sas                  []*shaderarray.ShaderArray
 	l2Caches             []*writeback.Comp
 	malls                []*writethroughcache.Comp
+	lineAdapters         []*lineadapter.Comp
 	l2TLBs               []*tlb.Comp
 	drams                []*simplebankedmemory.Comp
 	internalConn         *directconnection.Connection
@@ -147,10 +148,13 @@ func MakeBuilder() Builder {
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
 		mallCacheSize: 256 * mem.MB,
 		// At the reference clock, 371 cycles of MALL bank latency are about 221 ns.
-		mallBankLatency:                371,
-		numMemoryBank:                  16,
-		texture:                        cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4},
+		mallBankLatency: 371,
+		numMemoryBank:   16,
+		texture:         cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4},
+		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
+		// and 128 B for vector L1 and L2.
 		log2CacheLineSize:              6,
+		log2DataCacheLineSize:          7,
 		log2PageSize:                   12,
 		log2MemoryBankInterleavingSize: 7,
 		memAddrOffset:                  0,
@@ -196,6 +200,7 @@ func (b Builder) WithLog2MemoryBankInterleavingSize(size uint64) Builder {
 // WithLog2CacheLineSize sets the log2 cache line size.
 func (b Builder) WithLog2CacheLineSize(size uint64) Builder {
 	b.log2CacheLineSize = size
+	b.log2DataCacheLineSize = size
 	return b
 }
 
@@ -312,6 +317,10 @@ func (b Builder) WithPageMigration(
 // Build builds the hardware platform.
 func (b Builder) Build(name string) *gpubuilder.GPU {
 	b.name = name
+	// All bytes in one L2 line must belong to its bank and backing MALL.
+	if b.log2MemoryBankInterleavingSize < b.log2DataCacheLineSize {
+		panic("MI300X memory-bank interleaving must cover a complete L2 line")
+	}
 
 	b.l1AddressMapper = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
 	b.l1AddressMapper.RangeLow = b.memAddrOffset
@@ -332,7 +341,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 		spec := *b.walkerSpec
 		spec.Memory = *b.l1AddressMapper
 		spec.Log2PageSize = uint(b.log2PageSize)
-		b.walker = gpubuilder.BuildLocalPageTableMMU(b.simulation, name+".GMMU", spec, b.log2CacheLineSize)
+		b.walker = gpubuilder.BuildLocalPageTableMMU(b.simulation, name+".GMMU", spec, b.log2DataCacheLineSize)
 		b.translation = b.walker.Ports.Top.AsRemote()
 	}
 	b.buildL2TLB()
@@ -492,6 +501,11 @@ func (b *Builder) connectL2AndMALL() {
 		b.l2ToMALLConnection.BindPort(l2.Ports.Bottom)
 	}
 
+	for _, adapter := range b.lineAdapters {
+		b.l2ToMALLConnection.BindPort(adapter.Ports.Top)
+		b.l2ToMALLConnection.BindPort(adapter.Ports.Bottom)
+	}
+
 	for _, mall := range b.malls {
 		topPort := mall.Ports.Top
 		b.l2ToMALLConnection.BindPort(topPort)
@@ -555,6 +569,7 @@ func (b *Builder) buildSAs() {
 		WithGPUID(b.gpuID).
 		WithNumCUs(b.numCUPerShaderArray).
 		WithLog2CacheLineSize(b.log2CacheLineSize).
+		WithLog2VectorCacheLineSize(b.log2DataCacheLineSize).
 		WithLog2PageSize(b.log2PageSize).
 		WithL1AddressMapper(b.l1AddressMapper).
 		WithL1TLBAddressMapper(b.l1TLBAddressMapper).
@@ -579,6 +594,8 @@ func (b *Builder) buildSAs() {
 		WithCUMemPipelineBufferSize(64).
 		WithMaxCoalescingPenalty(3).
 		WithL1VCacheSize(32*mem.KB).
+		// Model 64 ways (four sets), following the adjacent-generation design.
+		WithL1VNumWays(64).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(9). // About 5.4 ns at the reference clock.
 		WithMemPipelineBufferSize(64).
@@ -609,6 +626,7 @@ func (b *Builder) buildSAs() {
 		// 1024 threads per block): of the CU's one block request per cycle, a
 		// branch target goes before the blocks that wavefronts read ahead.
 		WithInstBlockFetch(32, 2, 16).
+		WithL1IGeometry(64*mem.KB, 8).
 		WithL1IBankLatency(7).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the
 		// scalar ALU instruction before it: one idle turn after s_cmp.
@@ -633,7 +651,7 @@ func (b *Builder) buildL2Caches() {
 
 	spec := writeback.DefaultSpec()
 	spec.Freq = b.freq
-	spec.Log2BlockSize = b.log2CacheLineSize
+	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
 	spec.NumMSHREntries = 512
@@ -649,7 +667,11 @@ func (b *Builder) buildL2Caches() {
 		cacheName := fmt.Sprintf("%s.L2Cache[%d]", b.name, i)
 		// L2 bank i misses fetch from MALL bank i (which in turn backs DRAM
 		// controller i), inserting the Infinity Cache between L2 and HBM.
-		spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.malls[i].Ports.Top.AsRemote()}}
+		dst := b.malls[i].Ports.Top.AsRemote()
+		if b.log2DataCacheLineSize > b.log2CacheLineSize {
+			dst = b.buildLineAdapter(cacheName, dst)
+		}
+		spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{dst}}
 		l2 := modeling.MakeBuilder[*writeback.Comp](spec).WithSimulation(b.simulation).
 			WithResources(writeback.Resources{
 				Storage: mem.MakeStorageBuilder().
@@ -670,6 +692,19 @@ func (b *Builder) buildL2Caches() {
 			l2.Ports.Top.AsRemote(),
 		)
 	}
+}
+
+func (b *Builder) buildLineAdapter(name string, dst messaging.RemotePort) messaging.RemotePort {
+	spec := lineadapter.DefaultSpec()
+	spec.Freq = b.freq
+	spec.LowerLineBytes = 1 << b.log2CacheLineSize
+	spec.Destination = dst
+	adapter := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).
+		Build(name + ".MALLInterface")
+	b.buildPort(adapter, "Top", l2CachePortBufSize)
+	b.buildPort(adapter, "Bottom", l2CachePortBufSize)
+	b.lineAdapters = append(b.lineAdapters, adapter)
+	return adapter.Ports.Top.AsRemote()
 }
 
 // buildMALL builds the 256 MB MALL (Memory-Attached Last-Level cache, a.k.a.

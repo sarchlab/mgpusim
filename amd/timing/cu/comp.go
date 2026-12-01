@@ -84,6 +84,10 @@ type Spec struct {
 	// one line, and a prefetch reads one whole line.
 	Log2CachelineSize uint64 `json:"log2_cacheline_size"`
 
+	// Log2VectorCachelineSize overrides the default line size for coalesced vector accesses.
+	// Zero uses Log2CachelineSize. Scalar and instruction reads use Log2CachelineSize.
+	Log2VectorCachelineSize uint64 `json:"log2_vector_cacheline_size"`
+
 	// NumSinglePrecisionUnits is the number of single-precision units per
 	// SIMD. GCN3 uses 16, CDNA3 uses 32.
 	NumSinglePrecisionUnits int `json:"num_single_precision_units"`

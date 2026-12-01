@@ -72,6 +72,7 @@ type Builder struct {
 	numCUs                    int
 	freq                      timing.Freq
 	log2CacheLineSize         uint64
+	log2VectorCacheLineSize   uint64
 	log2PageSize              uint64
 	wfPoolSize                int
 	vgprCount                 []int
@@ -80,6 +81,7 @@ type Builder struct {
 	vecMemTransPipelineStages int
 	vecMemTransPipelineWidth  int
 	cuMemPipelineBufferSize   int
+	l1vNumWays                int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
 	l1vTagBanks               cache.TagBanks
@@ -97,6 +99,8 @@ type Builder struct {
 	instBlocks                int
 	instBlockFetchCycles      int
 	instPrefetchLines         int
+	l1iCacheSize              uint64
+	l1iNumWays                int
 	l1iBankLatency            int
 	l1AddressMapper           *mem.AddressMapper
 	l1TLBAddressMapper        *mem.AddressMapper
@@ -114,10 +118,14 @@ func (b Builder) WithSampler(s *sampling.SampledEngine) Builder { b.sampler = s;
 // MakeBuilder creates a new builder.
 func MakeBuilder() Builder {
 	return Builder{
-		numCUs:            4,
-		freq:              1 * timing.GHz,
-		log2CacheLineSize: 6,
-		log2PageSize:      12,
+		numCUs:                  4,
+		freq:                    1 * timing.GHz,
+		log2CacheLineSize:       6,
+		log2VectorCacheLineSize: 6,
+		l1vNumWays:              4,
+		l1iCacheSize:            32 * mem.KB,
+		l1iNumWays:              4,
+		log2PageSize:            12,
 	}
 }
 
@@ -148,6 +156,13 @@ func (b Builder) WithFreq(freq timing.Freq) Builder {
 // WithLog2CacheLineSize sets the log2 cache line size to use.
 func (b Builder) WithLog2CacheLineSize(log2CacheLineSize uint64) Builder {
 	b.log2CacheLineSize = log2CacheLineSize
+	b.log2VectorCacheLineSize = log2CacheLineSize
+	return b
+}
+
+// WithLog2VectorCacheLineSize sets the line size of both the coalescer and L1V.
+func (b Builder) WithLog2VectorCacheLineSize(size uint64) Builder {
+	b.log2VectorCacheLineSize = size
 	return b
 }
 
@@ -237,6 +252,15 @@ func (b Builder) WithVecMemTransPipelineWidth(n int) Builder {
 // size for vector memory transactions. Default is 8.
 func (b Builder) WithCUMemPipelineBufferSize(n int) Builder {
 	b.cuMemPipelineBufferSize = n
+	return b
+}
+
+// WithL1VNumWays sets the associativity of each vector L1 cache.
+func (b Builder) WithL1VNumWays(ways int) Builder {
+	if ways <= 0 {
+		panic("nonpositive L1V associativity")
+	}
+	b.l1vNumWays = ways
 	return b
 }
 
@@ -332,6 +356,15 @@ func (b Builder) WithInstBlockFetch(blockBytes, blocks, cycles int) Builder {
 // WithInstBlockFetch.
 func (b Builder) WithInstPrefetchLines(n int) Builder {
 	b.instPrefetchLines = n
+	return b
+}
+
+// WithL1IGeometry sets the byte capacity and associativity of the shared instruction cache.
+func (b Builder) WithL1IGeometry(bytes uint64, ways int) Builder {
+	if ways <= 0 || bytes == 0 {
+		panic("invalid L1I geometry")
+	}
+	b.l1iCacheSize, b.l1iNumWays = bytes, ways
 	return b
 }
 
@@ -490,6 +523,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec := cu.DefaultSpec()
 	spec.Freq = b.freq
 	spec.Log2CachelineSize = b.log2CacheLineSize
+	spec.Log2VectorCachelineSize = b.log2VectorCacheLineSize
 
 	if b.wfPoolSize > 0 {
 		spec.WfPoolSize = b.wfPoolSize
@@ -749,8 +783,8 @@ func (b *Builder) buildL1VCaches() {
 	spec.WritePolicy = "write-around" // v4: writearound package
 	spec.BankLatency = l1vBankLatency
 	spec.NumBanks = 4
-	spec.Log2BlockSize = b.log2CacheLineSize
-	spec.NumWays = 4
+	spec.Log2BlockSize = b.log2VectorCacheLineSize
+	spec.NumWays = b.l1vNumWays
 	spec.NumMSHREntries = 128
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle
@@ -841,12 +875,12 @@ func (b *Builder) buildL1ICache() {
 	}
 	spec.NumBanks = 1
 	spec.Log2BlockSize = b.log2CacheLineSize
-	spec.NumWays = 4
+	spec.NumWays = b.l1iNumWays
 	spec.NumMSHREntries = 16
 	spec.NumReqPerCycle = 4
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
-	spec.NumSets = int((32 * mem.KB) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
+	spec.NumSets = int(b.l1iCacheSize / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
 	spec.MaxInFlightRequests = 16 // v4 writethrough default
 	// v4 writethrough had a 0-cycle directory stage. The v5 directory
 	// pipeline needs at least 1 stage (a 0-stage pipeline never releases

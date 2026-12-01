@@ -10,6 +10,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/batchrob"
 	"github.com/sarchlab/akita/v5/mem/cache"
+	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -335,6 +336,48 @@ func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
 		spec.DirPipelineStall != queueing.PipelineStallLastStageBlocking {
 		t.Errorf("unexpected MI300X directory arbitration: window %d, capacity %d, stall %q",
 			spec.DirAdmitWindow, spec.DirAdmitQueueCapacity, spec.DirPipelineStall)
+	}
+}
+
+// Check the assembled cache specs, including both sides of the coalescer.
+func TestMI300XCacheGeometry(t *testing.T) {
+	p := buildStandaloneGPU(t, "mi300x", 12, false, nil)
+	seen := map[string]bool{}
+	for _, component := range p.sim.Components() {
+		switch c := component.(type) {
+		case *cu.Comp:
+			seen["CU"] = true
+			if c.Spec.Log2CachelineSize != 6 || c.Spec.Log2VectorCachelineSize != 7 {
+				t.Errorf("%s has inconsistent fetch/coalescer granularity", c.Name())
+			}
+		case *writeback.Comp:
+			seen["L2"] = true
+			if c.Spec.Log2BlockSize != 7 || c.Spec.NumWays != 16 {
+				t.Errorf("%s: unexpected geometry", c.Name())
+			}
+		case *writethrough.Comp:
+			for _, want := range []struct {
+				name  string
+				bytes uint64
+				log2  uint64
+				ways  int
+			}{
+				{"L1ICache", 64 * mem.KB, 6, 8}, {"L1SCache", 16 * mem.KB, 6, 0}, {"L1VCache", 32 * mem.KB, 7, 64}, {"MALL", 0, 6, 0},
+			} {
+				if !strings.Contains(c.Name(), "."+want.name) {
+					continue
+				}
+				seen[want.name] = true
+				if c.Spec.Log2BlockSize != want.log2 || want.bytes != 0 && c.Spec.ByteSize() != want.bytes || want.ways != 0 && c.Spec.NumWays != want.ways {
+					t.Errorf("%s: got %d bytes, %d B lines, %d ways", c.Name(), c.Spec.ByteSize(), 1<<c.Spec.Log2BlockSize, c.Spec.NumWays)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"CU", "L2", "MALL", "L1VCache", "L1ICache", "L1SCache"} {
+		if !seen[name] {
+			t.Errorf("missing %s", name)
+		}
 	}
 }
 
