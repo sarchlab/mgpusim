@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
@@ -73,6 +74,7 @@ type textureState struct {
 	InFlight            int                   // member slots from issue until writeback
 	Member, Destination int                   // cursor within the complete batch at TD's exit
 	TAWait              tasks.MilestoneKind   // current reason the head batch cannot leave TA
+	TAOfferedAt         timing.VTimeInPicoSec // start of the pending link handoff
 	Partial             []partialTextureValue // only for values crossing a cache block
 }
 
@@ -192,6 +194,7 @@ func (u *textureUnit) issue() bool {
 	port.Send(envelope)
 	if _, holdsHead := port.(*taOutputPort); holdsHead {
 		s.TAWait = tasks.MilestoneKindNetworkBusy
+		s.TAOfferedAt = c.CurrentTime()
 	} else {
 		// An ordinary buffered port takes ownership on Send.
 		u.releaseTA(envelope.ID)
@@ -206,10 +209,13 @@ func (u *textureUnit) releaseTA(id uint64) {
 	if !ok {
 		panic("cu: transferred a batch without a ready TA head")
 	}
-	if s.TAWait != "" && b.Task != 0 {
+	// A direct connection can accept on the same edge that TA presents the
+	// batch. Only a later delivery completes a network wait interval.
+	if b.Task != 0 && s.TAWait == tasks.MilestoneKindNetworkBusy && u.cu.comp.CurrentTime() > s.TAOfferedAt {
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: s.TAWait, What: u.port().Name()})
 	}
 	s.TAWait = ""
+	s.TAOfferedAt = 0
 	u.cu.comp.TaskTracker().EndTask(b.Task)
 	b.ID, b.Task = id, u.pipelineTask(b.Inst, "TD")
 	s.InFlight += b.slots()

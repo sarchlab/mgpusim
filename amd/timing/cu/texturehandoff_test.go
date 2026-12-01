@@ -10,12 +10,14 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 )
 
 func makeTAHandoff(t *testing.T) (*sim.Simulation, textureFixture, *vectorrob.Comp, *direct.Connection) {
 	t.Helper()
-	s := sim.MakeBuilder().Build()
+	s := sim.MakeBuilder().WithTaskTracking().Build()
 	t.Cleanup(func() { _ = s.Terminate() })
 	ports := twowaybuffered.MakeBuilder().WithSimulation(s)
 	rs := vectorrob.DefaultSpec()
@@ -92,5 +94,43 @@ func TestTAHoldsBatchUntilROBPortAccepts(t *testing.T) {
 	st.TD.BindClock(f.clock)
 	if got := checkTransfer(); got != want {
 		t.Fatalf("restored a different pending envelope: got %d want %d", got, want)
+	}
+}
+
+func TestTAOnlyTracesActualLinkWait(t *testing.T) {
+	s, f, rob, link := makeTAHandoff(t)
+	c := f.u.cu.comp
+	rec := new(cuMilestoneRecorder)
+	started := new(textureTaskLog)
+	c.TaskTracker().Subscribe(rec, c)
+	c.TaskTracker().Subscribe(started, c)
+	// Keep the first delivered batch at the ROB input, blocking the second.
+	rob.State.Used = rob.Spec.BufferSize
+	f.u.AcceptWave(f.wave(20, ^uint64(0), 0, 128))
+	f.u.Run()
+	first := started.ta
+	c.TickLater()
+	if err := s.Engine().(*timing.SerialEngine).RunUntil(36 * c.Spec.Freq.Period()); err != nil {
+		t.Fatal(err)
+	}
+	head, ok := f.u.state().TA.Peek()
+	if !ok || first == 0 || head.Task == first || len(f.u.state().Outstanding) != 1 {
+		t.Fatal("expected the second batch to be held at TA")
+	}
+	rob.Ports.Top.RetrieveIncoming()
+	link.Handle(nil)
+	var immediate, held int
+	for _, m := range rec.milestones {
+		if m.Kind == tasks.MilestoneKindNetworkBusy {
+			switch m.TaskID {
+			case first:
+				immediate++
+			case head.Task:
+				held++
+			}
+		}
+	}
+	if immediate != 0 || held != 1 {
+		t.Fatalf("TA network waits: immediate=%d held=%d, want 0 and 1", immediate, held)
 	}
 }
