@@ -52,7 +52,7 @@ func (u *textureUnit) writeback() bool {
 	}
 	s.Member = 0
 	s.TD.Pop()
-	s.InFlight -= len(b.Members)
+	s.InFlight -= b.slots()
 	if b.Task != 0 {
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: b.Task, Kind: tasks.MilestoneKindHardwareResource, What: u.cu.comp.Name() + ".VGPR-writeback",

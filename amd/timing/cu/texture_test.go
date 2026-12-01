@@ -473,3 +473,85 @@ func checkpointBetweenRegisterFragments(t *testing.T, log2Line uint64) {
 		t.Fatal("restored partial value must retire exactly once")
 	}
 }
+
+func TestTextureIndexedBufferBounds(t *testing.T) {
+	for _, records := range []int{0, 2} {
+		t.Run(fmt.Sprintf("%d-valid", records), func(t *testing.T) {
+			checkTextureBufferBounds(t, records)
+		})
+	}
+}
+
+func checkTextureBufferBounds(t *testing.T, records int) {
+	t.Helper()
+	f, w := indexedTextureWave(t, records)
+	inst := w.Inst()
+	f.u.AcceptWave(w)
+	members, replied, written := 0, 0, 0
+	for cycle := 0; cycle < 20; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+		for _, req := range f.p.sent[replied:] {
+			members += len(req.Payload.(batchmemprotocol.BatchReadReq).Members)
+			f.p.Deliver(f.reply(req))
+			replied++
+		}
+		n := 0
+		for lane := 0; lane < 8; lane++ {
+			if w.emulation().ReadOperand(inst.Dst, lane) != 0xdeadbeef {
+				n++
+			}
+		}
+		if n-written > f.u.cu.comp.Spec.Texture.WritebackWidth || w.execution().OutstandingScalarMemAccess != 0 {
+			t.Fatalf("cycle %d: wrote %d VGPRs, LGKMCNT %d", cycle, n-written, w.execution().OutstandingScalarMemAccess)
+		}
+		written = n
+	}
+	if members != records || written != 8 || !f.u.IsIdle() || w.execution().OutstandingVectorMemAccess != 0 {
+		t.Fatalf("%d requests, %d destination writes, VMCNT %d", members, written, w.execution().OutstandingVectorMemAccess)
+	}
+	checkTextureBufferValues(t, w, inst, records)
+}
+
+func indexedTextureWave(t *testing.T, records int) (*textureFixture, *Wavefront) {
+	t.Helper()
+	spec := DefaultSpec()
+	spec.IsCDNA3 = true
+	spec.Log2VectorCachelineSize = 7
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 4}
+	f := configuredTextureFixture(t, spec, false)
+	cu := f.u.cu
+	w := checkpointGroup(cu).waves()[0]
+	w.setTestInst(lifecycleInstruction(t, cu, []byte{0, 0x20, 0x50, 0xe0, 1, 3, 3, 0x80}))
+	w.execution().State = wavefront.WfRunning
+	w.SetEXEC(0xff)
+	cu.beginInstruction(w, w.InstID())
+	inst := w.Inst()
+	var descriptor [16]byte
+	binary.LittleEndian.PutUint32(descriptor[:], 0x1000)
+	binary.LittleEndian.PutUint32(descriptor[4:], 128<<16)
+	binary.LittleEndian.PutUint32(descriptor[8:], uint32(records))
+	w.emulation().WriteOperandBytes(inst.Base, 0, descriptor[:])
+	const sentinel = 0xdeadbeef
+	for lane := 0; lane < 9; lane++ {
+		w.emulation().WriteOperand(inst.Addr, lane, uint64(lane))
+		w.emulation().WriteOperand(inst.Dst, lane, sentinel)
+	}
+	return f, w
+}
+
+func checkTextureBufferValues(t *testing.T, w *Wavefront, inst *insts.Inst, records int) {
+	t.Helper()
+	for lane := 0; lane < 9; lane++ {
+		var want uint64
+		if lane < records {
+			want = 0x03020100 + uint64(lane)*0x80808080
+		}
+		if lane == 8 {
+			want = 0xdeadbeef // masked
+		}
+		if got := w.emulation().ReadOperand(inst.Dst, lane); got != want {
+			t.Errorf("vdata[%d] = %#x, want %#x", lane, got, want)
+		}
+	}
+}

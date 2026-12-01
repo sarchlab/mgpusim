@@ -61,6 +61,10 @@ type textureBatch struct {
 	Last           bool
 	ZeroLanes      uint64 // local BUFFER bounds result; these lanes issue no memory requests
 }
+
+// Every batch reserves a return record, including local bounds completions.
+func (b textureBatch) slots() int { return max(1, len(b.Members)) }
+
 type textureState struct {
 	Wave                waveHandle     // decoded wave waiting to generate addresses
 	Pending             []textureBatch // unsent suffix of one wave
@@ -88,7 +92,7 @@ func (u *textureUnit) CanAcceptWave() bool     { return u.state().Wave == 0 && l
 func (u *textureUnit) AcceptWave(w *Wavefront) { u.state().Wave = u.cu.useWave(w) }
 func (u *textureUnit) IsIdle() bool {
 	s := u.state()
-	return u.CanAcceptWave() && s.TA.Size() == 0 && len(s.Outstanding) == 0 && s.TD.Size() == 0
+	return u.CanAcceptWave() && s.TA.Size() == 0 && s.InFlight == 0
 }
 
 func (u *textureUnit) Run() bool {
@@ -167,6 +171,7 @@ func (u *textureUnit) issue() bool {
 	}
 	c := u.cu.comp
 	c.TaskTracker().EndTask(b.Task)
+	s.InFlight += b.slots()
 	if b.ZeroLanes != 0 {
 		s.Outstanding = append(s.Outstanding, b)
 		s.TA.Pop()
@@ -188,7 +193,6 @@ func (u *textureUnit) issue() bool {
 	}
 	u.cu.startRequest(envelope, c.State.InstTasks[b.Inst])
 	s.Outstanding = append(s.Outstanding, b)
-	s.InFlight += len(msgs)
 	u.port().Send(envelope)
 	s.TA.Pop()
 	return true
@@ -200,7 +204,7 @@ func (u *textureUnit) readyToIssue(b textureBatch) bool {
 	s := u.state()
 	var wait tasks.MilestoneKind
 	switch {
-	case s.InFlight+len(b.Members) > u.cu.InFlightVectorMemAccessLimit:
+	case s.InFlight+b.slots() > u.cu.InFlightVectorMemAccessLimit:
 		wait = tasks.MilestoneKindHardwareResource
 	case b.ZeroLanes == 0 && !u.port().CanSend():
 		wait = tasks.MilestoneKindNetworkBusy

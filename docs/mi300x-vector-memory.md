@@ -34,7 +34,11 @@ the wave generates 64 requests in 16 batches.
 Cache block counts need not equal TLB requests or page walks.
 
 Stores from different lanes that race on the same byte have no guaranteed winner.
-Temporal and non-temporal operations share this path. The scalar and
+Indexed BUFFER dword loads use the descriptor's address swizzle and record bounds.
+Out-of-range active lanes write zero at TD's normal writeback rate, with no
+memory traffic. BUFFER loads use VMCNT; FLAT/GLOBAL also use LGKMCNT.
+Temporal and non-temporal loads share the same timing path. Cache swizzle is
+address-neutral and uses the configured L1 tag-bank mapping. The scalar and
 instruction paths use their existing memory protocol. A conventional CU binds
 and uses `VectorMem`. A grouped CU also binds `VectorBatch[0]` and leaves the
 legacy `VectorMem` slot disconnected.
