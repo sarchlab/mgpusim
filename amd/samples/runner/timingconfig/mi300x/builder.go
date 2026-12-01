@@ -668,6 +668,14 @@ func (b *Builder) buildL2Caches() {
 	byteSize := b.l2CacheSize / uint64(b.numMemoryBank)
 
 	spec := writeback.DefaultSpec()
+	// With one line per stripe, consecutive lines within a slice are
+	// numMemoryBank global lines apart. Wider stripes keep the default hash.
+	if b.log2MemoryBankInterleavingSize == b.log2DataCacheLineSize {
+		spec.SetIndexing = cache.SetIndexing{
+			Mapping:    cache.SetMappingModulo,
+			LineStride: uint64(b.numMemoryBank),
+		}
+	}
 	spec.Freq = b.freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16

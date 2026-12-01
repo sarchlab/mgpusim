@@ -438,6 +438,9 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		case *writeback.Comp:
 			banks++
+			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
+				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
+			}
 			want := []messaging.RemotePort{messaging.RemotePort(c.Name() + ".MALLInterface.Top")}
 			if !slices.Equal(c.Spec.Bottom.Destinations, want) {
 				t.Errorf("%s: L2 has wrong adapter %+v", c.Name(), c.Spec.Bottom)
