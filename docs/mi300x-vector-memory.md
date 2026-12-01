@@ -16,10 +16,14 @@ writeback width counts 32-bit VGPR values per CU per cycle.
    wave has supplied its last batch. At the exit, sending the batch and
    reserving its return record are a single action. A busy port or insufficient
    in-flight capacity leaves the batch at the exit.
-3. The CU's `VectorBatch[0]` port exchanges batch envelopes with the vector
-   ROB. The ROB issues ordinary reads and writes toward the existing address
-   translator, which uses the system page size. Once every member of the head
-   batch has returned, the ROB sends the original group back in order.
+3. The vector ROB forwards the complete batch to the vector address translator
+   (AT). In each cycle the AT selects one line per bank from one batch, using
+   the virtual line number modulo four. Within that round, members with the
+   same PID and 4 KiB region share a request to the vector L1 TLB. For system
+   pages smaller than 4 KiB, each system page forms a separate region.
+   The AT sends a physical cache access for each member at its own offset
+   within the translated system page. It returns the original batch when all
+   of its members have replies. The ROB retires completed batches in CU issue order.
 4. One complete reply batch enters TD each cycle. A ready read remains at the
    exit until all its lane/register destinations have consumed writeback slots.
    Unaligned values are assembled from the returned blocks. Stores traverse TD
@@ -31,7 +35,12 @@ MI300X uses 128-byte blocks for vector requests and L2, and 64-byte lines for
 instruction fetch, scalar reads and MALL. A full wave of dword loads at stride
 8 B generates 16 block requests in 16 batches. At strides 128 B and 160 B
 the wave generates 64 requests in 16 batches.
-Cache block counts need not equal TLB requests or page walks.
+For a page-aligned wave these two strides produce 64 and 24 L1 TLB queries,
+respectively. Both MI300X vector paths model 32 fully associative L1 TLB
+entries with the system page size (2 MiB by default). Repeated queries for
+the same resident page hit this TLB. The cache handles physical data accesses
+with its 13-cycle bank latency on the TA/TD path. The virtual tag-bank
+arbitration cost has already been paid at the AT.
 
 Stores from different lanes that race on the same byte have no guaranteed winner.
 Indexed BUFFER dword loads use the descriptor's address swizzle and record bounds.

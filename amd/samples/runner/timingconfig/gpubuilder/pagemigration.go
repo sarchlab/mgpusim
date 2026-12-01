@@ -103,6 +103,9 @@ func MigrationPeers(
 	l2TLBs []*tlb.Comp,
 ) (ats, tlbs []messaging.Port) {
 	for _, sa := range sas {
+		for _, at := range sa.L1VBatchATs {
+			ats = append(ats, at.Ports.Control)
+		}
 		for _, at := range sa.L1VATs {
 			ats = append(ats, at.Ports.Control)
 		}

@@ -157,7 +157,7 @@ func MakeBuilder() Builder {
 		// and 128 B for vector L1 and L2.
 		log2CacheLineSize:              6,
 		log2DataCacheLineSize:          7,
-		log2PageSize:                   12,
+		log2PageSize:                   21,
 		log2MemoryBankInterleavingSize: 7,
 		memAddrOffset:                  0,
 		dramSize:                       4 * mem.GB,
@@ -613,6 +613,7 @@ func (b *Builder) buildSAs() {
 		WithL1VCacheSize(32*mem.KB).
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
+		WithL1VTLBGeometry(1, 32).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).

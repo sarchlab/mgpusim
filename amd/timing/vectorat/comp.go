@@ -1,0 +1,139 @@
+// Package vectorat models virtual tag-bank issue and translation sharing for
+// MI300X vector memory. Batch boundaries are preserved through the ROB.
+package vectorat
+
+import (
+	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/mem/vm"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
+	"github.com/sarchlab/akita/v5/sim/timing"
+)
+
+type Spec struct {
+	Freq                                        timing.Freq
+	Bottom, Translation                         mem.AddressMapper
+	DeviceID                                    uint64
+	Log2LineSize, Log2PageSize, Log2CombineSize uint64
+	NumBanks, Width, BatchWidth                 int
+}
+
+func DefaultSpec() Spec {
+	return Spec{Freq: timing.GHz, Log2LineSize: 7, Log2PageSize: 21, Log2CombineSize: 12,
+		NumBanks: 4, Width: 32, BatchWidth: 4}
+}
+
+type Ports struct {
+	Top         messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.responder"`
+	Bottom      messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	Translation messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol.requester"`
+	Control     messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
+}
+
+type slot struct {
+	Req, Reply             messaging.Msg
+	InTask, MemID, MemTask uint64
+}
+
+type lookupPhase uint8
+
+const (
+	waitingBank lookupPhase = iota
+	needsTranslation
+	translating
+	translated
+	issued
+)
+
+type lookup struct {
+	Round                      int
+	PID                        vm.PID
+	Region, Page               uint64
+	Members                    []int
+	Phase                      lookupPhase
+	TranslationID, Task, PAddr uint64
+}
+
+type group struct {
+	ID, InTask                   uint64
+	Src                          messaging.RemotePort
+	Slots                        []slot
+	Lookups                      []lookup
+	NextRound, Rounds, Completed int
+}
+
+type State struct {
+	Groups       []group
+	ControlState controlState
+	Drain        messaging.Msg
+	Held         []pageSpan
+	Holds        []pendingHold
+	NumFaults    uint64
+}
+
+type Comp = ticking.Component[Spec, State, modeling.None, Ports, Middlewares]
+type Middlewares struct{ Pipeline *pipeline }
+
+type pipeline struct{ c *Comp }
+
+func (m *Middlewares) Initialize(c *Comp) {
+	s := c.Spec
+	if s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||
+		s.Log2PageSize >= 64 || s.Log2CombineSize >= 64 || s.Log2LineSize > min(s.Log2CombineSize, s.Log2PageSize) {
+		panic("invalid vector AT configuration")
+	}
+	if err := s.Bottom.Validate(); err != nil {
+		panic(err)
+	}
+	if err := s.Translation.Validate(); err != nil {
+		panic(err)
+	}
+	m.Pipeline = &pipeline{c}
+}
+
+func address(req messaging.Msg) (vm.PID, uint64) {
+	switch p := req.Payload.(type) {
+	case memprotocol.ReadReq:
+		return p.PID, p.Address
+	case memprotocol.WriteReq:
+		return p.PID, p.Address
+	default:
+		panic("invalid vector memory request")
+	}
+}
+
+// plan assigns one line per tag bank in each round, preserving lane-group
+// order within a bank. Sharing is local to one round, PID and combine region;
+// the actual address sent for translation always names the real system page.
+func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
+	if len(reqs) == 0 || len(reqs) > spec.BatchWidth {
+		panic("invalid vector AT batch width")
+	}
+	g := group{ID: env.ID, Src: env.Src, Slots: make([]slot, len(reqs))}
+	perBank := make([]int, spec.NumBanks)
+	for i, req := range reqs {
+		g.Slots[i].Req = req
+		pid, addr := address(req)
+		bank := (addr >> spec.Log2LineSize) % uint64(spec.NumBanks)
+		round := perBank[bank]
+		perBank[bank]++
+		g.Rounds = max(g.Rounds, round+1)
+		key := addr >> min(spec.Log2CombineSize, spec.Log2PageSize)
+		idx := -1
+		for j, q := range g.Lookups {
+			if q.PID == pid && q.Round == round && q.Region == key {
+				idx = j
+				break
+			}
+		}
+		if idx < 0 {
+			idx = len(g.Lookups)
+			g.Lookups = append(g.Lookups, lookup{Round: round, PID: pid, Region: key,
+				Page: addr >> spec.Log2PageSize << spec.Log2PageSize})
+		}
+		g.Lookups[idx].Members = append(g.Lookups[idx].Members, i)
+	}
+	return g
+}
