@@ -1,0 +1,45 @@
+# MI300X vector memory
+
+A timing CU shares one texture address (TA) pipeline and one texture data
+(TD) pipeline across its SIMD units. The MI300X builder configures them with
+`WithTexture(cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4})`.
+The latencies are cycles, the batch width counts memory requests, and the
+writeback width counts 32-bit VGPR values per CU per cycle.
+
+1. The TA divides a wave into four 16-lane slices. Uniform or naturally
+   contiguous addresses within a slice coalesce together. Other addresses
+   coalesce within the four lane groups `i, i+4, i+8, i+12` of that slice.
+   One member covers one configured cache block. Each batch fits the ROB
+   entrance width and goes to one downstream destination.
+2. One batch enters TA each cycle. The next wave can start once the previous
+   wave has supplied its last batch. At the exit, sending the batch and
+   reserving its return record are a single action. A busy port or insufficient
+   in-flight capacity leaves the batch at the exit.
+3. The CU's `VectorBatch[0]` port exchanges batch envelopes with the vector
+   ROB. The ROB issues ordinary reads and writes toward the existing address
+   translator, which uses the system page size. Once every member of the head
+   batch has returned, the ROB sends the original group back in order.
+4. One complete reply batch enters TD each cycle. A ready read remains at the
+   exit until all its lane/register destinations have consumed writeback slots.
+   Unaligned values are assembled from the returned blocks. Stores traverse TD
+   and complete without consuming VGPR slots. The last batch releases the wave's
+   wait counters and completes the instruction.
+
+The parent MI300X configuration uses 64-byte blocks. For example, a full wave
+of dword loads at stride 8 B generates 32 block requests in 16 batches. With
+128-byte blocks the same lane groups generate 16 requests. At strides 128 B
+and 160 B the wave generates 64 requests in 16 batches with either block size.
+Cache block counts need not equal TLB requests or page walks.
+
+Temporal and non-temporal operations share this path. The scalar and
+instruction paths use their existing memory protocol. A conventional CU binds
+and uses `VectorMem`. A grouped CU also binds `VectorBatch[0]` and leaves the
+legacy `VectorMem` slot disconnected.
+
+Tracing records a TA task for each issued group, individual and envelope
+`req_out` tasks through reception at TD, and a TD task through its final
+writeback. Milestones on those pipeline tasks distinguish execution from
+in-flight capacity, output-port and writeback delays. A request duration
+includes travel through the ROB, address translator, and memory hierarchy.
+
+See [the measured counters and model design](https://github.com/sarchlab/mgpusim/issues/398).

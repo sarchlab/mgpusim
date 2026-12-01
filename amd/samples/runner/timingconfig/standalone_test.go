@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/batchrob"
 	"github.com/sarchlab/akita/v5/mem/cache"
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
@@ -242,6 +243,7 @@ func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
 	for _, g := range gpuTypes {
 		t.Run(g.name, func(t *testing.T) {
 			p := buildStandaloneGPU(t, g.name, g.log2PageSize, false, nil)
+			checkVectorBatchPath(t, p, g.name == "mi300x")
 			var units, vectorCaches, otherCaches int
 			for _, component := range p.sim.Components() {
 				switch c := component.(type) {
@@ -268,6 +270,39 @@ func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
 				t.Fatalf("missing components: %d CUs, %d vector and %d other L1s", units, vectorCaches, otherCaches)
 			}
 		})
+	}
+}
+
+func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
+	t.Helper()
+	var units, robs int
+	for _, component := range p.sim.Components() {
+		switch c := component.(type) {
+		case *cu.Comp:
+			units++
+			checkTextureWiring(t, c, mi300x)
+		case *batchrob.Comp:
+			robs++
+			if !mi300x || !strings.Contains(c.Name(), ".L1VROB[") || c.Spec.NumReqPerCycle != 4 {
+				t.Fatalf("%s: unexpected batch ROB", c.Name())
+			}
+		}
+	}
+	if mi300x && robs != units {
+		t.Fatalf("got %d batch ROBs for %d CUs", robs, units)
+	}
+}
+
+func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
+	t.Helper()
+	if mi300x {
+		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4}
+		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
+			c.Ports.VectorMem.Connection() != nil {
+			t.Fatalf("%s: incorrect batch port or timing", c.Name())
+		}
+	} else if len(c.Ports.VectorBatch) != 0 || c.Ports.VectorMem.Connection() == nil {
+		t.Fatalf("%s: incorrect scalar vector-memory path", c.Name())
 	}
 }
 

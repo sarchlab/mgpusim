@@ -1,0 +1,303 @@
+package cu
+
+import (
+	"bytes"
+	"encoding/binary"
+	"testing"
+
+	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
+)
+
+type textureFixture struct {
+	t     *testing.T
+	u     *textureUnit
+	p     *fakePort
+	clock *fakeEngine
+}
+
+func newTextureFixture(t *testing.T, log2Line uint64) *textureFixture {
+	t.Helper()
+	spec := DefaultSpec()
+	spec.Texture = TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4}
+	spec.Log2CachelineSize = log2Line
+	c, _ := checkpointCUAndSimulation(t, false, spec)
+	f := &textureFixture{t: t, u: c.VectorMemUnit.(*textureUnit),
+		p: newFakePort("CU.VectorBatch[0]"), clock: &fakeEngine{}}
+	c.ToVectorMem = f.p
+	f.u.state().TA.BindClock(f.clock)
+	f.u.state().TD.BindClock(f.clock)
+	return f
+}
+
+func (f *textureFixture) at(cycle int) {
+	f.clock.now = timing.VTimeInPicoSec(cycle) * f.u.cu.comp.Spec.Freq.Period()
+}
+
+// Address is v[0:1], source v8 and destination v4.
+func (f *textureFixture) wave(opcode byte, mask uint64, offset, stride int) *Wavefront {
+	w := checkpointGroup(f.u.cu).waves()[0]
+	w.setTestInst(lifecycleInstruction(f.t, f.u.cu, []byte{0, 0, opcode << 2, 0xdc, 0, 8, 0, 4}))
+	w.execution().EXEC = mask
+	w.execution().State = wavefront.WfRunning
+	f.u.cu.beginInstruction(w, w.InstID())
+	for lane := 0; lane < 64; lane++ {
+		w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(offset+lane*stride))
+	}
+	return w
+}
+
+func (f *textureFixture) reply(req messaging.Msg) messaging.Msg {
+	c := f.u.cu.comp
+	p := req.Payload.(batchmemprotocol.BatchReadReq)
+	var members []messaging.Msg
+	for _, r := range p.Members {
+		data := make([]byte, r.Payload.AccessByteSize)
+		for i := range data {
+			data[i] = byte(r.Payload.Address + uint64(i))
+		}
+		members = append(members, messaging.Msg{ID: c.NewID(), RspTo: r.ID, Src: req.Dst, Dst: req.Src,
+			Payload: memprotocol.DataReadyRsp{Data: data}})
+	}
+	return batchmemprotocol.NewDataReadyRsp(c.NewID(), req.ID, members)
+}
+
+func TestTextureAccessGroups(t *testing.T) {
+	for _, tc := range []struct{ stride, groups, members64, members128 int }{
+		{0, 4, 4, 4}, {4, 4, 4, 4}, {8, 16, 32, 16}, {28, 16, 64, 58}, {32, 16, 64, 64}, {128, 16, 64, 64}, {160, 16, 64, 64},
+	} {
+		for _, line := range []uint64{6, 7} {
+			f := newTextureFixture(t, line)
+			batches := f.u.plan(f.wave(20, ^uint64(0), 0, tc.stride))
+			members, values := 0, 0
+			for _, b := range batches {
+				if len(b.Members) > 4 {
+					t.Fatalf("oversize group at stride %d", tc.stride)
+				}
+				members += len(b.Members)
+				for _, m := range b.Members {
+					values += len(m.Destinations)
+				}
+			}
+			want := tc.members64
+			if line == 7 {
+				want = tc.members128
+			}
+			if members != want || len(batches) != tc.groups || values != 64 {
+				t.Fatalf("block %d stride %d: %d members in %d batches, %d values",
+					1<<line, tc.stride, members, len(batches), values)
+			}
+		}
+	}
+}
+
+func TestTexturePipelineTimingAndCheckpoint(t *testing.T) {
+	f := newTextureFixture(t, 6)
+	w := f.wave(20, ^uint64(0), 0, 0)
+	f.u.AcceptWave(w)
+	for cycle := 0; cycle <= 24; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if len(f.p.sent) != 0 || f.u.state().TA.Size() != 4 {
+		t.Fatal("TA did not admit four successive batches at 0..3")
+	}
+	f.p.full = true
+	for cycle := 25; cycle < 30; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if len(f.u.state().Outstanding) != 0 || f.u.state().InFlight != 0 {
+		t.Fatal("blocked TA allocated a return slot")
+	}
+	f.p.full = false
+	for cycle := 30; cycle < 34; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+		if len(f.p.sent) != cycle-29 {
+			t.Fatalf("cycle %d: %d sends", cycle, len(f.p.sent))
+		}
+	}
+	// All four replies are queued together. TD admits exactly one per cycle.
+	for _, req := range f.p.sent {
+		f.p.Deliver(f.reply(req))
+	}
+	for cycle := 34; cycle <= 59; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+		if cycle < 38 && f.u.state().TD.Size() != cycle-33 {
+			t.Fatal("TD admission width")
+		}
+	}
+	if f.u.state().Destination != 4 || w.execution().OutstandingVectorMemAccess != 1 {
+		t.Fatal("first TD batch must write four of sixteen lanes at 34+25")
+	}
+	if got := w.emulation().ReadOperand(w.Inst().Dst, 3); got != 0x03020100 {
+		t.Fatalf("lane 3: %x", got)
+	}
+	if got := w.emulation().ReadOperand(w.Inst().Dst, 4); got != 0 {
+		t.Fatalf("early write to lane 4: %x", got)
+	}
+	verifyTextureRestore(t, f, w.handle)
+}
+
+func verifyTextureRestore(t *testing.T, f *textureFixture, h waveHandle) {
+	t.Helper()
+	var saved bytes.Buffer
+	if err := f.u.cu.comp.SaveCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	next := newTextureFixture(t, 6)
+	if err := next.u.cu.comp.LoadCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	next.at(59)
+	next.u.state().TA.BindClock(next.clock)
+	next.u.state().TD.BindClock(next.clock)
+	w := next.u.cu.wave(h)
+	for cycle := 60; cycle <= 74; cycle++ {
+		next.at(cycle)
+		next.u.Run()
+		if cycle < 74 && w.execution().InFlightInsts != 1 {
+			t.Fatalf("early instruction retirement at %d", cycle)
+		}
+	}
+	for lane := 0; lane < 64; lane++ {
+		if got := w.emulation().ReadOperand(w.Inst().Dst, lane); got != 0x03020100 {
+			t.Fatalf("restored lane %d: %x", lane, got)
+		}
+	}
+	if !next.u.IsIdle() || w.execution().InFlightInsts != 0 || w.execution().OutstandingVectorMemAccess != 0 {
+		t.Fatal("final register write did not retire the instruction")
+	}
+}
+
+func TestTextureUnalignedAndNarrowAccesses(t *testing.T) {
+	for _, tc := range []struct {
+		op     byte
+		offset int
+		want   []uint32
+	}{
+		{16, 255, []uint32{0xff}}, {17, 255, []uint32{0xffffffff}}, {18, 191, []uint32{0xc0bf}},
+		{19, 191, []uint32{0xffffc0bf}}, {21, 63, []uint32{0x4241403f, 0x46454443}},
+	} {
+		f := newTextureFixture(t, 6)
+		w := f.wave(tc.op, 1, tc.offset, 0)
+		f.u.AcceptWave(w)
+		for cycle := 0; cycle <= 25; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		if len(f.p.sent) != 1 {
+			t.Fatalf("%d: %d envelopes", tc.op, len(f.p.sent))
+		}
+		f.p.Deliver(f.reply(f.p.sent[0]))
+		for cycle := 26; cycle <= 51; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		for i, want := range tc.want {
+			got := w.emulation().ReadOperand(insts.NewVRegOperand(4+i, 4+i, 1), 0)
+			if got != uint64(want) {
+				t.Fatalf("op %d v%d: got %x want %x", tc.op, 4+i, got, want)
+			}
+		}
+		if !f.u.IsIdle() || len(f.u.state().Partial) != 0 {
+			t.Fatal("partial result did not drain")
+		}
+	}
+}
+
+func TestTextureCrossBlockHalfwordStore(t *testing.T) {
+	f := newTextureFixture(t, 6)
+	w := f.wave(26, 1, 63, 0)
+	w.emulation().WriteOperand(w.Inst().Data, 0, 0xedba)
+	f.u.AcceptWave(w)
+	for cycle := 0; cycle <= 25; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	req := f.p.sent[0]
+	ms := req.Payload.(batchmemprotocol.BatchWriteReq).Members
+	if len(ms) != 2 {
+		t.Fatal("unaligned store must touch two blocks")
+	}
+	var replies []messaging.Msg
+	for i, m := range ms {
+		offset := 63 * (1 - i)
+		for j, dirty := range m.Payload.DirtyMask {
+			if dirty != (j == offset) {
+				t.Fatalf("store %d wrong dirty mask", i)
+			}
+		}
+		var data [2]byte
+		binary.LittleEndian.PutUint16(data[:], 0xedba)
+		if m.Payload.Data[offset] != data[i] {
+			t.Fatal("wrong store byte")
+		}
+		replies = append(replies, messaging.Msg{ID: f.u.cu.comp.NewID(), RspTo: m.ID, Src: req.Dst, Dst: req.Src,
+			Payload: memprotocol.WriteDoneRsp{}})
+	}
+	f.p.Deliver(batchmemprotocol.NewWriteDoneRsp(f.u.cu.comp.NewID(), req.ID, replies))
+	for cycle := 26; cycle <= 51; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if !f.u.IsIdle() || w.execution().OutstandingScalarMemAccess != 0 {
+		t.Fatal("store did not drain")
+	}
+}
+
+func TestTextureKeepWavesAndResponsesInOrder(t *testing.T) {
+	f := newTextureFixture(t, 6)
+	w1 := f.wave(20, ^uint64(0), 0, 128)
+	f.u.AcceptWave(w1)
+	for i := 0; i < 16; i++ {
+		f.at(i)
+		f.u.Run()
+		if got := f.u.CanAcceptWave(); got != (i == 15) {
+			t.Fatalf("cycle %d: can accept next wave %t", i, got)
+		}
+	}
+	w2 := f.wave(20, 1, 0x8000, 0)
+	f.u.AcceptWave(w2)
+	for i := 16; i <= 41; i++ {
+		f.at(i)
+		f.u.Run()
+	}
+	if len(f.p.sent) != 17 {
+		t.Fatalf("%d envelopes", len(f.p.sent))
+	}
+	s := f.u.state()
+	for i, b := range s.Outstanding {
+		if (b.Wave == w1.handle) != (i < 16) {
+			t.Fatalf("interleaved waves at batch %d", i)
+		}
+	}
+	req := f.p.sent[0]
+	rsp := f.reply(req)
+	wrong := rsp
+	wrong.RspTo = f.p.sent[1].ID
+	requireTextureRejection(t, f, wrong)
+	requireTextureRejection(t, f, messaging.Msg{RspTo: req.ID, Payload: memprotocol.WriteDoneRsp{}})
+	members := rsp.Payload.(batchmemprotocol.BatchDataReadyRsp).Members
+	first, second := members[0], members[1]
+	members[0], members[1] = second, first
+	requireTextureRejection(t, f, rsp)
+}
+
+func requireTextureRejection(t *testing.T, f *textureFixture, rsp messaging.Msg) {
+	t.Helper()
+	defer func() {
+		f.p.incoming = nil
+		if recover() == nil {
+			t.Fatal("accepted a response outside of the grouped in-order contract")
+		}
+	}()
+	f.p.Deliver(rsp)
+	f.u.receive()
+}

@@ -95,7 +95,11 @@ func (cu *ComputeUnit) scalarMemPort() messaging.Port {
 
 func (cu *ComputeUnit) vectorMemPort() messaging.Port {
 	if cu.ToVectorMem == nil {
-		cu.ToVectorMem = cu.comp.Ports.VectorMem
+		if cu.comp.Spec.Texture.enabled() {
+			cu.ToVectorMem = cu.comp.Ports.VectorBatch[0]
+		} else {
+			cu.ToVectorMem = cu.comp.Ports.VectorMem
+		}
 	}
 
 	return cu.ToVectorMem
@@ -152,7 +156,9 @@ func (cu *ComputeUnit) processInput() bool {
 		madeProgress = cu.processInputFromInstPrefetch() || madeProgress
 	}
 	madeProgress = cu.processInputFromScalarMem() || madeProgress
-	madeProgress = cu.processInputFromVectorMem() || madeProgress
+	if !cu.comp.Spec.Texture.enabled() {
+		madeProgress = cu.processInputFromVectorMem() || madeProgress
+	}
 
 	return madeProgress
 }

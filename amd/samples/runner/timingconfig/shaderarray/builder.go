@@ -7,6 +7,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/batchrob"
 	"github.com/sarchlab/akita/v5/mem/cache"
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/rob"
@@ -44,10 +45,11 @@ type ShaderArray struct {
 
 	CUs []*cu.Comp
 
-	L1VROBs   []*rob.Comp
-	L1VATs    []*addresstranslator.Comp
-	L1VCaches []*writethroughcache.Comp
-	L1VTLBs   []*tlb.Comp
+	L1VROBs      []*rob.Comp
+	L1VBatchROBs []*batchrob.Comp
+	L1VATs       []*addresstranslator.Comp
+	L1VCaches    []*writethroughcache.Comp
+	L1VTLBs      []*tlb.Comp
 
 	L1SROB   *rob.Comp
 	L1SAT    *addresstranslator.Comp
@@ -85,6 +87,7 @@ type Builder struct {
 	l1vTagCapacity            int
 	memPipelineBufferSize     int
 	maxCoalescingPenalty      int
+	texture                   cu.TextureSpec
 	registerScoreboard        bool
 	issueRotation             bool
 	valuIssueOverlap          bool
@@ -266,6 +269,12 @@ func (b Builder) WithMemPipelineBufferSize(size int) Builder {
 	return b
 }
 
+// WithTexture configures the CU TA/TD pipelines and the matching vector ROB.
+func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
+	b.texture = spec
+	return b
+}
+
 // WithMaxCoalescingPenalty sets the maximum coalescing penalty in cycles
 // for poorly-coalesced read transactions in each CU.
 func (b Builder) WithMaxCoalescingPenalty(n int) Builder {
@@ -391,17 +400,19 @@ func (b *Builder) connectComponents() {
 func (b *Builder) connectVectorMem() {
 	for i := range b.numCUs {
 		cuComp := b.sa.CUs[i]
-		robComp := b.sa.L1VROBs[i]
+		robTop, robBottom := b.vectorROBPorts(i)
 		atComp := b.sa.L1VATs[i]
 		tlbComp := b.sa.L1VTLBs[i]
 		l1v := b.sa.L1VCaches[i]
 
-		b.connectWithDirectConnection(
-			cuComp.Ports.VectorMem,
-			robComp.Ports.Top)
+		vectorPort := cuComp.Ports.VectorMem
+		if len(cuComp.Ports.VectorBatch) != 0 {
+			vectorPort = cuComp.Ports.VectorBatch[0]
+		}
+		b.connectWithDirectConnection(vectorPort, robTop)
 
 		b.connectWithDirectConnection(
-			robComp.Ports.Bottom, atComp.Ports.Top)
+			robBottom, atComp.Ports.Top)
 
 		b.connectWithDirectConnection(
 			atComp.Ports.Translation, tlbComp.Ports.Top)
@@ -512,6 +523,7 @@ func (b *Builder) cuSpec() cu.Spec {
 		spec.MaxCoalescingPenalty = b.maxCoalescingPenalty
 	}
 
+	spec.Texture = b.texture
 	spec.DwordCoalescingAtL1 = b.l1vTagBanks.Enabled()
 	spec.RegisterScoreboard = b.registerScoreboard
 	spec.IssueRotation = b.issueRotation
@@ -541,7 +553,8 @@ func (b *Builder) buildCUs() {
 	for i := 0; i < b.numCUs; i++ {
 		cuName := fmt.Sprintf("%s.CU[%d]", b.name, i)
 
-		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VROBs[i].Ports.Top.AsRemote()}}
+		robTop, _ := b.vectorROBPorts(i)
+		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{robTop.AsRemote()}}
 		resources := cu.Resources{Sampler: b.sampler}
 		if b.aluBuilder != nil {
 			resources.ALU = b.aluBuilder()
@@ -563,6 +576,9 @@ func (b *Builder) buildCUs() {
 		}
 		b.buildPort(computeUnit, cu.ScalarMemPortName, cuScalarMemBufSize)
 		b.buildPort(computeUnit, cu.VectorMemPortName, cuVectorMemBufSize)
+		if b.texture != (cu.TextureSpec{}) {
+			b.buildPort(computeUnit, cu.VectorBatchPortName, cuVectorMemBufSize)
+		}
 
 		b.sa.CUs = append(b.sa.CUs, computeUnit)
 	}
@@ -590,9 +606,29 @@ func (b *Builder) buildROB(
 	return robComp
 }
 
+func (b *Builder) vectorROBPorts(i int) (messaging.Port, messaging.Port) {
+	if len(b.sa.L1VBatchROBs) != 0 {
+		ports := b.sa.L1VBatchROBs[i].Ports
+		return ports.Top, ports.Bottom
+	}
+	ports := b.sa.L1VROBs[i].Ports
+	return ports.Top, ports.Bottom
+}
+
 func (b *Builder) buildL1VReorderBuffers() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VROB[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			spec := batchrob.DefaultSpec()
+			spec.Freq, spec.BufferSize, spec.NumReqPerCycle = b.freq, 512, b.texture.BatchWidth
+			spec.Bottom = b.sa.L1VATs[i].Ports.Top.AsRemote()
+			r := modeling.MakeBuilder[*batchrob.Comp](spec).WithSimulation(b.simulation).Build(name)
+			b.buildPort(r, "Top", 2*spec.NumReqPerCycle)
+			b.buildPort(r, "Bottom", 2*spec.NumReqPerCycle)
+			b.buildPort(r, "Control", ctrlPortBufSize)
+			b.sa.L1VBatchROBs = append(b.sa.L1VBatchROBs, r)
+			continue
+		}
 		robComp := b.buildROB(name, 512, 32,
 			b.sa.L1VATs[i].Ports.Top.AsRemote())
 		b.sa.L1VROBs = append(b.sa.L1VROBs, robComp)

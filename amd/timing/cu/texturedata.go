@@ -1,0 +1,113 @@
+package cu
+
+import (
+	"encoding/binary"
+	"slices"
+
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+)
+
+type partialTextureValue struct {
+	Inst           uint64
+	Lane, Register int
+	Data           [4]byte
+	Received       int
+}
+
+// Keep the head resident at the TD exit until all its destination VGPRs
+// have been written. A later batch can enter TD during a multi-cycle writeback.
+func (u *textureUnit) writeback() bool {
+	s := u.state()
+	b, ok := s.TD.Peek()
+	if !ok {
+		return false
+	}
+	if b.Task != 0 && s.Member == 0 && s.Destination == 0 {
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: b.Task, Kind: tasks.MilestoneKindWork, What: u.cu.comp.Name() + ".TD",
+		})
+	}
+	budget := u.cu.comp.Spec.Texture.WritebackWidth
+	for s.Member < len(b.Members) {
+		m := &b.Members[s.Member]
+		for s.Destination < len(m.Destinations) {
+			if budget == 0 {
+				return true
+			}
+			d := m.Destinations[s.Destination]
+			data := m.Message.Payload.(memprotocol.DataReadyRsp).Data[d.LineOffset : d.LineOffset+d.Bytes]
+			if u.writeValue(&b, d, data) {
+				budget--
+			}
+			s.Destination++
+		}
+		s.Destination = 0
+		s.Member++
+	}
+	s.Member = 0
+	s.TD.Pop()
+	s.InFlight -= len(b.Members)
+	if b.Task != 0 {
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: b.Task, Kind: tasks.MilestoneKindHardwareResource, What: u.cu.comp.Name() + ".VGPR-writeback",
+		})
+		u.cu.comp.TaskTracker().EndTask(b.Task)
+	}
+	if b.Last {
+		w := u.cu.wave(b.Wave)
+		w.execution().OutstandingScalarMemAccess--
+		w.execution().OutstandingVectorMemAccess--
+		u.cu.markInstDataReturned(b.Inst, "TD")
+		u.cu.completeInstruction(w, b.Inst)
+	}
+	return true
+}
+
+func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bool {
+	inst := u.cu.instruction(b.Inst)
+	size, _ := textureAccessShape(inst)
+	var value [4]byte
+	if d.Bytes != size {
+		var ready bool
+		value, ready = u.collect(b.Inst, d, data, size)
+		if !ready {
+			return false
+		}
+	} else {
+		copy(value[:], data)
+	}
+	switch inst.Opcode {
+	case 17:
+		binary.LittleEndian.PutUint32(value[:], uint32(int32(int8(value[0]))))
+	case 19:
+		binary.LittleEndian.PutUint32(value[:], uint32(int32(int16(binary.LittleEndian.Uint16(value[:])))))
+	}
+	w := u.cu.wave(b.Wave).execution()
+	u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{Reg: insts.VReg(d.Register), RegCount: 1,
+		WaveOffset: w.VRegOffset, LaneID: d.Lane, Data: value[:]})
+	return true
+}
+
+// A value straddling a block may be returned by different batches. Assemble
+// only these values; the common aligned path needs no collection or lookup.
+func (u *textureUnit) collect(inst uint64, d textureDest, data []byte, size int) ([4]byte, bool) {
+	s := u.state()
+	i := slices.IndexFunc(s.Partial, func(p partialTextureValue) bool {
+		return p.Inst == inst && p.Register == d.Register && p.Lane == d.Lane
+	})
+	if i < 0 {
+		i = len(s.Partial)
+		s.Partial = append(s.Partial, partialTextureValue{Inst: inst, Register: d.Register, Lane: d.Lane})
+	}
+	p := &s.Partial[i]
+	copy(p.Data[d.ValueOffset:], data)
+	p.Received += d.Bytes
+	if p.Received != size {
+		return [4]byte{}, false
+	}
+	value := p.Data
+	s.Partial = slices.Delete(s.Partial, i, i+1)
+	return value, true
+}
