@@ -33,6 +33,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 )
 
 // standaloneGPU is one GPU that a caller assembles itself with the exported
@@ -277,7 +278,6 @@ func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
 	if spec.BankLatency != 85 {
 		t.Errorf("MI300X vector L1 bank latency = %d, want 85 cycles", spec.BankLatency)
 	}
-	t.Helper()
 	banks := spec.TagBanks
 	if banks.NumBanks != 2 || banks.PortsPerBank != 1 || banks.Mapping != cache.TagBankMappingModulo ||
 		banks.Shift != 0 || len(banks.Bits) != 0 {
@@ -290,44 +290,93 @@ func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
 	}
 }
 
-// Check the assembled cache specs, including both sides of the coalescer.
-func TestMI300XCacheGeometry(t *testing.T) {
-	p := buildStandaloneGPU(t, "mi300x", 12, false, nil)
-	seen := map[string]bool{}
+type cacheGeometry struct {
+	name  string
+	log2  uint64
+	ways  int
+	bytes uint64
+}
+
+func checkBuiltGeometry(t *testing.T, p standaloneGPU, vectorLog2 uint64, geometry []cacheGeometry) {
+	t.Helper()
+	found := map[string]bool{}
 	for _, component := range p.sim.Components() {
+		var log2 uint64
+		var ways int
+		var bytes uint64
 		switch c := component.(type) {
 		case *cu.Comp:
-			seen["CU"] = true
-			if c.Spec.Log2CachelineSize != 6 || c.Spec.Log2VectorCachelineSize != 7 {
-				t.Errorf("%s has inconsistent fetch/coalescer granularity", c.Name())
+			found["CU"] = true
+			if c.Spec.Log2CachelineSize != 6 || c.Spec.Log2VectorCachelineSize != vectorLog2 {
+				t.Errorf("%s: instruction/scalar line %d, vector line %d", c.Name(),
+					1<<c.Spec.Log2CachelineSize, 1<<c.Spec.Log2VectorCachelineSize)
 			}
+			continue
 		case *writeback.Comp:
-			seen["L2"] = true
-			if c.Spec.Log2BlockSize != 7 || c.Spec.NumWays != 16 {
-				t.Errorf("%s: unexpected geometry", c.Name())
-			}
+			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
 		case *writethrough.Comp:
-			for _, want := range []struct {
-				name  string
-				bytes uint64
-				log2  uint64
-				ways  int
-			}{
-				{"L1ICache", 64 * mem.KB, 6, 8}, {"L1SCache", 16 * mem.KB, 6, 0}, {"L1VCache", 32 * mem.KB, 7, 64}, {"MALL", 0, 6, 0},
-			} {
-				if !strings.Contains(c.Name(), "."+want.name) {
-					continue
-				}
-				seen[want.name] = true
-				if c.Spec.Log2BlockSize != want.log2 || want.bytes != 0 && c.Spec.ByteSize() != want.bytes || want.ways != 0 && c.Spec.NumWays != want.ways {
-					t.Errorf("%s: got %d bytes, %d B lines, %d ways", c.Name(), c.Spec.ByteSize(), 1<<c.Spec.Log2BlockSize, c.Spec.NumWays)
-				}
+			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
+		default:
+			continue
+		}
+		for _, want := range geometry {
+			indexed := strings.Contains(component.Name(), "."+want.name+"[")
+			if !indexed && !strings.HasSuffix(component.Name(), "."+want.name) {
+				continue
+			}
+			found[want.name] = true
+			if log2 != want.log2 || ways != want.ways || bytes != want.bytes {
+				t.Errorf("%s: got %d B, %d B lines and %d ways; want %+v", component.Name(), bytes, 1<<log2, ways, want)
 			}
 		}
 	}
-	for _, name := range []string{"CU", "L2", "MALL", "L1VCache", "L1ICache", "L1SCache"} {
-		if !seen[name] {
-			t.Errorf("missing %s", name)
+	for _, want := range geometry {
+		if !found[want.name] {
+			t.Errorf("missing %s", want.name)
+		}
+	}
+	if !found["CU"] {
+		t.Error("missing CU")
+	}
+}
+
+func TestCacheGeometryAndMALLRoutes(t *testing.T) {
+	p := buildStandaloneGPU(t, "mi300x", 12, false, nil)
+	checkBuiltGeometry(t, p, 7, []cacheGeometry{
+		{"L1ICache", 6, 8, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
+		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 256 * mem.MB / 16},
+	})
+	var adapters, banks int
+	for _, component := range p.sim.Components() {
+		switch c := component.(type) {
+		case *lineadapter.Comp:
+			adapters++
+			mall := strings.Replace(strings.TrimSuffix(c.Name(), ".MALLInterface"), ".L2Cache[", ".MALL[", 1)
+			if c.Spec.LowerLineBytes != 64 || c.Spec.Destination != messaging.RemotePort(mall+".Top") {
+				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
+			}
+		case *writeback.Comp:
+			banks++
+			want := []messaging.RemotePort{messaging.RemotePort(c.Name() + ".MALLInterface.Top")}
+			if !slices.Equal(c.Spec.Bottom.Destinations, want) {
+				t.Errorf("%s: L2 has wrong adapter %+v", c.Name(), c.Spec.Bottom)
+			}
+		}
+	}
+	if adapters != 16 || banks != adapters {
+		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	}
+}
+
+func TestR9NanoCacheGeometry(t *testing.T) {
+	p := buildStandaloneGPU(t, "r9nano", 12, false, nil)
+	checkBuiltGeometry(t, p, 6, []cacheGeometry{
+		{"L1ICache", 6, 4, 32 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 6, 4, 16 * mem.KB},
+		{"L2Cache", 6, 16, 2 * mem.MB / 16},
+	})
+	for _, c := range p.sim.Components() {
+		if _, ok := c.(*lineadapter.Comp); ok {
+			t.Errorf("%s: unexpected MALL adapter", c.Name())
 		}
 	}
 }
