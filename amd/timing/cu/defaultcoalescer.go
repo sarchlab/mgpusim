@@ -13,46 +13,45 @@ type defaultCoalescer struct {
 
 func (c defaultCoalescer) generateMemTransactions(
 	wf *Wavefront,
-) []VectorMemAccessInfo {
+) ([]VectorMemAccessInfo, uint64) {
 	op := wf.emulation()
-	c.mustBeAFlatLoadOrStore(op)
-	var transactions []VectorMemAccessInfo
+	c.validateVectorMemoryInstruction(op.Inst())
 	if c.isLoadInst(op.Inst()) {
-		reqs := c.generateReadReqs(op)
-		transactions = c.generateReadTransactions(op, reqs)
-	} else {
-		reqs := c.generateWriteReqs(op)
-		transactions = c.generateWriteTransactions(op, reqs)
+		addresses, active := c.readLaneAddresses(op)
+		reqs := c.generateReadReqs(op, &addresses, active)
+		return c.generateReadTransactions(op, reqs, &addresses, active), op.EXEC() &^ active
 	}
-	return transactions
+	reqs := c.generateWriteReqs(op)
+	return c.generateWriteTransactions(op, reqs), 0
 }
 
-func (c defaultCoalescer) mustBeAFlatLoadOrStore(
-	wf *operationWave,
-) {
-	if wf.Inst().FormatType != insts.FLAT {
-		panic("must be a flat instruction")
+func (c defaultCoalescer) validateVectorMemoryInstruction(inst *insts.Inst) {
+	switch inst.FormatType {
+	case insts.MUBUF:
+		if inst.Opcode == insts.BufferLoadDWord {
+			return
+		}
+	case insts.FLAT:
+		if inst.Opcode >= 16 && inst.Opcode <= 31 {
+			return
+		}
 	}
-
-	if wf.Inst().Opcode < 16 || wf.Inst().Opcode > 31 {
-		panic("must be a load or store instruction")
-	}
+	panic("unsupported vector memory instruction")
 }
 
 func (c defaultCoalescer) generateReadReqs(
-	wf *operationWave,
+	wf *operationWave, addresses *[64]uint64, active uint64,
 ) []messaging.Msg {
-	exec := wf.EXEC()
 	inst := wf.Inst()
 	reqs := []messaging.Msg{}
 	regCount := c.instRegCount(inst)
 
 	for i := uint(0); i < 64; i++ {
-		if !laneMasked(exec, i) {
+		if !laneMasked(active, i) {
 			continue
 		}
 
-		addr := c.readFlatAddr(wf, inst, int(i))
+		addr := addresses[i]
 		for j := 0; j < regCount; j++ {
 			c.findOrCreateReadReq(&reqs, addr+uint64(4*j))
 		}
@@ -92,7 +91,7 @@ func (c defaultCoalescer) generateWriteReqs(
 
 func (c defaultCoalescer) generateReadTransactions(
 	wf *operationWave,
-	reqs []messaging.Msg,
+	reqs []messaging.Msg, addresses *[64]uint64, active uint64,
 ) []VectorMemAccessInfo {
 	transactions := []VectorMemAccessInfo{}
 	for _, req := range reqs {
@@ -102,7 +101,7 @@ func (c defaultCoalescer) generateReadTransactions(
 			InstID:    wf.InstID(),
 		}
 
-		c.addLaneInfo(&transaction, wf)
+		c.addLaneInfo(&transaction, wf, addresses, active)
 
 		transactions = append(transactions, transaction)
 	}
@@ -199,20 +198,19 @@ func (c defaultCoalescer) addressRangeMustFallInReq(
 
 func (c defaultCoalescer) addLaneInfo(
 	transaction *VectorMemAccessInfo,
-	wf *operationWave,
+	wf *operationWave, addresses *[64]uint64, active uint64,
 ) {
-	exec := wf.EXEC()
 	inst := wf.Inst()
 	req := transaction.Read
 	regCount := c.instRegCount(inst)
 
 	for i := uint(0); i < 64; i++ {
-		if !laneMasked(exec, i) {
+		if !laneMasked(active, i) {
 			continue
 		}
 
 		for j := 0; j < regCount; j++ {
-			addr := c.readFlatAddr(wf, inst, int(i)) + uint64(j*4)
+			addr := addresses[i] + uint64(j*4)
 			reg := insts.VReg(inst.Dst.Register.RegIndex() + j)
 			if c.isInSameCacheLine(addr, req.Payload.(memprotocol.ReadReq).Address) {
 				laneInfo := vectorMemAccessLaneInfo{
@@ -226,6 +224,32 @@ func (c defaultCoalescer) addLaneInfo(
 			}
 		}
 	}
+}
+
+func (c defaultCoalescer) readLaneAddresses(wf *operationWave) ([64]uint64, uint64) {
+	var addresses [64]uint64
+	active := wf.EXEC()
+	inst := wf.Inst()
+	var descriptor insts.BufferDescriptor
+	if inst.FormatType == insts.MUBUF {
+		descriptor = insts.ReadBufferDescriptor(wf, inst.Base)
+	}
+	for lane := 0; lane < 64; lane++ {
+		mask := uint64(1) << lane
+		if active&mask == 0 {
+			continue
+		}
+		if inst.FormatType == insts.MUBUF {
+			addr, valid := descriptor.IndexedAddress(wf, inst, lane)
+			if !valid {
+				active &^= mask
+			}
+			addresses[lane] = addr
+		} else {
+			addresses[lane] = c.readFlatAddr(wf, inst, lane)
+		}
+	}
+	return addresses, active
 }
 
 func (c defaultCoalescer) readFlatAddr(
@@ -281,10 +305,13 @@ func (c defaultCoalescer) addrOffsetInCacheLine(addr uint64) uint64 {
 }
 
 func (c defaultCoalescer) isLoadInst(inst *insts.Inst) bool {
-	return inst.Opcode >= 6 && inst.Opcode <= 23
+	return inst.FormatType == insts.MUBUF || inst.Opcode >= 6 && inst.Opcode <= 23
 }
 
 func (c defaultCoalescer) instRegCount(inst *insts.Inst) int {
+	if inst.FormatType == insts.MUBUF {
+		return 1
+	}
 	switch inst.Opcode {
 	case 16, 17, 18, 19, 20:
 		return 1

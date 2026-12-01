@@ -1,4 +1,7 @@
+import csv
 import gzip
+import hashlib
+import io
 import json
 import math
 import os
@@ -6,6 +9,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from collections import Counter
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -13,28 +17,38 @@ import psycopg
 import psycopg.errors
 
 import report_db
+import strided_dispatches
+from build_strided_access_reference import READS, build
 from workflow import (
+    BASELINE_SOURCES,
     BUDGET_SECONDS,
+    BATCHES_PER_SAMPLE,
     HARDWARE_VALUE_NAME,
+    LOG_TAIL_LINES,
+    MAX_JOBS,
     REFERENCES,
     SERIES_BUDGET_SKIP_REASON,
-    SUPPLEMENTARY_HARDWARE_KEY,
+    SKIPPED_WRITE_POINTS,
+    SMALL_SERIES_CASES,
     WRITE_DEADLINE_SECONDS,
     benchmark_definitions,
     case_points,
     cfd_launch_groups,
-    final_progress,
     finalize,
+    matrix_jobs,
     matrix_rows,
     plan,
     queued_progress,
     read_reference,
+    reference_paths,
     run_key,
     run_series,
+    series_ids,
     series_launch_groups,
     sweep,
 )
 
+V12_REFERENCES = reference_paths("v1.2")
 SHAPE = [64, 64, 1, 16, 16, 1]
 HARDWARE = ["kernel(float*)", *SHAPE, 2000]
 SIMULATED = ["kernel", *SHAPE, 1500]
@@ -404,10 +418,17 @@ class ReferenceTest(unittest.TestCase):
         }
         self.assertEqual(hardware, {
             "first": {"mi300x": HARDWARE_VALUE_NAME},
-            "second": {SUPPLEMENTARY_HARDWARE_KEY: "Other machine (median)"},
+            "second": {"mi300x": HARDWARE_VALUE_NAME},
         })
         point = point_for(second, [SIMULATED])
-        self.assertEqual(point["values"], {SUPPLEMENTARY_HARDWARE_KEY: 2000, "mgpusim": 1500})
+        self.assertEqual(point["values"], {"mi300x": 2000, "mgpusim": 1500})
+
+    def test_mixed_origins_share_one_baseline_within_a_benchmark(self):
+        legacy = {**SERIES, "hardware": "MI300X VF kernel time (median, supplementary collection)"}
+        definition = benchmark_definitions([SERIES, legacy])["example"]
+        self.assertEqual(definition["values"]["mi300x"]["name"], HARDWARE_VALUE_NAME)
+        for source in (legacy, SERIES):
+            self.assertEqual(point_for(source, [SIMULATED])["values"], {"mi300x": 2000, "mgpusim": 1500})
 
     def test_a_series_needs_a_known_kind_shared_by_its_benchmark(self):
         unset = {key: value for key, value in SERIES.items() if key != "kind"}
@@ -428,27 +449,18 @@ class ReferenceTest(unittest.TestCase):
 
     def test_checked_in_references_have_the_expected_kinds(self):
         benchmarks, series, points = {}, Counter(), Counter()
-        for row in read_reference(REFERENCES)["series"]:
+        for row in read_reference(V12_REFERENCES)["series"]:
             benchmarks.setdefault(row["kind"], set()).add(row["benchmark"])
             series[row["kind"]] += 1
             points[row["kind"]] += sum(len(case["launches"]) for case in row["cases"])
         self.assertEqual(benchmarks["micro"], {
             "cache_latency", "code_fetch_latency", "empty_kernel", "fp16_throughput",
             "fp32_throughput", "fp64_throughput", "instruction_cost", "int32_throughput",
-            "loop_wait", "memory_bandwidth", "mixbench", "shared_mem_bandwidth",
+            "loop_wait", "memory_bandwidth", "mixbench", "shared_mem_bandwidth", "strided_access",
         })
         self.assertEqual(len(benchmarks["full"]), 34)
-        self.assertEqual(series, {"micro": 118, "full": 110})
-        self.assertEqual(points, {"micro": 2438, "full": 454469})
-
-    def test_one_hardware_key_has_one_name_per_run(self):
-        # The report rejects a run that declares one series key with two names.
-        first = {**SERIES, "benchmark": "first", "hardware": "One machine (median)"}
-        second = {**SERIES, "benchmark": "second", "hardware": "Other machine (median)"}
-        with self.assertRaisesRegex(ValueError, "differently"):
-            benchmark_definitions([first, second])
-        with self.assertRaisesRegex(ValueError, "mixes hardware collections"):
-            benchmark_definitions([SERIES, {**SERIES, "hardware": "One machine (median)"}])
+        self.assertEqual(series, {"micro": 3618, "full": 110})
+        self.assertEqual(points, {"micro": 16438, "full": 454469})
 
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
@@ -458,30 +470,53 @@ class ReferenceTest(unittest.TestCase):
                 names.setdefault(key, set()).add(value["name"])
         self.assertEqual(names, {
             "mi300x": {HARDWARE_VALUE_NAME},
-            SUPPLEMENTARY_HARDWARE_KEY: {
-                "MI300X VF kernel time (median, supplementary collection)"
-            },
             "mgpusim": {"MGPUSim kernel time"},
         })
 
+    def test_new_baseline_can_replace_one_measurement_and_reuse_sources(self):
+        # Change one code-fetch case in a temporary successor to the v1.2 baseline.
+        with tempfile.TemporaryDirectory() as folder:
+            updated_path = Path(folder) / "code-fetch-v1.3.json.gz"
+            with gzip.open(V12_REFERENCES[1], "rt") as stream:
+                collection = json.load(stream)
+            launch = collection["series"][0]["cases"][0]["launches"][0]
+            original_duration = launch[-1]
+            launch[-1] += 1
+            with gzip.open(updated_path, "wt") as stream:
+                json.dump(collection, stream)
+
+            sources = list(BASELINE_SOURCES["v1.2"])
+            sources[1] = updated_path
+            with patch.dict(BASELINE_SOURCES, {"v1.3": sources}):
+                selected = reference_paths("v1.3")
+                self.assertEqual(reference_paths("v1.2"), V12_REFERENCES)
+                self.assertEqual(selected, [V12_REFERENCES[0], updated_path, *V12_REFERENCES[2:]])
+                revised = read_reference(selected[1:2])
+        changed = revised["series"][0]["cases"][0]["launches"][0]
+        self.assertEqual(changed[-1], original_duration + 1)
+        changed[-1] = original_duration
+        self.assertEqual(revised, read_reference(V12_REFERENCES[1:2]))
+
     def test_checked_in_references_keep_the_v12_series_first(self):
         self.assertEqual(
-            [path.name for path in REFERENCES],
+            [path.name for path in V12_REFERENCES],
             ["mi300x-v1.2.json.gz", "mi300x-code-fetch-latency.json.gz",
-             "mi300x-loop-kernels.json.gz"],
+             "mi300x-loop-kernels.json.gz", "mi300x-strided-access.json.gz"],
         )
-        with gzip.open(REFERENCES[0], "rt") as file:
+        with gzip.open(V12_REFERENCES[0], "rt") as file:
             main = json.load(file)
         self.assertEqual(main["benchmark_revision"], "7f2c5552a43b16ad95b90fed88e61f0c80c5236b")
         self.assertEqual(main["core_clock_limit_mhz"], 1680)
         self.assertEqual(main["timer"], "rocprofv3")
         v12 = main["series"]
         self.assertEqual(sum(len(row["cases"]) for row in v12), 2861)
-        series = read_reference(REFERENCES)["series"]
+        series = read_reference(V12_REFERENCES)["series"]
         self.assertEqual(series[: len(v12)], v12)
-        fetch = read_reference(REFERENCES[1:2])["series"]
+        fetch = read_reference(V12_REFERENCES[1:2])["series"]
         self.assertEqual(series[len(v12): len(v12) + len(fetch)], fetch)
-        loops = series[len(v12) + len(fetch):]
+        loops = read_reference(V12_REFERENCES[2:3])["series"]
+        byte_load = read_reference(V12_REFERENCES[3:4])["series"]
+        self.assertEqual(series, v12 + fetch + loops + byte_load)
         self.assertEqual(
             {row["benchmark"] for row in loops}, {"instruction_cost", "loop_wait"}
         )
@@ -516,7 +551,97 @@ class ReferenceTest(unittest.TestCase):
                 self.assertEqual(case["args"], [f"-body-ops={case['x']}", f"-loops={loops}"])
         cases = [case["case"] for row in series for case in row["cases"]]
         self.assertEqual(len(cases), len(set(cases)))
-        self.assertLessEqual(len(matrix_rows({"series": series}, "")), 256)
+        self.assertLessEqual(len(matrix_jobs({"series": series}, "")), MAX_JOBS)
+
+    def test_strided_reference_reproduces_every_measured_cell(self):
+        path = V12_REFERENCES[-1]
+        with gzip.open(path, "rt") as f:
+            data = json.load(f)
+        self.assertEqual(list(data["sources"]), ["global", "buffer"])
+        all_series = []
+        for mode, repetitions, count in (("global", 3, 700), ("buffer", 7, 2800)):
+            record = data["sources"][mode]["timings"]
+            raw = path.with_name(record["name"]).read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), record["sha256"])
+            rows = list(csv.DictReader(raw.decode().splitlines()))
+            measured = build(rows, mode)
+            self.assertEqual(len(measured), count)
+            self.assertTrue(all([case["x"] for case in series["cases"]] == list(READS)
+                                for series in measured))
+            self.assertTrue(all(case["repetitions"] == repetitions
+                                for series in measured for case in series["cases"]))
+            with self.assertRaisesRegex(ValueError, "Missing measured cell"):
+                build(rows[:-1], mode)
+            all_series.extend(measured)
+        self.assertEqual(all_series, data["series"])
+
+    def test_individual_dispatches_reproduce_measured_medians(self):
+        folder = V12_REFERENCES[-1].parent
+        for mode, count in (("global", 8400), ("buffer", 78400)):
+            dispatches = folder / f"mi300x-strided-access-{mode}-dispatches.csv.gz"
+            cases = strided_dispatches.read_dispatches(mode, dispatches)
+            self.assertEqual(sum(len(samples) for samples in cases.values()), count)
+            result = io.StringIO(newline="")
+            strided_dispatches.summarize(mode, cases, result)
+            self.assertEqual(result.getvalue().encode(), (folder / f"mi300x-strided-access-{mode}.csv").read_bytes())
+
+    def test_v12_preserves_every_series_case_and_measurement(self):
+        # From the ordered measurements preceding the label unification (4bbe2b9)
+        # and the kinds, which are not measurements.
+        digest = hashlib.sha256()
+        for series in read_reference(V12_REFERENCES)["series"]:
+            series = {key: value for key, value in series.items() if key != "kind"}
+            digest.update(json.dumps(series, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+        self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
+
+    def test_full_plan_covers_every_series_once_in_one_matrix(self):
+        reference = read_reference(V12_REFERENCES)
+        matrix = matrix_rows(reference, None)
+        self.assertEqual(len(matrix), 3728)
+        strided = matrix_rows(reference, "strided_access")
+        self.assertEqual([row["id"] for row in strided], list(range(228, 3728)))
+        modes = [reference["series"][row["id"]]["parameters"]["load_mode"] for row in strided]
+        self.assertEqual(modes, ["global"] * 700 + ["buffer"] * 2800)
+        jobs = matrix_jobs(reference, None)
+        self.assertEqual(len(jobs), 247)
+        self.assertLessEqual(len(jobs), MAX_JOBS)
+        self.assertEqual(
+            sorted(i for job in jobs for i in series_ids(job["series"])), list(range(3728)))
+        self.assertEqual([job["series"] for job in jobs[:228]], [str(i) for i in range(228)])
+        self.assertEqual([len(series_ids(job["series"])) for job in jobs[228:]],
+                         [185] * 4 + [184] * 15)
+        self.assertEqual(jobs[228]["name"], "strided_access (185 series from 228)")
+        for job in jobs:
+            self.assertEqual({reference["series"][i]["sample"] for i in series_ids(job["series"])},
+                             {job["sample"]})
+        self.assertEqual(len({job["name"] for job in jobs}), len(jobs))
+        output = json.dumps(jobs, separators=(",", ":"))
+        self.assertLess(len(output.encode("utf-16-le")), 1024**2)
+
+    def test_small_series_are_dealt_to_batches_of_their_sample(self):
+        def row(sample, cases, benchmark=None):
+            return {"benchmark": benchmark or sample, "sample": sample, "cases": [None] * cases}
+
+        small = SMALL_SERIES_CASES
+        jobs = matrix_jobs({"series": [
+            row("a", small), row("a", small + 1), row("b", 1), row("a", 1, "other"),
+        ]}, None)
+        self.assertEqual([(job["name"], job["sample"], job["series"]) for job in jobs], [
+            ("a (series 1)", "a", "1"),
+            ("a (series 0)", "a", "0"),
+            ("other (series 3)", "a", "3"),
+            ("b (series 2)", "b", "2"),
+        ])
+        # Batches of one sample may hold several benchmarks.
+        n = BATCHES_PER_SAMPLE
+        jobs = matrix_jobs({"series": [row("a", 1)] * n + [row("a", 1, "other")] * 2}, None)
+        self.assertEqual(len(jobs), n)
+        self.assertEqual(jobs[0], {"name": "a, other (2 series from 0)", "sample": "a",
+                                   "series": f"0 {n}"})
+        large = [row("a", small + 1)] * MAX_JOBS
+        self.assertEqual(len(matrix_jobs({"series": large}, None)), MAX_JOBS)
+        with self.assertRaisesRegex(ValueError, "needs 257 jobs, but one matrix holds 256"):
+            matrix_jobs({"series": large + [row("b", 1)]}, None)
 
 
 class RunTest(unittest.TestCase):
@@ -544,69 +669,126 @@ class RunTest(unittest.TestCase):
         })
         self.assertEqual(list(benchmarks), ["micro_example"])
 
-    def test_each_case_is_written_once_as_soon_as_it_ends(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "series"
-            complete = {"status": "complete", "launches": [SIMULATED]}
-            expired = {"status": "timeout", "reason": "Series budget expired."}
-            written = []
+    def run_batch(self, series_list, clock, run_case, **options):
+        """Run a batch; returns the x values of each write and the log."""
+        writes = []
 
-            def put_points(key, points, deadline):
-                self.assertEqual(deadline, WRITE_DEADLINE_SECONDS)
-                results = json.loads((output / "results.json").read_text())["cases"]
-                self.assertFalse(any("published" in r for r in list(results.values())[-1:]))
-                written.append((key, points, len(results)))
+        def put_points(key, points, deadline):
+            self.assertEqual((key, deadline), ("key", WRITE_DEADLINE_SECONDS))
+            writes.append(points)
 
-            with (
-                patch("workflow.time.monotonic", side_effect=[0, 0, 7, 10]),
-                patch("workflow.run_case", side_effect=[complete, expired]) as run,
-                patch("workflow.report_db.put_points", side_effect=put_points),
-            ):
-                run_series(SERIES, Path("sample"), output, "key", budget=10)
-            self.assertEqual([c.args[-1] for c in run.call_args_list], [10, 3])
-            results = json.loads((output / "results.json").read_text())["cases"]
-            self.assertEqual(results["1"]["launches"], [SIMULATED])
-            self.assertEqual(results["2"]["status"], "timeout")
-            self.assertEqual(results["3"]["status"], "unsupported")
-            self.assertTrue(all(result["published"] for result in results.values()))
+        log = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("workflow.time.monotonic", side_effect=clock),
+            patch("workflow.run_case", side_effect=run_case),
+            patch("workflow.report_db.put_points", side_effect=put_points),
+            redirect_stdout(log),
+        ):
+            output = Path(folder) / "result"
+            run_series(series_list, Path("sample"), output, "key", dict.fromkeys(series_list, ()),
+                       start=0, **options)
+            self.assertEqual([p for p in output.rglob("*") if p.parent != output], [])
+        return writes, log.getvalue()
 
-            self.assertEqual([key for key, _, _ in written], ["key"] * 3)
-            # Each write happens after its result is saved and before the next case.
-            self.assertEqual([saved for _, _, saved in written], [1, 2, 3])
-            for (_, points, _), case in zip(written, SERIES["cases"]):
-                self.assertEqual([p["x"] for p in points], [case["x"]])
-            self.assertNotIn("statuses", written[0][1][0])
-            self.assertEqual(written[1][1][0]["statuses"]["mgpusim"]["state"], "timeout")
-            self.assertEqual(written[2][1][0]["statuses"]["mgpusim"]["symbol"], "↷")
+    def test_a_batch_shares_one_budget_and_records_every_case(self):
+        timings, directories = [], []
 
-    def test_a_failed_write_fails_the_series(self):
-        with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "series"
-            complete = {"status": "complete", "launches": [SIMULATED]}
-            with (
-                patch("workflow.run_case", return_value=complete) as run,
-                patch("workflow.report_db.put_points", side_effect=psycopg.OperationalError()),
-                self.assertRaises(psycopg.OperationalError),
-            ):
-                run_series(SERIES, Path("sample"), output, "key")
-            self.assertEqual(run.call_count, 1)
-            # The saved result is not published, so finalize counts it unsuccessful.
-            results = json.loads((output / "results.json").read_text())
-            self.assertEqual(results["cases"]["1"]["status"], "complete")
-            progress = final_progress({0: SERIES}, {0: results}, "")
-            self.assertEqual((progress["completed"], progress["unsuccessful"]), (0, 3))
+        def run_case(binary, case, directory, remaining):
+            directory.mkdir()
+            (directory / "stdout.log").write_text("output\n")
+            (directory / "timing.sqlite3").touch()
+            timings.append(remaining)
+            directories.append(directory)
+            if len(timings) < 5:
+                return {"status": "complete", "launches": [SIMULATED]}
+            return {"status": "timeout", "reason": "Series budget expired."}
+
+        batch = {7: SERIES, 9: SERIES, 11: SERIES}
+        writes, log = self.run_batch(
+            batch, [0, 1, 2, 3, 4, *[10] * 4], run_case, budget=10)
+        self.assertEqual(timings, [10, 9, 8, 7, 6])
+        # Cases of the same number in different series do not collide.
+        self.assertEqual([f"{d.parent.name}/{d.name}" for d in directories],
+                         ["7/1", "7/2", "7/3", "9/1", "9/2"])
+        # Each run case is written at once; the skipped ones share a write.
+        self.assertEqual([[p["x"] for p in points] for points in writes],
+                         [[64], [128], [192], [64], [128], [192, 64, 128, 192]])
+        self.assertNotIn("statuses", writes[0][0])
+        self.assertEqual(writes[4][0]["statuses"]["mgpusim"]["state"], "timeout")
+        for point in writes[5]:
+            self.assertEqual(point["statuses"]["mgpusim"], {
+                "state": "unsupported", "reason": SERIES_BUDGET_SKIP_REASON, "symbol": "↷"})
+        self.assertEqual(log.count("output"), 1)
+        self.assertIn("series 7, x=64: complete\n", log)
+        self.assertIn("series 9, x=128: timeout: Series budget expired.\noutput\n", log)
+        self.assertEqual(log.count(f"unsupported: {SERIES_BUDGET_SKIP_REASON}"), 4)
+
+    def test_skipped_cases_share_bounded_writes(self):
+        launches = [HARDWARE] * (SKIPPED_WRITE_POINTS // 2)
+        sizes = [1, 2, 2, 5, 1]
+        series = {**SERIES, "cases": [
+            {"case": i, "x": i, "launches": launches * size} for i, size in enumerate(sizes)]}
+        writes, _ = self.run_batch({0: series}, [10] * 5, None, budget=10)
+        half = len(launches)
+        # A case is never split, even when it is larger than a write.
+        self.assertEqual([len(points) for points in writes], [n * half for n in (1, 2, 2, 5, 1)])
+        series = {**SERIES, "cases": SERIES["cases"] * 250}
+        writes, _ = self.run_batch({0: series}, [10] * 750, None, budget=10)
+        self.assertEqual([len(points) for points in writes], [500, 250])
+
+    def test_the_log_explains_cases_that_are_not_complete(self):
+        reason = "panic: " + "é" * 600
+
+        def run_case(binary, case, directory, remaining):
+            directory.mkdir()
+            lines = [f"line {i}" for i in range(LOG_TAIL_LINES + 10)]
+            (directory / "stdout.log").write_bytes(b"\xff" * 100_000 + "\n".join(lines).encode())
+            if case["case"] == 1:
+                return {"status": "failed", "reason": reason}
+            return {"status": "complete", "launches": [["other", *SHAPE, 1]]}
+
+        series = {**SERIES, "cases": SERIES["cases"][:2]}
+        writes, log = self.run_batch({3: series}, [0, 0], run_case)
+        self.assertLessEqual(len(writes[0][0]["statuses"]["mgpusim"]["reason"].encode()), 1000)
+        head, *tail = log.splitlines()
+        self.assertEqual(head, f"series 3, x=64: failed: {reason}")
+        self.assertEqual(tail[:LOG_TAIL_LINES], [f"line {i}" for i in range(10, LOG_TAIL_LINES + 10)])
+        self.assertEqual(
+            tail[LOG_TAIL_LINES],
+            "series 3, x=128: complete: "
+            "Hardware and simulated kernel names, order or launch geometry differ.",
+        )
+
+    def test_a_failed_write_fails_the_job(self):
+        def run_case(binary, case, directory, remaining):
+            directory.mkdir()
+            return {"status": "complete", "launches": [SIMULATED]}
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("workflow.run_case", side_effect=run_case) as run,
+            patch("workflow.report_db.put_points", side_effect=psycopg.OperationalError()),
+            patch("builtins.print"),
+            self.assertRaises(psycopg.OperationalError),
+        ):
+            run_series({0: SERIES, 1: SERIES}, Path("sample"), Path(folder), "key", {0: (), 1: ()})
+        self.assertEqual(run.call_count, 1)
 
     def test_the_series_clock_starts_before_the_run_is_opened(self):
-        args = Namespace(series=0, binary=Path("sample"), output=Path("out"), run_key="key",
+        args = Namespace(series=[0, 1], binary=Path("sample"), output=Path("out"), run_key="key",
                          version="v", revision="r")
         with (
             patch("workflow.time.monotonic", return_value=1000),
             patch("workflow.report_db.open_run") as open_run,
             patch("workflow.run_series") as run,
         ):
-            sweep({"series": [SERIES]}, args)
+            other = {**SERIES, "benchmark": "other"}
+            sweep({"series": [SERIES, other, {**SERIES, "benchmark": "unused"}]}, args)
+        open_run.assert_called_once()
         self.assertEqual(open_run.call_args.kwargs, {"deadline": 1000 + WRITE_DEADLINE_SECONDS})
-        self.assertEqual(open_run.call_args.args[2], benchmark_definitions([SERIES]))
+        self.assertEqual(open_run.call_args.args[2], benchmark_definitions([SERIES, other]))
+        self.assertEqual(run.call_args.args[0], {0: SERIES, 1: other})
         self.assertEqual(run.call_args.kwargs, {"start": 1000})
         self.assertLess(BUDGET_SECONDS, WRITE_DEADLINE_SECONDS)
 
@@ -617,47 +799,17 @@ class RunTest(unittest.TestCase):
         self.assertEqual(written, 5)
         progress = queued_progress([SERIES, other])
         self.assertEqual((progress["total"], progress["points"]), (4, 5))
-        self.assertEqual(final_progress({0: SERIES, 1: other}, {}, "")["points"], 5)
 
-    def test_finalize_counts_configurations_and_sets_the_state(self):
-        other = {**SERIES, "cases": [{"case": 9, "x": 64, "launches": [HARDWARE, HARDWARE]}]}
-        reference = {"series": [SERIES, other]}
-        with tempfile.TemporaryDirectory() as folder:
-            artifact = Path(folder) / "series-0"
-            artifact.mkdir()
-            (artifact / "results.json").write_text(json.dumps({
-                "started_at": "2026-11-24T16:00:00Z",
-                "cases": {
-                    "1": {"status": "complete", "launches": [SIMULATED], "published": True},
-                    "2": {"status": "complete", "launches": [["other", *SHAPE, 1]],
-                          "published": True},
-                },
-            }))
-            for result, state in (("success", "completed"), ("failure", "failed")):
-                with (
-                    self.subTest(result=result),
-                    patch("workflow.report_db.finish_run") as finish,
-                ):
-                    finalize(reference, Namespace(
-                        artifacts=Path(folder), benchmark=None, run_key="key",
-                        started_at="2026-11-24T15:00:00+00:00", sweep_result=result,
-                    ))
-                    ((key, written_state, progress),) = [c.args for c in finish.call_args_list]
-                    self.assertEqual((key, written_state), ("key", state))
-                    # Series 1 uploaded no artifact; case 3 of series 0 has no result.
-                    self.assertEqual(
-                        {k: v for k, v in progress.items() if k != "updated_at"},
-                        {
-                            "started_at": "2026-11-24T15:00:00+00:00",
-                            "total": 4,
-                            "running": 0,
-                            "queued": 0,
-                            "completed": 1,
-                            "unsuccessful": 3,
-                            "points": 5,
-                        },
-                    )
-        self.assertEqual(final_progress({}, {}, "")["started_at"], None)
+    def test_finalize_sets_the_state_and_keeps_the_declared_progress(self):
+        for result, state in (("success", "completed"), ("failure", "failed"),
+                              ("cancelled", "failed")):
+            with (
+                self.subTest(result=result),
+                patch("workflow.report_db.finish_run") as finish,
+                patch("builtins.print"),
+            ):
+                finalize({}, Namespace(run_key="key", sweep_result=result))
+                finish.assert_called_once_with("key", state, None)
 
 
 class Connection:

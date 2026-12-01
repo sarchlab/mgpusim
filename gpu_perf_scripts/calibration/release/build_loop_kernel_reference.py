@@ -1,4 +1,4 @@
-"""Reduce instruction_cost and loop_wait collections to a supplementary reference.
+"""Reduce instruction_cost and loop_wait collections to a reference.
 
 Each input is PLAN:COLLECTION in the format build_reference.py reads. Only the
 measured ic_* or lw_* kernel of a repetition is kept. A configuration (series
@@ -9,9 +9,8 @@ default) are kept: two points per configuration give the cycles per iteration,
 and the longer ones would dominate the simulation time. The collections keep
 all measurements.
 
-A series is one benchmark, instruction and launch shape, which keeps the
-release workflow within its 256 jobs. The dependency or layout and
-ops_per_iter of each configuration are case parameters.
+A series is one benchmark, instruction and launch shape. The dependency or
+layout and ops_per_iter of each configuration are case parameters.
 """
 
 import argparse
@@ -20,7 +19,6 @@ from pathlib import Path
 
 from build_reference import fixed_parameters, kind, medians, provenance, repetitions, write
 
-HARDWARE = "MI300X VF kernel time (median, supplementary collection)"
 # Per benchmark, the series parameters other than the launch shape and the
 # case parameters. Each becomes the sample flag of the same name.
 PARAMETERS = {
@@ -92,7 +90,6 @@ def build(inputs, max_iterations=MAX_ITERATIONS):
                 "sample": benchmark,
                 "axis": "iterations",
                 "parameters": fixed,
-                "hardware": HARDWARE,
                 "cases": [],
             },
         )["cases"].append(

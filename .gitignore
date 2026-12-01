@@ -9,6 +9,7 @@
 *.out
 debug
 *.csv
+!gpu_perf_scripts/calibration/release/mi300x-strided-access-*.csv
 # Committed MI300X calibration ground truth (summarized from the ~9 MB DB).
 !gpu_perf_scripts/calibration/mi300x_ground_truth.csv
 *.sqlite3-journal
@@ -56,6 +57,7 @@ simpleconvolution
 *.hipi
 *.bc
 *.s
+!amd/benchmarks/microbench/stridedaccess/native/*.S
 *.hipfb
 conv2d
 im2col

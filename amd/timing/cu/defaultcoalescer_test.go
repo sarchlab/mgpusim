@@ -39,7 +39,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(0x1000)[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(1))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(64))
@@ -60,7 +61,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(uint64(0x1000 + i*4))[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(4))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(16))
@@ -84,7 +86,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(uint64(0x1004 + i*4))[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(5))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(29))
@@ -113,7 +116,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint32ToBytes(1))
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(4))
 	})

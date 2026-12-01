@@ -2,6 +2,7 @@ package cu
 
 import (
 	"log"
+	"math/bits"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -204,6 +205,13 @@ func (u *VectorMemoryUnit) execute() (madeProgress bool) {
 		return true
 	}
 	switch inst.FormatType {
+	case insts.MUBUF:
+		if inst.Opcode != insts.BufferLoadDWord {
+			log.Panicf("unsupported MUBUF opcode %d", inst.Opcode)
+		}
+		if !u.executeVectorLoad(wave) {
+			return false
+		}
 	case insts.FLAT:
 		ok := u.executeFlatInsts(wave)
 		if !ok {
@@ -250,7 +258,7 @@ func (u *VectorMemoryUnit) executeFlatInsts(
 	inst := wavefront.Inst()
 	switch inst.Opcode {
 	case 16, 17, 18, 19, 20, 21, 22, 23: // FLAT_LOAD_BYTE
-		return u.executeFlatLoad(wavefront)
+		return u.executeVectorLoad(wavefront)
 	case 24, 25, 26, 27, 28, 29, 30, 31:
 		return u.executeFlatStore(wavefront)
 	default:
@@ -260,22 +268,23 @@ func (u *VectorMemoryUnit) executeFlatInsts(
 	panic("never")
 }
 
-func (u *VectorMemoryUnit) executeFlatLoad(
+func (u *VectorMemoryUnit) executeVectorLoad(
 	wave *Wavefront,
 ) bool {
-	transactions := u.coalescer.generateMemTransactions(wave)
+	transactions, zeroLanes := u.coalescer.generateMemTransactions(wave)
 
-	if len(transactions) == 0 {
-		u.cu.completeInstruction(wave,
-			wave.InstID())
-		return true
-	}
-
-	if len(transactions)+len(u.cu.comp.State.Vector) >
-		u.cu.InFlightVectorMemAccessLimit {
+	if len(transactions)+len(u.cu.comp.State.Vector) > u.cu.InFlightVectorMemAccessLimit {
 		return false
 	}
-
+	for zeroLanes != 0 {
+		lane := bits.TrailingZeros64(zeroLanes)
+		wave.WriteOperand(wave.Inst().Dst, lane, 0)
+		zeroLanes &^= uint64(1) << lane
+	}
+	if len(transactions) == 0 {
+		u.cu.completeInstruction(wave, wave.InstID())
+		return true
+	}
 	// The in-flight vector-memory-access budget admitted this instruction's
 	// transactions: mark the resolution of any wait for a free slot, then open
 	// the subtask that records the coalescing / transaction-issue work until
@@ -288,7 +297,9 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 	u.startIssueSubtask(wave.InstID())
 
 	wave.execution().OutstandingVectorMemAccess++
-	wave.execution().OutstandingScalarMemAccess++
+	if wave.Inst().FormatType == insts.FLAT {
+		wave.execution().OutstandingScalarMemAccess++
+	}
 
 	for _, t := range transactions {
 		payload := t.Read.Payload.(memprotocol.ReadReq)
@@ -312,7 +323,7 @@ func (u *VectorMemoryUnit) executeFlatLoad(
 func (u *VectorMemoryUnit) executeFlatStore(
 	wave *Wavefront,
 ) bool {
-	transactions := u.coalescer.generateMemTransactions(wave)
+	transactions, _ := u.coalescer.generateMemTransactions(wave)
 
 	if len(transactions) == 0 {
 		u.cu.completeInstruction(wave,

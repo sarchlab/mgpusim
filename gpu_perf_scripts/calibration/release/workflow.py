@@ -5,35 +5,57 @@ import gzip
 import json
 import math
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import report_db
 
 BUDGET_SECONDS = 5.5 * 60 * 60
 # Database retries end before the 360-minute job timeout, leaving time for
-# setup before the series starts and for the artifact uploads after it.
+# setup before the first series starts.
 WRITE_DEADLINE_SECONDS = 345 * 60
+# A series with at most this many cases shares a job with other small series of
+# its sample. The small series of a sample are dealt to this many jobs.
+SMALL_SERIES_CASES = 4
+# The count is coprime with the 140-series period of the strided_access strides and
+# cache policies, so that each batch gets the full mix.
+BATCHES_PER_SAMPLE = 19
+# GitHub's limit for one matrix.
+MAX_JOBS = 256
+# Cases skipped after the budget expired share writes of about this many points,
+# so that the job can record them all before the write deadline.
+SKIPPED_WRITE_POINTS = 500
+LOG_TAIL_LINES = 50
+LOG_TAIL_BYTES = 64 * 1024
 SERIES_BUDGET_SKIP_REASON = "Series budget expired before this configuration started."
 # cr.observations.reason holds at most this many UTF-8 bytes.
 REASON_BYTES = 1000
 RUN_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
 SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
-# Later files append series; the v1.2 collection stays first.
-REFERENCES = [
-    Path(__file__).with_name(name)
-    for name in (
+# One logical hardware baseline. Source files retain collection-specific provenance.
+BASELINE_VERSION = "v1.2"
+BASELINE_SOURCES = {
+    "v1.2": (
         "mi300x-v1.2.json.gz",
         "mi300x-code-fetch-latency.json.gz",
         "mi300x-loop-kernels.json.gz",
-    )
-]
-HARDWARE_VALUE_NAME = "MI300X kernel time (median)"
-SUPPLEMENTARY_HARDWARE_KEY = "mi300x_supplementary"
+        "mi300x-strided-access.json.gz",
+    ),
+}
+
+
+def reference_paths(version):
+    return [Path(__file__).parent / name for name in BASELINE_SOURCES[version]]
+
+
+REFERENCES = reference_paths(BASELINE_VERSION)
+HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
 # The report groups, by the kind that the reference gives each series. The
 # report's accuracy summary covers the headline group by default.
 GROUPS = {
@@ -54,6 +76,7 @@ UNITS = {
     "array_bytes": "B",
     "buffer_size_mb": "MiB",
     "cacheline_bytes": "B",
+    "lane_stride_bytes": "B",
     "grid_spacing": "Å",
     "amb_temp": "°C",
 }
@@ -82,8 +105,8 @@ def matrix_rows(reference, benchmark):
         for i, row in enumerate(reference["series"])
         if not benchmark or row["benchmark"] == benchmark
     ]
-    if not 1 <= len(rows) <= 256:
-        raise ValueError(f"Expected 1–256 calibration jobs, got {len(rows)}")
+    if not rows:
+        raise ValueError("No matching calibration jobs")
     for row in rows:
         if not all(
             re.fullmatch(r"[a-z][a-z0-9_]*", row[key])
@@ -93,14 +116,33 @@ def matrix_rows(reference, benchmark):
     return rows
 
 
+def matrix_jobs(reference, benchmark):
+    """Group the selected series into the entries of one GitHub matrix."""
+    groups, small = [], {}
+    for row in matrix_rows(reference, benchmark):
+        if len(reference["series"][row["id"]]["cases"]) <= SMALL_SERIES_CASES:
+            small.setdefault(row["sample"], []).append(row)
+        else:
+            groups.append([row])
+    for rows in small.values():
+        count = min(BATCHES_PER_SAMPLE, len(rows))
+        groups += [rows[i::count] for i in range(count)]
+    if len(groups) > MAX_JOBS:
+        raise ValueError(f"The calibration needs {len(groups)} jobs, but one matrix holds {MAX_JOBS}")
+    jobs = []
+    for rows in groups:
+        first = rows[0]["id"]
+        ids = f"series {first}" if len(rows) == 1 else f"{len(rows)} series from {first}"
+        jobs.append({
+            "name": f"{', '.join(sorted({row['benchmark'] for row in rows}))} ({ids})",
+            "sample": rows[0]["sample"],
+            "series": " ".join(str(row["id"]) for row in rows),
+        })
+    return jobs
+
+
 def timestamp():
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def atomic_json(path, data):
-    pending = path.with_suffix(path.suffix + ".tmp")
-    pending.write_text(json.dumps(data, separators=(",", ":"), allow_nan=False) + "\n")
-    pending.replace(path)
 
 
 def simulated_launches(path):
@@ -191,8 +233,10 @@ def same_kernel(hardware, simulated):
     return base_kernel_name(hardware) == base_kernel_name(simulated)
 
 
-# These code objects export C symbols; ROCprof records their C++ namespaces.
+# Names verified against each measured workload. ROCprof retains C++ namespaces
+# for CFD/LBM and records the historical global strided-load symbol.
 KERNEL_ALIASES = {
+    "strided_access": {"strided_access": "byte_load_coalescing"},
     "altis_cfd": {
         "compute_step_factor_kernel": "cfd_device::compute_step_factor_kernel",
         "compute_flux_kernel": "cfd_device::compute_flux_kernel",
@@ -320,25 +364,10 @@ def report_header(version, revision):
     }
 
 
-def hardware_value(series):
-    """Return the report key and name of a series' hardware measurement.
-
-    The report requires one name per series key across a run. A supplementary
-    collection names its own hardware, so it gets its own key.
-    """
-    if "hardware" in series:
-        return SUPPLEMENTARY_HARDWARE_KEY, series["hardware"]
-    return "mi300x", HARDWARE_VALUE_NAME
-
-
 def benchmark_definitions(series_list):
     benchmarks = {}
-    hardware_names = {}
     for series in series_list:
         bench, axis, fixed = series["benchmark"], series["axis"], series["parameters"]
-        hardware_key, hardware_name = hardware_value(series)
-        if hardware_names.setdefault(hardware_key, hardware_name) != hardware_name:
-            raise ValueError(f"{bench} names hardware series {hardware_key!r} differently")
         # A case may add parameters of its own to those of its series.
         varied = (key for case in series["cases"] for key in case.get("parameters", {}))
         params = {
@@ -350,8 +379,8 @@ def benchmark_definitions(series_list):
                 "scaling_param": axis,
                 "params": params,
                 "values": {
-                    hardware_key: {
-                        "name": hardware_name,
+                    "mi300x": {
+                        "name": HARDWARE_VALUE_NAME,
                         "unit": "ns",
                         "role": "hardware_measurement",
                     },
@@ -363,8 +392,6 @@ def benchmark_definitions(series_list):
                 },
             },
         )
-        if hardware_key not in definition["values"]:
-            raise ValueError(f"{bench} mixes hardware collections")
         definition["params"].update(params)
     # Parameters are declared per benchmark. Keep every series of a benchmark
     # ungrouped if any of its reference traces is inconsistent.
@@ -454,7 +481,7 @@ def case_points(series, case, result, launch_groups=()):
                 **fixed,
                 **case.get("parameters", {}),
             },
-            "values": {hardware_value(series)[0]: real[-1], "mgpusim": paired[index]},
+            "values": {"mi300x": real[-1], "mgpusim": paired[index]},
         }
         if launch_groups:
             point["non_scaling_params"]["launch_group"] = launch_groups[index]
@@ -474,117 +501,107 @@ def case_points(series, case, result, launch_groups=()):
     return points
 
 
-def run_series(series, binary, output, key, launch_groups=(), budget=BUDGET_SECONDS, start=None):
+def log_tail(path):
+    with path.open("rb") as file:
+        file.seek(max(path.stat().st_size - LOG_TAIL_BYTES, 0))
+        lines = file.read().decode(errors="replace").splitlines()
+    return "\n".join(lines[-LOG_TAIL_LINES:])
+
+
+def report_case(series_id, case, result, points, log):
+    """Print the status of a case and, unless it is complete, why."""
+    line = f"series {series_id}, x={case['x']}: {result['status']}"
+    reason = result.get("reason") or next(
+        (point["statuses"]["mgpusim"]["reason"] for point in points if "statuses" in point), None
+    )
+    print(f"{line}: {reason}" if reason else line, flush=True)
+    if reason and log.is_file():
+        print(log_tail(log), flush=True)
+
+
+def run_series(series_list, binary, output, key, launch_groups, budget=BUDGET_SECONDS, start=None):
+    """Run the cases of every series, given by ID, within one budget."""
     start = time.monotonic() if start is None else start
     deadline = start + budget
-    write_deadline = start + WRITE_DEADLINE_SECONDS
-    output.mkdir(parents=True, exist_ok=True)
-    runs = output / "runs"
-    runs.mkdir()
-    results = {}
-    started_at = timestamp()
-    status_file = output / "results.json"
-    atomic_json(status_file, {"started_at": started_at, "cases": results})
-    for case in sorted(series["cases"], key=lambda case: case["x"]):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            result = {
-                "status": "unsupported",
-                "reason": SERIES_BUDGET_SKIP_REASON,
-            }
-        else:
-            directory = runs / str(case["case"])
-            result = run_case(binary.resolve(), case, directory, remaining)
-            # The dispatch rows are already in the results artifact.
-            for file in directory.glob("timing.sqlite3*"):
-                file.unlink()
-        results[str(case["case"])] = result
-        atomic_json(status_file, {"started_at": started_at, "cases": results})
-        report_db.put_points(
-            key, case_points(series, case, result, launch_groups), deadline=write_deadline
-        )
-        result["published"] = True
-        atomic_json(status_file, {"started_at": started_at, "cases": results})
-        print(f"{case['x']}: {result['status']}", flush=True)
-
-
-def final_progress(series_list, results, started_at):
-    total = completed = 0
+    write = partial(report_db.put_points, key, deadline=start + WRITE_DEADLINE_SECONDS)
+    skipped = []
     for series_id, series in series_list.items():
-        cases = results.get(series_id, {}).get("cases", {})
-        for case in series["cases"]:
-            total += 1
-            result = cases.get(str(case["case"]), {})
-            # A case counts only once the database has its points.
-            if result.get("status") != "complete" or not result.get("published"):
+        directory = output / str(series_id)
+        directory.mkdir(parents=True)
+        for case in sorted(series["cases"], key=lambda case: case["x"]):
+            case_directory = directory / str(case["case"])
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                result = {
+                    "status": "unsupported",
+                    "reason": SERIES_BUDGET_SKIP_REASON,
+                }
+            else:
+                result = run_case(binary.resolve(), case, case_directory, remaining)
+            points = case_points(series, case, result, launch_groups[series_id])
+            report_case(series_id, case, result, points, case_directory / "stdout.log")
+            if remaining > 0:
+                shutil.rmtree(case_directory)
+                write(points)
                 continue
-            simulated = result["launches"]
-            paired = paired_timings(
-                series["benchmark"], case["launches"], simulated, kernel_names(simulated)
-            )
-            completed += None not in paired
-    return {
-        "started_at": started_at or None,
-        "updated_at": timestamp(),
-        "total": total,
-        "running": 0,
-        "queued": 0,
-        "completed": completed,
-        "unsuccessful": total - completed,
-        "points": point_count(series_list.values()),
-    }
-
-
-def selected_series(reference, benchmark):
-    return {row["id"]: reference["series"][row["id"]] for row in matrix_rows(reference, benchmark)}
+            # The budget stays expired, so every later case is skipped too.
+            if skipped and len(skipped) + len(points) > SKIPPED_WRITE_POINTS:
+                write(skipped)
+                skipped = []
+            skipped = skipped + points
+    if skipped:
+        write(skipped)
 
 
 def plan(reference, args):
     report_db.dsn()  # Fail before any work when the secret is missing.
     key = run_key(args.tag, args.run_id)
+    jobs = matrix_jobs(reference, args.benchmark)
     rows = matrix_rows(reference, args.benchmark)
     series_list = [reference["series"][row["id"]] for row in rows]
-    progress = queued_progress(series_list)
     report_db.open_run(
         key,
         report_header(args.version, args.revision),
         benchmark_definitions(series_list),
-        progress,
+        queued_progress(series_list),
     )
     print(f"run_key={key}")
-    print(f"started_at={progress['started_at']}")
     print(f"url={SITE_URL}{key}")
-    print("series=" + json.dumps(rows, separators=(",", ":")))
+    print("jobs=" + json.dumps(jobs, separators=(",", ":")))
 
 
 def sweep(reference, args):
     start = time.monotonic()
-    series = reference["series"][args.series]
-    # Every series of the benchmark declares the same definition.
+    series_list = {i: reference["series"][i] for i in args.series}
+    names = {series["benchmark"] for series in series_list.values()}
+    # Every series of a benchmark declares the same definition.
     benchmarks = benchmark_definitions(
-        [peer for peer in reference["series"] if peer["benchmark"] == series["benchmark"]]
+        [peer for peer in reference["series"] if peer["benchmark"] in names]
     )
     # Reopens the run if it was marked failed and a failed job is re-run.
     report_db.open_run(
         args.run_key,
         report_header(args.version, args.revision),
         benchmarks,
-        queued_progress([series]),
+        queued_progress(list(series_list.values())),
         deadline=start + WRITE_DEADLINE_SECONDS,
     )
-    labels = series_launch_groups(series, benchmarks[series["benchmark"]])
-    run_series(series, args.binary, args.output, args.run_key, labels, start=start)
+    labels = {
+        i: series_launch_groups(series, benchmarks[series["benchmark"]])
+        for i, series in series_list.items()
+    }
+    run_series(series_list, args.binary, args.output, args.run_key, labels, start=start)
 
 
 def finalize(reference, args):
-    results = {
-        int(path.parent.name.removeprefix("series-")): json.loads(path.read_text())
-        for path in args.artifacts.glob("series-*/results.json")
-    }
-    progress = final_progress(selected_series(reference, args.benchmark), results, args.started_at)
     state = "completed" if args.sweep_result == "success" else "failed"
-    report_db.finish_run(args.run_key, state, progress)
-    print(f"{state}: {progress['completed']}/{progress['total']} configurations complete")
+    # Keeps the progress that plan declared; the report counts the stored points.
+    report_db.finish_run(args.run_key, state, None)
+    print(state)
+
+
+def series_ids(text):
+    return [int(number) for number in text.split()]
 
 
 def main():
@@ -604,7 +621,7 @@ def main():
     plan_parser.add_argument("--run-id", required=True)
     run = sub.add_parser("run")
     run.set_defaults(function=sweep)
-    run.add_argument("series", type=int)
+    run.add_argument("series", type=series_ids, help="space-separated series IDs")
     run.add_argument("binary", type=Path)
     run.add_argument("output", type=Path)
     run.add_argument("--run-key", required=True)
@@ -613,10 +630,7 @@ def main():
         parser.add_argument("--revision", required=True)
     final = sub.add_parser("finalize")
     final.set_defaults(function=finalize)
-    final.add_argument("artifacts", type=Path)
-    final.add_argument("--benchmark")
     final.add_argument("--run-key", required=True)
-    final.add_argument("--started-at", default="")
     final.add_argument("--sweep-result", required=True)
     args = p.parse_args()
     args.function(read_reference(args.reference or REFERENCES), args)
