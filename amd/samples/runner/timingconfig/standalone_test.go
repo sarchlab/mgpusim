@@ -327,6 +327,10 @@ func TestMI300XConventionalVectorTiming(t *testing.T) {
 
 func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
 	t.Helper()
+	if spec.BankLatency != 85 {
+		t.Errorf("MI300X vector L1 bank latency = %d, want 85 cycles", spec.BankLatency)
+	}
+	t.Helper()
 	banks := spec.TagBanks
 	if banks.NumBanks != 2 || banks.PortsPerBank != 1 || banks.Mapping != cache.TagBankMappingModulo ||
 		banks.Shift != 0 || len(banks.Bits) != 0 {

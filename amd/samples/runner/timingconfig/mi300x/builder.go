@@ -597,7 +597,9 @@ func (b *Builder) buildSAs() {
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
-		WithL1VBankLatency(9). // About 5.4 ns at the reference clock.
+		// On the conventional CU, 85 bank cycles gave 117 cycles per dependent
+		// vector load (MI300X reference plateau: 116–120 cycles).
+		WithL1VBankLatency(85).
 		WithMemPipelineBufferSize(64).
 		WithRegisterScoreboard(true).
 		// instruction_cost on MI300X: a wavefront issues one instruction every
