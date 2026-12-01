@@ -62,7 +62,7 @@ reason. Admission waits hang on the port's incoming-buffer task (via
 | CU | `s_waitcnt` | data | S_WAITCNT waited for outstanding memory (inst) |
 | CU | `s_endpgm` | data | S_ENDPGM drained outstanding memory (inst) |
 
-A vector-memory `inst` task is tiled into three phases: `vmem-inflight`
+On the conventional vector path, the vector-memory `inst` task is tiled into three phases: `vmem-inflight`
 (`hardware_resource`, the in-flight slot is acquired at execute) → `coalesce`
 (`work`, until the first transaction is ready to send) → `vmem` (`data`, the
 last response returns, at the task end). The `coalesce` interval is the unit
@@ -72,6 +72,21 @@ milestone backed by a child `pipeline`/`coalesce` subtask that spans it (per the
 "work ⇒ subtask" coverage rule). The request is not yet outstanding before the
 first send, so that interval must not be attributed to the data wait — the
 `data` interval then lines up exactly with the child `req_out` transaction bars.
+
+On the MI300X grouped path, each batch has a `pipeline` task named
+`<CU>.TA` from entry through successful send. Its work milestone marks the
+head reaching the exit. Subsequent intervals can end on an in-flight slot
+becoming available (`hardware_resource`) or the output port becoming available
+(`network_busy`). The CU starts `req_out` tasks for the envelope and each member
+when the batch issues, and ends them when TD accepts the matching reply. These
+intervals include the ROB, address translation, memory and return transport.
+
+The `<CU>.TD` task spans response admission through retirement. Its work
+milestone marks the first service at the TD exit, and its
+`<CU>.VGPR-writeback` milestone marks completion of that group's writeback.
+The final group ends the instruction. At most one batch retires per CU cycle,
+including a store batch that has no VGPR destinations. See
+[MI300X vector memory](../../docs/mi300x-vector-memory.md) for timing and wiring.
 
 Each component package has a `milestone_tracing_test.go` (or equivalent)
 asserting its milestones with a recording tracer.

@@ -10,7 +10,8 @@ writeback width counts 32-bit VGPR values per CU per cycle.
    contiguous addresses within a slice coalesce together. Other addresses
    coalesce within the four lane groups `i, i+4, i+8, i+12` of that slice.
    One member covers one configured cache block. Each batch fits the ROB
-   entrance width and goes to one downstream destination.
+   entrance width. All entries and any active fallback in the CU address mapper
+   must route to the same batching ROB, which preserves issue order.
 2. One batch enters TA each cycle. The next wave can start once the previous
    wave has supplied its last batch. At the exit, sending the batch and
    reserving its return record are a single action. A busy port or insufficient
@@ -22,7 +23,8 @@ writeback width counts 32-bit VGPR values per CU per cycle.
 4. One complete reply batch enters TD each cycle. A ready read remains at the
    exit until all its lane/register destinations have consumed writeback slots.
    Unaligned values are assembled from the returned blocks. Stores traverse TD
-   and complete without consuming VGPR slots. The last batch releases the wave's
+   and complete without consuming VGPR slots. TD retires at most one batch per
+   CU cycle, including store batches. The last batch releases the wave's
    wait counters and completes the instruction.
 
 The parent MI300X configuration uses 64-byte blocks. For example, a full wave

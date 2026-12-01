@@ -306,6 +306,24 @@ func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	}
 }
 
+func TestMI300XConventionalVectorTiming(t *testing.T) {
+	p := buildStandaloneGPU(t, "mi300x", 12, false, func(b gpubuilder.GPUBuilder) gpubuilder.GPUBuilder {
+		return b.(mi300x.Builder).WithTexture(cu.TextureSpec{})
+	})
+	checkVectorBatchPath(t, p, false)
+	for _, component := range p.sim.Components() {
+		c, ok := component.(*cu.Comp)
+		if !ok {
+			continue
+		}
+		s := c.Spec
+		if s.VecMemInstPipelineStages != 2 || s.VecMemTransPipelineStages != 4 || s.VecMemTransPipelineWidth != 8 ||
+			s.MemPipelineBufferSize != 64 || s.MaxCoalescingPenalty != 3 || !s.DwordCoalescingAtL1 {
+			t.Errorf("%s: zero TextureSpec must restore the conventional MI300X vector timing", c.Name())
+		}
+	}
+}
+
 func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec) {
 	t.Helper()
 	banks := spec.TagBanks

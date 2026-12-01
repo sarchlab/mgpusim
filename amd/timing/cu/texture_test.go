@@ -3,11 +3,15 @@ package cu
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
+
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
@@ -25,7 +29,12 @@ func newTextureFixture(t *testing.T, log2Line uint64) *textureFixture {
 	spec := DefaultSpec()
 	spec.Texture = TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4}
 	spec.Log2CachelineSize = log2Line
-	c, _ := checkpointCUAndSimulation(t, false, spec)
+	return configuredTextureFixture(t, spec, false)
+}
+
+func configuredTextureFixture(t *testing.T, spec Spec, tracking bool) *textureFixture {
+	t.Helper()
+	c, _ := checkpointCUAndSimulation(t, tracking, spec)
 	f := &textureFixture{t: t, u: c.VectorMemUnit.(*textureUnit),
 		p: newFakePort("CU.VectorBatch[0]"), clock: &fakeEngine{}}
 	c.ToVectorMem = f.p
@@ -300,4 +309,134 @@ func requireTextureRejection(t *testing.T, f *textureFixture, rsp messaging.Msg)
 	}()
 	f.p.Deliver(rsp)
 	f.u.receive()
+}
+
+func TestTextureSingleROBConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ports    []messaging.RemotePort
+		high     uint64
+		fallback messaging.RemotePort
+		valid    bool
+	}{
+		{"one", []messaging.RemotePort{"A"}, 0, "", true},
+		{"striped", []messaging.RemotePort{"A", "B"}, 0, "", false},
+		{"aliases", []messaging.RemotePort{"A", "A"}, 0, "", true},
+		{"same-fallback", []messaging.RemotePort{"A"}, 4096, "A", true},
+		{"different-fallback", []messaging.RemotePort{"A"}, 4096, "B", false},
+		{"unused-fallback", []messaging.RemotePort{"A"}, 0, "B", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := DefaultSpec()
+			spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 4}
+			spec.VectorMemModules = mem.AddressMapper{
+				Destinations: tc.ports, InterleavingSize: 64, RangeHigh: tc.high, Fallback: tc.fallback,
+			}
+			defer func() {
+				if (recover() == nil) != tc.valid {
+					t.Errorf("unexpected initialization result; want valid=%v", tc.valid)
+				}
+			}()
+			checkpointCUAndSimulation(t, false, spec)
+		})
+	}
+}
+
+func TestTextureDoesNotRedirectGCN3AddressesToCDNA3LDS(t *testing.T) {
+	f := newTextureFixture(t, 6) // default GCN3 ALU/decoder
+	w := f.wave(20, 1, int(insts.CDNA3SharedApertureBase), 0)
+	f.u.AcceptWave(w)
+	f.u.Run()
+	if f.u.state().TA.Size() != 1 {
+		t.Fatal("GCN3 address matching CDNA3 aperture must take the global path")
+	}
+}
+
+func TestTextureAdmissionBackpressureTrace(t *testing.T) {
+	spec := DefaultSpec()
+	spec.InFlightVectorMemAccessLimit = 4
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 4}
+	f := configuredTextureFixture(t, spec, true)
+	rec := new(cuMilestoneRecorder)
+	c := f.u.cu.comp
+	c.TaskTracker().Subscribe(rec, c)
+	w := f.wave(20, ^uint64(0), 0, 128)
+	f.u.AcceptWave(w)
+	f.u.Run() // group 1 enters TA
+	f.at(1)
+	f.u.Run() // group 1 issues, group 2 enters TA
+	f.at(2)
+	f.u.Run() // group 2 waits for four member slots
+	head, _ := f.u.state().TA.Peek()
+	if len(f.p.sent) != 1 || len(f.p.sent[0].Payload.(batchmemprotocol.BatchReadReq).Members) != 4 {
+		t.Fatal("TA partially issued the second group")
+	}
+	f.p.Deliver(f.reply(f.p.sent[0]))
+	f.p.full = true
+	f.at(3)
+	f.u.Run()
+	f.at(4)
+	f.u.Run() // group 1 retires, second group now waits for the port
+	if f.u.state().InFlight != 0 || len(f.p.sent) != 1 {
+		t.Fatal("port stall leaked a reservation")
+	}
+	f.at(5)
+	f.u.Run() // repeated stall
+	f.p.full = false
+	f.at(6)
+	f.u.Run()
+	if len(f.p.sent) != 2 || f.u.state().InFlight != 4 {
+		t.Fatal("did not issue exactly once after unblock")
+	}
+	var got []tasks.MilestoneKind
+	for _, m := range rec.milestones {
+		if m.TaskID == head.Task {
+			got = append(got, m.Kind)
+		}
+	}
+	if !slices.Equal(got, []tasks.MilestoneKind{tasks.MilestoneKindWork, tasks.MilestoneKindHardwareResource,
+		tasks.MilestoneKindNetworkBusy}) {
+		t.Fatalf("TA milestone sequence: %v", got)
+	}
+}
+
+func TestTextureCheckpointBetweenRegisterFragments(t *testing.T) {
+	spec := DefaultSpec()
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 1, WritebackWidth: 4}
+	f := configuredTextureFixture(t, spec, false)
+	w := f.wave(20, 1, 63, 0) // low byte from block 0, other three from block 64
+	f.u.AcceptWave(w)
+	for i := 0; i <= 2; i++ {
+		f.at(i)
+		f.u.Run()
+	}
+	for _, m := range f.p.sent {
+		f.p.Deliver(f.reply(m))
+	}
+	f.at(3)
+	f.u.Run()
+	f.at(4)
+	f.u.Run()
+	if len(f.u.state().Partial) != 1 || f.u.state().Partial[0].Data[0] != 63 || w.execution().InFlightInsts != 1 {
+		t.Fatal("first block must supply a partial value and hold retirement")
+	}
+	var saved bytes.Buffer
+	if err := f.u.cu.comp.SaveCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	next := configuredTextureFixture(t, spec, false)
+	if err := next.u.cu.comp.LoadCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	next.u.state().TA.BindClock(next.clock)
+	next.u.state().TD.BindClock(next.clock)
+	next.at(5)
+	next.u.Run()
+	w = next.u.cu.wave(w.handle)
+	if v := w.emulation().ReadOperand(w.Inst().Dst, 0); v != 0x4241403f {
+		t.Fatalf("restored dword: %x", v)
+	}
+	if len(next.u.state().Partial) != 0 || !next.u.IsIdle() || w.execution().InFlightInsts != 0 {
+		t.Fatal("restored partial value must retire exactly once")
+	}
 }

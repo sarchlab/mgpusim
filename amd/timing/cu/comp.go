@@ -266,6 +266,9 @@ func (m *Middlewares) Initialize(c *Comp) {
 		panic("cu: VectorMemModules: " + err.Error())
 	}
 	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
+	if c.Spec.Texture.enabled() {
+		validateTextureRoute(c.Spec.VectorMemModules)
+	}
 	if len(c.Ports.VectorBatch) > 1 || (len(c.Ports.VectorBatch) == 1) != c.Spec.Texture.enabled() {
 		panic("cu: bind one VectorBatch port exactly when the texture units are enabled")
 	}

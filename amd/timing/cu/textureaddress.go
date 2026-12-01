@@ -36,11 +36,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 				}
 			}
 			for len(members) > 0 {
-				n := 1
-				for n < min(len(members), u.cu.comp.Spec.Texture.BatchWidth) &&
-					members[n].Message.Dst == members[0].Message.Dst {
-					n++
-				}
+				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
 				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Members: members[:n:n]})
 				members = members[n:]
 			}
@@ -139,7 +135,7 @@ func (u *textureUnit) lineMember(
 	}
 	n := 1 << u.addresses.log2CacheLineSize
 	msg := messaging.Msg{ID: u.cu.comp.NewID(), Src: u.port().AsRemote(),
-		Dst: u.cu.comp.Spec.VectorMemModules.Find(line), TrafficBytes: 4}
+		Dst: u.cu.comp.Spec.VectorMemModules.Destinations[0], TrafficBytes: 4}
 	if read {
 		msg.Payload = memprotocol.ReadReq{PID: w.PID(), Address: line, AccessByteSize: uint64(n)}
 	} else {

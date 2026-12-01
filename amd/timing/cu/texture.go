@@ -3,6 +3,7 @@
 package cu
 
 import (
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -28,6 +29,20 @@ func (s TextureSpec) validate(limit int) {
 	}
 	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
 		panic("cu: TA and TD require positive latencies and widths, and an in-flight limit that fits a batch")
+	}
+}
+
+// Every request from this CU must pass through the same in-order ROB.
+// An enabled range filter also routes out-of-range addresses to its fallback.
+func validateTextureRoute(m mem.AddressMapper) {
+	dst := m.Destinations[0] // the caller has already validated the mapper
+	for _, port := range m.Destinations[1:] {
+		if port != dst {
+			panic("cu: grouped vector memory requires a single ROB destination")
+		}
+	}
+	if m.RangeHigh != 0 && m.Fallback != dst {
+		panic("cu: grouped vector memory fallback must be the same ROB destination")
 	}
 }
 
@@ -102,7 +117,7 @@ func (u *textureUnit) prepare() bool {
 	if w.Inst().FormatType != insts.FLAT {
 		panic("cu: unsupported TA instruction")
 	}
-	if w.Inst().Segment == 0 && flatTargetsLDS(w) {
+	if u.cu.comp.Resources.ALU.ArchName() == "CDNA3" && w.Inst().Segment == 0 && flatTargetsLDS(w) {
 		if !u.cu.LDSUnit.CanAcceptWave() {
 			return false
 		}
