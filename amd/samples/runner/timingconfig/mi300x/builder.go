@@ -149,8 +149,8 @@ func MakeBuilder() Builder {
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
 		mallCacheSize: 256 * mem.MB,
-		// At the reference clock, 371 cycles of MALL bank latency are about 221 ns.
-		mallBankLatency: 371,
+		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
+		mallBankLatency: 185,
 		numMemoryBank:   16,
 		texture:         cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
