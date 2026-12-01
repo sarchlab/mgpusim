@@ -49,18 +49,29 @@ func (r *Runtime) EnqueueLaunchKernel(
 			GroupSegmentSize: co.GroupSegmentByteSize,
 		}
 		if co.KernargSegmentByteSize > 0 {
-			argAddress := r.AllocateMemory(h, co.KernargSegmentByteSize)
-			packet.KernargAddress = uint64(argAddress)
 			captured := prepareLocalMemory(co, args, &packet)
-			r.stageUpload(q, argAddress, captured)
+			packet.KernargAddress = uint64(r.stageLaunchMetadata(q, co.KernargSegmentByteSize, captured))
 		}
-		packetAddress := r.AllocateMemory(h, uint64(binary.Size(packet)))
-		r.stageUpload(q, packetAddress, packet)
+		packetAddress := r.stageLaunchMetadata(q, uint64(binary.Size(packet)), packet)
 		cmd.Packets = append(cmd.Packets, kernels.PacketSnapshot(&packet))
 		cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
 	}
 	return r.enqueue(q, cmd)
 }
+
+// stageLaunchMetadata queues the first write of a private kernarg or packet
+// allocation ahead of its dispatch in the same stream.
+func (r *Runtime) stageLaunchMetadata(q CommandQueue, size uint64, data any) Ptr {
+	h := r.QueueContext(q)
+	dst := r.AllocateMemory(h, size)
+	ctx := r.context(h)
+	if ctx.PendingMetadata == nil {
+		ctx.PendingMetadata = make(map[Ptr]CommandID)
+	}
+	ctx.PendingMetadata[dst] = r.stageUpload(q, dst, data)
+	return dst
+}
+
 func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue, data []byte, ctx Context) Ptr {
 	if r.codeIndex == nil {
 		r.rebuildCodeIndex()

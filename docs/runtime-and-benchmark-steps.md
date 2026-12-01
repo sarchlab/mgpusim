@@ -83,9 +83,12 @@ next drained Step. Its Upload helper explicitly copies Go data into owned CPU
 storage before enqueuing. Download returns a saved CPU-buffer descriptor; Read
 decodes and frees it after completion. Raw Runtime copy APIs always take
 addresses. Kernel code/arguments retain enqueue-time snapshot semantics through
-Runtime-owned CPU staging, released after its upload completes. Per-launch GPU
-argument/packet lifetime remains unchanged. Kernel arguments are passed by
-pointer, including a pointer to raw argument bytes.
+Runtime-owned CPU staging, released after its upload completes. The runtime
+enqueues the private GPU argument and packet uploads ahead of their launch.
+Earlier kernels can mark user allocations dirty while these fresh destinations
+are unpublished. Only the initializing upload publishes each destination.
+Recycled frames still require cache maintenance before that write. Kernel
+arguments are passed by pointer, including a pointer to raw argument bytes.
 
 `EnqueueRecordEvent(queue)` returns a zero-duration marker handle. EventTime is
 repeatable after triggering. Call ReleaseEvent after consuming statistics.
