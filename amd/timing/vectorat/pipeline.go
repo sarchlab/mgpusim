@@ -213,7 +213,7 @@ func (m *pipeline) receiveMemory() bool {
 					panic("data response to vector write")
 				}
 				size += len(p.Data)
-				g.DataReadyAt = max(g.DataReadyAt, m.readReadyAt(s))
+				g.DataReadyAt = max(g.DataReadyAt, m.reserveReadBanks(s))
 				c.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.InTask, Kind: tasks.MilestoneKindData, What: "data"})
 			case memprotocol.WriteDoneRsp:
 				if read {

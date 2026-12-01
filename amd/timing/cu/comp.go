@@ -37,8 +37,7 @@ const (
 	VectorMemPortName = "VectorMem"
 
 	// VectorBatchPortName exchanges homogeneous groups with a batch ROB.
-	VectorBatchPortName  = "VectorBatch[0]"
-	VectorBankedPortName = "VectorBanked[0]"
+	VectorBatchPortName = "VectorBatch[0]"
 )
 
 // numWfPools is the number of wavefront pools in a compute unit. The v4
@@ -259,8 +258,7 @@ type Ports struct {
 	// Spec.InstPrefetchLines is positive, and nothing otherwise.
 	InstPrefetch []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	ScalarMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
-	VectorBanked []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.requester"`
-	VectorBatch  []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/batchmemprotocol.requester"`
+	VectorBatch  []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.requester"`
 	VectorMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 }
 type Middlewares struct{ CU *cuMiddleware }
@@ -275,10 +273,8 @@ func (m *Middlewares) Initialize(c *Comp) {
 	if c.Spec.Texture.enabled() {
 		validateTextureRoute(c.Spec.VectorMemModules)
 	}
-	banked := c.Spec.Texture.L1ReadBanks > 0
-	if (len(c.Ports.VectorBanked) == 1) != banked || len(c.Ports.VectorBanked) > 1 ||
-		(len(c.Ports.VectorBatch) == 1) != (c.Spec.Texture.enabled() && !banked) || len(c.Ports.VectorBatch) > 1 {
-		panic("cu: bind the vector batch port matching the configured texture path")
+	if len(c.Ports.VectorBatch) > 1 || (len(c.Ports.VectorBatch) == 1) != c.Spec.Texture.enabled() {
+		panic("cu: bind one VectorBatch port exactly when the texture units are enabled")
 	}
 	// VectorMem remains a fixed public slot for legacy CU assembly. A grouped
 	// CU talks only to its batch ROB; wiring a second vector path is an error.

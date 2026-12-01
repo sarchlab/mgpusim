@@ -8,7 +8,7 @@ import (
 // Reserve read-port service only after the cache supplies the data. Each
 // L1V has one shared set of bank ports across all outstanding batches. The
 // first available service slot can overlap the normal cache-return cycle.
-func (m *pipeline) readReadyAt(s *slot) timing.VTimeInPicoSec {
+func (m *pipeline) reserveReadBanks(s *slot) timing.VTimeInPicoSec {
 	c := m.c
 	now := c.CurrentTime()
 	if c.Spec.ReadBanks == 0 {

@@ -55,10 +55,9 @@ memory traffic. BUFFER loads use VMCNT; FLAT/GLOBAL also use LGKMCNT.
 Temporal and non-temporal loads share the same timing path. Cache swizzle is
 address-neutral and uses the configured L1 tag-bank mapping. The scalar and
 instruction paths use their existing memory protocol. A conventional CU binds
-and uses `VectorMem`. The default grouped CU binds `VectorBanked[0]` to carry the word
-selections. Setting `L1ReadBanks` to zero uses the ordinary `VectorBatch[0]`
-port and disables return-bank arbitration. Both grouped paths leave the
-legacy `VectorMem` slot disconnected.
+and uses `VectorMem`. A grouped CU uses `VectorBatch[0]` for reads and writes and leaves the legacy
+`VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
+sends ordinary batched reads and the return path skips bank arbitration.
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
 over the run. Each row names its CU or vector L1 TLB in `Location`.

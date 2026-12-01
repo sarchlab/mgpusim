@@ -95,9 +95,7 @@ func (cu *ComputeUnit) scalarMemPort() messaging.Port {
 
 func (cu *ComputeUnit) vectorMemPort() messaging.Port {
 	if cu.ToVectorMem == nil {
-		if len(cu.comp.Ports.VectorBanked) != 0 {
-			cu.ToVectorMem = cu.comp.Ports.VectorBanked[0]
-		} else if cu.comp.Spec.Texture.enabled() {
+		if cu.comp.Spec.Texture.enabled() {
 			cu.ToVectorMem = cu.comp.Ports.VectorBatch[0]
 		} else {
 			cu.ToVectorMem = cu.comp.Ports.VectorMem

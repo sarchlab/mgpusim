@@ -80,3 +80,30 @@ func TestCapacityAndInOrderRetirement(t *testing.T) {
 		modelingtest.Tick(c)
 	}
 }
+
+func TestROBForwardsSelectedWordsWithShadowReads(t *testing.T) {
+	g := gomega.NewWithT(t)
+	c := testROB(t)
+	members := []messaging.Msg{
+		{ID: c.NewID(), Src: "CU.VectorBatch[0]", Dst: c.Ports.Top.AsRemote(),
+			Payload: memprotocol.ReadReq{Address: 128, AccessByteSize: 128}},
+		{ID: c.NewID(), Src: "CU.VectorBatch[0]", Dst: c.Ports.Top.AsRemote(),
+			Payload: memprotocol.ReadReq{Address: 256, AccessByteSize: 128}},
+	}
+	words := [][]uint64{{0, 12, 16}, {31}}
+	req := vectorbatch.WithReadWords(vectorbatch.Request(c.NewID(), members), words)
+	c.Ports.Top.Deliver(req)
+	modelingtest.Tick(c)
+	shadow, ok := c.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(shadow.ID).NotTo(gomega.Equal(req.ID))
+	out, ok := shadow.Payload.(vectorbatch.ReadReq)
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(out.Words).To(gomega.Equal(words))
+	got := vectorbatch.Requests(shadow)
+	g.Expect(got).To(gomega.HaveLen(len(members)))
+	for i, m := range got {
+		g.Expect(m.Payload).To(gomega.Equal(members[i].Payload))
+		g.Expect(m.ID).NotTo(gomega.Equal(members[i].ID))
+	}
+}

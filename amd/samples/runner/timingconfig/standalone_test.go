@@ -323,7 +323,7 @@ func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	t.Helper()
 	if mi300x {
 		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8}
-		if c.Spec.Texture != want || len(c.Ports.VectorBanked) != 1 || c.Ports.VectorBanked[0].Connection() == nil ||
+		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
 			c.Ports.VectorMem.Connection() != nil {
 			t.Fatalf("%s: incorrect batch port or timing", c.Name())
 		}
