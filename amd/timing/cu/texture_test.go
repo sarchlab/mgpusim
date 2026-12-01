@@ -555,3 +555,60 @@ func checkTextureBufferValues(t *testing.T, w *Wavefront, inst *insts.Inst, reco
 		}
 	}
 }
+
+// TD owns a batch while it waits for its reply as well as through writeback.
+func TestTextureTDTraceCoversReturnWait(t *testing.T) {
+	spec := DefaultSpec()
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 2, BatchWidth: 4, WritebackWidth: 1}
+	f := configuredTextureFixture(t, spec, true)
+	rec := new(textureTaskLog)
+	c := f.u.cu.comp
+	c.TaskTracker().Subscribe(rec, c)
+	f.u.AcceptWave(f.wave(20, 3, 0, 0))
+	f.u.Run()
+	if rec.ta == 0 || rec.td != 0 {
+		t.Fatal("expected TA alone at admission")
+	}
+	f.at(1)
+	f.u.Run()
+	if !rec.taEnded || rec.td == 0 || rec.tdEnded {
+		t.Fatal("TD must start when the batch leaves TA")
+	}
+	f.at(10)
+	f.p.Deliver(f.reply(f.p.sent[0]))
+	f.u.Run()
+	f.at(12)
+	f.u.Run()
+	if rec.tdEnded || f.u.state().InFlight == 0 {
+		t.Fatal("TD ended before the last lane wrote back")
+	}
+	f.at(13)
+	f.u.Run()
+	if !rec.tdEnded || f.u.state().InFlight != 0 {
+		t.Fatal("TD must end on the last writeback")
+	}
+}
+
+type textureTaskLog struct {
+	tasks.NopObserver
+	ta, td           uint64
+	taEnded, tdEnded bool
+}
+
+func (r *textureTaskLog) TaskStarted(t tasks.Task) {
+	switch t.What {
+	case "CU.TA":
+		r.ta = t.ID
+	case "CU.TD":
+		r.td = t.ID
+	}
+}
+
+func (r *textureTaskLog) TaskEnded(t tasks.Task) {
+	if t.ID == r.ta {
+		r.taEnded = true
+	}
+	if t.ID == r.td {
+		r.tdEnded = true
+	}
+}

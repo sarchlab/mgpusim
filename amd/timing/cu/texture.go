@@ -171,6 +171,7 @@ func (u *textureUnit) issue() bool {
 	}
 	c := u.cu.comp
 	c.TaskTracker().EndTask(b.Task)
+	b.Task = u.pipelineTask(b.Inst, "TD")
 	s.InFlight += b.slots()
 	if b.ZeroLanes != 0 {
 		s.Outstanding = append(s.Outstanding, b)
@@ -240,7 +241,11 @@ func (u *textureUnit) receive() bool {
 	if b.ZeroLanes == 0 && !u.receiveMemoryReply(&b) {
 		return false
 	}
-	b.Task = u.pipelineTask(b.Inst, "TD")
+	if b.Task != 0 && b.ZeroLanes == 0 {
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: b.Task, Kind: tasks.MilestoneKindData, What: u.port().Name(),
+		})
+	}
 	s.TD.Push(b)
 	s.Outstanding[0] = textureBatch{}
 	s.Outstanding = s.Outstanding[1:]

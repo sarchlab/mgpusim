@@ -43,10 +43,18 @@ instruction paths use their existing memory protocol. A conventional CU binds
 and uses `VectorMem`. A grouped CU also binds `VectorBatch[0]` and leaves the
 legacy `VectorMem` slot disconnected.
 
-Tracing records a TA task for each issued group, individual and envelope
-`req_out` tasks through reception at TD, and a TD task through its final
-writeback. Milestones on those pipeline tasks distinguish execution from
-in-flight capacity, output-port and writeback delays. A request duration
-includes travel through the ROB, address translator, and memory hierarchy.
+With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
+over the run. Each row names its CU or vector L1 TLB in `Location`.
+
+| Metric | Unit | Measurement |
+| --- | --- | --- |
+| `ta_busy_cycles` | CU cycles | From batch admission to TA until the batch leaves TA, including stalls at its output. |
+| `td_busy_cycles` | CU cycles | From the batch leaving TA through its final register write or store completion. Includes the wait for the ROB and memory, the TD pipeline, and writeback. |
+| `l1v_tlb_transactions` | requests | Lookups processed by the vector L1 TLB, summed from hits, misses, and MSHR hits. Multiple requests can translate the same page. |
+
+For each CU and unit, overlapping batch intervals count once. TA and TD can
+be busy in the same cycle on different batches. The TD task marks reception
+of the memory reply with a data milestone. Individual and envelope `req_out`
+tasks cover the path through the ROB, address translator, and memory hierarchy.
 
 See [the measured counters and model design](https://github.com/sarchlab/mgpusim/issues/398).

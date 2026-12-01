@@ -95,6 +95,7 @@ type reporter struct {
 	rdmaTransactionCounters []*rdmaTransactionCountTracer
 	simdBusyTimeTracers     []*simdBusyTimeTracer
 	cuCPITraces             []*cuCPIStackTracer
+	textureCounters         []textureCounter
 
 	ReportInstCount            bool
 	ReportCacheLatency         bool
@@ -132,6 +133,7 @@ func (r *reporter) injectTracers(s *simulation.Simulation) {
 	r.injectRDMAEngineTracer(s)
 	r.injectDRAMTracer(s)
 	r.injectSIMDBusyTimeTracer(s)
+	r.injectVectorCounters(s)
 }
 
 func (r *reporter) injectKernelTimeTracer(s *simulation.Simulation) {
@@ -388,6 +390,7 @@ func (r *reporter) report() {
 	r.reportInstCount()
 	r.reportCPIStack()
 	r.reportSIMDBusyTime()
+	r.reportVectorCounters()
 	r.reportCacheLatency()
 	r.reportCacheHitRate()
 	r.reportTLBHitRate()
@@ -665,6 +668,12 @@ func (r *reporter) reportTLBHitRate() {
 
 		totalTransaction := hit + miss + mshrHit
 
+		if strings.Contains(tracer.tlb.Name(), ".L1VTLB[") {
+			r.dataRecorder.InsertData(tableName, metric{
+				Location: tracer.tlb.Name(), What: "l1v_tlb_transactions",
+				Value: float64(totalTransaction), Unit: "count",
+			})
+		}
 		if totalTransaction == 0 {
 			continue
 		}
