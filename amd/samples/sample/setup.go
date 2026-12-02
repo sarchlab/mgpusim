@@ -20,11 +20,12 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig"
 )
 
-// Config holds only command-line choices; it owns no hardware or workload.
+// Config holds platform and workload options for a sample.
 type Config struct {
 	Timing, Verify, Parallel, UseUnifiedMemory bool
 	ArchType                                   arch.Type
 	GPUType                                    string
+	MI300XMemoryBytes                          uint64
 	MI300XL2DirIssueWindow                     int
 	GPUIDs                                     []int
 	// WaferMeshWidth and WaferMeshHeight set the mesh of a waferscale GPU.
@@ -138,6 +139,7 @@ func (r *assembly) buildTimingPlatform() {
 		WithSimulation(r.simulation).
 		WithNumGPUs(slices.Max(r.GPUIDs)).
 		WithGPUType(r.GPUType).
+		WithMI300XMemoryBytes(r.MI300XMemoryBytes).
 		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow)
 
 	if r.WaferMeshWidth != 0 && r.WaferMeshHeight != 0 {

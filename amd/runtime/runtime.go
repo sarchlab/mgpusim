@@ -71,7 +71,11 @@ func NewRuntime(
 		allocator: internal.NewMemoryAllocator(pageTable, spec.Log2PageSize),
 		state:     runtimeState{Events: make(map[Event]eventState)}}
 	r.config.Devices = slices.Clone(spec.Devices)
-	r.addDevice(internal.DeviceTypeCPU, DeviceProperties{DRAMSize: 4 * mem.GB})
+	hostBytes := spec.HostMemoryBytes
+	if hostBytes == 0 {
+		hostBytes = 4 * mem.GB
+	}
+	r.addDevice(internal.DeviceTypeCPU, DeviceProperties{DRAMSize: hostBytes})
 	for _, dev := range spec.Devices {
 		r.addDevice(internal.DeviceTypeGPU, dev)
 	}
