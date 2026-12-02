@@ -183,7 +183,7 @@ in nanoseconds. The reference records their SHA-256 digests and those of the
 raw evidence archives.
 
 The baseline contains 228 earlier benchmark series, 700 global series and 2,800
-buffer series. The 3,500 `strided_access` series share 19 of the release's 247
+buffer series. The 3,500 `strided_access` series share 19 of the release's 249
 jobs, 184 or 185 series each. The 700 global series retain IDs 228–927.
 
 The simulator supports `buffer_load_dword idxen` with zero instruction
@@ -407,6 +407,23 @@ a measured `vector_pointer_chase_kernel` on one shared byte-offset chain.
 Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
 simulated launches in order and compares the second one. The sample omits the
 hardware harness's optional vector-add clock warm-up.
+
+The release includes 52 vector chase configurations from GPU Benchmarks
+revision `bf41ccd6155b55b15820c250c2a4fe9450edf190`. Each active-lane count
+(1 or 64) has one series and one job, covering 26 working sets from 4 KiB to
+4 GiB under the usual 5.5-hour job budget. A budget expiry can leave larger
+working sets unmeasured. The MI300X vector chase sample configures 8 GiB of
+simulated device memory to accommodate the largest chain alongside launch
+metadata, page tables and results.
+
+The baseline retains all seven measured kernel durations in ns for each case.
+The plotted value is their median. The archive hash is recorded in the
+reference. To rebuild it from the November 30 MI300X capture, run this from
+the release calibration directory:
+
+```sh
+python3 build_vector_pointer_chase_reference.py final.tgz mi300x-vector-pointer-chase.json.gz
+```
 
 Some benchmarks label repeated dispatches with a `launch_group` non-scaling
 parameter. The labels depend only on the hardware reference, so they are

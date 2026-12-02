@@ -239,3 +239,32 @@ func TestRemotePTEUsesOrdinaryL2AfterWalkCache(t *testing.T) {
 		})
 	}
 }
+
+func TestMI300XVectorChaseFourGiBAllocation(t *testing.T) {
+	const size = 4 * mem.GB
+	p := buildMigrationPlatform(t, "mi300x", func(b Builder) Builder {
+		return b.WithNumGPUs(1).WithMI300XMemoryBytes(2 * size)
+	})
+	rt := p.driver.Resources.Runtime
+	ctx := rt.Init()
+	queue := rt.CreateCommandQueue(ctx)
+	pid := rt.QueuePID(queue)
+	host := rt.AllocateHostBuffer(queue, int(size))
+	lastHostPage, ok := p.driver.Resources.PageTable.Find(pid, uint64(host.Address)+size-1)
+	if !ok || rt.DeviceIDByPAddr(lastHostPage.PAddr) != 0 {
+		t.Fatal("4 GiB staging allocation must fit in host memory")
+	}
+	chain := rt.AllocateMemory(ctx, size)
+	result := rt.AllocateMemory(ctx, 512)
+	base, _ := rt.PageTablePool(1)
+	if base != 2*size {
+		t.Fatalf("GPU physical base %#x, want %#x", base, 2*size)
+	}
+	local := p.walkers["GPU[1].GMMU"].Spec.Memory
+	for _, addr := range []uint64{uint64(chain), uint64(chain) + size - 1, uint64(result)} {
+		page, ok := p.driver.Resources.PageTable.Find(pid, addr)
+		if !ok || rt.DeviceIDByPAddr(page.PAddr) != 1 || local.Find(page.PAddr) == local.Fallback {
+			t.Fatalf("virtual address %#x lacks a local GPU mapping: %+v", addr, page)
+		}
+	}
+}

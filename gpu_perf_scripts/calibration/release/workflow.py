@@ -46,6 +46,7 @@ BASELINE_SOURCES = {
         "mi300x-code-fetch-latency.json.gz",
         "mi300x-loop-kernels.json.gz",
         "mi300x-strided-access.json.gz",
+        "mi300x-vector-pointer-chase.json.gz",
     ),
 }
 

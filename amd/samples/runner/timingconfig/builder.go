@@ -55,6 +55,7 @@ type Builder struct {
 	allocator          gpuruntime.AllocatorType
 	waferMesh          waferscale.Mesh
 
+	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
 
 	globalStorage     *mem.Storage
@@ -129,6 +130,13 @@ func (b Builder) WithGPUType(gpuType string) Builder {
 	return b
 }
 
+// WithMI300XMemoryBytes sets the size of each MI300X device address range.
+// The host uses an equal range for physical address routing. Zero keeps the preset.
+func (b Builder) WithMI300XMemoryBytes(size uint64) Builder {
+	b.mi300xMemoryBytes = size
+	return b
+}
+
 // WithMI300XL2DirIssueWindow overrides the MI300X L2 directory issue window.
 // Zero uses the preset. Other GPU types ignore it.
 func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
@@ -169,6 +177,7 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
 	legacy := b.configureTranslation(pageTable, network, &spec, &runtimeSpec)
 	b.createRDMAAddressMapper()
+	runtimeSpec.HostMemoryBytes = b.cpuMemSize
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
@@ -247,6 +256,9 @@ func (b *Builder) cpuGPUMemSizeMustEqual() {
 func (b *Builder) adjustConfigForGPUType() {
 	switch b.gpuType {
 	case "mi300x":
+		if b.mi300xMemoryBytes != 0 {
+			b.cpuMemSize, b.gpuMemSize = b.mi300xMemoryBytes, b.mi300xMemoryBytes
+		}
 		b.numCUPerSA = mi300x.NumCUPerShaderArray
 		b.numSAPerGPU = mi300x.NumShaderArray
 		// Host-transfer latencies are inherited from the MI300A baseline and are
@@ -351,6 +363,7 @@ func (b *Builder) createGPUBuilder(
 	switch kind {
 	case "mi300x":
 		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).

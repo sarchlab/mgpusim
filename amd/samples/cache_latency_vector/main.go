@@ -28,6 +28,8 @@ func main() {
 	flag.Parse()
 
 	config := sample.ParseConfig()
+	// The 4 GiB chain needs room for the page tables, code and return values as well.
+	config.MI300XMemoryBytes = 8 << 30
 	simulation, runtime, finish := config.Build()
 	runner := runner.New(simulation, runtime)
 
