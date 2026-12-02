@@ -133,6 +133,10 @@ func (s *State) Initialize(c *Comp) {
 		s.Decoders[i].Done = make(map[uint64]bool)
 	}
 	s.ScalarUnit.Tasks = make(map[uint64]uint64)
+	if c.Spec.Texture.enabled() {
+		s.Texture.initialize(c)
+		return
+	}
 	s.VectorUnit.IssueTasks = make(map[uint64]uint64)
 	s.VectorUnit.InstructionsOutput = queueing.MakeBuffer[vectorMemInst](4 * c.Spec.SIMDCount)
 	s.VectorUnit.InstructionsPipeline = queueing.MakeFastPipeline[vectorMemInst](
@@ -144,6 +148,11 @@ func (s *State) Initialize(c *Comp) {
 
 // AfterCheckpointLoad gives the decoded vector-memory pipelines their clock.
 func (s *State) AfterCheckpointLoad(c *Comp) {
+	if c.Spec.Texture.enabled() {
+		s.Texture.TA.BindClock(c)
+		s.Texture.TD.BindClock(c)
+		return
+	}
 	s.VectorUnit.InstructionsPipeline.BindClock(c)
 	s.VectorUnit.TransactionsPipeline.BindClock(c)
 }

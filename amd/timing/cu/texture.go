@@ -1,0 +1,344 @@
+// The MI300X vector memory path has one texture address unit (TA) and one
+// texture data unit (TD) per CU. All SIMD units share their issue and write ports.
+package cu
+
+import (
+	"slices"
+
+	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/queueing"
+	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+)
+
+// TextureSpec configures the grouped vector memory path. The zero value selects
+// the conventional vector memory unit. Both pipelines admit one batch per cycle.
+type TextureSpec struct {
+	TALatency      int `json:"ta_latency"`
+	L1ReadBanks    int `json:"l1_read_banks"` // dword banks on the L1V return path; zero disables arbitration
+	TDLatency      int `json:"td_latency"`
+	BatchWidth     int `json:"batch_width"`     // maximum cache-line requests in an envelope
+	WritebackWidth int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+}
+
+func (s TextureSpec) enabled() bool { return s != (TextureSpec{}) }
+
+func (s TextureSpec) validate(limit int) {
+	if !s.enabled() {
+		return
+	}
+	if s.L1ReadBanks < 0 {
+		panic("cu: negative L1 read bank count")
+	}
+	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
+		panic("cu: TA and TD require positive latencies and widths, and an in-flight limit that fits a batch")
+	}
+}
+
+// Every request from this CU must pass through the same in-order ROB.
+// An enabled range filter also routes out-of-range addresses to its fallback.
+func validateTextureRoute(m mem.AddressMapper) {
+	dst := m.Destinations[0] // the caller has already validated the mapper
+	for _, port := range m.Destinations[1:] {
+		if port != dst {
+			panic("cu: grouped vector memory requires a single ROB destination")
+		}
+	}
+	if m.RangeHigh != 0 && m.Fallback != dst {
+		panic("cu: grouped vector memory fallback must be the same ROB destination")
+	}
+}
+
+type textureDest struct {
+	Lane, Register                 int
+	LineOffset, ValueOffset, Bytes int
+}
+type textureMember struct {
+	Message      messaging.Msg
+	Destinations []textureDest
+}
+
+// Duplicated lane reads of one word share its bank access. An unaligned
+// access can touch two words, including when the coalescer splits a value.
+func (m textureMember) readWords() []uint64 {
+	var words []uint64
+	for _, d := range m.Destinations {
+		for w := d.LineOffset / 4; w <= (d.LineOffset+d.Bytes-1)/4; w++ {
+			if !slices.Contains(words, uint64(w)) {
+				words = append(words, uint64(w))
+			}
+		}
+	}
+	return words
+}
+
+type textureBatch struct {
+	ID, Inst, Task uint64
+	Wave           waveHandle
+	Members        []textureMember
+	Last           bool
+	ZeroLanes      uint64 // local BUFFER bounds result; these lanes issue no memory requests
+}
+
+// Every batch reserves a return record, including local bounds completions.
+func (b textureBatch) slots() int { return max(1, len(b.Members)) }
+
+type textureState struct {
+	Wave                waveHandle     // decoded wave waiting to generate addresses
+	Pending             []textureBatch // unsent suffix of one wave
+	TA, TD              queueing.FastPipeline[textureBatch]
+	Outstanding         []textureBatch        // in issue order, from TA handoff through TD admission
+	InFlight            int                   // member slots from issue until writeback
+	Member, Destination int                   // cursor within the complete batch at TD's exit
+	TAWait              tasks.MilestoneKind   // current reason the head batch cannot leave TA
+	TAOfferedAt         timing.VTimeInPicoSec // start of the pending link handoff
+	Partial             []partialTextureValue // only for values crossing a cache block
+}
+
+func (s *textureState) initialize(c *Comp) {
+	s.TA = queueing.MakeFastPipeline[textureBatch](1, c.Spec.Texture.TALatency, c.Spec.Freq, c)
+	s.TD = queueing.MakeFastPipeline[textureBatch](1, c.Spec.Texture.TDLatency, c.Spec.Freq, c)
+}
+
+type textureUnit struct {
+	cu        *ComputeUnit
+	addresses defaultCoalescer
+}
+
+func (u *textureUnit) state() *textureState    { return &u.cu.comp.State.Texture }
+func (u *textureUnit) port() messaging.Port    { return u.cu.vectorMemPort() }
+func (u *textureUnit) CanAcceptWave() bool     { return u.state().Wave == 0 && len(u.state().Pending) == 0 }
+func (u *textureUnit) AcceptWave(w *Wavefront) { u.state().Wave = u.cu.useWave(w) }
+func (u *textureUnit) IsIdle() bool {
+	s := u.state()
+	return u.CanAcceptWave() && s.TA.Size() == 0 && s.InFlight == 0
+}
+
+func (u *textureUnit) Run() bool {
+	progress := u.writeback()
+	progress = u.receive() || progress
+	progress = u.issue() || progress
+	progress = u.prepare() || progress
+	progress = u.enterTA() || progress
+	s := u.state()
+	if due, ok := s.TA.NextReadyTime(); ok {
+		u.cu.comp.TickAt(due)
+	}
+	if due, ok := s.TD.NextReadyTime(); ok {
+		u.cu.comp.TickAt(due)
+	}
+	return progress
+}
+
+// prepare snapshots operands while this instruction still owns the wave. The
+// next wave cannot enter until all these batches have entered TA in order.
+func (u *textureUnit) prepare() bool {
+	s := u.state()
+	if s.Wave == 0 {
+		return false
+	}
+	w := u.cu.wave(s.Wave)
+	if w.Inst().FormatType == insts.FLAT && u.cu.comp.Resources.ALU.ArchName() == "CDNA3" &&
+		w.Inst().Segment == 0 && flatTargetsLDS(w) {
+		if !u.cu.LDSUnit.CanAcceptWave() {
+			return false
+		}
+		u.cu.LDSUnit.AcceptWave(w)
+		s.Wave = 0
+		return true
+	}
+	s.Pending = u.plan(w)
+	if len(s.Pending) == 0 {
+		u.cu.completeInstruction(w, w.InstID())
+	} else {
+		w.execution().OutstandingVectorMemAccess++
+		if w.Inst().FormatType == insts.FLAT {
+			w.execution().OutstandingScalarMemAccess++
+		}
+		s.Pending[len(s.Pending)-1].Last = true
+	}
+	u.cu.UpdatePCAndSetReady(w)
+	s.Wave = 0
+	return true
+}
+
+func (u *textureUnit) enterTA() bool {
+	s := u.state()
+	if len(s.Pending) == 0 || !s.TA.CanPush() {
+		return false
+	}
+	b := s.Pending[0]
+	b.Task = u.pipelineTask(b.Inst, "TA")
+	s.TA.Push(b)
+	s.Pending[0] = textureBatch{}
+	s.Pending = s.Pending[1:]
+	return true
+}
+
+func (u *textureUnit) pipelineTask(inst uint64, name string) uint64 {
+	c := u.cu.comp
+	return c.TaskTracker().StartTask(c, tasks.StartInfo{
+		ParentID: c.State.InstTasks[inst], Kind: "pipeline", What: c.Name() + "." + name,
+	})
+}
+
+func (u *textureUnit) issue() bool {
+	s := u.state()
+	b, ok := s.TA.Peek()
+	if !ok || !u.readyToIssue(b) {
+		return false
+	}
+	if b.ZeroLanes != 0 {
+		u.releaseTA(0)
+		return true
+	}
+	c := u.cu.comp
+	msgs := make([]messaging.Msg, len(b.Members))
+	for i, member := range b.Members {
+		msgs[i] = member.Message
+	}
+	var envelope messaging.Msg
+	if _, read := msgs[0].Payload.(memprotocol.ReadReq); read {
+		envelope = batchmemprotocol.NewReadReq(c.NewID(), msgs)
+		if c.Spec.Texture.L1ReadBanks > 0 {
+			words := make([][]uint64, len(b.Members))
+			for i, member := range b.Members {
+				words[i] = member.readWords()
+			}
+			envelope = vectorbatch.WithReadWords(envelope, words)
+		}
+	} else {
+		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
+	}
+	for _, m := range msgs {
+		u.cu.startRequest(m, c.State.InstTasks[b.Inst])
+	}
+	u.cu.startRequest(envelope, c.State.InstTasks[b.Inst])
+	port := u.port()
+	port.Send(envelope)
+	if _, holdsHead := port.(*taOutputPort); holdsHead {
+		s.TAWait = tasks.MilestoneKindNetworkBusy
+		s.TAOfferedAt = c.CurrentTime()
+	} else {
+		// An ordinary buffered port takes ownership on Send.
+		u.releaseTA(envelope.ID)
+	}
+	return true
+}
+
+// releaseTA transfers ownership and the busy interval at the same edge.
+func (u *textureUnit) releaseTA(id uint64) {
+	s := u.state()
+	b, ok := s.TA.Pop()
+	if !ok {
+		panic("cu: transferred a batch without a ready TA head")
+	}
+	// A direct connection can accept on the same edge that TA presents the
+	// batch. Only a later delivery completes a network wait interval.
+	if b.Task != 0 && s.TAWait == tasks.MilestoneKindNetworkBusy && u.cu.comp.CurrentTime() > s.TAOfferedAt {
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: s.TAWait, What: u.port().Name()})
+	}
+	s.TAWait = ""
+	s.TAOfferedAt = 0
+	u.cu.comp.TaskTracker().EndTask(b.Task)
+	b.ID, b.Task = id, u.pipelineTask(b.Inst, "TD")
+	s.InFlight += b.slots()
+	s.Outstanding = append(s.Outstanding, b)
+}
+
+// A TA task first accounts for pipeline work. Further intervals end when
+// resources become available. Repeated retries do not create more milestones.
+func (u *textureUnit) readyToIssue(b textureBatch) bool {
+	s := u.state()
+	var wait tasks.MilestoneKind
+	switch {
+	case s.InFlight+b.slots() > u.cu.InFlightVectorMemAccessLimit:
+		wait = tasks.MilestoneKindHardwareResource
+	case b.ZeroLanes == 0 && !u.port().CanSend():
+		wait = tasks.MilestoneKindNetworkBusy
+	}
+	if b.Task != 0 && (s.TAWait == "" || s.TAWait != wait) {
+		kind, what := s.TAWait, u.port().Name()
+		switch kind {
+		case "":
+			kind, what = tasks.MilestoneKindWork, u.cu.comp.Name()+".TA"
+		case tasks.MilestoneKindHardwareResource:
+			what = u.cu.comp.Name() + ".vmem-inflight-reg"
+		}
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: kind, What: what})
+		s.TAWait = wait
+	}
+	return wait == ""
+}
+
+// The batching ROB returns complete original groups, including singleton
+// groups. Once correlated, a response takes the member request's place.
+func (u *textureUnit) receive() bool {
+	s := u.state()
+	if !s.TD.CanPush() {
+		return false
+	}
+	if len(s.Outstanding) == 0 {
+		if _, ok := u.port().PeekIncoming(); ok {
+			panic("cu: TD received an unexpected batch")
+		}
+		return false
+	}
+	b := s.Outstanding[0]
+	if b.ZeroLanes == 0 && !u.receiveMemoryReply(&b) {
+		return false
+	}
+	if b.Task != 0 && b.ZeroLanes == 0 {
+		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: b.Task, Kind: tasks.MilestoneKindData, What: u.port().Name(),
+		})
+	}
+	s.TD.Push(b)
+	s.Outstanding[0] = textureBatch{}
+	s.Outstanding = s.Outstanding[1:]
+	return true
+}
+
+func (u *textureUnit) receiveMemoryReply(b *textureBatch) bool {
+	rsp, ok := u.port().PeekIncoming()
+	if !ok {
+		return false
+	}
+	if rsp.RspTo != b.ID {
+		panic("cu: TD received an unexpected batch")
+	}
+	switch p := rsp.Payload.(type) {
+	case batchmemprotocol.BatchDataReadyRsp:
+		if _, read := b.Members[0].Message.Payload.(memprotocol.ReadReq); !read || len(p.Members) != len(b.Members) {
+			panic("cu: invalid read response batch")
+		}
+		for i, m := range p.Members {
+			u.receiveMember(&b.Members[i], m.Message(rsp.Src, rsp.Dst))
+		}
+	case batchmemprotocol.BatchWriteDoneRsp:
+		if _, write := b.Members[0].Message.Payload.(memprotocol.WriteReq); !write || len(p.Members) != len(b.Members) {
+			panic("cu: invalid write response batch")
+		}
+		for i, m := range p.Members {
+			u.receiveMember(&b.Members[i], m.Message(rsp.Src, rsp.Dst))
+		}
+	default:
+		panic("cu: TD requires a batch memory response")
+	}
+	u.cu.completeRequest(b.ID)
+	u.port().RetrieveIncoming()
+	return true
+}
+
+func (u *textureUnit) receiveMember(member *textureMember, rsp messaging.Msg) {
+	if rsp.RspTo != member.Message.ID {
+		panic("cu: TD member does not match its original request")
+	}
+	u.cu.completeRequest(rsp.RspTo)
+	member.Message = rsp
+}

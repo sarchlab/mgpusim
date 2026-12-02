@@ -21,6 +21,8 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 )
 
 // Port buffer sizes. The CU port sizes mirror the v4 CU builder; the other
@@ -33,7 +35,8 @@ const (
 	cuScalarMemBufSize = 32
 	cuVectorMemBufSize = 64
 
-	ctrlPortBufSize = 1
+	vectorROBRequestDepth = 2
+	ctrlPortBufSize       = 1
 )
 
 // ShaderArray is the externally visible handle of a built shader array. It
@@ -44,10 +47,12 @@ type ShaderArray struct {
 
 	CUs []*cu.Comp
 
-	L1VROBs   []*rob.Comp
-	L1VATs    []*addresstranslator.Comp
-	L1VCaches []*writethroughcache.Comp
-	L1VTLBs   []*tlb.Comp
+	L1VROBs      []*rob.Comp
+	L1VBatchROBs []*vectorrob.Comp
+	L1VATs       []*addresstranslator.Comp
+	L1VBatchATs  []*vectorat.Comp
+	L1VCaches    []*writethroughcache.Comp
+	L1VTLBs      []*tlb.Comp
 
 	L1SROB   *rob.Comp
 	L1SAT    *addresstranslator.Comp
@@ -80,6 +85,7 @@ type Builder struct {
 	vecMemTransPipelineWidth  int
 	cuMemPipelineBufferSize   int
 	l1vNumWays                int
+	l1vTLBSets, l1vTLBWays    int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
 	l1vTagBanks               cache.TagBanks
@@ -87,6 +93,7 @@ type Builder struct {
 	l1vTagCapacity            int
 	memPipelineBufferSize     int
 	maxCoalescingPenalty      int
+	texture                   cu.TextureSpec
 	registerScoreboard        bool
 	issueRotation             bool
 	valuIssueOverlap          bool
@@ -120,6 +127,8 @@ func MakeBuilder() Builder {
 		log2CacheLineSize:       6,
 		log2VectorCacheLineSize: 6,
 		l1vNumWays:              4,
+		l1vTLBSets:              4,
+		l1vTLBWays:              64,
 		l1iCacheSize:            32 * mem.KB,
 		l1iNumWays:              4,
 		log2PageSize:            12,
@@ -252,6 +261,15 @@ func (b Builder) WithCUMemPipelineBufferSize(n int) Builder {
 	return b
 }
 
+// WithL1VTLBGeometry sets the number of sets and ways in each vector L1 TLB.
+func (b Builder) WithL1VTLBGeometry(sets, ways int) Builder {
+	if sets < 1 || ways < 1 {
+		panic("invalid vector L1 TLB geometry")
+	}
+	b.l1vTLBSets, b.l1vTLBWays = sets, ways
+	return b
+}
+
 // WithL1VNumWays sets the associativity of each vector L1 cache.
 func (b Builder) WithL1VNumWays(ways int) Builder {
 	if ways <= 0 {
@@ -287,6 +305,12 @@ func (b Builder) WithL1VBankLatency(latency int) Builder {
 // memory transactions, improving throughput for bandwidth-limited workloads.
 func (b Builder) WithMemPipelineBufferSize(size int) Builder {
 	b.memPipelineBufferSize = size
+	return b
+}
+
+// WithTexture configures the CU TA/TD pipelines and the matching vector ROB.
+func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
+	b.texture = spec
 	return b
 }
 
@@ -384,9 +408,16 @@ func (b *Builder) buildPort(
 	name string,
 	bufSize int,
 ) messaging.Port {
+	return b.buildDirectionalPort(comp, name, bufSize, bufSize)
+}
+
+func (b *Builder) buildDirectionalPort(
+	comp interface{ BindPort(string, messaging.Port) },
+	name string, incoming, outgoing int,
+) messaging.Port {
 	port := twowaybuffered.MakeBuilder().
 		WithSimulation(b.simulation).
-		WithSpec(twowaybuffered.Spec{IncomingCapacity: bufSize, OutgoingCapacity: bufSize}).
+		WithSpec(twowaybuffered.Spec{IncomingCapacity: incoming, OutgoingCapacity: outgoing}).
 		Build()
 	comp.BindPort(name, port)
 
@@ -424,23 +455,25 @@ func (b *Builder) connectComponents() {
 func (b *Builder) connectVectorMem() {
 	for i := range b.numCUs {
 		cuComp := b.sa.CUs[i]
-		robComp := b.sa.L1VROBs[i]
-		atComp := b.sa.L1VATs[i]
+		robTop, robBottom := b.vectorROBPorts(i)
+		atTop, atBottom, atTranslation := b.vectorATPorts(i)
 		tlbComp := b.sa.L1VTLBs[i]
 		l1v := b.sa.L1VCaches[i]
 
-		b.connectWithDirectConnection(
-			cuComp.Ports.VectorMem,
-			robComp.Ports.Top)
+		vectorPort := cuComp.Ports.VectorMem
+		if len(cuComp.Ports.VectorBatch) != 0 {
+			vectorPort = cuComp.Ports.VectorBatch[0]
+		}
+		b.connectWithDirectConnection(vectorPort, robTop)
 
 		b.connectWithDirectConnection(
-			robComp.Ports.Bottom, atComp.Ports.Top)
+			robBottom, atTop)
 
 		b.connectWithDirectConnection(
-			atComp.Ports.Translation, tlbComp.Ports.Top)
+			atTranslation, tlbComp.Ports.Top)
 
 		b.connectWithDirectConnection(
-			l1v.Ports.Top, atComp.Ports.Bottom)
+			l1v.Ports.Top, atBottom)
 	}
 }
 
@@ -546,6 +579,7 @@ func (b *Builder) cuSpec() cu.Spec {
 		spec.MaxCoalescingPenalty = b.maxCoalescingPenalty
 	}
 
+	spec.Texture = b.texture
 	spec.DwordCoalescingAtL1 = b.l1vTagBanks.Enabled()
 	spec.RegisterScoreboard = b.registerScoreboard
 	spec.IssueRotation = b.issueRotation
@@ -575,7 +609,8 @@ func (b *Builder) buildCUs() {
 	for i := 0; i < b.numCUs; i++ {
 		cuName := fmt.Sprintf("%s.CU[%d]", b.name, i)
 
-		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VROBs[i].Ports.Top.AsRemote()}}
+		robTop, _ := b.vectorROBPorts(i)
+		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{robTop.AsRemote()}}
 		resources := cu.Resources{Sampler: b.sampler}
 		if b.aluBuilder != nil {
 			resources.ALU = b.aluBuilder()
@@ -597,6 +632,9 @@ func (b *Builder) buildCUs() {
 		}
 		b.buildPort(computeUnit, cu.ScalarMemPortName, cuScalarMemBufSize)
 		b.buildPort(computeUnit, cu.VectorMemPortName, cuVectorMemBufSize)
+		if b.texture != (cu.TextureSpec{}) {
+			computeUnit.BindPort(cu.VectorBatchPortName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
+		}
 
 		b.sa.CUs = append(b.sa.CUs, computeUnit)
 	}
@@ -624,9 +662,30 @@ func (b *Builder) buildROB(
 	return robComp
 }
 
+func (b *Builder) vectorROBPorts(i int) (messaging.Port, messaging.Port) {
+	if len(b.sa.L1VBatchROBs) != 0 {
+		ports := b.sa.L1VBatchROBs[i].Ports
+		return ports.Top, ports.Bottom
+	}
+	ports := b.sa.L1VROBs[i].Ports
+	return ports.Top, ports.Bottom
+}
+
 func (b *Builder) buildL1VReorderBuffers() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VROB[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			spec := vectorrob.DefaultSpec()
+			spec.Freq, spec.BufferSize, spec.NumReqPerCycle = b.freq, 512, b.texture.BatchWidth
+			spec.Bottom = b.sa.L1VBatchATs[i].Ports.Top.AsRemote()
+			r := modeling.MakeBuilder[*vectorrob.Comp](spec).WithSimulation(b.simulation).Build(name)
+			replyDepth := 2 * spec.NumReqPerCycle
+			b.buildDirectionalPort(r, "Top", vectorROBRequestDepth, replyDepth)
+			b.buildDirectionalPort(r, "Bottom", replyDepth, vectorROBRequestDepth)
+			b.buildPort(r, "Control", ctrlPortBufSize)
+			b.sa.L1VBatchROBs = append(b.sa.L1VBatchROBs, r)
+			continue
+		}
 		robComp := b.buildROB(name, 512, 32,
 			b.sa.L1VATs[i].Ports.Top.AsRemote())
 		b.sa.L1VROBs = append(b.sa.L1VROBs, robComp)
@@ -658,9 +717,34 @@ func (b *Builder) buildAT(
 	return at
 }
 
+func (b *Builder) vectorATPorts(i int) (messaging.Port, messaging.Port, messaging.Port) {
+	if len(b.sa.L1VBatchATs) > 0 {
+		p := b.sa.L1VBatchATs[i].Ports
+		return p.Top, p.Bottom, p.Translation
+	}
+	p := b.sa.L1VATs[i].Ports
+	return p.Top, p.Bottom, p.Translation
+}
+
 func (b *Builder) buildL1VAddressTranslators() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VAddrTrans[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			spec := vectorat.DefaultSpec()
+			spec.Freq, spec.DeviceID = b.freq, b.gpuID
+			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
+			spec.BatchWidth = b.texture.BatchWidth
+			spec.ReadBanks = b.texture.L1ReadBanks
+			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}}
+			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
+			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)
+			b.buildPort(at, "Top", 1)
+			b.buildPort(at, "Bottom", spec.Width)
+			b.buildPort(at, "Translation", spec.Width)
+			b.buildPort(at, "Control", ctrlPortBufSize)
+			b.sa.L1VBatchATs = append(b.sa.L1VBatchATs, at)
+			continue
+		}
 		at := b.buildAT(name, 32,
 			&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}},
 			&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}})
@@ -703,7 +787,7 @@ func (b *Builder) buildL1VTLBs() {
 		// already at the last stage is never decremented (akita
 		// v5.0.0-beta.2 queueing.Pipeline), so the request deadlocks.
 		// Latency=2 is the minimum functional value.
-		tlbComp := b.buildTLB(name, 4, 64, 64, 32, 2)
+		tlbComp := b.buildTLB(name, b.l1vTLBSets, b.l1vTLBWays, 64, 32, 2)
 		b.sa.L1VTLBs = append(b.sa.L1VTLBs, tlbComp)
 	}
 }
@@ -752,7 +836,7 @@ func (b *Builder) buildL1VCaches() {
 	spec.NumMSHREntries = 128
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle
-	if b.l1vTagBanks.Enabled() {
+	if b.l1vTagBanks.Enabled() && b.texture == (cu.TextureSpec{}) {
 		spec.TagBanks = b.l1vTagBanks
 		spec.DirAdmitWindow = b.l1vTagWindow
 		spec.DirAdmitQueueCapacity = b.l1vTagCapacity

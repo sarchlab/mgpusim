@@ -78,6 +78,7 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
+	texture    cu.TextureSpec
 	sampler    *sampling.SampledEngine
 	simulation *simulation.Simulation
 	monitor    *monitoring2.Monitor
@@ -148,18 +149,26 @@ func MakeBuilder() Builder {
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
 		mallCacheSize: 256 * mem.MB,
-		// At the reference clock, 371 cycles of MALL bank latency are about 221 ns.
-		mallBankLatency: 371,
+		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
+		mallBankLatency: 185,
 		numMemoryBank:   16,
+		texture:         cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
 		// and 128 B for vector L1 and L2.
 		log2CacheLineSize:              6,
 		log2DataCacheLineSize:          7,
-		log2PageSize:                   12,
+		log2PageSize:                   21,
 		log2MemoryBankInterleavingSize: 7,
 		memAddrOffset:                  0,
 		dramSize:                       4 * mem.GB,
 	}
+}
+
+// WithTexture sets the per-CU vector pipeline timing, writeback bandwidth,
+// and the admission width of each matching batching ROB.
+func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
+	b.texture = spec
+	return b
 }
 
 // WithMonitor sets the optional dispatch progress monitor.
@@ -564,6 +573,13 @@ func (b *Builder) connectL1TLBToL2TLB() {
 }
 
 func (b *Builder) buildSAs() {
+	// The conventional vector path includes the address and return timing in
+	// its calibrated L1 delay. TA/TD model those stages explicitly.
+	l1vBankLatency := 85
+	if b.texture != (cu.TextureSpec{}) {
+		l1vBankLatency = 13
+	}
+
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
 		WithSimulation(b.simulation).
 		WithFreq(b.freq).
@@ -587,19 +603,20 @@ func (b *Builder) buildSAs() {
 		WithWfPoolSize(8).
 		WithVGPRCount([]int{32768, 32768, 32768, 32768}).
 		WithNumSinglePrecisionUnits(16).
+		WithTexture(b.texture).
+		// Conventional vector timing when the caller explicitly disables TA/TD.
 		WithVecMemInstPipelineStages(2).
 		WithVecMemTransPipelineStages(4).
 		WithVecMemTransPipelineWidth(8).
 		WithCUMemPipelineBufferSize(64).
+		WithMaxCoalescingPenalty(3).
 		WithL1VCacheSize(32*mem.KB).
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
+		WithL1VTLBGeometry(1, 32).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
-		// On the conventional CU, 85 bank cycles gave 117 cycles per dependent
-		// vector load (MI300X reference plateau: 116–120 cycles).
-		WithL1VBankLatency(85).
+		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).
-		WithMaxCoalescingPenalty(3).
 		WithRegisterScoreboard(true).
 		// instruction_cost on MI300X: a wavefront issues one instruction every
 		// 4 cycles whatever the instruction, f64 included, and a dependent
@@ -651,6 +668,14 @@ func (b *Builder) buildL2Caches() {
 	byteSize := b.l2CacheSize / uint64(b.numMemoryBank)
 
 	spec := writeback.DefaultSpec()
+	// With one line per stripe, consecutive lines within a slice are
+	// numMemoryBank global lines apart. Wider stripes keep the default hash.
+	if b.log2MemoryBankInterleavingSize == b.log2DataCacheLineSize {
+		spec.SetIndexing = cache.SetIndexing{
+			Mapping:    cache.SetMappingModulo,
+			LineStride: uint64(b.numMemoryBank),
+		}
+	}
 	spec.Freq = b.freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16

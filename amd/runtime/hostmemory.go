@@ -79,7 +79,7 @@ func (r *Runtime) hostPages(h Context, addr Ptr, size uint64, visit func(uint64,
 
 // stageUpload is only for Runtime-owned code/dispatch snapshots. Ordinary H2D
 // submissions take addresses and never snapshot caller data.
-func (r *Runtime) stageUpload(q CommandQueue, dst Ptr, data any) {
+func (r *Runtime) stageUpload(q CommandQueue, dst Ptr, data any) CommandID {
 	b := r.AllocateHostBuffer(q, binary.Size(data))
 	if err := r.WriteHost(b, data); err != nil {
 		panic(err)
@@ -88,5 +88,5 @@ func (r *Runtime) stageUpload(q CommandQueue, dst Ptr, data any) {
 	if b.Address != 0 {
 		cmd.Owned = []Ptr{b.Address}
 	}
-	r.enqueue(q, cmd)
+	return r.enqueue(q, cmd)
 }

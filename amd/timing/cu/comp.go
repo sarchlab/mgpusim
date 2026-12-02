@@ -35,6 +35,9 @@ const (
 
 	// VectorMemPortName sends vector memory reads/writes (v4: ToVectorMem).
 	VectorMemPortName = "VectorMem"
+
+	// VectorBatchPortName exchanges homogeneous groups with a batch ROB.
+	VectorBatchPortName = "VectorBatch[0]"
 )
 
 // numWfPools is the number of wavefront pools in a compute unit. The v4
@@ -109,6 +112,9 @@ type Spec struct {
 	// MaxCoalescingPenalty is the maximum coalescing penalty in cycles for
 	// poorly-coalesced read transactions. 0 disables the penalty.
 	MaxCoalescingPenalty int `json:"max_coalescing_penalty"`
+
+	// Texture enables the grouped vector-memory path when configured.
+	Texture TextureSpec `json:"texture"`
 
 	// DwordCoalescingAtL1 charges single-dword vector reads at L1 tag admission
 	// instead of also applying the per-line CU coalescing penalty.
@@ -224,6 +230,7 @@ type State struct {
 	BankedLDS   BankedLDSState
 	ScalarUnit  ScalarUnitState
 	VectorUnit  VectorUnitState
+	Texture     textureState
 	SIMDs       []SIMDState
 
 	// Running indicates that at least one work-group has been mapped.
@@ -251,6 +258,7 @@ type Ports struct {
 	// Spec.InstPrefetchLines is positive, and nothing otherwise.
 	InstPrefetch []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	ScalarMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	VectorBatch  []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.requester"`
 	VectorMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 }
 type Middlewares struct{ CU *cuMiddleware }
@@ -260,6 +268,18 @@ func (m *cuMiddleware) Handle(timing.Event) bool { return m.cu.Tick() }
 func (m *Middlewares) Initialize(c *Comp) {
 	if err := c.Spec.VectorMemModules.Validate(); err != nil {
 		panic("cu: VectorMemModules: " + err.Error())
+	}
+	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
+	if c.Spec.Texture.enabled() {
+		validateTextureRoute(c.Spec.VectorMemModules)
+	}
+	if len(c.Ports.VectorBatch) > 1 || (len(c.Ports.VectorBatch) == 1) != c.Spec.Texture.enabled() {
+		panic("cu: bind one VectorBatch port exactly when the texture units are enabled")
+	}
+	// VectorMem remains a fixed public slot for legacy CU assembly. A grouped
+	// CU talks only to its batch ROB; wiring a second vector path is an error.
+	if c.Spec.Texture.enabled() && c.Ports.VectorMem.Connection() != nil {
+		panic("cu: VectorMem must be disconnected when VectorBatch is active")
 	}
 	wantPrefetchPorts := 0
 	if c.Spec.InstPrefetchLines > 0 {

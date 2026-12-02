@@ -230,13 +230,17 @@ func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 		ids:               cu.comp,
 		log2CacheLineSize: vectorLine,
 	}
-	vectorMemoryUnit := NewVectorMemoryUnit(cu, coalescer)
-	vectorMemoryUnit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
-	vectorMemoryUnit.sharedAperture = b.resources.ALU.ArchName() == "CDNA3"
-	cu.VectorMemUnit = vectorMemoryUnit
+	if b.spec.Texture.enabled() {
+		cu.VectorMemUnit = &textureUnit{cu: cu, addresses: *coalescer}
+	} else {
+		unit := NewVectorMemoryUnit(cu, coalescer)
+		unit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
+		unit.sharedAperture = b.resources.ALU.ArchName() == "CDNA3"
+		cu.VectorMemUnit = unit
+	}
 
 	for i := 0; i < b.spec.SIMDCount; i++ {
-		vectorMemDecoder.AddExecutionUnit(vectorMemoryUnit)
+		vectorMemDecoder.AddExecutionUnit(cu.VectorMemUnit)
 	}
 }
 
