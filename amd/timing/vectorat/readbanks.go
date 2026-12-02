@@ -20,12 +20,16 @@ func (m *pipeline) reserveReadBanks(s *slot) timing.VTimeInPicoSec {
 		c.State.ReadBankFreeAt = free
 	}
 	ready := now
-	serve := func(word uint64) {
+	s.forEachReadWord(func(word uint64) {
 		bank := word % uint64(len(free))
 		at := max(now, free[bank])
 		free[bank] = at + c.Spec.Freq.Period()
 		ready = max(ready, at)
-	}
+	})
+	return ready
+}
+
+func (s *slot) forEachReadWord(serve func(uint64)) {
 	size := s.Req.Payload.(memprotocol.ReadReq).AccessByteSize
 	first := s.PhysicalAddress / 4
 	if len(s.Words) == 0 {
@@ -40,5 +44,22 @@ func (m *pipeline) reserveReadBanks(s *slot) timing.VTimeInPicoSec {
 			serve(first + word)
 		}
 	}
-	return ready
+}
+
+// batchReadReplays measures additional serialization within a completed reply.
+// Two dword positions per read bank distinguish return assembly from shared
+// bank throughput. Other groups can still reserve the shared bank ports.
+func batchReadReplays(spec Spec, g *group) int {
+	type position struct{ tag, word uint64 }
+	counts := make(map[position]int)
+	replays := 0
+	for _, s := range g.Slots {
+		tag := (s.PhysicalAddress >> spec.Log2LineSize) % uint64(spec.NumBanks)
+		s.forEachReadWord(func(word uint64) {
+			key := position{tag, word % (2 * uint64(spec.ReadBanks))}
+			replays = max(replays, counts[key])
+			counts[key]++
+		})
+	}
+	return replays
 }

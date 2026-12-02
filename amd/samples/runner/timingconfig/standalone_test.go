@@ -35,6 +35,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 )
 
@@ -294,6 +295,9 @@ func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func checkTextureCache(t *testing.T, c *writethrough.Comp) {
 	t.Helper()
+	if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 1 {
+		t.Errorf("%s: want single-cache modulo indexing, got %+v", c.Name(), got)
+	}
 	if c.Spec.TagBanks.Enabled() || c.Spec.BankLatency != 13 {
 		t.Errorf("%s: cache must perform the data lookup without repeating vector AT tag arbitration", c.Name())
 	}
@@ -301,12 +305,17 @@ func checkTextureCache(t *testing.T, c *writethrough.Comp) {
 
 func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 	t.Helper()
-	var units, robs int
+	var units, robs, ats int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
 		case *cu.Comp:
 			units++
 			checkTextureWiring(t, c, mi300x)
+		case *vectorat.Comp:
+			ats++
+			if !mi300x || c.Spec.ReadBanks != 8 || c.Spec.ReadReplayCycles != 5 {
+				t.Fatalf("%s: unexpected vector AT read return timing", c.Name())
+			}
 		case *vectorrob.Comp:
 			robs++
 			if !mi300x || !strings.Contains(c.Name(), ".L1VROB[") || c.Spec.NumReqPerCycle != 4 {
@@ -314,15 +323,17 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 			}
 		}
 	}
-	if mi300x && robs != units {
-		t.Fatalf("got %d batch ROBs for %d CUs", robs, units)
+	if mi300x && (robs != units || ats != units) {
+		t.Fatalf("got %d batch ROBs and %d batch ATs for %d CUs", robs, ats, units)
 	}
 }
 
 func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	t.Helper()
 	if mi300x {
-		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8}
+		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+			L1ReadBanks: 8, L1ReadReplayCycles: 5,
+			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3}
 		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
 			c.Ports.VectorMem.Connection() != nil {
 			t.Fatalf("%s: incorrect batch port or timing", c.Name())
@@ -438,6 +449,9 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		case *writeback.Comp:
 			banks++
+			if c.Spec.BankLatency != 100 {
+				t.Errorf("%s: unexpected L2 bank latency %d", c.Name(), c.Spec.BankLatency)
+			}
 			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
 				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
 			}

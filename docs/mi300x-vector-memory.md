@@ -1,10 +1,9 @@
 # MI300X vector memory
 
 A timing CU shares one texture address (TA) pipeline and one texture data
-(TD) pipeline across its SIMD units. The MI300X builder configures them with
-`WithTexture(cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8})`.
-The latencies are cycles, the batch width counts memory requests, and the
-writeback width counts 32-bit VGPR values per CU per cycle.
+(TD) pipeline across its SIMD units. The MI300X builder sets both pipelines to 25 cycles, with up to four memory
+requests per batch and 16 dword VGPR writes per CU per cycle.
+`WithTexture` configures the grouped path.
 
 1. The TA divides a wave into four 16-lane slices. Uniform or naturally
    contiguous addresses within a slice coalesce together. Other addresses
@@ -28,14 +27,28 @@ writeback width counts 32-bit VGPR values per CU per cycle.
    timing hypothesis uses eight banks indexed by physical dword address
    modulo eight. Each bank serves one distinct dword per CU cycle, shared
    across batches and waves. Lanes reading the same word of a line in a
-   batch share that access. The AT returns the batch once its members have
-   replies and the last selected dword has been served. The ROB retires completed batches in CU issue order.
+   batch share that access. After shared-bank service, a read batch needs
+   five more cycles per additional word at its busiest (physical tag bank,
+   dword address modulo 16) position. This models batch assembly latency
+   without reserving the shared bank ports for that extra time. The ROB retires completed batches in CU issue order.
 4. One complete reply batch enters TD each cycle. A ready read remains at the
    exit until all its lane/register destinations have consumed writeback slots.
    Unaligned values are assembled from the returned blocks. Stores traverse TD
    and complete without consuming VGPR slots. TD retires at most one batch per
-   CU cycle, including store batches. The last batch releases the wave's
-   wait counters and completes the instruction.
+   CU cycle, including store batches. The last batch decrements the wave's
+   memory counters and completes the instruction.
+
+For a load, the scheduler also models when a zero vector count becomes
+visible to `s_waitcnt vmcnt(0)`. A single load's completion time is the latest
+of its last read handoff plus 76 cycles, first read batch writeback plus 24
+cycles, and last read batch writeback plus `4 + floor(1.5 × (depth − 1))`
+cycles. Here `depth` is the largest number of distinct dwords at one of 16
+dword positions within a SIMD16 slice. Broadcasts count once. Reads completing
+before a pending CU notification may share that notification. Each wave waits
+for its latest read notification. Register writes and the TD busy counter still
+end at writeback. Stores and nonzero count waits follow the existing counters.
+The completion, replay, and writeback timing are empirical fits to temporal
+strided access and vector pointer chasing on MI300X.
 
 MI300X uses 128-byte blocks for vector requests and L2, and 64-byte lines for
 instruction fetch, scalar reads and MALL. A full wave of dword loads at stride
@@ -45,7 +58,8 @@ For a page-aligned wave these two strides produce 64 and 24 L1 TLB queries,
 respectively. Both MI300X vector paths model 32 fully associative L1 TLB
 entries with the system page size (2 MiB by default). Repeated queries for
 the same resident page hit this TLB. The cache handles physical data accesses
-with its 13-cycle bank latency on the TA/TD path. The virtual tag-bank
+with modulo set indexing and a 13-cycle bank latency on the TA/TD path.
+The L2 bank latency is 100 cycles. The virtual tag-bank
 arbitration cost has already been paid at the AT.
 
 Stores from different lanes that race on the same byte have no guaranteed winner.
