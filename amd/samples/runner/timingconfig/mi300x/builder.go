@@ -821,7 +821,9 @@ func (b *Builder) buildDRAMControllers() {
 		spec.Freq = 1 * timing.GHz
 		spec.NumBanks = 16
 		spec.BankPipelineWidth = 1
-		spec.BankPipelineDepth = 5
+		// Model the extra round trip beyond MALL on a dependent HBM read.
+		// The pipeline can still accept one request per bank per nanosecond.
+		spec.BankPipelineDepth = 96
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
 		spec.PostPipelineBufSize = 128
@@ -976,6 +978,9 @@ func (b *Builder) buildL2TLB() {
 	spec.NumSets = 64
 	spec.NumMSHREntries = 64
 	spec.NumReqPerCycle = 1024
+	// L1 vector TLB capacity probes measure roughly 58 ns of additional
+	// latency for a resident L2 translation, including the return path.
+	spec.Latency = 96
 	spec.Log2PageSize = b.log2PageSize
 
 	spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.translation}}
