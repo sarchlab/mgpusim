@@ -137,6 +137,8 @@ class DatabaseTest(unittest.TestCase):
 
     def test_live_run(self):
         key = self.plan()
+        self.assertEqual(self.query("SELECT project_key FROM cr.runs WHERE key = %s", key),
+                         [("mgpusim",)])
         state, progress = self.run_state(key)
         self.assertEqual((state, progress["total"], progress["queued"], progress["points"]),
                          ("running", 8, 8, 166))
