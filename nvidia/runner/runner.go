@@ -28,6 +28,10 @@ type Options struct {
 	// OutputFile is the name of that database. An empty name lets Akita
 	// choose one. It is only used with VisTracing.
 	OutputFile string
+	// OpcodeMixFile, if not empty, receives the dynamic instruction mix of
+	// the trace (warp instructions per opcode, and the pipeline template
+	// each opcode uses) as JSON before the simulation starts.
+	OpcodeMixFile string
 }
 
 // Result summarizes a simulation run.
@@ -138,6 +142,12 @@ func newSimulation(opts Options) (*simulation.Simulation, error) {
 // Run simulates the trace in opts.TraceDir on opts.Device.
 func Run(opts Options) (result Result, err error) {
 	bm := benchmark.Load(opts.TraceDir)
+
+	if opts.OpcodeMixFile != "" {
+		if err := writeOpcodeMix(bm, opts.OpcodeMixFile); err != nil {
+			return Result{}, err
+		}
+	}
 
 	sim, err := newSimulation(opts)
 	if err != nil {

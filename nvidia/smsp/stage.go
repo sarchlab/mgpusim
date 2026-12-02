@@ -141,11 +141,27 @@ func getPipelineStages(opcode string) InstructionPipelineTemplate {
 	return tpl
 }
 
-func findSimilarPipelineStages(
-	opcode, uc string,
-) InstructionPipelineTemplate {
-	// Find best match by normalized Levenshtein similarity. Keys are visited
-	// in sorted order so that ties are broken deterministically.
+// PipelineMatch says how an opcode resolves to a pipeline template: "exact"
+// (in PipelineTable), "similar" (borrows the template of the most similar
+// table entry) or "default" (the 1-cycle default pipeline). Template is the
+// table entry used; it is empty for "default". It does not log.
+func PipelineMatch(opcode string) (kind, template string) {
+	uc := strings.ToUpper(opcode)
+	if _, exists := PipelineTable[uc]; exists {
+		return "exact", uc
+	}
+
+	key, sim := mostSimilarPipelineKey(uc)
+	if sim >= SimilarityThreshold {
+		return "similar", key
+	}
+
+	return "default", ""
+}
+
+// mostSimilarPipelineKey returns the PipelineTable key most similar to uc.
+// Keys are visited in sorted order so that ties are broken deterministically.
+func mostSimilarPipelineKey(uc string) (string, float64) {
 	bestSim := 0.0
 
 	var bestKey string
@@ -157,6 +173,15 @@ func findSimilarPipelineStages(
 			bestKey = k
 		}
 	}
+
+	return bestKey, bestSim
+}
+
+func findSimilarPipelineStages(
+	opcode, uc string,
+) InstructionPipelineTemplate {
+	// Find best match by normalized Levenshtein similarity.
+	bestKey, bestSim := mostSimilarPipelineKey(uc)
 
 	if bestSim >= SimilarityThreshold {
 		warnOncef(opcode,

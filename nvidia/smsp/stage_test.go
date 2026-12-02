@@ -31,3 +31,22 @@ func TestGetPipelineStages_FallbackDefault(t *testing.T) {
 		t.Fatalf("expected defaultStages for '%s', got template opcode '%s'", unseen, tpl.Opcode)
 	}
 }
+
+// Test that PipelineMatch reports how each kind of opcode resolves.
+func TestPipelineMatch(t *testing.T) {
+	SimilarityThreshold = 0.60
+	defer func() { SimilarityThreshold = 0.60 }()
+
+	cases := []struct{ opcode, kind, template string }{
+		{"FFMA", "exact", "FFMA"},
+		{"ffma", "exact", "FFMA"},
+		{"FFMA.RMX", "similar", "FFMA.RM"},
+		{"THIS_OPCODE_DOES_NOT_EXIST_AT_ALL", "default", ""},
+	}
+	for _, c := range cases {
+		kind, tpl := PipelineMatch(c.opcode)
+		if kind != c.kind || tpl != c.template {
+			t.Errorf("PipelineMatch(%q) = (%q, %q), want (%q, %q)", c.opcode, kind, tpl, c.kind, c.template)
+		}
+	}
+}

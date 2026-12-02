@@ -30,6 +30,12 @@ type Device struct {
 }
 
 // H100 returns the configuration of an NVIDIA H100 (PCIe) GPU.
+//
+// Thread block dispatch: the GPU sends up to CWDIssueWidth (8) blocks, then
+// waits GPU2SMThreadBlockAllocationLatency (7) cycles, which with the 0.1-cycle
+// per-block intake (GPUReceiveCTALatencyUnit) gives 1.1 cycles per block. On
+// H100 PCIe, empty_kernel at 1M-2M blocks of 32-256 threads measures
+// 1.14-1.18 cycles per block (event time slope at 1755 MHz).
 func H100() Device {
 	return Device{
 		Name:                  "H100",
@@ -45,7 +51,7 @@ func H100() Device {
 			DRAMLatency:                        490,
 			SMThreadCapacity:                   2048,
 			MaxCTAPerSM:                        16,
-			GPU2SMThreadBlockAllocationLatency: 3,
+			GPU2SMThreadBlockAllocationLatency: 7,
 			SMReceiveGPULatency:                5,
 			GPUReceiveCTALatencyUnit:           0.10,
 			CWDIssueWidth:                      8,

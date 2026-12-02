@@ -23,6 +23,9 @@ func main() {
 		"Print the simulation status to stderr at this interval, e.g. 5s.")
 	output := flag.String("output", "",
 		"The name of the SQLite database written with -trace-vis.")
+	opcodeMix := flag.String("opcode-mix", "",
+		"Write the dynamic instruction mix (warp instructions per opcode and "+
+			"the pipeline template each one uses) as JSON to this file.")
 	flag.Parse()
 
 	opts := runner.Options{
@@ -30,6 +33,8 @@ func main() {
 		VisTracing: *visTracing,
 		OutputFile: *output,
 		Progress:   *progress,
+
+		OpcodeMixFile: *opcodeMix,
 	}
 
 	if err := run(opts, *device); err != nil {
