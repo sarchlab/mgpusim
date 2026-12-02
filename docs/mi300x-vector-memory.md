@@ -59,8 +59,14 @@ respectively. Both MI300X vector paths model 32 fully associative L1 TLB
 entries with the system page size (2 MiB by default). Repeated queries for
 the same resident page hit this TLB. The cache handles physical data accesses
 with modulo set indexing and a 13-cycle bank latency on the TA/TD path.
-The L2 bank latency is 100 cycles. The virtual tag-bank
-arbitration cost has already been paid at the AT.
+The virtual tag-bank arbitration cost has already been paid at the AT.
+
+The L2 data bank takes 100 cycles per pipeline visit. Read hits traverse
+it. On a clean read miss, L2 sends the fetch directly to the lower cache;
+the returning line traverses the same L2 bank pipeline before the waiting
+readers receive their data. A dirty victim requires another bank visit for
+eviction. The L2 calibration therefore also affects dependent reads served
+by MALL or HBM.
 
 Stores from different lanes that race on the same byte have no guaranteed winner.
 Indexed BUFFER dword loads use the descriptor's address swizzle and record bounds.

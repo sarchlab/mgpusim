@@ -89,8 +89,16 @@ func TestWaitForReadNotice(t *testing.T) {
 	i := testInst(testIDs.NewID(), insts.NewInst())
 	a.setTestInst(i)
 	startTestInst(c, i.ID)
+	events := len(engine.scheduled)
 	if progress, _ := s.evalSWaitCnt(a); progress {
 		t.Fatal("zero-count wait released before the notice")
+	}
+	if len(engine.scheduled) != events+1 {
+		t.Fatal("zero-count wait did not schedule a wakeup")
+	}
+	wakeup := engine.scheduled[events]
+	if wakeup.HandlerID() != c.comp.Name() || wakeup.Time() != a.state().VectorReadVisibleAt {
+		t.Fatalf("unexpected read-notice wakeup: %s at %d", wakeup.HandlerID(), wakeup.Time())
 	}
 	a.Inst().VMCNT = 1
 	if progress, _ := s.evalSWaitCnt(a); !progress {

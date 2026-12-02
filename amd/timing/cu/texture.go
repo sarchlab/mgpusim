@@ -26,10 +26,11 @@ type TextureSpec struct {
 	ReadNoticeAfterHandoff    int `json:"read_notice_after_handoff"`
 	ReadNoticeAfterFirstWrite int `json:"read_notice_after_first_write"`
 	ReadNoticeAfterLastWrite  int `json:"read_notice_after_last_write"`
-	ExtraWordHalfCycles       int `json:"extra_word_half_cycles"`
-	TDLatency                 int `json:"td_latency"`
-	BatchWidth                int `json:"batch_width"`     // maximum cache-line requests in an envelope
-	WritebackWidth            int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+	// Additional half cycles per extra distinct word at the busiest SIMD16 position.
+	ExtraWordHalfCycles int `json:"extra_word_half_cycles"`
+	TDLatency           int `json:"td_latency"`
+	BatchWidth          int `json:"batch_width"`     // maximum cache-line requests in an envelope
+	WritebackWidth      int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
 }
 
 func (s TextureSpec) modelsReadCompletion() bool {
