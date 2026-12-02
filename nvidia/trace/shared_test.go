@@ -56,3 +56,13 @@ func TestExtractInstSharedWavefronts(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedAtomicWavefronts(t *testing.T) {
+	if got := SharedAtomicWavefronts(lanes(0x1000, 0, 32)); got != 32 {
+		t.Errorf("32 lanes on one word: got %d, want 32", got)
+	}
+
+	if got := SharedAtomicWavefronts(lanes(0x1000, 4, 32)); got != 1 {
+		t.Errorf("32 lanes on 32 banks: got %d, want 1", got)
+	}
+}

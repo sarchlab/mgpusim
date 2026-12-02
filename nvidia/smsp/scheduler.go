@@ -32,6 +32,9 @@ type SMSPWarpUnit struct {
 	// SM releases the barrier of its thread block; the warp issues nothing
 	// in between.
 	AtBarrier bool
+	// PendingSharedStores counts the warp's shared stores in flight; its
+	// shared loads wait for them.
+	PendingSharedStores int
 }
 
 type IssueDecision struct {
@@ -43,9 +46,6 @@ type SMSPSWarpScheduler struct {
 	WarpUnits      []SMSPWarpUnit
 	NextIssueIndex int
 	NextWarpID     uint64
-	// SharedMemBusy is the number of cycles before the SMSP may start the
-	// next shared-memory access.
-	SharedMemBusy uint64
 }
 
 func NewSMSPScheduler() *SMSPSWarpScheduler {
@@ -123,7 +123,7 @@ func (s *SMSPSWarpScheduler) issueWarps(resourcePool *ResourcePool, store *trace
 			continue
 		}
 
-		if pipe.SharedMem && s.SharedMemBusy > 0 {
+		if pipe.SharedLoad && wu.PendingSharedStores > 0 {
 			checked++
 			continue
 		}
@@ -133,8 +133,8 @@ func (s *SMSPSWarpScheduler) issueWarps(resourcePool *ResourcePool, store *trace
 			continue
 		}
 
-		if pipe.SharedMem {
-			s.SharedMemBusy = uint64(pipe.SharedWavefronts) * SharedMemCyclesPerWavefront
+		if pipe.SharedStore {
+			wu.PendingSharedStores++
 		}
 
 		if pipe.Barrier {

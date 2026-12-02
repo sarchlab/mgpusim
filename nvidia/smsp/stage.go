@@ -239,15 +239,24 @@ func memWrite(op string) InstructionPipelineTemplate {
 	}}
 }
 
-// Shared memory is SM-local: an access does not go to the L1/L2 caches. It
-// takes SharedMemLatency cycles, and the SMSP's share of the SM's 32 banks
-// (one wavefront per SM cycle, shared by the 4 SMSPs) is busy for
-// SharedMemCyclesPerWavefront cycles per wavefront (bank-conflict cycle) of
-// the access, so a conflicted access blocks the next one longer.
+// Shared memory is SM-local: an access does not go to the L1/L2 caches.
+// The SM's banks (SharedMemBanks, shared by its SMSPs) serve one access at a
+// time for max(wavefronts, SharedMemMinOccupancy) cycles, wavefronts being
+// its bank-conflict degree. An access completes SharedMemLatency cycles after
+// it starts, plus SharedMemReplayCycles per extra wavefront. A warp's shared
+// load waits until its earlier shared stores have completed.
+//
+// Calibrated on H100 PCIe with tier1 shared_mem_bandwidth (a dependent
+// load / add / multiply / store loop over a 48 KB array, 1000+ iterations):
+// conflict-free, 1-8 warps, 97.7-98.6 cycles per iteration (latency chain);
+// 32 warps 143.7 (bank occupancy, 2.25 cycles per access); 32-way conflicts,
+// 1 warp 187.2 (1.45 cycles per extra wavefront), 8-32 warps 509.6-2039
+// (one wavefront per cycle per SM).
 const (
-	SharedMemLatency            = 30
-	SharedMemCyclesPerWavefront = 4
-	sharedMemStageName          = "SharedMemory"
+	SharedMemLatency      = 44
+	SharedMemReplayCycles = 1.45
+	SharedMemMinOccupancy = 2.25
+	sharedMemStageName    = "SharedMemory"
 )
 
 func smem(op string) InstructionPipelineTemplate {
@@ -255,6 +264,35 @@ func smem(op string) InstructionPipelineTemplate {
 		stDecode(), s("Issue", 1, UnitLdSt),
 		s(sharedMemStageName, SharedMemLatency-1, UnitNone), stWB(),
 	}}
+}
+
+// Local memory (register spills, LDL/STL) is private to each thread and in
+// practice stays in the L1 cache: it is modeled as an L1 hit of
+// LocalMemLatency cycles that does not reach L2. (The trace gives every
+// thread the same local address, so sending spills to L2 piled every SM's
+// spills onto one cache line.)
+const (
+	LocalMemLatency   = 33
+	localMemStageName = "LocalMemory"
+)
+
+func localMem(op string) InstructionPipelineTemplate {
+	return InstructionPipelineTemplate{Opcode: op, Stages: []StageDef{
+		stDecode(), s("Issue", 1, UnitLdSt),
+		s(localMemStageName, LocalMemLatency-1, UnitNone), stWB(),
+	}}
+}
+
+// IsSharedStoreOpcode reports whether a shared-memory access writes (STS,
+// shared atomics); IsSharedLoadOpcode whether it reads (LDS, LDSM, shared
+// atomics).
+func IsSharedStoreOpcode(op string) bool {
+	return strings.HasPrefix(op, "STS") || strings.HasPrefix(op, "ATOMS")
+}
+
+// IsSharedLoadOpcode reports whether a shared-memory access reads.
+func IsSharedLoadOpcode(op string) bool {
+	return strings.HasPrefix(op, "LDS") || strings.HasPrefix(op, "ATOMS")
 }
 
 // IsBarrierOpcode reports whether an opcode waits for all the warps of its
@@ -284,9 +322,11 @@ func familyPipelineStages(uc string) (InstructionPipelineTemplate, bool) {
 		return InstructionPipelineTemplate{}, false
 	case trace.IsSharedMemOpcode(uc):
 		return smem(uc), true
-	case has("LDG", "LDL"):
+	case has("LDL", "STL"):
+		return localMem(uc), true
+	case has("LDG"):
 		return memRead(uc), true
-	case has("STG", "STL"):
+	case has("STG"):
 		return memWrite(uc), true
 	case has("REDG", "ATOMG", "RED.", "ATOM."): // atomics: not modeled yet
 		return alu(uc, UnitSpecial, 1), true
@@ -467,8 +507,8 @@ var PipelineTable = map[string]InstructionPipelineTemplate{
 	"STS.128": smem("STS.128"),
 
 	// --- Load / Store (Local) ---
-	"LDL":    memRead("LDL"),
-	"STL.64": memWrite("STL.64"),
+	"LDL":    localMem("LDL"),
+	"STL.64": localMem("STL.64"),
 
 	// --- Atomic / Reduction ---
 	"REDG.E.ADD.F32.FTZ.RN.STRONG.GPU": alu("REDG.E.ADD.F32.FTZ.RN.STRONG.GPU", UnitSpecial, 1),

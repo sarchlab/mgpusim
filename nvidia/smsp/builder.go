@@ -24,6 +24,7 @@ type SMSPBuilder struct {
 	freq                   timing.Freq
 	log2CacheLineSize      uint64
 	MemResponseHandleWidth uint64
+	sharedMem              *SharedMemBanks
 }
 
 // MakeBuilder returns an independent SMSP builder.
@@ -61,6 +62,12 @@ func (b SMSPBuilder) WithMemResponseHandleWidth(w uint64) SMSPBuilder {
 	return b
 }
 
+// WithSharedMemBanks sets the shared memory of the SM, shared by its SMSPs.
+func (b SMSPBuilder) WithSharedMemBanks(banks *SharedMemBanks) SMSPBuilder {
+	b.sharedMem = banks
+	return b
+}
+
 // WithSMRemotePort sets the immutable parent destination.
 func (b SMSPBuilder) WithSMRemotePort(remote messaging.RemotePort) SMSPBuilder {
 	b.toSM = remote
@@ -74,7 +81,7 @@ func (b SMSPBuilder) Build(name string) *SMSPController {
 		ToVectorMem: b.toVectorMem, ToSM: b.toSM, Freq: b.freq,
 		Log2CacheLineSize: b.log2CacheLineSize, MemResponseHandleWidth: b.MemResponseHandleWidth,
 	}
-	c := modeling.MakeBuilder[*Comp](spec).WithResources(Resources{Traces: b.traces}).
+	c := modeling.MakeBuilder[*Comp](spec).WithResources(Resources{Traces: b.traces, SharedMem: b.sharedMem}).
 		WithSimulation(b.registrar).Build(name)
 	s := &SMSPController{Comp: c}
 	b.buildPort(s, "ToSM")

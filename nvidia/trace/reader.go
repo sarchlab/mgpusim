@@ -293,7 +293,11 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 
 	if IsSharedMemOpcode(string(inst.OpCode)) && inst.MemWidth != 0 {
 		addrs := sharedAccessAddresses(inst, elems[5+inst.DestNum+inst.SrcNum:])
-		inst.SharedWavefronts = SharedWavefronts(addrs, inst.MemWidth)
+		if strings.HasPrefix(string(inst.OpCode), "ATOMS") {
+			inst.SharedWavefronts = SharedAtomicWavefronts(addrs)
+		} else {
+			inst.SharedWavefronts = SharedWavefronts(addrs, inst.MemWidth)
+		}
 	}
 
 	return inst

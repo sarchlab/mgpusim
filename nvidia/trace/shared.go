@@ -47,3 +47,20 @@ func containsWord(words []uint64, w uint64) bool {
 
 	return false
 }
+
+// SharedAtomicWavefronts returns how many bank cycles a warp-wide shared
+// atomic needs: atomics to one bank are applied one thread at a time, even
+// when the threads hit the same word (unlike loads, which share it).
+func SharedAtomicWavefronts(addrs []uint64) int {
+	var perBank [SharedMemBanks]int
+
+	most := 1
+
+	for _, a := range addrs {
+		bank := (a / 4) % SharedMemBanks
+		perBank[bank]++
+		most = max(most, perBank[bank])
+	}
+
+	return most
+}

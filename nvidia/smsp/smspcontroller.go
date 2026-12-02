@@ -36,7 +36,12 @@ type State struct {
 	InstsCount           uint64
 }
 
-type Resources struct{ Traces *trace.Store }
+// Resources are shared with other components: the trace store, and the
+// shared memory banks of the SM.
+type Resources struct {
+	Traces    *trace.Store
+	SharedMem *SharedMemBanks
+}
 type Ports struct {
 	ToSM        messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/nvidia/message.smsp"`
 	ToVectorMem messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
@@ -54,11 +59,6 @@ func (s *SMSPController) Tick() bool {
 	madeProgress := false
 
 	s.State.ResourcePool.Reset()
-
-	if s.State.Scheduler.SharedMemBusy > 0 {
-		s.State.Scheduler.SharedMemBusy--
-		madeProgress = true
-	}
 
 	madeProgress = s.reportBarrierArrivals() || madeProgress
 	madeProgress = s.reportFinishedWarps() || madeProgress
@@ -226,8 +226,24 @@ func (s *SMSPController) launchIssuedPipelines(issued []*IssueDecision) {
 			s.State.BarrierArrivals = append(s.State.BarrierArrivals, decision.WarpUnit.Trace)
 		}
 
+		if pipe.SharedMem {
+			pipe.SetSharedMemLatency(s.sharedMemLatency(pipe.SharedWavefronts))
+		}
+
 		decision.WarpUnit.updateStatus()
 	}
+}
+
+// sharedMemLatency books the SM's shared-memory banks for an access issued
+// now and returns its latency in cycles, waiting for the banks included.
+func (s *SMSPController) sharedMemLatency(wavefronts int) int {
+	period := s.Spec.Freq.Period()
+	now := s.CurrentTime()
+	occupancy := timing.VTimeInPicoSec(max(float64(wavefronts), SharedMemMinOccupancy) * float64(period))
+	start := s.Resources.SharedMem.Reserve(now, occupancy)
+	wait := int((start - now + period - 1) / period)
+
+	return wait + SharedMemLatency + int(float64(wavefronts-1)*SharedMemReplayCycles+0.5)
 }
 
 func (s *SMSPController) tickInFlightPipelines() bool {
@@ -250,6 +266,9 @@ func (s *SMSPController) tickInFlightPipelines() bool {
 			if pipe.Done {
 				s.releasePipelineSrcRegs(pipe)
 				s.releasePipelineDstRegs(pipe)
+				if pipe.SharedStore {
+					wu.PendingSharedStores--
+				}
 				wu.UnfinishedInstsCount--
 				madeProgress = true
 
@@ -416,6 +435,9 @@ func (s *State) Initialize(c *Comp) {
 	if c.Spec.ToSM == "" || c.Spec.ToVectorMem == "" {
 		panic(fmt.Sprintf("SMSP requires SM and memory destinations: to_sm=%q to_vector_mem=%q",
 			c.Spec.ToSM, c.Spec.ToVectorMem))
+	}
+	if c.Resources.SharedMem == nil { // an SMSP built on its own, outside an SM
+		c.Resources.SharedMem = NewSharedMemBanks(nil, c.Name()+".SharedMem")
 	}
 	s.Scheduler = *NewSMSPScheduler()
 	s.ResourcePool = *NewH100SMSPResourcePool()

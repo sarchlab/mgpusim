@@ -1,6 +1,8 @@
 package smsp
 
 import (
+	"strings"
+
 	"github.com/sarchlab/mgpusim/v5/nvidia/trace"
 )
 
@@ -22,10 +24,11 @@ type PipelineInstance struct {
 	Done                  bool
 	SrcRegsReleased       bool
 	DstRegsReleased       bool
-	// SharedMem marks a shared-memory access; it needs the SMSP's share of
-	// the shared-memory banks for SharedWavefronts x
-	// SharedMemCyclesPerWavefront cycles.
+	// SharedMem marks a shared-memory access of SharedWavefronts bank
+	// cycles; SharedLoad and SharedStore say whether it reads and writes.
 	SharedMem        bool
+	SharedLoad       bool
+	SharedStore      bool
 	SharedWavefronts int
 	// Barrier marks a BAR.SYNC: after it issues, the warp waits until every
 	// warp of its thread block has reached the barrier.
@@ -54,13 +57,26 @@ func NewPipelineInstance(inst *trace.InstructionTrace, warp *SMSPWarpUnit) *Pipe
 	}
 	for _, st := range tpl.Stages {
 		if st.Name == sharedMemStageName {
+			op := strings.ToUpper(inst.OpCode.String())
 			p.SharedMem = true
+			p.SharedLoad = IsSharedLoadOpcode(op)
+			p.SharedStore = IsSharedStoreOpcode(op)
 			p.SharedWavefronts = max(inst.SharedWavefronts, 1)
 		}
 	}
 	p.advanceToNextActiveStage()
 	p.OperandReadStageIndex = p.PC
 	return p
+}
+
+// SetSharedMemLatency makes the shared-memory stage end latency cycles after
+// issue (the issue cycle included).
+func (p *PipelineInstance) SetSharedMemLatency(latency int) {
+	for i := range p.Stages {
+		if p.Stages[i].Def.Name == sharedMemStageName {
+			p.Stages[i].Left = max(latency-1, 1)
+		}
+	}
 }
 
 func (p *PipelineInstance) advanceToNextActiveStage() {

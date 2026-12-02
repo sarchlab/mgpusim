@@ -155,7 +155,8 @@ func (b SMBuilder) buildSMSPs(s *SMController) {
 		WithFreq(b.freq).
 		WithSMRemotePort(s.Ports.ToSMSPs.AsRemote()).
 		WithLog2CacheLineSize(b.log2CacheLineSize).
-		WithMemResponseHandleWidth(b.MemResponseHandleWidth)
+		WithMemResponseHandleWidth(b.MemResponseHandleWidth).
+		WithSharedMemBanks(smsp.NewSharedMemBanks(b.registrar, s.Name()+".SharedMem"))
 
 	for i := range b.smspsCount {
 		memory := messaging.RemotePort(fmt.Sprintf("%s.L1VCache[%d].Top", s.Name(), i))

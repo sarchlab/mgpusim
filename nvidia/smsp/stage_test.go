@@ -63,8 +63,9 @@ func TestFamilyPipelineStages(t *testing.T) {
 		stage  string
 		unit   ExecUnitKind
 	}{
-		{"STL", "MemoryPipeWrite", UnitLdSt},
-		{"LDL.64", "MemoryPipeRead", UnitLdSt},
+		{"STL", "Issue", UnitLdSt},
+		{"LDL.64", "Issue", UnitLdSt},
+		{"LDG.E.64", "MemoryPipeRead", UnitLdSt},
 		{"HFMA2", "Issue", UnitFP32},
 		{"FSETP.GT.AND", "Issue", UnitFP32},
 		{"DADD", "Issue", UnitFP64},

@@ -111,7 +111,7 @@ func TestBarrierWaitsForTheWholeBlock(t *testing.T) {
 }
 
 // Shared-memory accesses stay on the SM (far below an L2 round trip) and a
-// 32-way bank conflict makes them take about 32 times the bank time.
+// 32-way bank conflict makes each take 32 bank cycles.
 func TestSharedMemoryLatencyAndBankConflicts(t *testing.T) {
 	loads := func(stride int) []string {
 		insts := make([]string, 64)
@@ -129,7 +129,94 @@ func TestSharedMemoryLatencyAndBankConflicts(t *testing.T) {
 		t.Errorf("64 conflict-free shared loads took %d cycles", free)
 	}
 
-	if conflicted < 16*free {
+	// 64 loads x 32 wavefronts, at one wavefront per cycle.
+	if conflicted < 64*32 || conflicted < 4*free {
 		t.Errorf("32-way conflicted loads took %d cycles, conflict-free %d", conflicted, free)
+	}
+}
+
+// smemBandwidthLoop is the loop of gpu_benchmarks' tier1 shared_mem_bandwidth
+// (load, add, multiply, store back, advance) for every warp of a block of
+// blockSize threads; conflict makes all 32 lanes hit one bank.
+func smemBandwidthLoop(blockSize, iters int, conflict bool) [][]string {
+	stride := 4
+	if conflict {
+		stride = 128
+	}
+
+	warps := make([][]string, blockSize/32)
+	for w := range warps {
+		for it := range iters {
+			addr := 0x7efb00000000 + uint64((it*blockSize+w*32)%3072)*4
+			warps[w] = append(warps[w],
+				fmt.Sprintf("1 R5 LDS 1 R4 4 1 0x%x %d 0", addr, stride),
+				"1 R6 FADD 2 R6 R5 0 0", "1 R6 FMUL 1 R6 0 0",
+				fmt.Sprintf("0 STS 2 R4 R6 4 1 0x%x %d 0", addr, stride),
+				"1 R4 VIADD 1 R4 0 0", "1 R8 LEA 1 R4 0 0",
+				"0 ISETP.GE.AND 1 R8 0 0", "0 BRA 0 0 0", "0 YIELD 0 0 0")
+		}
+	}
+
+	return warps
+}
+
+// The shared-memory model reproduces H100 PCIe shared_mem_bandwidth: cycles
+// per loop iteration of one warp, for 1, 8 and 32 warps, without and with
+// 32-way bank conflicts (median of the hardware runs at 1755 MHz).
+func TestSharedMemoryMatchesH100SharedMemBandwidth(t *testing.T) {
+	cases := []struct {
+		blockSize int
+		conflict  bool
+		h100      float64
+	}{
+		{32, false, 97.7}, {256, false, 98.6}, {1024, false, 143.7},
+		{32, true, 187.2}, {256, true, 509.6}, {1024, true, 2039},
+	}
+	for _, c := range cases {
+		short := simCycles(t, writeTrace(t, smemBandwidthLoop(c.blockSize, 40, c.conflict)))
+		long := simCycles(t, writeTrace(t, smemBandwidthLoop(c.blockSize, 80, c.conflict)))
+		perIter := float64(long-short) / 40
+
+		if perIter < c.h100*0.9 || perIter > c.h100*1.1 {
+			t.Errorf("block %d, conflict %v: %.1f cycles per iteration, H100 %.1f",
+				c.blockSize, c.conflict, perIter, c.h100)
+		}
+	}
+}
+
+// Spills (STL/LDL) stay in the SM: many warps storing to the same local
+// address do not queue up behind each other in L2.
+func TestLocalMemoryStaysOnTheSM(t *testing.T) {
+	spill := make([]string, 32)
+	for i := range spill {
+		spill[i] = "0 STL 2 R1 R2 4 1 0x7efa15000000 4 0"
+	}
+
+	warps := make([][]string, 32)
+	for i := range warps {
+		warps[i] = spill
+	}
+
+	if c := simCycles(t, writeTrace(t, warps)); c > 2000 {
+		t.Fatalf("32 warps x 32 spills took %d cycles", c)
+	}
+}
+
+// Shared atomics to one word are applied one lane at a time, unlike loads.
+func TestSharedAtomicsToOneWordSerialize(t *testing.T) {
+	ops := func(op string) [][]string {
+		insts := make([]string, 16)
+		for i := range insts {
+			insts[i] = fmt.Sprintf("1 R%d %s 1 R2 4 1 0x7efb00000000 0 0", 4+i%8, op)
+		}
+
+		return [][]string{insts}
+	}
+
+	load := simCycles(t, writeTrace(t, ops("LDS")))
+	atomic := simCycles(t, writeTrace(t, ops("ATOMS.POPC.INC.32")))
+
+	if atomic < 4*load {
+		t.Fatalf("same-word atomics took %d cycles, same-word loads %d", atomic, load)
 	}
 }
