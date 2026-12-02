@@ -32,6 +32,9 @@ type Options struct {
 	// the trace (warp instructions per opcode, and the pipeline template
 	// each opcode uses) as JSON before the simulation starts.
 	OpcodeMixFile string
+	// KernelTimesFile, if not empty, receives the start, end and cycles of
+	// every kernel launch as JSON after the simulation (see KernelTime).
+	KernelTimesFile string
 }
 
 // Result summarizes a simulation run.
@@ -184,6 +187,13 @@ func Run(opts Options) (result Result, err error) {
 	}
 
 	result.Time = p.Driver.FinishTime()
+
+	if opts.KernelTimesFile != "" {
+		times := KernelTimes(bm, p.Driver.Launches(), opts.Device.Freq)
+		if err := writeKernelTimes(times, opts.KernelTimesFile); err != nil {
+			return result, err
+		}
+	}
 
 	for _, g := range p.Devices {
 		for _, s := range g.SMList {

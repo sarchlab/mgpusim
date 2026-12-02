@@ -26,6 +26,9 @@ func main() {
 	opcodeMix := flag.String("opcode-mix", "",
 		"Write the dynamic instruction mix (warp instructions per opcode and "+
 			"the pipeline template each one uses) as JSON to this file.")
+	kernelTimes := flag.String("kernel-times", "",
+		"Write the start cycle, end cycle and cycles of every kernel launch "+
+			"(kernelslist.g order) as JSON to this file.")
 	flag.Parse()
 
 	opts := runner.Options{
@@ -34,7 +37,8 @@ func main() {
 		OutputFile: *output,
 		Progress:   *progress,
 
-		OpcodeMixFile: *opcodeMix,
+		OpcodeMixFile:   *opcodeMix,
+		KernelTimesFile: *kernelTimes,
 	}
 
 	if err := run(opts, *device); err != nil {
