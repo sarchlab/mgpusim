@@ -980,9 +980,12 @@ class ReportDbTest(unittest.TestCase):
 
     def test_calls_use_the_ingest_functions(self):
         with patch("report_db.call") as sent:
+            report_db.open_run("key", {"title": "test"}, {}, {"total": 1}, deadline=5)
             report_db.put_points("key", [{"x": 1}], deadline=5)
             report_db.finish_run("key", "completed", {"total": 1})
         self.assertEqual(sent.call_args_list, [
+            call("SELECT cr.open_run(%s, %s::json, %s::json, %s::json, %s)",
+                 "key", {"title": "test"}, {}, {"total": 1}, "mgpusim", deadline=5),
             call("SELECT cr.put_points(%s, %s::json)", "key", [{"x": 1}], deadline=5),
             call("SELECT cr.finish_run(%s, %s, %s::json)", "key", "completed", {"total": 1}),
         ])
