@@ -339,6 +339,12 @@ func (r *Runtime) CompleteCommand(q CommandQueue, c Command, now timing.VTimeInP
 		panic("runtime: duplicate completion")
 	}
 	queue.Unfinished--
+	if c.Kind == CopyH2D {
+		pending := r.context(queue.Context).PendingMetadata
+		if pending[c.Dst] == c.ID {
+			delete(pending, c.Dst)
+		}
+	}
 	for _, ptr := range c.Owned {
 		if err := r.FreeMemory(queue.Context, ptr); err != nil {
 			panic(err)

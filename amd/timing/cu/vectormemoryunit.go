@@ -169,11 +169,11 @@ func (u *VectorMemoryUnit) insertTransactionToPipeline() bool {
 func (u *VectorMemoryUnit) computeCoalescingPenalty(
 	txn VectorAccessState,
 ) int {
-	if txn.Read.ID == 0 {
+	if txn.Read.ID == 0 || txn.L1TagTiming {
 		return 0
 	}
 
-	maxLanes := 64 / 4 // 64B cacheline / 4B elements = 16
+	const maxLanes = 16 // Fixed legacy penalty threshold, independent of the configured line size.
 	usedLanes := len(txn.Lanes)
 
 	if usedLanes >= maxLanes {
@@ -301,6 +301,8 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 		wave.execution().OutstandingScalarMemAccess++
 	}
 
+	// Opcode 20 is a single-dword read for both FLAT/GLOBAL and indexed BUFFER.
+	useL1TagTiming := u.cu.comp.Spec.DwordCoalescingAtL1 && wave.Inst().Opcode == 20
 	for _, t := range transactions {
 		payload := t.Read.Payload.(memprotocol.ReadReq)
 
@@ -313,8 +315,10 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 		// The coalescer allocates IDs in slice order. If the capacity check
 		// above rejects a batch, a retry allocates newer IDs; admitted IDs
 		// therefore increase monotonically.
-		u.cu.admitVector(u.cu.vectorState(t))
-		u.state().Waiting = append(u.state().Waiting, u.cu.vectorState(t))
+		access := u.cu.vectorState(t)
+		access.L1TagTiming = useL1TagTiming
+		u.cu.admitVector(access)
+		u.state().Waiting = append(u.state().Waiting, access)
 	}
 
 	return true

@@ -4,18 +4,24 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache"
+	"github.com/sarchlab/akita/v5/mem/cache/writeback"
+	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/mem/vm/mmu"
 	pt "github.com/sarchlab/akita/v5/mem/vm/pagetableprotocol"
+	"github.com/sarchlab/akita/v5/mem/vm/tlb"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/heteromark/fir"
@@ -28,6 +34,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 )
 
 // standaloneGPU is one GPU that a caller assembles itself with the exported
@@ -229,6 +237,231 @@ func (p standaloneGPU) mustHaveNoDataMover(t *testing.T) {
 		slices.Contains(p.gpu.ExternalPorts(), nil) {
 		t.Fatalf("the GPU hands out a data mover that it does not have: %q",
 			p.gpu.CommandProcessor.Spec.DataMover)
+	}
+}
+
+// The resource belongs to the MI300X vector L1, while other L1 paths and GPU
+// models keep their directory admission and CU coalescing timing.
+func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
+	for _, g := range gpuTypes {
+		t.Run(g.name, func(t *testing.T) {
+			p := buildStandaloneGPU(t, g.name, g.log2PageSize, false, nil)
+			checkVectorBatchPath(t, p, g.name == "mi300x")
+			checkVectorTLBGeometry(t, p, g.name == "mi300x")
+			var units, vectorCaches, otherCaches int
+			for _, component := range p.sim.Components() {
+				switch c := component.(type) {
+				case *cu.Comp:
+					units++
+					if c.Spec.DwordCoalescingAtL1 != (g.name == "mi300x") {
+						t.Errorf("%s: unexpected CU timing", c.Name())
+					}
+				case *writethrough.Comp:
+					vector := strings.Contains(c.Name(), ".L1VCache[")
+					if vector {
+						vectorCaches++
+					} else {
+						otherCaches++
+					}
+					if vector && g.name == "mi300x" {
+						checkTextureCache(t, c)
+					} else if c.Spec.TagBanks.Enabled() {
+						t.Errorf("%s: unexpected tag bank configuration %+v", c.Name(), c.Spec.TagBanks)
+					}
+				}
+			}
+			if units == 0 || vectorCaches == 0 || otherCaches == 0 {
+				t.Fatalf("missing components: %d CUs, %d vector and %d other L1s", units, vectorCaches, otherCaches)
+			}
+		})
+	}
+}
+
+func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
+	t.Helper()
+	sets, ways := 4, 64
+	if mi300x {
+		sets, ways = 1, 32
+	}
+	for _, component := range p.sim.Components() {
+		if v, ok := component.(*tlb.Comp); ok && strings.Contains(v.Name(), ".L1VTLB[") {
+			if v.Spec.NumSets != sets || v.Spec.NumWays != ways {
+				t.Fatalf("%s: TLB geometry %d × %d, want %d × %d", v.Name(), v.Spec.NumSets, v.Spec.NumWays, sets, ways)
+			}
+		}
+	}
+}
+
+func checkTextureCache(t *testing.T, c *writethrough.Comp) {
+	t.Helper()
+	if c.Spec.TagBanks.Enabled() || c.Spec.BankLatency != 13 {
+		t.Errorf("%s: cache must perform the data lookup without repeating vector AT tag arbitration", c.Name())
+	}
+}
+
+func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
+	t.Helper()
+	var units, robs int
+	for _, component := range p.sim.Components() {
+		switch c := component.(type) {
+		case *cu.Comp:
+			units++
+			checkTextureWiring(t, c, mi300x)
+		case *vectorrob.Comp:
+			robs++
+			if !mi300x || !strings.Contains(c.Name(), ".L1VROB[") || c.Spec.NumReqPerCycle != 4 {
+				t.Fatalf("%s: unexpected batch ROB", c.Name())
+			}
+		}
+	}
+	if mi300x && robs != units {
+		t.Fatalf("got %d batch ROBs for %d CUs", robs, units)
+	}
+}
+
+func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
+	t.Helper()
+	if mi300x {
+		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8}
+		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
+			c.Ports.VectorMem.Connection() != nil {
+			t.Fatalf("%s: incorrect batch port or timing", c.Name())
+		}
+	} else if len(c.Ports.VectorBatch) != 0 || c.Ports.VectorMem.Connection() == nil {
+		t.Fatalf("%s: incorrect scalar vector-memory path", c.Name())
+	}
+}
+
+func TestMI300XConventionalVectorTiming(t *testing.T) {
+	p := buildStandaloneGPU(t, "mi300x", 12, false, func(b gpubuilder.GPUBuilder) gpubuilder.GPUBuilder {
+		return b.(mi300x.Builder).WithTexture(cu.TextureSpec{})
+	})
+	checkVectorBatchPath(t, p, false)
+	checkVectorTLBGeometry(t, p, true)
+	for _, component := range p.sim.Components() {
+		if l1, ok := component.(*writethrough.Comp); ok && strings.Contains(l1.Name(), ".L1VCache[") {
+			checkMI300XVectorTags(t, l1.Spec, 85)
+		}
+		c, ok := component.(*cu.Comp)
+		if !ok {
+			continue
+		}
+		s := c.Spec
+		if s.VecMemInstPipelineStages != 2 || s.VecMemTransPipelineStages != 4 || s.VecMemTransPipelineWidth != 8 ||
+			s.MemPipelineBufferSize != 64 || s.MaxCoalescingPenalty != 3 || !s.DwordCoalescingAtL1 {
+			t.Errorf("%s: zero TextureSpec must restore the conventional MI300X vector timing", c.Name())
+		}
+	}
+}
+
+func checkMI300XVectorTags(t *testing.T, spec writethrough.Spec, wantLatency int) {
+	t.Helper()
+	if spec.BankLatency != wantLatency {
+		t.Errorf("MI300X vector L1 bank latency = %d, want %d cycles", spec.BankLatency, wantLatency)
+	}
+	banks := spec.TagBanks
+	if banks.NumBanks != 2 || banks.PortsPerBank != 1 || banks.Mapping != cache.TagBankMappingModulo ||
+		banks.Shift != 0 || len(banks.Bits) != 0 {
+		t.Errorf("unexpected MI300X vector tag banks: %+v", banks)
+	}
+	if spec.DirAdmitWindow != 2 || spec.DirAdmitQueueCapacity != 32 ||
+		spec.DirPipelineStall != queueing.PipelineStallLastStageBlocking {
+		t.Errorf("unexpected MI300X directory arbitration: window %d, capacity %d, stall %q",
+			spec.DirAdmitWindow, spec.DirAdmitQueueCapacity, spec.DirPipelineStall)
+	}
+}
+
+type cacheGeometry struct {
+	name  string
+	log2  uint64
+	ways  int
+	bytes uint64
+}
+
+func checkBuiltGeometry(t *testing.T, p standaloneGPU, vectorLog2 uint64, geometry []cacheGeometry) {
+	t.Helper()
+	found := map[string]bool{}
+	for _, component := range p.sim.Components() {
+		var log2 uint64
+		var ways int
+		var bytes uint64
+		switch c := component.(type) {
+		case *cu.Comp:
+			found["CU"] = true
+			if c.Spec.Log2CachelineSize != 6 || c.Spec.Log2VectorCachelineSize != vectorLog2 {
+				t.Errorf("%s: instruction/scalar line %d, vector line %d", c.Name(),
+					1<<c.Spec.Log2CachelineSize, 1<<c.Spec.Log2VectorCachelineSize)
+			}
+			continue
+		case *writeback.Comp:
+			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
+		case *writethrough.Comp:
+			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
+		default:
+			continue
+		}
+		for _, want := range geometry {
+			indexed := strings.Contains(component.Name(), "."+want.name+"[")
+			if !indexed && !strings.HasSuffix(component.Name(), "."+want.name) {
+				continue
+			}
+			found[want.name] = true
+			if log2 != want.log2 || ways != want.ways || bytes != want.bytes {
+				t.Errorf("%s: got %d B, %d B lines and %d ways; want %+v", component.Name(), bytes, 1<<log2, ways, want)
+			}
+		}
+	}
+	for _, want := range geometry {
+		if !found[want.name] {
+			t.Errorf("missing %s", want.name)
+		}
+	}
+	if !found["CU"] {
+		t.Error("missing CU")
+	}
+}
+
+func TestCacheGeometryAndMALLRoutes(t *testing.T) {
+	p := buildStandaloneGPU(t, "mi300x", 12, false, nil)
+	checkBuiltGeometry(t, p, 7, []cacheGeometry{
+		{"L1ICache", 6, 8, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
+		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 256 * mem.MB / 16},
+	})
+	var adapters, banks int
+	for _, component := range p.sim.Components() {
+		switch c := component.(type) {
+		case *lineadapter.Comp:
+			adapters++
+			mall := strings.Replace(strings.TrimSuffix(c.Name(), ".MALLInterface"), ".L2Cache[", ".MALL[", 1)
+			if c.Spec.LowerLineBytes != 64 || c.Spec.Destination != messaging.RemotePort(mall+".Top") {
+				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
+			}
+		case *writeback.Comp:
+			banks++
+			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
+				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
+			}
+			want := []messaging.RemotePort{messaging.RemotePort(c.Name() + ".MALLInterface.Top")}
+			if !slices.Equal(c.Spec.Bottom.Destinations, want) {
+				t.Errorf("%s: L2 has wrong adapter %+v", c.Name(), c.Spec.Bottom)
+			}
+		}
+	}
+	if adapters != 16 || banks != adapters {
+		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	}
+}
+
+func TestR9NanoCacheGeometry(t *testing.T) {
+	p := buildStandaloneGPU(t, "r9nano", 12, false, nil)
+	checkBuiltGeometry(t, p, 6, []cacheGeometry{
+		{"L1ICache", 6, 4, 32 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 6, 4, 16 * mem.KB},
+		{"L2Cache", 6, 16, 2 * mem.MB / 16},
+	})
+	for _, c := range p.sim.Components() {
+		if _, ok := c.(*lineadapter.Comp); ok {
+			t.Errorf("%s: unexpected MALL adapter", c.Name())
+		}
 	}
 }
 

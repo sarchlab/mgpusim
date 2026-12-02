@@ -106,6 +106,9 @@ func checkpointCUAndSimulation(t *testing.T, tracking bool, specs ...Spec) (*Com
 	}
 	comp := builderCU.Build("CU")
 	names := []string{DispatchPortName, InstMemPortName, ScalarMemPortName, VectorMemPortName}
+	if spec.Texture.enabled() {
+		names = append(names, VectorBatchPortName)
+	}
 	if spec.InstPrefetchLines > 0 {
 		names = append(names, InstPrefetchPortName)
 	}

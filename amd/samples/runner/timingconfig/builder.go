@@ -253,13 +253,8 @@ func (b *Builder) adjustConfigForGPUType() {
 		// not tuned for the MI300X, a discrete GPU on PCIe Gen5.
 		b.d2hCycles = 150
 		b.h2dCycles = 250
-		// The ROCm/HIP runtime backs large device allocations with 2 MB
-		// huge pages, so a pointer chase over hundreds of MB stays
-		// TLB-resident and the latency curve is pure cache hierarchy (the
-		// real MI300X cache_latency shows no TLB wall). Modeling 4 KB pages
-		// would make the L1/L2 TLBs thrash at ~1 MB working sets and inject
-		// page-walk latency the hardware never pays. This sets the page size
-		// for the MMU/page table and every TLB consistently.
+		// Model large device allocations with 2 MiB system pages. The MI300X
+		// vector L1 TLB has 32 effective entries.
 		b.log2PageSize = 21 // 2 MB huge pages
 	default:
 		// Keep defaults for r9nano and the wafer-scale tiles
