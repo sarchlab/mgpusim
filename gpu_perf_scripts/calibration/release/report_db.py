@@ -76,8 +76,8 @@ def call(sql, *args, deadline=math.inf, connect=psycopg.connect, sleep=time.slee
 
 
 def open_run(run_key, report, benchmarks, progress, deadline=math.inf):
-    call("SELECT cr.open_run(%s, %s::json, %s::json, %s::json)",
-         run_key, report, benchmarks, progress, deadline=deadline)
+    call("SELECT cr.open_run(%s, %s::json, %s::json, %s::json, %s)",
+         run_key, report, benchmarks, progress, "mgpusim", deadline=deadline)
 
 
 def put_points(run_key, points, deadline=math.inf):
