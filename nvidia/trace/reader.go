@@ -291,7 +291,40 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 
 	updateInstMemoryPart(inst, elems[5+inst.DestNum+inst.SrcNum:])
 
+	if IsSharedMemOpcode(string(inst.OpCode)) && inst.MemWidth != 0 {
+		addrs := sharedAccessAddresses(inst, elems[5+inst.DestNum+inst.SrcNum:])
+		inst.SharedWavefronts = SharedWavefronts(addrs, inst.MemWidth)
+	}
+
 	return inst
+}
+
+// sharedAccessAddresses returns the address of every active thread of a
+// memory instruction, in lane order, from its address field.
+func sharedAccessAddresses(inst *InstructionTrace, elems []string) []uint64 {
+	active := max(bits.OnesCount64(inst.Mask), 1)
+	addrs := make([]uint64, 0, active)
+
+	switch inst.AddressCompress {
+	case 0:
+		for _, a := range elems[2:min(2+active, len(elems))] {
+			addrs = append(addrs, mustParseHex(a))
+		}
+	case 1:
+		for i := range active {
+			addrs = append(addrs, uint64(int64(inst.MemAddress)+int64(i)*int64(inst.MemAddressSuffix1)))
+		}
+	case 2:
+		a := inst.MemAddress
+		addrs = append(addrs, a)
+
+		for _, d := range inst.MemAddressSuffix2 {
+			a = uint64(int64(a) + int64(d))
+			addrs = append(addrs, a)
+		}
+	}
+
+	return addrs
 }
 
 // updateInstMemoryPart parses "mem_width [address_compress] [addresses]

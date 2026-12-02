@@ -9,12 +9,13 @@ func TestGetPipelineStages_SimilarMatch(t *testing.T) {
 	SimilarityThreshold = 0.50
 	resolvedTemplates.Clear()
 
-	// "FFMA.RM" exists in PipelineTable; create a near miss.
-	unseen := "FFMA.RMX"
+	// "MOV" exists in PipelineTable and belongs to no instruction family;
+	// create a near miss.
+	unseen := "MOVX"
 
 	tpl := getPipelineStages(unseen)
-	if tpl.Opcode != "FFMA.RM" {
-		t.Fatalf("expected similar opcode 'FFMA.RM', got '%s' (threshold=%.2f)", tpl.Opcode, SimilarityThreshold)
+	if tpl.Opcode != "MOV" {
+		t.Fatalf("expected similar opcode 'MOV', got '%s' (threshold=%.2f)", tpl.Opcode, SimilarityThreshold)
 	}
 }
 
@@ -40,7 +41,8 @@ func TestPipelineMatch(t *testing.T) {
 	cases := []struct{ opcode, kind, template string }{
 		{"FFMA", "exact", "FFMA"},
 		{"ffma", "exact", "FFMA"},
-		{"FFMA.RMX", "similar", "FFMA.RM"},
+		{"MOVX", "similar", "MOV"},
+		{"FFMA.RMX", "family", "FFMA.RMX"},
 		{"THIS_OPCODE_DOES_NOT_EXIST_AT_ALL", "default", ""},
 	}
 	for _, c := range cases {
@@ -48,5 +50,38 @@ func TestPipelineMatch(t *testing.T) {
 		if kind != c.kind || tpl != c.template {
 			t.Errorf("PipelineMatch(%q) = (%q, %q), want (%q, %q)", c.opcode, kind, tpl, c.kind, c.template)
 		}
+	}
+}
+
+// Test that opcodes outside PipelineTable get the execution unit of their
+// instruction family instead of a similarly spelled opcode's.
+func TestFamilyPipelineStages(t *testing.T) {
+	resolvedTemplates.Clear()
+
+	cases := []struct {
+		opcode string
+		stage  string
+		unit   ExecUnitKind
+	}{
+		{"STL", "MemoryPipeWrite", UnitLdSt},
+		{"LDL.64", "MemoryPipeRead", UnitLdSt},
+		{"HFMA2", "Issue", UnitFP32},
+		{"FSETP.GT.AND", "Issue", UnitFP32},
+		{"DADD", "Issue", UnitFP64},
+		{"LDS.U8", "Issue", UnitLdSt},
+		{"LDSM.16.M88.4", "Issue", UnitLdSt},
+		{"ATOMS.POPC.INC.32", "Issue", UnitLdSt},
+		{"YIELD", "Issue", UnitNone},
+	}
+	for _, c := range cases {
+		tpl := getPipelineStages(c.opcode)
+		st := tpl.Stages[1] // after Decode
+		if st.Name != c.stage || st.Unit != c.unit {
+			t.Errorf("%s: stage %s on %v, want %s on %v", c.opcode, st.Name, st.Unit, c.stage, c.unit)
+		}
+	}
+
+	if tpl := getPipelineStages("LDS.U8"); tpl.Stages[2].Name != sharedMemStageName {
+		t.Errorf("LDS.U8 does not use the shared-memory stage: %+v", tpl.Stages)
 	}
 }

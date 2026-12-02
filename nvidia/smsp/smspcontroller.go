@@ -32,6 +32,7 @@ type State struct {
 	UnsentMemPipelines   []PipelineRef
 	InflightMemPipelines map[uint64]PipelineRef
 	FinishedWarps        []trace.WarpRef
+	BarrierArrivals      []trace.WarpRef
 	InstsCount           uint64
 }
 
@@ -53,6 +54,13 @@ func (s *SMSPController) Tick() bool {
 	madeProgress := false
 
 	s.State.ResourcePool.Reset()
+
+	if s.State.Scheduler.SharedMemBusy > 0 {
+		s.State.Scheduler.SharedMemBusy--
+		madeProgress = true
+	}
+
+	madeProgress = s.reportBarrierArrivals() || madeProgress
 	madeProgress = s.reportFinishedWarps() || madeProgress
 	madeProgress = s.processSMInput() || madeProgress
 	madeProgress = s.run() || madeProgress
@@ -70,7 +78,11 @@ func (s *SMSPController) processSMInput() bool {
 
 	switch msg := msg.Payload.(type) {
 	case message.SMToSMSPMsg:
-		s.State.Scheduler.insertWarps(msg.WarpList, s.Resources.Traces)
+		if msg.ReleaseBarrier {
+			s.releaseBarrier(msg.Block)
+		} else {
+			s.State.Scheduler.insertWarps(msg.WarpList, s.Resources.Traces)
+		}
 	default:
 		panic(fmt.Sprintf("%s: unexpected message %T from SM", s.Name(), msg))
 	}
@@ -78,6 +90,35 @@ func (s *SMSPController) processSMInput() bool {
 	s.Ports.ToSM.RetrieveIncoming()
 
 	return true
+}
+
+// releaseBarrier lets the warps of block that wait at a barrier issue again.
+func (s *SMSPController) releaseBarrier(block trace.BlockRef) {
+	for wi := range s.State.Scheduler.WarpUnits {
+		wu := &s.State.Scheduler.WarpUnits[wi]
+		if wu.AtBarrier && wu.Trace.Kernel == block.Kernel && wu.Trace.Block == block.Block {
+			wu.AtBarrier = false
+			wu.updateStatus()
+		}
+	}
+}
+
+// reportBarrierArrivals tells the SM about warps that issued a BAR.SYNC.
+func (s *SMSPController) reportBarrierArrivals() bool {
+	madeProgress := false
+
+	for len(s.State.BarrierArrivals) > 0 && s.Ports.ToSM.CanSend() {
+		s.Ports.ToSM.Send(messaging.Msg{
+			ID: s.NewID(), Src: s.Ports.ToSM.AsRemote(), Dst: s.Spec.ToSM,
+			Payload: message.SMSPToSMMsg{
+				BarrierArrive: true, SMSPID: s.Name(), Warp: s.State.BarrierArrivals[0],
+			},
+		})
+		s.State.BarrierArrivals = s.State.BarrierArrivals[1:]
+		madeProgress = true
+	}
+
+	return madeProgress
 }
 
 func (s *SMSPController) releasePipelineSrcRegs(pipe *PipelineInstance) bool {
@@ -152,7 +193,7 @@ func (s *SMSPController) skipMaskedControlOps() bool {
 
 	for wi := range s.State.Scheduler.WarpUnits {
 		wu := &s.State.Scheduler.WarpUnits[wi]
-		for wu.HasMoreToIssue() {
+		for wu.HasMoreToIssue() && !wu.AtBarrier {
 			inst := wu.NextInstruction(s.Resources.Traces)
 			if inst.Mask != 0 || (inst.OpCode != "BRA" && inst.OpCode != "EXIT") {
 				break
@@ -179,6 +220,10 @@ func (s *SMSPController) launchIssuedPipelines(issued []*IssueDecision) {
 			pipe.MarkMemoryRequestSent()
 			s.releasePipelineSrcRegs(pipe)
 			s.State.UnsentMemPipelines = append(s.State.UnsentMemPipelines, pipe.Ref())
+		}
+
+		if pipe.Barrier {
+			s.State.BarrierArrivals = append(s.State.BarrierArrivals, decision.WarpUnit.Trace)
 		}
 
 		decision.WarpUnit.updateStatus()

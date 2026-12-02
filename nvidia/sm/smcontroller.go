@@ -42,6 +42,11 @@ type State struct {
 	SM2SMSPWarpIssueLatencyRemaining     uint64
 	SMReceiveGPULatencyRemaining         uint64
 	CWDAdmissionPathCostLatencyRemaining uint64
+	// BarrierArrived counts, per thread block, the warps waiting at a
+	// BAR.SYNC; the barrier is released when every warp of the block that
+	// has not finished has arrived.
+	BarrierArrived  map[string]uint64
+	PendingReleases []trace.BlockRef
 }
 
 type Resources struct{ Traces *trace.Store }
@@ -60,6 +65,7 @@ func (c *SMController) Handle(timing.Event) bool { return c.Tick() }
 // Tick advances the SM by one cycle.
 func (s *SMController) Tick() bool {
 	madeProgress := false
+	madeProgress = s.sendBarrierReleases() || madeProgress
 	madeProgress = s.reportFinishedThreadblocks() || madeProgress
 	madeProgress = s.dispatchWarpsToSMSPs() || madeProgress
 	madeProgress = s.processGPUInput() || madeProgress
@@ -102,7 +108,11 @@ func (s *SMController) processSMSPsInput() bool {
 
 		switch msg := msg.Payload.(type) {
 		case message.SMSPToSMMsg:
-			s.processWarpFinished(msg)
+			if msg.BarrierArrive {
+				s.processBarrierArrive(msg.Warp)
+			} else {
+				s.processWarpFinished(msg)
+			}
 		default:
 			panic(fmt.Sprintf("%s: unexpected message %T from SMSP",
 				s.Name(), msg))
@@ -161,8 +171,60 @@ func (s *SMController) processWarpFinished(msg message.SMSPToSMMsg) {
 	s.State.ThreadblockWarpCount[fmt.Sprint(tbID)]--
 	if s.State.ThreadblockWarpCount[fmt.Sprint(tbID)] == 0 {
 		delete(s.State.ThreadblockWarpCount, fmt.Sprint(tbID))
+		delete(s.State.BarrierArrived, fmt.Sprint(tbID))
 		s.State.FinishedThreadblocks = append(s.State.FinishedThreadblocks, tbID)
+
+		return
 	}
+
+	// A warp that exits no longer counts toward its block's barrier.
+	s.tryReleaseBarrier(tbID, trace.BlockRef{Kernel: msg.Warp.Kernel, Block: msg.Warp.Block})
+}
+
+// processBarrierArrive counts a warp that reached a BAR.SYNC.
+func (s *SMController) processBarrierArrive(warp trace.WarpRef) {
+	tbID := s.Resources.Traces.Warp(warp).FatherThreadblockID
+	if s.State.BarrierArrived == nil {
+		s.State.BarrierArrived = make(map[string]uint64)
+	}
+
+	s.State.BarrierArrived[fmt.Sprint(tbID)]++
+	s.tryReleaseBarrier(tbID, trace.BlockRef{Kernel: warp.Kernel, Block: warp.Block})
+}
+
+// tryReleaseBarrier releases the barrier of a block once all its live warps
+// wait at it.
+func (s *SMController) tryReleaseBarrier(tbID trace.Dim3, block trace.BlockRef) {
+	key := fmt.Sprint(tbID)
+
+	arrived := s.State.BarrierArrived[key]
+	if arrived == 0 || arrived < s.State.ThreadblockWarpCount[key] {
+		return
+	}
+
+	delete(s.State.BarrierArrived, key)
+	s.State.PendingReleases = append(s.State.PendingReleases, block)
+}
+
+// sendBarrierReleases tells every SMSP that a block's barrier is released.
+func (s *SMController) sendBarrierReleases() bool {
+	madeProgress := false
+
+	for len(s.State.PendingReleases) > 0 &&
+		s.Ports.ToSMSPs.OutgoingBuf().Size()+len(s.Spec.SMSPs) <= portBufSize {
+		block := s.State.PendingReleases[0]
+		for _, dst := range s.Spec.SMSPs {
+			s.Ports.ToSMSPs.Send(messaging.Msg{
+				ID: s.NewID(), Src: s.Ports.ToSMSPs.AsRemote(), Dst: dst,
+				Payload: message.SMToSMSPMsg{ReleaseBarrier: true, Block: block},
+			})
+		}
+
+		s.State.PendingReleases = s.State.PendingReleases[1:]
+		madeProgress = true
+	}
+
+	return madeProgress
 }
 
 func (s *SMController) reportFinishedThreadblocks() bool {
@@ -251,6 +313,7 @@ func (s *State) Initialize(c *Comp) {
 
 	s.ThreadblockWarpCount = make(map[string]uint64)
 	s.ThreadblockWarpCountOrigin = make(map[string]uint64)
+	s.BarrierArrived = make(map[string]uint64)
 	s.SM2SMSPWarpIssueLatencyRemaining = c.Spec.SM2SMSPWarpIssueLatency
 	s.SMReceiveGPULatencyRemaining = c.Spec.SMReceiveGPULatency
 }

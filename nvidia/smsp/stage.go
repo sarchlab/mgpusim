@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/sarchlab/mgpusim/v5/nvidia/trace"
 )
 
 // ========================================
@@ -135,20 +137,29 @@ func getPipelineStages(opcode string) InstructionPipelineTemplate {
 		return tpl.(InstructionPipelineTemplate)
 	}
 
-	tpl := findSimilarPipelineStages(opcode, uc)
+	tpl, found := familyPipelineStages(uc)
+	if !found {
+		tpl = findSimilarPipelineStages(opcode, uc)
+	}
 	resolvedTemplates.Store(opcode, tpl)
 
 	return tpl
 }
 
 // PipelineMatch says how an opcode resolves to a pipeline template: "exact"
-// (in PipelineTable), "similar" (borrows the template of the most similar
-// table entry) or "default" (the 1-cycle default pipeline). Template is the
-// table entry used; it is empty for "default". It does not log.
+// (in PipelineTable), "family" (the template of its instruction family),
+// "similar" (borrows the template of the most similar table entry) or
+// "default" (the 1-cycle default pipeline). Template is the table entry used
+// ("exact", "similar") or the opcode itself ("family"); it is empty for
+// "default". It does not log.
 func PipelineMatch(opcode string) (kind, template string) {
 	uc := strings.ToUpper(opcode)
 	if _, exists := PipelineTable[uc]; exists {
 		return "exact", uc
+	}
+
+	if _, found := familyPipelineStages(uc); found {
+		return "family", uc
 	}
 
 	key, sim := mostSimilarPipelineKey(uc)
@@ -226,6 +237,95 @@ func memWrite(op string) InstructionPipelineTemplate {
 	return InstructionPipelineTemplate{Opcode: op, Stages: []StageDef{
 		stDecode(), s("MemoryPipeWrite", 2, UnitLdSt), stWB(),
 	}}
+}
+
+// Shared memory is SM-local: an access does not go to the L1/L2 caches. It
+// takes SharedMemLatency cycles, and the SMSP's share of the SM's 32 banks
+// (one wavefront per SM cycle, shared by the 4 SMSPs) is busy for
+// SharedMemCyclesPerWavefront cycles per wavefront (bank-conflict cycle) of
+// the access, so a conflicted access blocks the next one longer.
+const (
+	SharedMemLatency            = 30
+	SharedMemCyclesPerWavefront = 4
+	sharedMemStageName          = "SharedMemory"
+)
+
+func smem(op string) InstructionPipelineTemplate {
+	return InstructionPipelineTemplate{Opcode: op, Stages: []StageDef{
+		stDecode(), s("Issue", 1, UnitLdSt),
+		s(sharedMemStageName, SharedMemLatency-1, UnitNone), stWB(),
+	}}
+}
+
+// IsBarrierOpcode reports whether an opcode waits for all the warps of its
+// thread block (__syncthreads).
+func IsBarrierOpcode(op string) bool {
+	return strings.HasPrefix(op, "BAR.SYNC") || strings.HasPrefix(op, "BAR.RED")
+}
+
+// familyPipelineStages gives an opcode that is not in PipelineTable the
+// template of its instruction family, chosen by its leading mnemonic. This
+// keeps variants such as STL, HFMA2 or FSETP.GT.AND in the right execution
+// unit, which a spelling-similarity match does not (STL used to match SEL,
+// HFMA2 used to match DFMA).
+func familyPipelineStages(uc string) (InstructionPipelineTemplate, bool) {
+	has := func(prefixes ...string) bool {
+		for _, p := range prefixes {
+			if strings.HasPrefix(uc, p) {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	switch {
+	case has("SHFL"): // warp shuffles: not modeled yet, keep the default
+		return InstructionPipelineTemplate{}, false
+	case trace.IsSharedMemOpcode(uc):
+		return smem(uc), true
+	case has("LDG", "LDL"):
+		return memRead(uc), true
+	case has("STG", "STL"):
+		return memWrite(uc), true
+	case has("REDG", "ATOMG", "RED.", "ATOM."): // atomics: not modeled yet
+		return alu(uc, UnitSpecial, 1), true
+	case IsBarrierOpcode(uc):
+		return alu(uc, UnitSpecial, 7), true
+	case has("HFMA2", "HADD2", "HMUL2", "HMNMX2"):
+		return alu(uc, UnitFP32, 3), true
+	case has("FSETP", "FMNMX", "FSEL", "FCHK"):
+		return alu(uc, UnitFP32, 1), true
+	case has("FADD", "FFMA", "FMUL"):
+		return alu(uc, UnitFP32, 3), true
+	case has("DSETP"):
+		return alu(uc, UnitFP64, 1), true
+	case has("DADD", "DFMA", "DMUL"):
+		return alu(uc, UnitFP64, 7), true
+	case has("ISETP", "UISETP", "PLOP3", "P2R", "R2P", "VOTE", "LDC", "ULDC",
+		"S2R", "S2UR", "CS2R", "SHF", "USHF"):
+		return alu(uc, UnitSpecial, 1), true
+	case has("POPC", "FLO", "UFLO", "BREV"):
+		return alu(uc, UnitSpecial, 2), true
+	case has("F2I", "I2F", "F2F", "I2FP", "F2FP"):
+		return alu(uc, UnitSpecial, 4), true
+	case has("MUFU"):
+		return alu(uc, UnitSpecial, 11), true
+	case has("IADD3", "UIADD3", "VIADD", "IABS", "LOP3", "ULOP3", "VIMNMX", "PRMT", "UPRMT"):
+		return alu(uc, UnitInt, 1), true
+	case has("IMAD", "UIMAD", "LEA", "ULEA", "VIADDMNMX"):
+		return alu(uc, UnitInt, 2), true
+	case has("BRA", "BREAK", "CALL", "RET", "BRX", "JMP"):
+		return branch(uc, 2), true
+	case has("BSSY"):
+		return alu(uc, UnitSpecial, 1), true
+	case has("BSYNC"):
+		return alu(uc, UnitSpecial, 7), true
+	case has("YIELD", "NOP", "WARPSYNC", "DEPBAR", "BMOV"):
+		return issueOnly(uc, UnitNone, 1), true
+	}
+
+	return InstructionPipelineTemplate{}, false
 }
 
 func branch(op string, cycles int) InstructionPipelineTemplate {
@@ -359,12 +459,12 @@ var PipelineTable = map[string]InstructionPipelineTemplate{
 	"STG.E.U8":          memWrite("STG.E.U8"),
 
 	// --- Load / Store (Shared) ---
-	"LDS":     memRead("LDS"),
-	"LDS.64":  memRead("LDS.64"),
-	"LDS.128": memRead("LDS.128"),
-	"STS":     memWrite("STS"),
-	"STS.64":  memWrite("STS.64"),
-	"STS.128": memWrite("STS.128"),
+	"LDS":     smem("LDS"),
+	"LDS.64":  smem("LDS.64"),
+	"LDS.128": smem("LDS.128"),
+	"STS":     smem("STS"),
+	"STS.64":  smem("STS.64"),
+	"STS.128": smem("STS.128"),
 
 	// --- Load / Store (Local) ---
 	"LDL":    memRead("LDL"),

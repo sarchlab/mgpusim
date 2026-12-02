@@ -97,6 +97,11 @@ type InstructionTrace struct {
 	MemAddressSuffix1 int
 	MemAddressSuffix2 []int32
 	Immediate         uint64
+	// SharedWavefronts is the number of shared-memory bank cycles of a
+	// shared-memory access (LDS, STS, LDSM, ATOMS): the largest number of
+	// distinct 4-byte words that its threads touch in one of the 32 banks.
+	// It is 0 for every other instruction.
+	SharedWavefronts int
 }
 
 func (th *KernelFileHeader) updateTraceHeaderParam(key string, value string) {

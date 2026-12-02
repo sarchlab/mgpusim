@@ -28,6 +28,10 @@ type SMSPWarpUnit struct {
 	NextIssueInstIndex   uint64
 	InFlightPipelines    []PipelineInstance
 	Scoreboard           Scoreboard
+	// AtBarrier is set when the warp issues a BAR.SYNC and cleared when the
+	// SM releases the barrier of its thread block; the warp issues nothing
+	// in between.
+	AtBarrier bool
 }
 
 type IssueDecision struct {
@@ -39,6 +43,9 @@ type SMSPSWarpScheduler struct {
 	WarpUnits      []SMSPWarpUnit
 	NextIssueIndex int
 	NextWarpID     uint64
+	// SharedMemBusy is the number of cycles before the SMSP may start the
+	// next shared-memory access.
+	SharedMemBusy uint64
 }
 
 func NewSMSPScheduler() *SMSPSWarpScheduler {
@@ -98,7 +105,7 @@ func (s *SMSPSWarpScheduler) issueWarps(resourcePool *ResourcePool, store *trace
 		idx := (startIndex + checked) % totalWarps
 		wu := &s.WarpUnits[idx]
 
-		if wu.UnfinishedInstsCount == 0 || !wu.HasMoreToIssue() {
+		if wu.UnfinishedInstsCount == 0 || !wu.HasMoreToIssue() || wu.AtBarrier {
 			checked++
 			continue
 		}
@@ -116,9 +123,22 @@ func (s *SMSPSWarpScheduler) issueWarps(resourcePool *ResourcePool, store *trace
 			continue
 		}
 
+		if pipe.SharedMem && s.SharedMemBusy > 0 {
+			checked++
+			continue
+		}
+
 		if !resourcePool.Reserve(stage.Def.Unit) {
 			checked++
 			continue
+		}
+
+		if pipe.SharedMem {
+			s.SharedMemBusy = uint64(pipe.SharedWavefronts) * SharedMemCyclesPerWavefront
+		}
+
+		if pipe.Barrier {
+			wu.AtBarrier = true
 		}
 
 		wu.Scoreboard.MarkIssued(pipe.SrcRegs, pipe.DstRegs)

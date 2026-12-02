@@ -36,7 +36,7 @@ func TestOpcodeMixCountsEveryInstruction(t *testing.T) {
 		if i > 0 && op.Count > mix.Opcodes[i-1].Count {
 			t.Errorf("opcodes not sorted by count at %d", i)
 		}
-		if op.Match != "exact" && op.Match != "similar" && op.Match != "default" {
+		if op.Match != "exact" && op.Match != "family" && op.Match != "similar" && op.Match != "default" {
 			t.Errorf("%s: unexpected match %q", op.Opcode, op.Match)
 		}
 	}

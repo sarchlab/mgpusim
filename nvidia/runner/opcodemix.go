@@ -15,7 +15,7 @@ import (
 type OpcodeCount struct {
 	Opcode   string `json:"opcode"`
 	Count    uint64 `json:"count"`
-	Match    string `json:"match"`    // exact, similar or default
+	Match    string `json:"match"`    // exact, family, similar or default
 	Template string `json:"template"` // the PipelineTable entry used
 }
 

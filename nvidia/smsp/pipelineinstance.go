@@ -22,6 +22,14 @@ type PipelineInstance struct {
 	Done                  bool
 	SrcRegsReleased       bool
 	DstRegsReleased       bool
+	// SharedMem marks a shared-memory access; it needs the SMSP's share of
+	// the shared-memory banks for SharedWavefronts x
+	// SharedMemCyclesPerWavefront cycles.
+	SharedMem        bool
+	SharedWavefronts int
+	// Barrier marks a BAR.SYNC: after it issues, the warp waits until every
+	// warp of its thread block has reached the barrier.
+	Barrier bool
 }
 
 func NewPipelineInstance(inst *trace.InstructionTrace, warp *SMSPWarpUnit) *PipelineInstance {
@@ -42,6 +50,13 @@ func NewPipelineInstance(inst *trace.InstructionTrace, warp *SMSPWarpUnit) *Pipe
 		DstRegs:           dstRegs,
 		PC:                0,
 		Done:              false,
+		Barrier:           IsBarrierOpcode(inst.OpCode.String()),
+	}
+	for _, st := range tpl.Stages {
+		if st.Name == sharedMemStageName {
+			p.SharedMem = true
+			p.SharedWavefronts = max(inst.SharedWavefronts, 1)
+		}
 	}
 	p.advanceToNextActiveStage()
 	p.OperandReadStageIndex = p.PC
