@@ -611,6 +611,11 @@ func (s *SchedulerImpl) evalSWaitCnt(
 		done = false
 	}
 
+	if done && inst.VMCNT == 0 && wf.state().VectorReadVisibleAt > s.cu.CurrentTime() {
+		s.cu.comp.TickAt(wf.state().VectorReadVisibleAt)
+		return false, false
+	}
+
 	if done {
 		// The outstanding memory accesses the S_WAITCNT was waiting on have
 		// drained to the requested counts: mark the end of that wait.

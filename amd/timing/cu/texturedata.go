@@ -59,6 +59,12 @@ func (u *textureUnit) writeback() bool {
 		})
 		u.cu.comp.TaskTracker().EndTask(b.Task)
 	}
+	if b.FirstRead {
+		s.FirstReadWrittenAt = u.cu.CurrentTime()
+	}
+	if b.ReadDepth > 0 {
+		u.publishReadCompletion(b)
+	}
 	if b.Last {
 		w := u.cu.wave(b.Wave)
 		if u.cu.instruction(b.Inst).FormatType == insts.FLAT {

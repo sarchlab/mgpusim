@@ -84,6 +84,7 @@ type Builder struct {
 	vecMemTransPipelineStages int
 	vecMemTransPipelineWidth  int
 	cuMemPipelineBufferSize   int
+	l1vSetIndexing            cache.SetIndexing
 	l1vNumWays                int
 	l1vTLBSets, l1vTLBWays    int
 	l1vCacheSize              uint64
@@ -267,6 +268,12 @@ func (b Builder) WithL1VTLBGeometry(sets, ways int) Builder {
 		panic("invalid vector L1 TLB geometry")
 	}
 	b.l1vTLBSets, b.l1vTLBWays = sets, ways
+	return b
+}
+
+// WithL1VSetIndexing selects how vector L1 maps a cache line to a set.
+func (b Builder) WithL1VSetIndexing(indexing cache.SetIndexing) Builder {
+	b.l1vSetIndexing = indexing
 	return b
 }
 
@@ -735,6 +742,7 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
 			spec.BatchWidth = b.texture.BatchWidth
 			spec.ReadBanks = b.texture.L1ReadBanks
+			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}}
 			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
 			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)
@@ -833,6 +841,9 @@ func (b *Builder) buildL1VCaches() {
 	spec.NumBanks = 4
 	spec.Log2BlockSize = b.log2VectorCacheLineSize
 	spec.NumWays = b.l1vNumWays
+	if b.l1vSetIndexing != (cache.SetIndexing{}) {
+		spec.SetIndexing = b.l1vSetIndexing
+	}
 	spec.NumMSHREntries = 128
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle

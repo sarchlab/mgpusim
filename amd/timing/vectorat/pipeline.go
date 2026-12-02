@@ -228,6 +228,10 @@ func (m *pipeline) receiveMemory() bool {
 			c.TaskTracker().EndReqOut(s.MemTask)
 			s.MemID, s.MemTask = 0, 0
 			g.Completed++
+			if read && g.Completed == len(g.Slots) && c.Spec.ReadReplayCycles > 0 {
+				cycles := batchReadReplays(c.Spec, g) * c.Spec.ReadReplayCycles
+				g.DataReadyAt += timing.VTimeInPicoSec(cycles) * c.Spec.Freq.Period()
+			}
 			return true
 		}
 	}

@@ -36,6 +36,11 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			}
 		}
 	}
+	// Only real read batches participate in the completion notification.
+	if len(batches) > 0 && u.cu.comp.Spec.Texture.modelsReadCompletion() && u.addresses.isLoadInst(op.Inst()) {
+		batches[0].FirstRead = true
+		batches[len(batches)-1].ReadDepth = readPositionDepth(&addrs, mask, size*words)
+	}
 	// Indexed BUFFER lanes outside the descriptor bounds write zero without a
 	// memory request. They share the CU's ordered return and register ports.
 	if zeros := op.EXEC() &^ mask; zeros != 0 {

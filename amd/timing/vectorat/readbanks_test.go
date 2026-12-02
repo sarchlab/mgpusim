@@ -61,3 +61,36 @@ func TestL1ReadBanksArbitrateOnlyReadyWordsAcrossBatches(t *testing.T) {
 		t.Fatalf("bank-0 conflict did not reserve exactly one more cycle: %+v", c.State.Groups)
 	}
 }
+
+func TestBatchReadReplayTiming(t *testing.T) {
+	spec := DefaultSpec()
+	spec.ReadBanks, spec.ReadReplayCycles = 8, 5
+	_, c := testAT(t, spec, 8)
+	// Different tags in the same bank, selecting matching dword positions.
+	var reqs []messaging.Msg
+	for _, addr := range []uint64{0, 512, 1024} {
+		reqs = append(reqs, messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(),
+			Payload: memprotocol.ReadReq{Address: addr, AccessByteSize: 128}})
+	}
+	env := vectorbatch.WithReadWords(vectorbatch.Request(c.NewID(), reqs), [][]uint64{{1}, {1}, {1}})
+	c.Ports.Top.Deliver(env)
+	for range reqs {
+		modelingtest.Tick(c)
+		translatedReply(c, outgoing(t, c.Ports.Translation), 0)
+	}
+	modelingtest.Tick(c)
+	for range reqs {
+		memoryReply(c, outgoing(t, c.Ports.Bottom), 1)
+	}
+	modelingtest.Tick(c)
+	period := spec.Freq.Period()
+	g := c.State.Groups[0]
+	if g.DataReadyAt != c.CurrentTime()+12*period || c.State.ReadBankFreeAt[1] != c.CurrentTime()+3*period {
+		t.Fatalf("3 bank accesses plus 2 assembly replays: ready=%d, bank free=%d", g.DataReadyAt, c.State.ReadBankFreeAt[1])
+	}
+	g.Slots[1].Words = []uint64{2}
+	g.Slots[2].PhysicalAddress = 128
+	if n := batchReadReplays(spec, &g); n != 0 {
+		t.Fatalf("distinct positions or tag banks caused %d replays", n)
+	}
+}
