@@ -20,6 +20,7 @@ type Spec struct {
 	Log2LineSize, Log2PageSize, Log2CombineSize uint64
 	NumBanks, Width, BatchWidth                 int
 	ReadBanks                                   int // one dword per bank per cycle on the L1 return path
+	ReadReplayCycles                            int // additional assembly latency per conflicting word in a batch
 }
 
 func DefaultSpec() Spec {
@@ -86,7 +87,8 @@ type pipeline struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
 	s := c.Spec
-	if s.ReadBanks < 0 || s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||
+	if s.ReadReplayCycles < 0 || (s.ReadReplayCycles > 0 && s.ReadBanks == 0) || s.ReadBanks < 0 ||
+		s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||
 		s.Log2PageSize >= 64 || s.Log2CombineSize >= 64 || s.Log2LineSize > min(s.Log2CombineSize, s.Log2PageSize) {
 		panic("invalid vector AT configuration")
 	}

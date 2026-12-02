@@ -78,6 +78,11 @@ CFD_COMPLETE = {
 }
 
 
+def measured_strided_access_series():
+    reference = read_reference(reference_paths("v1.2"))
+    return [series for series in reference["series"] if series["benchmark"] == "strided_access"]
+
+
 @unittest.skipUnless(INGEST and ADMIN, "needs CALIBRATION_REPORT_TEST_DSN and _ADMIN_DSN")
 class DatabaseTest(unittest.TestCase):
     def setUp(self):
@@ -201,10 +206,14 @@ class DatabaseTest(unittest.TestCase):
         self.assertTrue(failed["reason"].startswith(reason[:-1]))
 
     def test_strided_access_pairs_historical_symbol(self):
-        measured = read_reference(reference_paths("v1.2")[-1:])["series"]
+        measured = measured_strided_access_series()
         # Replay actual global and buffer series in the same benchmark, including
         # a legacy source file with its former optional display name.
-        reference = {"series": [measured[0], {**measured[700], "hardware": "MI300X VF kernel time (median)"}]}
+        global_series, buffer_series = (
+            next(series for series in measured if series["parameters"]["load_mode"] == mode)
+            for mode in ("global", "buffer")
+        )
+        reference = {"series": [global_series, {**buffer_series, "hardware": "MI300X VF kernel time (median)"}]}
         tag = f"test-{uuid.uuid4().hex[:12]}"
         with patch("builtins.print") as output:
             plan(reference, Namespace(benchmark="strided_access", tag=tag, run_id="1",
@@ -250,7 +259,7 @@ class DatabaseTest(unittest.TestCase):
             self.sweep(key, [0], [COMPLETE] * 3)
 
     def test_a_batch_records_every_case_after_its_budget_expires(self):
-        measured = read_reference(reference_paths("v1.2")[-1:])["series"]
+        measured = measured_strided_access_series()
         reference = {"series": measured[:185]}
         tag = f"test-{uuid.uuid4().hex[:12]}"
         with patch("builtins.print") as output:

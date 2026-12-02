@@ -18,13 +18,14 @@ type InstructionState struct {
 	ExecutionPending bool
 }
 type WaveState struct {
-	ID            uint64
-	Generation    uint32
-	Group, Index  int
-	StopFetch     bool
-	Execution     wavefront.ExecutionState
-	HasScoreboard bool
-	Scoreboard    Scoreboard
+	VectorReadVisibleAt timing.VTimeInPicoSec // zero-count wait must observe all completed reads
+	ID                  uint64
+	Generation          uint32
+	Group, Index        int
+	StopFetch           bool
+	Execution           wavefront.ExecutionState
+	HasScoreboard       bool
+	Scoreboard          Scoreboard
 }
 type WorkGroupState struct {
 	Occupied bool

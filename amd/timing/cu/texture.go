@@ -19,11 +19,23 @@ import (
 // TextureSpec configures the grouped vector memory path. The zero value selects
 // the conventional vector memory unit. Both pipelines admit one batch per cycle.
 type TextureSpec struct {
-	TALatency      int `json:"ta_latency"`
-	L1ReadBanks    int `json:"l1_read_banks"` // dword banks on the L1V return path; zero disables arbitration
-	TDLatency      int `json:"td_latency"`
-	BatchWidth     int `json:"batch_width"`     // maximum cache-line requests in an envelope
-	WritebackWidth int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+	TALatency          int `json:"ta_latency"`
+	L1ReadBanks        int `json:"l1_read_banks"`         // dword banks on the L1V return path; zero disables arbitration
+	L1ReadReplayCycles int `json:"l1_read_replay_cycles"` // cycles per additional word at one tag/data position in a batch
+	// Zero-count wait visibility delays, calibrated jointly with cache timing.
+	ReadNoticeAfterHandoff    int `json:"read_notice_after_handoff"`
+	ReadNoticeAfterFirstWrite int `json:"read_notice_after_first_write"`
+	ReadNoticeAfterLastWrite  int `json:"read_notice_after_last_write"`
+	// Additional half cycles per extra distinct word at the busiest SIMD16 position.
+	ExtraWordHalfCycles int `json:"extra_word_half_cycles"`
+	TDLatency           int `json:"td_latency"`
+	BatchWidth          int `json:"batch_width"`     // maximum cache-line requests in an envelope
+	WritebackWidth      int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+}
+
+func (s TextureSpec) modelsReadCompletion() bool {
+	return max(s.ReadNoticeAfterHandoff, s.ReadNoticeAfterFirstWrite,
+		s.ReadNoticeAfterLastWrite, s.ExtraWordHalfCycles) > 0
 }
 
 func (s TextureSpec) enabled() bool { return s != (TextureSpec{}) }
@@ -32,8 +44,11 @@ func (s TextureSpec) validate(limit int) {
 	if !s.enabled() {
 		return
 	}
-	if s.L1ReadBanks < 0 {
-		panic("cu: negative L1 read bank count")
+	if s.L1ReadBanks < 0 || s.L1ReadReplayCycles < 0 || (s.L1ReadReplayCycles > 0 && s.L1ReadBanks == 0) {
+		panic("cu: invalid L1 read bank or replay timing")
+	}
+	if min(s.ReadNoticeAfterHandoff, s.ReadNoticeAfterFirstWrite, s.ReadNoticeAfterLastWrite, s.ExtraWordHalfCycles) < 0 {
+		panic("cu: negative vector read completion latency")
 	}
 	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
 		panic("cu: TA and TD require positive latencies and widths, and an in-flight limit that fits a batch")
@@ -81,6 +96,9 @@ type textureBatch struct {
 	ID, Inst, Task uint64
 	Wave           waveHandle
 	Members        []textureMember
+	FirstRead      bool // first real read batch of this instruction
+	ReadDepth      int  // on its last real read batch only
+	HandedOffAt    timing.VTimeInPicoSec
 	Last           bool
 	ZeroLanes      uint64 // local BUFFER bounds result; these lanes issue no memory requests
 }
@@ -97,6 +115,8 @@ type textureState struct {
 	Member, Destination int                   // cursor within the complete batch at TD's exit
 	TAWait              tasks.MilestoneKind   // current reason the head batch cannot leave TA
 	TAOfferedAt         timing.VTimeInPicoSec // start of the pending link handoff
+	FirstReadWrittenAt  timing.VTimeInPicoSec // batches retire in instruction order
+	ReadNoticeAt        timing.VTimeInPicoSec // next CU-wide read-completion notification
 	Partial             []partialTextureValue // only for values crossing a cache block
 }
 
@@ -247,6 +267,9 @@ func (u *textureUnit) releaseTA(id uint64) {
 	s.TAOfferedAt = 0
 	u.cu.comp.TaskTracker().EndTask(b.Task)
 	b.ID, b.Task = id, u.pipelineTask(b.Inst, "TD")
+	if b.ReadDepth > 0 {
+		b.HandedOffAt = u.cu.CurrentTime()
+	}
 	s.InFlight += b.slots()
 	s.Outstanding = append(s.Outstanding, b)
 }

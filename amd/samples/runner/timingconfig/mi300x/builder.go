@@ -143,8 +143,8 @@ func MakeBuilder() Builder {
 		// single work-item touches only its own XCD's L2, so the cache_latency
 		// pointer chase sees 4 MB here, not the device-wide aggregate.
 		l2CacheSize: 4 * mem.MB,
-		// At the reference clock, 124 cycles of L2 bank latency are about 74 ns.
-		l2BankLatency: 124,
+		// Fitted with the vector read return path against the L2 pointer-chase plateau.
+		l2BankLatency: 100,
 		// MI300X adds a 256 MB MALL (Memory-Attached Last-Level / Infinity
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
@@ -152,7 +152,10 @@ func MakeBuilder() Builder {
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
 		numMemoryBank:   16,
-		texture:         cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4, L1ReadBanks: 8},
+		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+			L1ReadBanks: 8, L1ReadReplayCycles: 5,
+			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
+		},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
 		// and 128 B for vector L1 and L2.
 		log2CacheLineSize:              6,
@@ -613,6 +616,7 @@ func (b *Builder) buildSAs() {
 		WithL1VCacheSize(32*mem.KB).
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
+		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
 		WithL1VTLBGeometry(1, 32).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
@@ -821,7 +825,9 @@ func (b *Builder) buildDRAMControllers() {
 		spec.Freq = 1 * timing.GHz
 		spec.NumBanks = 16
 		spec.BankPipelineWidth = 1
-		spec.BankPipelineDepth = 5
+		// Model the extra round trip beyond MALL on a dependent HBM read.
+		// The pipeline can still accept one request per bank per nanosecond.
+		spec.BankPipelineDepth = 96
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
 		spec.PostPipelineBufSize = 128
@@ -976,6 +982,9 @@ func (b *Builder) buildL2TLB() {
 	spec.NumSets = 64
 	spec.NumMSHREntries = 64
 	spec.NumReqPerCycle = 1024
+	// L1 vector TLB capacity probes measure roughly 58 ns of additional
+	// latency for a resident L2 translation, including the return path.
+	spec.Latency = 96
 	spec.Log2PageSize = b.log2PageSize
 
 	spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.translation}}
