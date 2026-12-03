@@ -32,9 +32,13 @@ func DefaultSpec() Spec {
 
 // Config describes the GPU to build.
 type Config struct {
-	NumSMs            uint64
-	NumSMSPsPerSM     uint64
-	L2CacheSize       uint64
+	NumSMs        uint64
+	NumSMSPsPerSM uint64
+	L2CacheSize   uint64
+	// L1CacheSize and L1CacheWays describe the L1 vector cache that the
+	// SMSPs of one SM share. Zero keeps the SM builder's default.
+	L1CacheSize       uint64
+	L1CacheWays       int
 	NumMemoryBanks    int
 	Log2CacheLineSize uint64
 	L2BankLatency     int
@@ -166,6 +170,7 @@ func (b Builder) buildSMs(
 		WithSMSPsCount(b.cfg.NumSMSPsPerSM).
 		WithLog2CacheLineSize(b.cfg.Log2CacheLineSize).
 		WithL1AddressMapper(l1AddressMapper).
+		WithL1Cache(b.cfg.L1CacheSize, b.cfg.L1CacheWays).
 		WithSM2SMSPWarpIssueLatency(b.cfg.SM2SMSPWarpIssueLatency).
 		WithSMReceiveGPULatency(b.cfg.SMReceiveGPULatency).
 		WithSMSPResponseHandleWidth(b.cfg.SMSPResponseHandleWidth).

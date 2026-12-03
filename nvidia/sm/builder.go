@@ -21,8 +21,14 @@ func DefaultSpec() Spec {
 	return Spec{Freq: 1 * timing.GHz}
 }
 
+// Defaults of the L1 vector cache that the SMSPs of an SM share.
+const (
+	DefaultL1CacheSize = 224 * mem.KB
+	DefaultL1CacheWays = 64
+)
+
 // SMBuilder builds SMs. Each SM contains its SMSPs and one L1 vector cache
-// per SMSP.
+// that all of its SMSPs share, as on NVIDIA GPUs (the L1 is per SM).
 type SMBuilder struct {
 	traces    *trace.Store
 	toGPU     messaging.RemotePort
@@ -32,6 +38,8 @@ type SMBuilder struct {
 	smspsCount        uint64
 	log2CacheLineSize uint64
 	l1AddressMapper   mem.AddressMapper
+	l1CacheSize       uint64
+	l1CacheWays       int
 
 	SM2SMSPWarpIssueLatency uint64
 	SMReceiveGPULatency     uint64
@@ -45,6 +53,8 @@ func MakeBuilder() SMBuilder {
 		freq:              DefaultSpec().Freq,
 		smspsCount:        4,
 		log2CacheLineSize: 7,
+		l1CacheSize:       DefaultL1CacheSize,
+		l1CacheWays:       DefaultL1CacheWays,
 	}
 }
 
@@ -69,6 +79,20 @@ func (b SMBuilder) WithSMSPsCount(count uint64) SMBuilder {
 // WithL1AddressMapper sets how the L1 caches find the L2 cache banks.
 func (b SMBuilder) WithL1AddressMapper(m mem.AddressMapper) SMBuilder {
 	b.l1AddressMapper = m
+	return b
+}
+
+// WithL1Cache sets the capacity and associativity of the SM's shared L1
+// vector cache; zero values keep the defaults.
+func (b SMBuilder) WithL1Cache(size uint64, ways int) SMBuilder {
+	if size > 0 {
+		b.l1CacheSize = size
+	}
+
+	if ways > 0 {
+		b.l1CacheWays = ways
+	}
+
 	return b
 }
 
@@ -158,8 +182,8 @@ func (b SMBuilder) buildSMSPs(s *SMController) {
 		WithMemResponseHandleWidth(b.MemResponseHandleWidth).
 		WithSharedMemBanks(smsp.NewSharedMemBanks(b.registrar, s.Name()+".SharedMem"))
 
+	memory := messaging.RemotePort(s.Name() + ".L1VCache.Top")
 	for i := range b.smspsCount {
-		memory := messaging.RemotePort(fmt.Sprintf("%s.L1VCache[%d].Top", s.Name(), i))
 		sp := smspBuilder.WithVectorMemRemote(memory).Build(fmt.Sprintf("%s.SMSP[%d]", s.Name(), i))
 		s.SMSPs = append(s.SMSPs, sp)
 	}
@@ -170,49 +194,50 @@ func (b SMBuilder) buildL1VCaches(s *SMController) {
 	spec.Freq = b.freq
 	spec.WritePolicy = "write-around"
 	spec.BankLatency = 27
-	spec.NumBanks = 1
 	spec.Log2BlockSize = b.log2CacheLineSize
-	spec.NumWays = 4
-	spec.NumMSHREntries = 16
-	spec.NumReqPerCycle = 4
-	spec.MaxInFlightRequests = 64
-	spec.NumSets = int(64 * mem.KB / (uint64(spec.NumWays) << spec.Log2BlockSize))
+	spec.NumWays = b.l1CacheWays
+	spec.NumSets = int(b.l1CacheSize / (uint64(spec.NumWays) << spec.Log2BlockSize))
+	// One cache serves all SMSPs: keep the request rate, MSHRs and in-flight
+	// requests the per-SMSP caches it replaces had together.
+	n := int(max(b.smspsCount, 1))
+	spec.NumBanks = n
+	spec.NumMSHREntries = 16 * n
+	spec.NumReqPerCycle = 4 * n
+	spec.MaxInFlightRequests = 64 * n
 	spec.Bottom = b.l1AddressMapper
 
-	for i := range b.smspsCount {
-		storage := mem.MakeStorageBuilder().
-			WithSimulation(b.registrar).
-			WithCapacity(spec.ByteSize()).
-			Build(fmt.Sprintf("%s.L1VCache[%d].Storage", s.Name(), i))
-		cache := modeling.MakeBuilder[*writethroughcache.Comp](
-			spec,
-		).WithResources(writethroughcache.Resources{Storage: storage}).
-			WithSimulation(b.registrar).
-			Build(fmt.Sprintf("%s.L1VCache[%d]", s.Name(), i))
+	storage := mem.MakeStorageBuilder().
+		WithSimulation(b.registrar).
+		WithCapacity(spec.ByteSize()).
+		Build(s.Name() + ".L1VCache.Storage")
+	cache := modeling.MakeBuilder[*writethroughcache.Comp](
+		spec,
+	).WithResources(writethroughcache.Resources{Storage: storage}).
+		WithSimulation(b.registrar).
+		Build(s.Name() + ".L1VCache")
 
-		b.buildPort(cache, "Top", spec.NumReqPerCycle)
-		b.buildPort(cache, "Bottom", spec.NumReqPerCycle)
-		b.buildPort(cache, "Control", spec.NumReqPerCycle)
+	b.buildPort(cache, "Top", spec.NumReqPerCycle)
+	b.buildPort(cache, "Bottom", spec.NumReqPerCycle)
+	b.buildPort(cache, "Control", spec.NumReqPerCycle)
 
-		s.L1VCaches = append(s.L1VCaches, cache)
-	}
+	s.L1VCaches = append(s.L1VCaches, cache)
 }
 
 func (b SMBuilder) connectSMSPs(s *SMController) {
 	smToSMSPs := directconnection.NewConnection(s.Name()+".SMToSMSPs", b.registrar, b.freq)
 	smToSMSPs.BindPort(s.Ports.ToSMSPs)
 
+	l1Top := s.L1VCaches[0].Ports.Top
+	toL1 := directconnection.NewConnection(s.Name()+".SMSPsToL1V", b.registrar, b.freq)
+	toL1.BindPort(l1Top)
+
 	for i, sp := range s.SMSPs {
-		l1Top := s.L1VCaches[i].Ports.Top
 		if s.Spec.SMSPs[i] != sp.Ports.ToSM.AsRemote() ||
 			sp.Spec.ToSM != s.Ports.ToSMSPs.AsRemote() || sp.Spec.ToVectorMem != l1Top.AsRemote() {
 			panic("built SMSP does not match SM and memory peer configuration")
 		}
 		smToSMSPs.BindPort(sp.Ports.ToSM)
-
-		conn := directconnection.NewConnection(fmt.Sprintf("%s.SMSPToL1V[%d]", s.Name(), i), b.registrar, b.freq)
-		conn.BindPort(sp.Ports.ToVectorMem)
-		conn.BindPort(l1Top)
+		toL1.BindPort(sp.Ports.ToVectorMem)
 	}
 }
 

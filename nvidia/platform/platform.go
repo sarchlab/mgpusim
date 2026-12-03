@@ -36,6 +36,13 @@ type Device struct {
 // per-block intake (GPUReceiveCTALatencyUnit) gives 1.1 cycles per block. On
 // H100 PCIe, empty_kernel at 1M-2M blocks of 32-256 threads measures
 // 1.14-1.18 cycles per block (event time slope at 1755 MHz).
+//
+// Memory latency is fitted to gpu_benchmarks' tier1 cache_latency (a
+// single-lane dependent pointer chase) on H100 PCIe at 1755 MHz: about 44
+// cycles per access while the chain fits in L1 (up to 192 KiB, 78 at 224 KiB),
+// 269 in L2 (2-16 MiB) and 658 from DRAM (64-256 MiB). The L1 is shared by the
+// SM's four SMSPs; 224 KiB with 64 ways reproduces where the L1 runs out.
+// The 24-48 MiB step (far L2 partition, 280-305 ns) is not modelled.
 func H100() Device {
 	return Device{
 		Name:                  "H100",
@@ -45,10 +52,12 @@ func H100() Device {
 			NumSMs:                             114,
 			NumSMSPsPerSM:                      4,
 			L2CacheSize:                        50 * mem.MB,
+			L1CacheSize:                        224 * mem.KB,
+			L1CacheWays:                        64,
 			NumMemoryBanks:                     4,
 			Log2CacheLineSize:                  7,
-			L2BankLatency:                      305,
-			DRAMLatency:                        490,
+			L2BankLatency:                      240,
+			DRAMLatency:                        373,
 			SMThreadCapacity:                   2048,
 			MaxCTAPerSM:                        16,
 			GPU2SMThreadBlockAllocationLatency: 7,
