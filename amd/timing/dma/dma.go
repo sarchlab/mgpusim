@@ -262,25 +262,37 @@ func (m *dmaMiddleware) processDoneRsp(
 	}
 }
 
+// removeReqFromPendingReqList removes the pending request with the given ID
+// and returns it. It keeps the order of the remaining requests and does not
+// allocate. It panics if no pending request has that ID.
 func (m *dmaMiddleware) removeReqFromPendingReqList(
 	id uint64,
 ) messaging.Msg {
-	var reqToRet messaging.Msg
-	newList := make([]messaging.Msg, 0, len(m.comp.State.PendingReqs)-1)
-	for _, r := range m.comp.State.PendingReqs {
-		if r.ID == id {
-			reqToRet = r
-		} else {
-			newList = append(newList, r)
+	list := m.comp.State.PendingReqs
+
+	for i, r := range list {
+		if r.ID != id {
+			continue
 		}
-	}
-	m.comp.State.PendingReqs = newList
 
-	if reqToRet.ID == 0 {
-		panic("not found")
+		if i == 0 {
+			// Responses mostly return in order: drop the head without
+			// moving the rest.
+			list[0] = messaging.Msg{}
+			m.comp.State.PendingReqs = list[1:]
+
+			return r
+		}
+
+		copy(list[i:], list[i+1:])
+		// Clear the vacated slot so that the message can be collected.
+		list[len(list)-1] = messaging.Msg{}
+		m.comp.State.PendingReqs = list[:len(list)-1]
+
+		return r
 	}
 
-	return reqToRet
+	panic("not found")
 }
 
 func (m *dmaMiddleware) removeReqFromProcessingReqList(id uint64) {

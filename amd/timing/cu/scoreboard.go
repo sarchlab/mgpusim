@@ -8,12 +8,21 @@ import (
 
 // Scoreboard tracks per-wavefront register availability for hazard detection.
 // Each entry stores the number of cycles until the register becomes available.
+//
+// Every counter falls by one per Tick, so the whole scoreboard is idle exactly
+// when its largest counter reaches zero. MaxBusy holds that largest counter,
+// which lets AnyBusy and an idle Tick answer without scanning the registers.
+// The counters must therefore only be written through MarkBusy, Tick and
+// Clear (or by replacing the whole Scoreboard); a counter written directly
+// leaves MaxBusy stale and is not ticked.
 type Scoreboard struct {
 	VGPRBusyUntil [256]int // cycle counter for each VGPR
 	SGPRBusyUntil [102]int // cycle counter for each SGPR
 	SCCBusyUntil  int
 	VCCBusyUntil  int
 	EXECBusyUntil int
+	// MaxBusy is the largest of the counters above.
+	MaxBusy int
 }
 
 // NewScoreboard creates a new Scoreboard with all counters at zero.
@@ -21,8 +30,15 @@ func NewScoreboard() *Scoreboard {
 	return &Scoreboard{}
 }
 
-// Tick decrements all non-zero counters by 1 each cycle.
+// Tick decrements all non-zero counters by 1 each cycle. It does nothing on
+// an idle scoreboard.
 func (s *Scoreboard) Tick() {
+	if s.MaxBusy == 0 {
+		return
+	}
+
+	s.MaxBusy--
+
 	for i := range s.VGPRBusyUntil {
 		if s.VGPRBusyUntil[i] > 0 {
 			s.VGPRBusyUntil[i]--
@@ -55,6 +71,8 @@ func (s *Scoreboard) MarkBusy(inst *insts.Inst, latency int) {
 	if latency <= 0 {
 		return
 	}
+
+	s.MaxBusy = max(s.MaxBusy, latency)
 
 	s.markOperandBusy(inst.Dst, latency)
 	s.markOperandBusy(inst.SDst, latency)
@@ -168,17 +186,7 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 
 // AnyBusy returns true if any register counter is still > 0.
 func (s *Scoreboard) AnyBusy() bool {
-	for _, v := range s.VGPRBusyUntil {
-		if v > 0 {
-			return true
-		}
-	}
-	for _, v := range s.SGPRBusyUntil {
-		if v > 0 {
-			return true
-		}
-	}
-	return s.SCCBusyUntil > 0 || s.VCCBusyUntil > 0 || s.EXECBusyUntil > 0
+	return s.MaxBusy > 0
 }
 
 // Clear resets all counters to 0.
@@ -188,6 +196,7 @@ func (s *Scoreboard) Clear() {
 	s.SCCBusyUntil = 0
 	s.VCCBusyUntil = 0
 	s.EXECBusyUntil = 0
+	s.MaxBusy = 0
 }
 
 // isSCCBranch reports whether the instruction is a conditional branch on SCC.

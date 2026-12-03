@@ -229,8 +229,7 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	wf.execution().InstBuffer = make([]byte, 64)
 	wf.execution().State = wavefront.WfRunning
 	wf.execution().InFlightInsts = 1
-	scoreboard := wf.scoreboard()
-	scoreboard.VGPRBusyUntil[7] = 9
+	markRegBusy(wf.scoreboard(), vReg(7), 9)
 	original.comp.State.InstTasks[wf.execution().InstID] = 0
 	original.comp.State.SIMDs[0].Slots = []SIMDSlotState{
 		{WF: handleOf(wf), Cycles: 2, Inst: wf.execution().InstID},
@@ -249,7 +248,7 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	if view.scoreboard() != &restored.comp.State.Waves[slotIndex(canonical.Waves[0])].Scoreboard {
 		t.Fatal("scoreboard is not canonical")
 	}
-	if view.scoreboard().VGPRBusyUntil[7] != 9 {
+	if view.scoreboard().VGPRBusyUntil[7] != 9 || view.scoreboard().MaxBusy != 9 {
 		t.Fatal("scoreboard progress was lost")
 	}
 	unit := restored.SIMDUnit[0].(*SIMDUnit)

@@ -8,6 +8,35 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
+// markRegBusy keeps the registers of op busy for latency cycles, the way an
+// instruction writing them would. Tests use it rather than writing counters
+// directly, which would leave Scoreboard.MaxBusy stale.
+func markRegBusy(sb *Scoreboard, op *insts.Operand, latency int) {
+	inst := insts.NewInst()
+	inst.Dst = op
+	sb.MarkBusy(inst, latency)
+}
+
+func vReg(index int) *insts.Operand {
+	return insts.NewVRegOperand(0, index, 1)
+}
+
+func sReg(index int) *insts.Operand {
+	return insts.NewSRegOperand(0, index, 1)
+}
+
+func sccReg() *insts.Operand {
+	return insts.NewRegOperand(0, insts.SCC, 1)
+}
+
+func vccReg() *insts.Operand {
+	return insts.NewRegOperand(0, insts.VCC, 1)
+}
+
+func execReg() *insts.Operand {
+	return insts.NewRegOperand(0, insts.EXEC, 1)
+}
+
 var _ = Describe("Scoreboard", func() {
 	var sb *Scoreboard
 
@@ -17,12 +46,12 @@ var _ = Describe("Scoreboard", func() {
 
 	Describe("Tick", func() {
 		It("should decrement all non-zero counters by 1", func() {
-			sb.VGPRBusyUntil[0] = 5
-			sb.VGPRBusyUntil[10] = 1
-			sb.SGPRBusyUntil[3] = 3
-			sb.SCCBusyUntil = 2
-			sb.VCCBusyUntil = 4
-			sb.EXECBusyUntil = 1
+			markRegBusy(sb, vReg(0), 5)
+			markRegBusy(sb, vReg(10), 1)
+			markRegBusy(sb, sReg(3), 3)
+			markRegBusy(sb, sccReg(), 2)
+			markRegBusy(sb, vccReg(), 4)
+			markRegBusy(sb, execReg(), 1)
 
 			sb.Tick()
 
@@ -35,13 +64,76 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should not decrement counters below zero", func() {
-			sb.VGPRBusyUntil[0] = 0
-			sb.SCCBusyUntil = 0
-
 			sb.Tick()
 
 			Expect(sb.VGPRBusyUntil[0]).To(Equal(0))
 			Expect(sb.SCCBusyUntil).To(Equal(0))
+			Expect(sb.MaxBusy).To(Equal(0))
+		})
+
+		It("should keep MaxBusy equal to the largest counter", func() {
+			markRegBusy(sb, vReg(0), 5)
+			markRegBusy(sb, sReg(3), 3)
+			Expect(sb.MaxBusy).To(Equal(5))
+
+			sb.Tick()
+
+			Expect(sb.MaxBusy).To(Equal(4))
+			Expect(sb.VGPRBusyUntil[0]).To(Equal(4))
+			Expect(sb.SGPRBusyUntil[3]).To(Equal(2))
+		})
+
+		It("should be idle after exactly the largest latency", func() {
+			markRegBusy(sb, vReg(7), 4)
+			markRegBusy(sb, sReg(2), 2)
+			markRegBusy(sb, execReg(), 3)
+
+			for i := 0; i < 3; i++ {
+				sb.Tick()
+				Expect(sb.AnyBusy()).To(BeTrue())
+			}
+			Expect(sb.SGPRBusyUntil[2]).To(Equal(0))
+			Expect(sb.EXECBusyUntil).To(Equal(0))
+			Expect(sb.VGPRBusyUntil[7]).To(Equal(1))
+
+			sb.Tick()
+
+			Expect(sb.AnyBusy()).To(BeFalse())
+			Expect(sb.MaxBusy).To(Equal(0))
+			Expect(*sb).To(Equal(Scoreboard{}))
+		})
+
+		It("should follow a register marked busy while others drain", func() {
+			markRegBusy(sb, vReg(1), 4)
+			sb.Tick()
+			sb.Tick()
+			sb.Tick()
+
+			// One cycle is left on v1; a shorter and a longer latency arrive.
+			markRegBusy(sb, sReg(4), 1)
+			Expect(sb.MaxBusy).To(Equal(1))
+			markRegBusy(sb, vReg(2), 8)
+			Expect(sb.MaxBusy).To(Equal(8))
+
+			sb.Tick()
+			Expect(sb.VGPRBusyUntil[1]).To(Equal(0))
+			Expect(sb.SGPRBusyUntil[4]).To(Equal(0))
+			Expect(sb.AnyBusy()).To(BeTrue())
+
+			for i := 0; i < 7; i++ {
+				Expect(sb.AnyBusy()).To(BeTrue())
+				sb.Tick()
+			}
+			Expect(sb.AnyBusy()).To(BeFalse())
+			Expect(*sb).To(Equal(Scoreboard{}))
+		})
+
+		It("should not shorten a register that is already busy for longer", func() {
+			markRegBusy(sb, vReg(1), 8)
+			markRegBusy(sb, vReg(1), 4)
+
+			Expect(sb.VGPRBusyUntil[1]).To(Equal(8))
+			Expect(sb.MaxBusy).To(Equal(8))
 		})
 	})
 
@@ -103,6 +195,7 @@ var _ = Describe("Scoreboard", func() {
 			sb.MarkBusy(inst, 0)
 
 			Expect(sb.VGPRBusyUntil[0]).To(Equal(0))
+			Expect(sb.AnyBusy()).To(BeFalse())
 		})
 
 		It("should mark SDst busy", func() {
@@ -118,7 +211,7 @@ var _ = Describe("Scoreboard", func() {
 
 	Describe("HasHazard", func() {
 		It("should return true when src reads a busy VGPR", func() {
-			sb.VGPRBusyUntil[3] = 10
+			markRegBusy(sb, vReg(3), 10)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewVRegOperand(0, 3, 1)
@@ -127,7 +220,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should return false when no dependency", func() {
-			sb.VGPRBusyUntil[3] = 10
+			markRegBusy(sb, vReg(3), 10)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewVRegOperand(0, 5, 1)
@@ -136,7 +229,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check multi-register source operands", func() {
-			sb.VGPRBusyUntil[4] = 5
+			markRegBusy(sb, vReg(4), 5)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewVRegOperand(0, 2, 4)
@@ -145,7 +238,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check SGPR source operands", func() {
-			sb.SGPRBusyUntil[7] = 3
+			markRegBusy(sb, sReg(7), 3)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewSRegOperand(0, 7, 1)
@@ -154,7 +247,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check SCC hazard", func() {
-			sb.SCCBusyUntil = 2
+			markRegBusy(sb, sccReg(), 2)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewRegOperand(253, insts.SCC, 1)
@@ -163,7 +256,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check VCC hazard", func() {
-			sb.VCCBusyUntil = 2
+			markRegBusy(sb, vccReg(), 2)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewRegOperand(106, insts.VCCLO, 1)
@@ -172,7 +265,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check EXEC hazard", func() {
-			sb.EXECBusyUntil = 2
+			markRegBusy(sb, execReg(), 2)
 
 			inst := insts.NewInst()
 			inst.Src0 = insts.NewRegOperand(126, insts.EXECLO, 1)
@@ -189,7 +282,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check Addr operand", func() {
-			sb.VGPRBusyUntil[10] = 3
+			markRegBusy(sb, vReg(10), 3)
 
 			inst := insts.NewInst()
 			inst.Addr = insts.NewVRegOperand(0, 10, 1)
@@ -198,7 +291,7 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should check Data operand", func() {
-			sb.VGPRBusyUntil[20] = 3
+			markRegBusy(sb, vReg(20), 3)
 
 			inst := insts.NewInst()
 			inst.Data = insts.NewVRegOperand(0, 20, 1)
@@ -209,12 +302,12 @@ var _ = Describe("Scoreboard", func() {
 
 	Describe("Clear", func() {
 		It("should reset all counters to 0", func() {
-			sb.VGPRBusyUntil[0] = 10
-			sb.VGPRBusyUntil[100] = 5
-			sb.SGPRBusyUntil[50] = 3
-			sb.SCCBusyUntil = 7
-			sb.VCCBusyUntil = 2
-			sb.EXECBusyUntil = 1
+			markRegBusy(sb, vReg(0), 10)
+			markRegBusy(sb, vReg(100), 5)
+			markRegBusy(sb, sReg(50), 3)
+			markRegBusy(sb, sccReg(), 7)
+			markRegBusy(sb, vccReg(), 2)
+			markRegBusy(sb, execReg(), 1)
 
 			sb.Clear()
 
@@ -224,6 +317,21 @@ var _ = Describe("Scoreboard", func() {
 			Expect(sb.SCCBusyUntil).To(Equal(0))
 			Expect(sb.VCCBusyUntil).To(Equal(0))
 			Expect(sb.EXECBusyUntil).To(Equal(0))
+			Expect(sb.MaxBusy).To(Equal(0))
+			Expect(sb.AnyBusy()).To(BeFalse())
+		})
+
+		It("should leave an idle scoreboard that can be marked busy again", func() {
+			markRegBusy(sb, vReg(0), 10)
+			sb.Clear()
+			sb.Tick()
+			Expect(*sb).To(Equal(Scoreboard{}))
+
+			markRegBusy(sb, vReg(0), 2)
+			Expect(sb.AnyBusy()).To(BeTrue())
+			sb.Tick()
+			sb.Tick()
+			Expect(sb.AnyBusy()).To(BeFalse())
 		})
 	})
 
@@ -233,27 +341,27 @@ var _ = Describe("Scoreboard", func() {
 		})
 
 		It("should return true when a VGPR is busy", func() {
-			sb.VGPRBusyUntil[5] = 3
+			markRegBusy(sb, vReg(5), 3)
 			Expect(sb.AnyBusy()).To(BeTrue())
 		})
 
 		It("should return true when an SGPR is busy", func() {
-			sb.SGPRBusyUntil[2] = 1
+			markRegBusy(sb, sReg(2), 1)
 			Expect(sb.AnyBusy()).To(BeTrue())
 		})
 
 		It("should return true when SCC is busy", func() {
-			sb.SCCBusyUntil = 1
+			markRegBusy(sb, sccReg(), 1)
 			Expect(sb.AnyBusy()).To(BeTrue())
 		})
 
 		It("should return true when VCC is busy", func() {
-			sb.VCCBusyUntil = 1
+			markRegBusy(sb, vccReg(), 1)
 			Expect(sb.AnyBusy()).To(BeTrue())
 		})
 
 		It("should return true when EXEC is busy", func() {
-			sb.EXECBusyUntil = 1
+			markRegBusy(sb, execReg(), 1)
 			Expect(sb.AnyBusy()).To(BeTrue())
 		})
 	})
@@ -323,7 +431,7 @@ func TestFP64FMACWaitsForAccumulatorPair(t *testing.T) {
 
 	for _, reg := range []int{0, 1} {
 		scoreboard := NewScoreboard()
-		scoreboard.VGPRBusyUntil[reg] = 1
+		markRegBusy(scoreboard, vReg(reg), 1)
 		if !scoreboard.HasHazard(inst) {
 			t.Fatalf("FMAC did not wait for incoming accumulator register v%d", reg)
 		}
@@ -346,7 +454,7 @@ func TestCDNA3VOP2WaitsForFP32Accumulator(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := insts.NewDisassembler()
 			scoreboard := NewScoreboard()
-			scoreboard.VGPRBusyUntil[7] = 1
+			markRegBusy(scoreboard, vReg(7), 1)
 
 			legacy, err := d.Decode(tc.word)
 			if err != nil {
