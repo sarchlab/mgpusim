@@ -50,6 +50,12 @@ func (u *textureUnit) writeback() bool {
 		s.Destination = 0
 		s.Member++
 	}
+	u.retireBatch(b)
+	return true
+}
+
+func (u *textureUnit) retireBatch(b textureBatch) {
+	s := u.state()
 	s.Member = 0
 	s.TD.Pop()
 	s.InFlight -= b.slots()
@@ -63,7 +69,7 @@ func (u *textureUnit) writeback() bool {
 		s.FirstReadWrittenAt = u.cu.CurrentTime()
 	}
 	if b.ReadDepth > 0 {
-		s.InstructionNoticeAt = u.readCompletionTime(b)
+		s.InstructionNoticeAt = u.scheduleReadNotice(b)
 	}
 	if b.Last {
 		w := u.cu.wave(b.Wave)
@@ -76,7 +82,6 @@ func (u *textureUnit) writeback() bool {
 		u.cu.markInstDataReturned(b.Inst, "TD")
 		u.cu.completeInstruction(w, b.Inst)
 	}
-	return true
 }
 
 // Destination is the next unexamined lane in this local zero-write batch.

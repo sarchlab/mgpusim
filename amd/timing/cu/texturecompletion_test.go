@@ -49,7 +49,7 @@ func TestSharedReadNotice(t *testing.T) {
 	engine.now = 100 * period
 	u.state().FirstReadWrittenAt = 90 * period
 	publish := func(batch textureBatch) {
-		c.wave(batch.Wave).state().recordVMCompletion(u.readCompletionTime(batch), c.CurrentTime())
+		c.wave(batch.Wave).state().recordVMCompletion(u.scheduleReadNotice(batch), c.CurrentTime())
 	}
 	publish(textureBatch{Wave: a.handle, HandedOffAt: 60 * period, ReadDepth: 2})
 	if a.state().vmCountReadyAt(0) != 136*period {

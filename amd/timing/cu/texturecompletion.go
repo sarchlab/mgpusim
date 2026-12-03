@@ -35,8 +35,8 @@ func readPositionDepth(addrs *[64]uint64, mask uint64, bytesPerLane int) int {
 
 // In-order TD writeback makes FirstReadWrittenAt valid until this load's
 // last data batch. Reads completing while a CU notification is pending can
-// share it. A wave still waits for its own latest outstanding notification.
-func (u *textureUnit) readCompletionTime(b textureBatch) timing.VTimeInPicoSec {
+// share it. Each load retains its own visibility deadline.
+func (u *textureUnit) scheduleReadNotice(b textureBatch) timing.VTimeInPicoSec {
 	c := u.cu.comp
 	s := u.state()
 	now, period := c.CurrentTime(), c.Spec.Freq.Period()
@@ -54,7 +54,8 @@ func (u *textureUnit) readCompletionTime(b textureBatch) timing.VTimeInPicoSec {
 }
 
 // TD writes results in order. A younger writeback may share an outstanding
-// notification, but cannot retire its counter credit before an older one.
+// notification, but cannot retire its counter credit before an older TD writeback.
+// Independent VM counter users (e.g. FLAT to LDS) complete on their own path.
 func (w *WaveState) recordVMCompletion(at, now timing.VTimeInPicoSec) {
 	pending := w.VMCompletionTimes
 	first := 0
