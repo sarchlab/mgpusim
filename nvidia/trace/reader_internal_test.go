@@ -44,10 +44,12 @@ var memFormatCases = []memFormatCase{
 		imm:     5,
 	},
 	{
-		name: "v6 address list",
-		line: "0100 00000003 1 R1 LDG.E 1 R2 4 0 0x1000 0x2000 7 0 NoVal",
-		addr: 0x1000,
-		imm:  7,
+		// An address list is kept as base and deltas (see deltasFromAddresses).
+		name:    "v6 address list",
+		line:    "0100 00000003 1 R1 LDG.E 1 R2 4 0 0x1000 0x2000 7 0 NoVal",
+		addr:    0x1000,
+		suffix2: []int32{4096},
+		imm:     7,
 	},
 	{
 		name: "no memory access",

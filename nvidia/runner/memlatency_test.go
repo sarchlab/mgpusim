@@ -42,6 +42,10 @@ func chaseDevice() platform.Device {
 		d.GPU.DRAMLatency = v
 	}
 
+	if v := env("CHASE_FAR_LAT"); v > 0 {
+		d.GPU.L2FarLatency = v
+	}
+
 	return d
 }
 
@@ -171,6 +175,13 @@ func TestChaseCurveScan(t *testing.T) {
 	for _, kb := range []uint64{16, 32, 64, 128, 192, 208, 224, 256, 512, 2048} {
 		c := chaseSteadyCycles(t, kb<<10, 4096, true)
 		t.Logf("%6d KiB primed: %6.1f cycles = %6.1f ns", kb, c, c/1.755)
+	}
+
+	if os.Getenv("CHASE_SCAN_FAR") != "" { // the far-L2 band: slow, the primer walks the whole array
+		for _, mb := range []uint64{24, 32, 40, 48} {
+			c := chaseSteadyCycles(t, mb<<20, 4096, true)
+			t.Logf("%6d MiB primed: %6.1f cycles = %6.1f ns", mb, c, c/1.755)
+		}
 	}
 
 	c := chaseSteadyCycles(t, 256<<20, 4096, false)

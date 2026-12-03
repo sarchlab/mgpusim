@@ -30,6 +30,12 @@ type PipelineInstance struct {
 	SharedLoad       bool
 	SharedStore      bool
 	SharedWavefronts int
+	// MemReqs is the address and byte size of each request of a global
+	// access, one per cache line it touches; MemReqsSent of them have been
+	// sent and MemReqsPending have not been answered yet.
+	MemReqs        []MemReq
+	MemReqsSent    int
+	MemReqsPending int
 	// Barrier marks a BAR.SYNC: after it issues, the warp waits until every
 	// warp of its thread block has reached the barrier.
 	Barrier bool
@@ -145,6 +151,12 @@ func (p *PipelineInstance) MarkMemoryResponseReady() {
 	}
 	stage.Left = 0
 	p.advanceToNextActiveStage()
+}
+
+// MemReq is one cache-line request of a global access.
+type MemReq struct {
+	Address  uint64
+	ByteSize uint64
 }
 
 // Memory instructions are progressed by explicit request/response handling.

@@ -40,9 +40,21 @@ type Device struct {
 // Memory latency is fitted to gpu_benchmarks' tier1 cache_latency (a
 // single-lane dependent pointer chase) on H100 PCIe at 1755 MHz: about 44
 // cycles per access while the chain fits in L1 (up to 192 KiB, 78 at 224 KiB),
-// 269 in L2 (2-16 MiB) and 658 from DRAM (64-256 MiB). The L1 is shared by the
-// SM's four SMSPs; 224 KiB with 64 ways reproduces where the L1 runs out.
-// The 24-48 MiB step (far L2 partition, 280-305 ns) is not modelled.
+// 269 in L2 (2-16 MiB), 490-535 for 32-48 MiB and 658 from DRAM (64-256 MiB).
+// The L1 is shared by the SM's four SMSPs; 224 KiB with 64 ways reproduces
+// where the L1 runs out. The L2 has two partitions: an SM's near partition
+// (10 near banks, 25 MB) keeps a copy of what its SMs use, and misses to the
+// 20 home banks (50 MB) L2FarLatency cycles further away, which is the
+// 24-48 MiB step. DRAMLatency is what is left of the 658 cycles once the
+// two L2 levels are passed.
+//
+// Bandwidth: global accesses are split into one request per 128-byte line
+// they touch (see smsp.MemReqsPerCycle), and 10 DRAM channels deliver one
+// line per DRAM cycle each. DRAMFreq is fitted to gpu_benchmarks' shoc_triad
+// (cold cache): the 6.3M-element kernel takes 52 us more than the
+// 196608-element one, 1.4 TB/s for its reads and writes. Writes mostly stay
+// in the simulated L2 within a kernel, so the fitted line rate (1.1 TB/s)
+// also stands for the write-back traffic and DRAM inefficiency.
 func H100() Device {
 	return Device{
 		Name:                  "H100",
@@ -54,10 +66,15 @@ func H100() Device {
 			L2CacheSize:                        50 * mem.MB,
 			L1CacheSize:                        224 * mem.KB,
 			L1CacheWays:                        64,
-			NumMemoryBanks:                     4,
+			NumMemoryBanks:                     20,
+			L2Partitions:                       2,
+			L2MSHREntries:                      256,
 			Log2CacheLineSize:                  7,
 			L2BankLatency:                      240,
-			DRAMLatency:                        373,
+			L2FarLatency:                       320,
+			NumDRAMChannels:                    10,
+			DRAMFreq:                           840 * timing.MHz,
+			DRAMLatency:                        47,
 			SMThreadCapacity:                   2048,
 			MaxCTAPerSM:                        16,
 			GPU2SMThreadBlockAllocationLatency: 7,

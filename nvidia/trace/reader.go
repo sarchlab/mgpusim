@@ -351,6 +351,9 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 		switch inst.AddressCompress {
 		case 0:
 			next = 2 + max(active, 1)
+			if IsGlobalMemOpcode(string(inst.OpCode)) {
+				deltasFromAddresses(inst, elems[2:min(next, len(elems))])
+			}
 		case 1:
 			inst.MemAddressSuffix1 = mustAtoi(elems[3])
 			next = 4
@@ -372,6 +375,28 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 			inst.Immediate = uint64(imm)
 		}
 	}
+}
+
+// deltasFromAddresses keeps the lane addresses of a global access's
+// uncompressed address list (compress 0) as compress 2, base address and deltas, so that
+// LaneAddresses can rebuild them; the trace line itself is not kept. A list
+// whose deltas do not fit 32 bits keeps compress 0 and only its first address.
+func deltasFromAddresses(inst *InstructionTrace, addrs []string) {
+	deltas := make([]int32, 0, max(len(addrs)-1, 0))
+	prev := inst.MemAddress
+
+	for _, a := range addrs[1:] {
+		v := mustParseHex(a)
+		d := int64(v - prev)
+		if d != int64(int32(d)) {
+			return
+		}
+		deltas = append(deltas, int32(d))
+		prev = v
+	}
+
+	inst.AddressCompress = 2
+	inst.MemAddressSuffix2 = deltas
 }
 
 func mustParseHex(s string) uint64 {
