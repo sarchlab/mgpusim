@@ -11,6 +11,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/nvidia/delayline"
 	"github.com/sarchlab/mgpusim/v5/nvidia/sm"
 	"github.com/sarchlab/mgpusim/v5/nvidia/trace"
 )
@@ -49,6 +50,12 @@ type Config struct {
 	// near banks (L2Partitions > 1 only).
 	L2BankLatency int
 	L2FarLatency  int
+	// L2ArrayLatency, if positive, is the part of L2BankLatency and
+	// L2FarLatency spent in the bank itself, which is also how long the bank
+	// keeps the accessed line locked. The rest is a fixed delay on the way to
+	// the bank (a delayline in front of it), which does not hold the line, so
+	// accesses to the same line can overlap. Zero puts all of it in the bank.
+	L2ArrayLatency int
 	// L2Partitions splits the L2 into partitions (H100: 2). Zero or one
 	// builds a single L2.
 	L2Partitions int
@@ -144,18 +151,18 @@ func (b Builder) Build(name string) *GPUController {
 			drams[bank%len(drams)].Ports.Top.AsRemote()}}
 	}
 
-	var home []*writeback.Comp
-	var near [][]*writeback.Comp
+	var home []l2Bank
+	var near [][]l2Bank
 
 	if parts == 1 {
-		near = [][]*writeback.Comp{b.buildL2Banks(name+".L2Cache", b.cfg.NumMemoryBanks,
+		near = [][]l2Bank{b.buildL2Banks(name+".L2Cache", b.cfg.NumMemoryBanks,
 			b.cfg.L2CacheSize, b.cfg.L2BankLatency, dramMapper)}
 	} else {
 		home = b.buildL2Banks(name+".L2Home", b.cfg.NumMemoryBanks, b.cfg.L2CacheSize,
 			b.cfg.L2FarLatency, dramMapper)
 		homeMapper := mem.AddressMapper{InterleavingSize: line}
 		for _, h := range home {
-			homeMapper.Destinations = append(homeMapper.Destinations, h.Ports.Top.AsRemote())
+			homeMapper.Destinations = append(homeMapper.Destinations, h.top.AsRemote())
 		}
 		perPart := b.cfg.NumMemoryBanks / parts
 		for p := range parts {
@@ -171,7 +178,7 @@ func (b Builder) Build(name string) *GPUController {
 	for p, banks := range near {
 		l1Mappers[p] = mem.AddressMapper{InterleavingSize: line}
 		for _, l2 := range banks {
-			l1Mappers[p].Destinations = append(l1Mappers[p].Destinations, l2.Ports.Top.AsRemote())
+			l1Mappers[p].Destinations = append(l1Mappers[p].Destinations, l2.top.AsRemote())
 		}
 	}
 
@@ -289,10 +296,22 @@ func (b Builder) buildDRAMs(gpuName string) []*idealmemcontroller.Comp {
 
 // buildL2Banks builds n writeback L2 banks named prefix[i] that hold size
 // bytes together; bank i sends its misses to bottom(i).
+// l2Bank is an L2 cache bank and the port its requesters send to: the bank's
+// Top, or the Top of the delayline in front of it.
+type l2Bank struct {
+	cache *writeback.Comp
+	top   messaging.Port
+}
+
 func (b Builder) buildL2Banks(
 	prefix string, n int, size uint64, latency int,
 	bottom func(int) mem.AddressMapper,
-) []*writeback.Comp {
+) []l2Bank {
+	wire := 0
+	if a := b.cfg.L2ArrayLatency; a > 0 && a < latency {
+		wire, latency = latency-a, a
+	}
+
 	mshr := b.cfg.L2MSHREntries
 	if mshr <= 0 {
 		mshr = 64
@@ -311,7 +330,7 @@ func (b Builder) buildL2Banks(
 	spec.DirectoryWidth = 16
 	spec.BankWidth = 16
 
-	banks := make([]*writeback.Comp, 0, n)
+	banks := make([]l2Bank, 0, n)
 
 	for i := range n {
 		spec.Bottom = bottom(i)
@@ -328,10 +347,33 @@ func (b Builder) buildL2Banks(
 		b.buildPort(l2, "Bottom", memPortBufSize)
 		b.buildPort(l2, "Control", memPortBufSize)
 
-		banks = append(banks, l2)
+		bank := l2Bank{cache: l2, top: l2.Ports.Top}
+		if wire > 0 {
+			bank.top = b.buildDelayLine(name+".Link", wire, l2.Ports.Top)
+		}
+
+		banks = append(banks, bank)
 	}
 
 	return banks
+}
+
+// buildDelayLine builds a delayline of the given latency in front of port
+// and returns the delayline's Top.
+func (b Builder) buildDelayLine(name string, latency int, port messaging.Port) messaging.Port {
+	spec := delayline.DefaultSpec()
+	spec.Freq = b.freq
+	spec.Latency = latency
+	spec.Bottom = port.AsRemote()
+	d := modeling.MakeBuilder[*delayline.Comp](spec).WithSimulation(b.registrar).Build(name)
+	b.buildPort(d, "Top", memPortBufSize)
+	b.buildPort(d, "Bottom", memPortBufSize)
+
+	conn := b.newConnection(name + "ToBank")
+	conn.BindPort(d.Ports.Bottom)
+	conn.BindPort(port)
+
+	return d.Ports.Top
 }
 
 func (b Builder) newConnection(name string) *directconnection.Connection {
@@ -355,8 +397,8 @@ func (b Builder) connectGPUAndSMs(g *GPUController) {
 func (b Builder) connectMemory(
 	gpuName string,
 	g *GPUController,
-	near [][]*writeback.Comp,
-	home []*writeback.Comp,
+	near [][]l2Bank,
+	home []l2Bank,
 	drams []*idealmemcontroller.Comp,
 ) {
 	parts := len(near)
@@ -371,7 +413,7 @@ func (b Builder) connectMemory(
 			}
 		}
 		for _, l2 := range banks {
-			conn.BindPort(l2.Ports.Top)
+			conn.BindPort(l2.top)
 		}
 	}
 
@@ -382,10 +424,10 @@ func (b Builder) connectMemory(
 		for j := range perPart {
 			conn := b.newConnection(fmt.Sprintf("%s.NearToHome[%d]", gpuName, j))
 			for _, banks := range near {
-				conn.BindPort(banks[j].Ports.Bottom)
+				conn.BindPort(banks[j].cache.Ports.Bottom)
 			}
 			for k := j; k < len(home); k += perPart {
-				conn.BindPort(home[k].Ports.Top)
+				conn.BindPort(home[k].top)
 			}
 		}
 	}
@@ -394,7 +436,7 @@ func (b Builder) connectMemory(
 		conn := b.newConnection(fmt.Sprintf("%s.L2ToDRAM[%d]", gpuName, d))
 		conn.BindPort(dram.Ports.Top)
 		for k := d; k < len(last); k += len(drams) {
-			conn.BindPort(last[k].Ports.Bottom)
+			conn.BindPort(last[k].cache.Ports.Bottom)
 		}
 	}
 }

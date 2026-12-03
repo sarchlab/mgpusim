@@ -46,14 +46,17 @@ type Device struct {
 // (10 near banks, 25 MB) keeps a copy of what its SMs use, and misses to the
 // 20 home banks (50 MB) L2FarLatency cycles further away, which is the
 // 24-48 MiB step. DRAMLatency is what is left of the 658 cycles once the
-// two L2 levels are passed.
+// two L2 levels are passed. Of each L2 latency only L2ArrayLatency cycles
+// are spent in the bank (and hold the line); the rest is a delay line on the
+// way to it, so writes from different warps to one line overlap as on the
+// hardware instead of waiting 240 cycles for each other.
 //
 // Bandwidth: global accesses are split into one request per 128-byte line
 // they touch (see smsp.MemReqsPerCycle), and 10 DRAM channels deliver one
 // line per DRAM cycle each. DRAMFreq is fitted to gpu_benchmarks' shoc_triad
 // (cold cache): the 6.3M-element kernel takes 52 us more than the
 // 196608-element one, 1.4 TB/s for its reads and writes. Writes mostly stay
-// in the simulated L2 within a kernel, so the fitted line rate (1.1 TB/s)
+// in the simulated L2 within a kernel, so the fitted line rate (0.97 TB/s)
 // also stands for the write-back traffic and DRAM inefficiency.
 func H100() Device {
 	return Device{
@@ -72,8 +75,9 @@ func H100() Device {
 			Log2CacheLineSize:                  7,
 			L2BankLatency:                      240,
 			L2FarLatency:                       320,
+			L2ArrayLatency:                     20,
 			NumDRAMChannels:                    10,
-			DRAMFreq:                           840 * timing.MHz,
+			DRAMFreq:                           760 * timing.MHz,
 			DRAMLatency:                        47,
 			SMThreadCapacity:                   2048,
 			MaxCTAPerSM:                        16,
