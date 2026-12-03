@@ -198,7 +198,26 @@ var _ = Describe("DMAEngine", func() {
 					To(Equal(reqs[i]))
 			}
 
-			Expect(dmaMW.comp.State.PendingReqs).To(BeEmpty())
+			Expect(dmaMW.comp.State.PendingReqs).To(BeNil())
+
+			added := makeReadReq(256, 64)
+			dmaMW.comp.State.PendingReqs = append(dmaMW.comp.State.PendingReqs, added)
+
+			Expect(dmaMW.comp.State.PendingReqs).To(Equal([]messaging.Msg{added}))
+			Expect(dmaMW.removeReqFromPendingReqList(added.ID)).To(Equal(added))
+			Expect(dmaMW.comp.State.PendingReqs).To(BeNil())
+		})
+
+		It("should release the list when the requests drain in order", func() {
+			backing := dmaMW.comp.State.PendingReqs
+
+			for _, r := range reqs {
+				Expect(dmaMW.comp.State.PendingReqs).NotTo(BeNil())
+				Expect(dmaMW.removeReqFromPendingReqList(r.ID)).To(Equal(r))
+			}
+
+			Expect(dmaMW.comp.State.PendingReqs).To(BeNil())
+			Expect(backing).To(Equal(make([]messaging.Msg, len(reqs))))
 		})
 
 		It("should accept new requests after removals", func() {

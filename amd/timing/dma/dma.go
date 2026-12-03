@@ -281,6 +281,12 @@ func (m *dmaMiddleware) removeReqFromPendingReqList(
 			list[0] = messaging.Msg{}
 			m.comp.State.PendingReqs = list[1:]
 
+			if len(list) == 1 {
+				// Nothing is pending: let go of the backing array, which
+				// an empty slice would keep alive after a large copy.
+				m.comp.State.PendingReqs = nil
+			}
+
 			return r
 		}
 

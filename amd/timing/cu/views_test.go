@@ -49,7 +49,7 @@ func TestViewsResolveReplacedStateWithoutLifecycleHook(t *testing.T) {
 	s.Waves[slotIndex(g.state().Waves[0])].Execution.PC = 128
 	s.Waves[slotIndex(g.state().Waves[0])].Execution.SRegOffset = 16
 	s.Waves[slotIndex(g.state().Waves[0])].Execution.VRegOffset = 32
-	s.Waves[slotIndex(g.state().Waves[0])].Scoreboard.VGPRBusyUntil[3] = 17
+	markRegBusy(&s.Waves[slotIndex(g.state().Waves[0])].Scoreboard, vReg(3), 17)
 	s.SRegisters[16] = 43
 	s.VRegisters[0][32] = 47
 	s.Groups[g.slot].LDS = []byte{53}
@@ -69,7 +69,7 @@ func TestViewsResolveReplacedStateWithoutLifecycleHook(t *testing.T) {
 	accessor.WriteReg(insts.Regs[insts.M0], 1, 0, 0, insts.Uint32ToBytes(59))
 	w.WriteOperand(insts.NewSRegOperand(0, 0, 1), 0, 61)
 	w.WriteOperandBytes(insts.NewVRegOperand(0, 0, 1), 0, insts.Uint32ToBytes(67))
-	w.scoreboard().VGPRBusyUntil[3] = 71
+	markRegBusy(w.scoreboard(), vReg(3), 71)
 	g.state().LDS[0] = 73
 	if w.execution().M0 != 59 ||
 		s.SRegisters[16] != 61 ||
