@@ -22,7 +22,7 @@ type TextureSpec struct {
 	TALatency          int `json:"ta_latency"`
 	L1ReadBanks        int `json:"l1_read_banks"`         // dword banks on the L1V return path; zero disables arbitration
 	L1ReadReplayCycles int `json:"l1_read_replay_cycles"` // cycles per additional word at one tag/data position in a batch
-	// Zero-count wait visibility delays, calibrated jointly with cache timing.
+	// Read completion notification delays used by VM counter waits.
 	ReadNoticeAfterHandoff    int `json:"read_notice_after_handoff"`
 	ReadNoticeAfterFirstWrite int `json:"read_notice_after_first_write"`
 	ReadNoticeAfterLastWrite  int `json:"read_notice_after_last_write"`
@@ -117,6 +117,7 @@ type textureState struct {
 	TAOfferedAt         timing.VTimeInPicoSec // start of the pending link handoff
 	FirstReadWrittenAt  timing.VTimeInPicoSec // batches retire in instruction order
 	ReadNoticeAt        timing.VTimeInPicoSec // next CU-wide read-completion notification
+	InstructionNoticeAt timing.VTimeInPicoSec // from last real read through final local bounds write
 	Partial             []partialTextureValue // only for values crossing a cache block
 }
 

@@ -63,13 +63,15 @@ func (u *textureUnit) writeback() bool {
 		s.FirstReadWrittenAt = u.cu.CurrentTime()
 	}
 	if b.ReadDepth > 0 {
-		u.publishReadCompletion(b)
+		s.InstructionNoticeAt = u.readCompletionTime(b)
 	}
 	if b.Last {
 		w := u.cu.wave(b.Wave)
 		if u.cu.instruction(b.Inst).FormatType == insts.FLAT {
 			w.execution().OutstandingScalarMemAccess--
 		}
+		w.state().recordVMCompletion(s.InstructionNoticeAt, u.cu.CurrentTime())
+		s.InstructionNoticeAt = 0
 		w.execution().OutstandingVectorMemAccess--
 		u.cu.markInstDataReturned(b.Inst, "TD")
 		u.cu.completeInstruction(w, b.Inst)

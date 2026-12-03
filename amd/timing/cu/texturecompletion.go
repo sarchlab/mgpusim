@@ -2,6 +2,7 @@ package cu
 
 import (
 	"math/bits"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/sim/timing"
 )
@@ -35,7 +36,7 @@ func readPositionDepth(addrs *[64]uint64, mask uint64, bytesPerLane int) int {
 // In-order TD writeback makes FirstReadWrittenAt valid until this load's
 // last data batch. Reads completing while a CU notification is pending can
 // share it. A wave still waits for its own latest outstanding notification.
-func (u *textureUnit) publishReadCompletion(b textureBatch) {
+func (u *textureUnit) readCompletionTime(b textureBatch) timing.VTimeInPicoSec {
 	c := u.cu.comp
 	s := u.state()
 	now, period := c.CurrentTime(), c.Spec.Freq.Period()
@@ -49,6 +50,36 @@ func (u *textureUnit) publishReadCompletion(b textureBatch) {
 	} else {
 		s.ReadNoticeAt = at
 	}
-	w := u.cu.wave(b.Wave).state()
-	w.VectorReadVisibleAt = max(w.VectorReadVisibleAt, at)
+	return at
+}
+
+// TD writes results in order. A younger writeback may share an outstanding
+// notification, but cannot retire its counter credit before an older one.
+func (w *WaveState) recordVMCompletion(at, now timing.VTimeInPicoSec) {
+	pending := w.VMCompletionTimes
+	first := 0
+	for first < len(pending) && pending[first] <= now {
+		first++
+	}
+	pending = slices.Delete(pending, 0, first)
+	if n := len(pending); n > 0 {
+		at = max(at, pending[n-1])
+	}
+	if at > now {
+		pending = append(pending, at)
+	}
+	w.VMCompletionTimes = pending
+}
+
+// Called once the number still in the memory units fits the wait threshold.
+// The remaining allowance can be used by the youngest TD writebacks. Expired
+// deadlines form a prefix: if the selected deadline has passed, the required
+// prefix is already visible without modifying the queue on every wait.
+func (w *WaveState) vmCountReadyAt(limit int) timing.VTimeInPicoSec {
+	allowed := limit - w.Execution.OutstandingVectorMemAccess
+	lastRequired := len(w.VMCompletionTimes) - allowed - 1
+	if lastRequired < 0 {
+		return 0
+	}
+	return w.VMCompletionTimes[lastRequired]
 }

@@ -485,6 +485,7 @@ func TestTextureIndexedBufferBounds(t *testing.T) {
 func checkTextureBufferBounds(t *testing.T, records int) {
 	t.Helper()
 	f, w := indexedTextureWave(t, records)
+	f.u.cu.comp.Spec.Texture.ReadNoticeAfterLastWrite = 40
 	inst := w.Inst()
 	f.u.AcceptWave(w)
 	members, replied, written := 0, 0, 0
@@ -505,7 +506,14 @@ func checkTextureBufferBounds(t *testing.T, records int) {
 		if n-written > f.u.cu.comp.Spec.Texture.WritebackWidth || w.execution().OutstandingScalarMemAccess != 0 {
 			t.Fatalf("cycle %d: wrote %d VGPRs, LGKMCNT %d", cycle, n-written, w.execution().OutstandingScalarMemAccess)
 		}
+		if w.execution().OutstandingVectorMemAccess > 0 && len(w.state().VMCompletionTimes) != 0 {
+			t.Fatalf("cycle %d: counted a completion before the final bounds writes", cycle)
+		}
 		written = n
+	}
+	hasNotice := w.state().vmCountReadyAt(0) > f.u.cu.CurrentTime()
+	if hasNotice != (records > 0) || f.u.state().InstructionNoticeAt != 0 {
+		t.Fatalf("bounds result left an incorrect read notice (records=%d, pending=%v)", records, hasNotice)
 	}
 	if members != records || written != 8 || !f.u.IsIdle() || w.execution().OutstandingVectorMemAccess != 0 {
 		t.Fatalf("%d requests, %d destination writes, VMCNT %d", members, written, w.execution().OutstandingVectorMemAccess)
