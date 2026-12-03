@@ -38,15 +38,24 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    CU cycle, including store batches. The last batch decrements the wave's
    memory counters and completes the instruction.
 
-For a load, the scheduler also models when a zero vector count becomes
-visible to `s_waitcnt vmcnt(0)`. A single load's completion time is the latest
-of its last read handoff plus 76 cycles, first read batch writeback plus 24
-cycles, and last read batch writeback plus `4 + floor(1.5 × (depth − 1))`
-cycles. Here `depth` is the largest number of distinct dwords at one of 16
-dword positions within a SIMD16 slice. Broadcasts count once. Reads completing
-before a pending CU notification may share that notification. Each wave waits
-for its latest read notification. Register writes and the TD busy counter still
-end at writeback. Stores and nonzero count waits follow the existing counters.
+A load's TD writeback and its VM counter notification can occur at different
+times. The load's own notification deadline is the latest of its last read
+handoff plus 76 cycles, first read batch writeback plus 24 cycles, and last
+read batch writeback plus `4 + floor(1.5 × (depth − 1))` cycles. Here
+`depth` is the largest number of distinct dwords at one of 16 dword
+positions within a SIMD16 slice. Broadcasts count once. A load can share an
+earlier pending CU notification. Register writes and TD busy time end at
+writeback.
+
+For `s_waitcnt vmcnt(N)`, the scheduler counts both operations still in the
+memory units and TD-retired operations whose completions are not yet visible
+to this wave. For example, if one operation is still in flight at
+`vmcnt(1)`, all older TD writebacks must be visible before the wave proceeds.
+If all operations have returned, the youngest TD completion may remain
+pending. A zero threshold requires every completion. TD completions become
+visible in retirement order within a wave, so a TD store can share an older
+read's deadline. An independent counter user such as a FLAT access to LDS
+completes on its own path.
 The completion, replay, and writeback timing are empirical fits to temporal
 strided access and vector pointer chasing on MI300X.
 
