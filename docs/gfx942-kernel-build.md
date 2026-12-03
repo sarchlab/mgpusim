@@ -29,6 +29,10 @@ from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
 there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
 
+The `strided_store` sample embeds separate temporal and non-temporal objects
+assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
+Rebuild both with `make -C amd/benchmarks/microbench/stridedstore/native update-embedded`.
+
 On macOS, run the Linux toolchain in a container. With the distribution extracted
 to a local directory containing `.info/version` and `lib/llvm/bin/clang++`:
 
@@ -61,6 +65,7 @@ while IFS= read -r recipe; do
   make -B -C "$(dirname "$recipe")" update-embedded
 done
 make -B -C amd/benchmarks/dnn/gputensor/native -f Makefile.hip update-embedded
+make -B -C amd/benchmarks/microbench/stridedstore/native update-embedded
 )
 ```
 

@@ -58,6 +58,7 @@ simpleconvolution
 *.bc
 *.s
 !amd/benchmarks/microbench/stridedaccess/native/*.S
+!amd/benchmarks/microbench/stridedstore/native/*.S
 *.hipfb
 conv2d
 im2col
