@@ -12,6 +12,8 @@ import (
 // Every counter falls by one per Tick, so the whole scoreboard is idle exactly
 // when its largest counter reaches zero. MaxBusy holds that largest counter,
 // which lets AnyBusy and an idle Tick answer without scanning the registers.
+// MarkBusy raises MaxBusy only when it raises a counter, so an instruction
+// that writes no tracked register leaves the scoreboard idle.
 // The counters must therefore only be written through MarkBusy, Tick and
 // Clear (or by replacing the whole Scoreboard); a counter written directly
 // leaves MaxBusy stale and is not ticked.
@@ -72,20 +74,25 @@ func (s *Scoreboard) MarkBusy(inst *insts.Inst, latency int) {
 		return
 	}
 
-	s.MaxBusy = max(s.MaxBusy, latency)
-
 	s.markOperandBusy(inst.Dst, latency)
 	s.markOperandBusy(inst.SDst, latency)
 
 	// Scalar ALU instructions implicitly write SCC.
 	if inst.ExeUnit == insts.ExeUnitScalar {
-		s.SCCBusyUntil = max(s.SCCBusyUntil, latency)
+		s.raise(&s.SCCBusyUntil, latency)
 	}
 
 	// VOPC comparison instructions implicitly write VCC.
 	if inst.Format != nil && inst.FormatType == insts.VOPC {
-		s.VCCBusyUntil = max(s.VCCBusyUntil, latency)
+		s.raise(&s.VCCBusyUntil, latency)
 	}
+}
+
+// raise keeps a counter busy for at least latency cycles and keeps MaxBusy
+// the largest counter.
+func (s *Scoreboard) raise(counter *int, latency int) {
+	*counter = max(*counter, latency)
+	s.MaxBusy = max(s.MaxBusy, latency)
 }
 
 func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
@@ -102,7 +109,7 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 	if reg.IsVReg() {
 		base := reg.RegIndex()
 		for i := 0; i < regCount && base+i < 256; i++ {
-			s.VGPRBusyUntil[base+i] = max(s.VGPRBusyUntil[base+i], latency)
+			s.raise(&s.VGPRBusyUntil[base+i], latency)
 		}
 		return
 	}
@@ -110,18 +117,18 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 	if reg.IsSReg() {
 		base := reg.RegIndex()
 		for i := 0; i < regCount && base+i < 102; i++ {
-			s.SGPRBusyUntil[base+i] = max(s.SGPRBusyUntil[base+i], latency)
+			s.raise(&s.SGPRBusyUntil[base+i], latency)
 		}
 		return
 	}
 
 	switch reg.RegType {
 	case insts.SCC:
-		s.SCCBusyUntil = max(s.SCCBusyUntil, latency)
+		s.raise(&s.SCCBusyUntil, latency)
 	case insts.VCC, insts.VCCLO, insts.VCCHI:
-		s.VCCBusyUntil = max(s.VCCBusyUntil, latency)
+		s.raise(&s.VCCBusyUntil, latency)
 	case insts.EXEC, insts.EXECLO, insts.EXECHI:
-		s.EXECBusyUntil = max(s.EXECBusyUntil, latency)
+		s.raise(&s.EXECBusyUntil, latency)
 	}
 }
 

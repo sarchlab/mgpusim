@@ -198,6 +198,58 @@ var _ = Describe("Scoreboard", func() {
 			Expect(sb.AnyBusy()).To(BeFalse())
 		})
 
+		It("should stay idle when the instruction writes no register", func() {
+			inst := insts.NewInst()
+			inst.ExeUnit = insts.ExeUnitBranch
+			inst.FormatType = insts.SOPP
+			inst.Src0 = insts.NewVRegOperand(0, 1, 1)
+
+			sb.MarkBusy(inst, 3)
+
+			Expect(sb.MaxBusy).To(Equal(0))
+			Expect(sb.AnyBusy()).To(BeFalse())
+			Expect(*sb).To(Equal(Scoreboard{}))
+		})
+
+		It("should stay idle when the destination is not a register", func() {
+			inst := insts.NewInst()
+			inst.ExeUnit = insts.ExeUnitVALU
+			inst.FormatType = insts.VOP2
+			inst.Dst = insts.NewIntOperand(0, 1)
+			inst.SDst = insts.NewRegOperand(0, insts.PC, 1)
+
+			sb.MarkBusy(inst, 4)
+
+			Expect(sb.MaxBusy).To(Equal(0))
+			Expect(sb.AnyBusy()).To(BeFalse())
+		})
+
+		It("should not count registers beyond the tracked range", func() {
+			inst := insts.NewInst()
+			inst.ExeUnit = insts.ExeUnitVALU
+			inst.FormatType = insts.VOP2
+			inst.Dst = insts.NewVRegOperand(0, 254, 4)
+			inst.SDst = insts.NewSRegOperand(0, 101, 2)
+
+			sb.MarkBusy(inst, 4)
+
+			Expect(sb.VGPRBusyUntil[254]).To(Equal(4))
+			Expect(sb.VGPRBusyUntil[255]).To(Equal(4))
+			Expect(sb.SGPRBusyUntil[101]).To(Equal(4))
+			Expect(sb.MaxBusy).To(Equal(4))
+
+			// The registers past v255 and s101 are not tracked: nothing else
+			// is written, and the scoreboard drains in exactly 4 ticks.
+			want := Scoreboard{MaxBusy: 4}
+			want.VGPRBusyUntil[254], want.VGPRBusyUntil[255] = 4, 4
+			want.SGPRBusyUntil[101] = 4
+			Expect(*sb).To(Equal(want))
+			for i := 0; i < 4; i++ {
+				sb.Tick()
+			}
+			Expect(*sb).To(Equal(Scoreboard{}))
+		})
+
 		It("should mark SDst busy", func() {
 			inst := insts.NewInst()
 			inst.ExeUnit = insts.ExeUnitVALU
