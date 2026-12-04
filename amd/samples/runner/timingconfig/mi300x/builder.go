@@ -695,8 +695,8 @@ func (b *Builder) buildL2Caches() {
 		spec.DirIssueWindow = 31
 	}
 	spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
-	// The directory may issue resident store hits to one line four cycles apart
-	// while earlier stores are still traversing the bank pipeline.
+	// Allow successive store hits to a resident line to overlap in the bank,
+	// with at least four cycles between directory issues.
 	spec.SameLineWriteHitInterval = 4
 	spec.BankLatency = b.l2BankLatency
 	spec.DirLatency = 2
