@@ -108,6 +108,16 @@ func (l physicalLayout) mustStore(pAddr uint64) {
 	l.p.driver.Resources.GlobalStorage.Read(pAddr, 1)
 }
 
+// A peer access enters memory at the point shared by the owner's CUs.
+func checkPeerMemoryRoute(gpu, family string, below, peer messaging.RemotePort) bool {
+	if family == "MALL" {
+		return strings.HasPrefix(string(below), gpu+".IOD[") &&
+			strings.Contains(string(below), ".MALL[") &&
+			peer == messaging.RemotePort(strings.TrimSuffix(string(below), ".Top")+".MALLInterface.Top")
+	}
+	return strings.HasPrefix(string(below), gpu+"."+family+"[") && strings.HasPrefix(string(peer), gpu+".L2Cache[")
+}
+
 // mustRoute checks that a GPU finds an address of its own in its L2 caches
 // and in the memory below them, and that every other GPU sends accesses and
 // page copies for the address to that GPU.
@@ -115,20 +125,14 @@ func (l physicalLayout) mustRoute(gpu int, pAddr uint64) {
 	l.t.Helper()
 
 	name := fmt.Sprintf("GPU[%d]", gpu)
-	below := name + "." + l.lowerMemory + "["
 	own := l.p.rdmas[name+".RDMA"].Spec
-
-	if got := string(own.LocalModules.Find(pAddr)); !strings.HasPrefix(got, name+".L2Cache[") {
-		l.t.Fatalf("%s finds its address %#x at %s, not in its L2 caches", name, pAddr, got)
+	below := own.MigrationModules.Find(pAddr)
+	if peer := own.LocalModules.Find(pAddr); !checkPeerMemoryRoute(name, l.lowerMemory, below, peer) {
+		l.t.Fatalf("%s: routes %#x to page-copy port %s, ordinary peer port %s", name, pAddr, below, peer)
 	}
-
-	if got := string(own.MigrationModules.Find(pAddr)); !strings.HasPrefix(got, below) {
-		l.t.Fatalf("%s copies pages at %#x from and to %s", name, pAddr, got)
-	}
-
 	mover := l.p.movers[name+".DataMover"]
-	if got := string(mover.Spec.Inside.Find(pAddr)); !strings.HasPrefix(got, below) {
-		l.t.Fatalf("%s finds its address %#x at %s", mover.Name(), pAddr, got)
+	if got := mover.Spec.Inside.Find(pAddr); got != below {
+		l.t.Fatalf("%s: address %#x routed to %s, want %s", mover.Name(), pAddr, got, below)
 	}
 
 	for peer := 1; peer <= l.numGPUs; peer++ {

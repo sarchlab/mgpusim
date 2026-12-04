@@ -2,6 +2,7 @@ package dispatching
 
 import (
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
+	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
@@ -10,6 +11,10 @@ import (
 
 // A Builder can build dispatchers
 type Builder struct {
+	release func(uint64, uint64) bool
+
+	xcdPorts                       []messaging.Port
+	xcdBusy                        func() []int
 	state                          func() *State
 	sampler                        *sampling.SampledEngine
 	cp                             Parent
@@ -69,6 +74,17 @@ func (b Builder) WithPortSource(ps PortSource) Builder {
 	b.portSource = ps
 	return b
 }
+
+// WithXCDDispatchPorts supplies the independent local links of a partitioned GPU.
+// Other configurations use the single CU link.
+func (b Builder) WithXCDDispatchPorts(ports []messaging.Port, busy func() []int) Builder {
+	b.xcdPorts = ports
+	b.xcdBusy = busy
+	return b
+}
+
+// WithRelease gates the kernel response on the CP's acknowledged release.
+func (b Builder) WithRelease(f func(uint64, uint64) bool) Builder { b.release = f; return b }
 
 // WithRespondingPortName sets the name of the port that the dispatcher sends
 // kernel-completion responses through.
@@ -161,20 +177,17 @@ func (b Builder) Build(name string) Dispatcher {
 		b.state = func() *State { return &s }
 	}
 	d := &DispatcherImpl{
-		state:               b.state,
-		sampler:             b.sampler,
-		name:                name,
-		cp:                  b.cp,
-		portSource:          b.portSource,
-		respondingPortName:  b.respondingPortName,
-		dispatchingPortName: b.dispatchingPortName,
-		latencyTable: []int{
-			0,          // 0 WFs
-			0, 0, 0, 0, // 1-4 WFs
-			0, 0, 0, 0, // 5-8 WFs
-			0, 0, 0, 0, // 9-12 WFs
-			0, 0, 0, 0, // 13-16 WFs
-		},
+		release:                        b.release,
+		xcdPorts:                       b.xcdPorts,
+		xcdBusy:                        b.xcdBusy,
+		state:                          b.state,
+		sampler:                        b.sampler,
+		name:                           name,
+		cp:                             b.cp,
+		portSource:                     b.portSource,
+		respondingPortName:             b.respondingPortName,
+		dispatchingPortName:            b.dispatchingPortName,
+		latencyTable:                   make([]int, 17),
 		constantKernelOverhead:         b.constantKernelOverhead,
 		constantKernelLaunchOverhead:   b.constantKernelLaunchOverhead,
 		subsequentKernelLaunchOverhead: b.subsequentKernelLaunchOverhead,
@@ -185,6 +198,11 @@ func (b Builder) Build(name string) Dispatcher {
 		minWorkGroupDispatchCycles:     b.minWorkGroupDispatchCycles,
 	}
 
+	b.setAlgorithm(d)
+	return d
+}
+
+func (b Builder) setAlgorithm(d *DispatcherImpl) {
 	switch b.alg {
 	case "round-robin":
 		d.alg = &roundRobinAlgorithm{
@@ -218,8 +236,6 @@ func (b Builder) Build(name string) Dispatcher {
 	if da, ok := d.alg.(dieAwareAlgorithm); ok {
 		d.dieAware = da
 	}
-
-	return d
 }
 
 // NewState initializes a dispatcher before any runtime work is admitted.

@@ -240,7 +240,8 @@ func (m *ctrlMiddleware) flushIsNext() bool {
 // operations that have not started.
 func (m *ctrlMiddleware) startL2Ops() bool {
 	state := &m.comp.State
-	if state.CtrlSeq == ctrlSeqFlush || m.flushIsNext() {
+	if state.CtrlSeq == ctrlSeqFlush || state.CtrlSeq == ctrlSeqKernelRelease ||
+		(state.CtrlSeq == ctrlSeqKernelStart && state.AcquireRemoteWrites) || m.flushIsNext() {
 		return false
 	}
 

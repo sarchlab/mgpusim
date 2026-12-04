@@ -37,7 +37,10 @@ type Dispatcher interface {
 //
 // All mutable dispatch data belongs to its parent component State.
 type DispatcherImpl struct {
-	sampler *sampling.SampledEngine
+	release  func(uint64, uint64) bool
+	xcdPorts []messaging.Port
+	xcdBusy  func() []int
+	sampler  *sampling.SampledEngine
 	hooking.HookableBase
 
 	cp                  Parent
@@ -234,10 +237,21 @@ func (d *DispatcherImpl) collectSamplingData(
 }
 
 func (d *DispatcherImpl) processMessagesFromCU() bool {
+	if len(d.xcdPorts) == 0 {
+		return d.processCompletionPort(d.getDispatchingPort())
+	}
+	progress := false
+	for _, port := range d.xcdPorts {
+		progress = d.processCompletionPort(port) || progress
+	}
+	return progress
+}
+
+func (d *DispatcherImpl) processCompletionPort(port messaging.Port) bool {
 	madeProgress := false
 
 	for i := 0; i < 8; i++ {
-		msg, ok := d.getDispatchingPort().PeekIncoming()
+		msg, ok := port.PeekIncoming()
 		if !ok {
 			break
 		}
@@ -279,7 +293,7 @@ func (d *DispatcherImpl) processMessagesFromCU() bool {
 				}
 			}
 
-			d.getDispatchingPort().RetrieveIncoming()
+			port.RetrieveIncoming()
 			madeProgress = true
 		default:
 			// Unknown message type, stop processing
@@ -312,7 +326,7 @@ func (d *DispatcherImpl) completeKernel() (
 	req := d.state().Dispatching
 
 	port := d.getRespondingPort()
-	if !port.CanSend() {
+	if !port.CanSend() || (d.release != nil && !d.release(req.ID, d.state().LaunchTaskID)) {
 		return false
 	}
 
@@ -387,7 +401,11 @@ func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {
 // cycle (one per die), each die independently throttled by its dispatch rate.
 func (d *DispatcherImpl) tickPerDie() (madeProgress bool) {
 	for die := range d.state().DieCyclesLeft {
-		if d.state().DieCyclesLeft[die] > 0 {
+		if len(d.xcdPorts) > 0 {
+			if d.xcdBusy()[die] > 0 {
+				continue
+			}
+		} else if d.state().DieCyclesLeft[die] > 0 {
 			d.state().DieCyclesLeft[die]--
 			madeProgress = true
 			continue
@@ -405,7 +423,12 @@ func (d *DispatcherImpl) tickPerDie() (madeProgress bool) {
 // die's rate gate. Check port capacity before reserving CU resources so a
 // full port cannot strand a reserved work-group.
 func (d *DispatcherImpl) dispatchNextWGForDie(die int) (madeProgress bool) {
-	port := d.getDispatchingPort()
+	var port messaging.Port
+	if len(d.xcdPorts) > 0 {
+		port = d.xcdPorts[die]
+	} else {
+		port = d.getDispatchingPort()
+	}
 	if !port.CanSend() {
 		return false
 	}
@@ -429,7 +452,13 @@ func (d *DispatcherImpl) dispatchNextWGForDie(die int) (madeProgress bool) {
 	// A work-group occupies a dispatch slot and consumes wavefront throughput.
 	// Charge the slower of the two rates. This dispatch consumes the first cycle.
 	cycles := d.workGroupDispatchCycles(len(loc.locations))
-	d.state().DieCyclesLeft[die] = max(0, cycles-1)
+	if len(d.xcdPorts) > 0 {
+		// Shared by all active kernels. The CP advances each physical
+		// dispatch link once per tick, before any kernel can issue.
+		d.xcdBusy()[die] = max(1, cycles)
+	} else {
+		d.state().DieCyclesLeft[die] = max(0, cycles-1)
+	}
 
 	if d.progressBar != nil {
 		d.progressBar.IncrementInProgress(1)
