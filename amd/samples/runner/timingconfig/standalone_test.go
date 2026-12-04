@@ -343,7 +343,7 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	t.Helper()
 	if mi300x {
-		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3}
 		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
