@@ -463,8 +463,8 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		case *writeback.Comp:
 			banks++
-			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 4 {
-				t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 4 cycles",
+			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 1 {
+				t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 1 cycles",
 					c.Name(), c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
 			}
 			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {

@@ -695,9 +695,8 @@ func (b *Builder) buildL2Caches() {
 		spec.DirIssueWindow = 31
 	}
 	spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
-	// Allow successive store hits to a resident line to overlap in the bank,
-	// with at least four cycles between directory issues.
-	spec.SameLineWriteHitInterval = 4
+	// Issue consecutive write hits to a resident line on successive cache cycles.
+	spec.SameLineWriteHitInterval = 1
 	spec.BankLatency = b.l2BankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightFetches = 512
