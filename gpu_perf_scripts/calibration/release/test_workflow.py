@@ -461,8 +461,8 @@ class ReferenceTest(unittest.TestCase):
             "loop_wait", "memory_bandwidth", "mixbench", "shared_mem_bandwidth", "strided_access", "strided_store", "vmem_group",
         })
         self.assertEqual(len(benchmarks["full"]), 34)
-        self.assertEqual(series, {"micro": 10500, "full": 110})
-        self.assertEqual(points, {"micro": 44010, "full": 454469})
+        self.assertEqual(series, {"micro": 10513, "full": 110})
+        self.assertEqual(points, {"micro": 44153, "full": 454469})
 
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
@@ -504,7 +504,7 @@ class ReferenceTest(unittest.TestCase):
             [path.name for path in V12_REFERENCES],
             ["mi300x-v1.2.json.gz", "mi300x-code-fetch-latency.json.gz",
              "mi300x-loop-kernels.json.gz", "mi300x-strided-access.json.gz", "mi300x-vector-pointer-chase.json.gz",
-             "mi300x-vector-memory.json.gz"],
+             "mi300x-vector-memory.json.gz", "mi300x-empty-kernel.json.gz"],
         )
         with gzip.open(V12_REFERENCES[0], "rt") as file:
             main = json.load(file)
@@ -519,8 +519,9 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(series[len(v12): len(v12) + len(fetch)], fetch)
         loops = read_reference(V12_REFERENCES[2:3])["series"]
         byte_load = read_reference(V12_REFERENCES[3:4])["series"]
-        vector = read_reference(V12_REFERENCES[4:])["series"]
-        self.assertEqual(series, v12 + fetch + loops + byte_load + vector)
+        vector = read_reference(V12_REFERENCES[4:6])["series"]
+        empty = read_reference(V12_REFERENCES[6:])["series"]
+        self.assertEqual(series, v12 + fetch + loops + byte_load + vector + empty)
         self.assertEqual(
             {row["benchmark"] for row in loops}, {"instruction_cost", "loop_wait"}
         )
@@ -557,6 +558,27 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(len(cases), len(set(cases)))
         self.assertTrue(all(len(batch["jobs"]) <= MAX_JOBS
                             for batch in matrix_batches(matrix_jobs({"series": series}, ""))))
+
+    def test_empty_kernel_sweep_has_one_ci_job_per_block_size(self):
+        reference = read_reference(V12_REFERENCES)
+        jobs = matrix_jobs(reference, "empty_kernel")
+        rows = [reference["series"][int(job["series"])] for job in jobs]
+        self.assertCountEqual([row["parameters"]["block_size"] for row in rows],
+                              [32, *range(64, 1025, 64)])
+        grids = [1, 8, 64, 512, 4096, 32768, 100000, 262144, 500000, 1000000, 2097152]
+        for row in rows:
+            size = row["parameters"]["block_size"]
+            self.assertEqual([c["x"] for c in row["cases"]], grids)
+            for case in row["cases"]:
+                n = case["x"]
+                self.assertEqual(case["args"], [f"-num-blocks={n}", f"-block-size={size}"])
+                ((name, *shape, ns),) = case["launches"]
+                self.assertEqual((name, shape), ("empty_kernel()", [n * size, 1, 1, size, 1, 1]))
+                self.assertEqual(case["repetitions"], 7)
+                self.assertGreater(ns, 0)
+                if "measured_ns" in case:
+                    self.assertEqual(len(case["measured_ns"]), 7)
+                    self.assertEqual(ns, sorted(case["measured_ns"])[3])
 
     def test_strided_reference_reproduces_every_measured_cell(self):
         path = V12_REFERENCES[3]
@@ -618,7 +640,7 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
 
     def test_vector_memory_reference_covers_native_grid(self):
-        with gzip.open(V12_REFERENCES[-1], "rt") as file:
+        with gzip.open(V12_REFERENCES[5], "rt") as file:
             series = json.load(file)["series"]
         lines, groups, stores = set(), set(), set()
         for row in series:
@@ -648,12 +670,12 @@ class ReferenceTest(unittest.TestCase):
         reference = read_reference(V12_REFERENCES)
         jobs = matrix_jobs(reference, None)
         batches = matrix_batches(jobs)
-        self.assertEqual(len(reference["series"]), 10610)
+        self.assertEqual(len(reference["series"]), 10623)
         self.assertGreater(len(batches), 1)
         self.assertEqual(sum(batch["parallel"] for batch in batches), 40)
         self.assertTrue(all(len(batch["jobs"]) <= MAX_JOBS for batch in batches))
         ids = [i for batch in batches for job in batch["jobs"] for i in series_ids(job["series"])]
-        self.assertEqual(sorted(ids), list(range(10610)))
+        self.assertEqual(sorted(ids), list(range(10623)))
         self.assertLess(len(json.dumps(batches).encode("utf-16-le")), 1024**2)
         for job in jobs:
             self.assertEqual({reference["series"][i]["sample"] for i in series_ids(job["series"])},
