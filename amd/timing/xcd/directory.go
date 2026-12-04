@@ -4,6 +4,7 @@ package xcd
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"sync"
@@ -43,6 +44,33 @@ func (d *Directory) Name() string { return d.name }
 func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
 	d.writers[writePort] = die
 	d.control[die] = append(d.control[die], control)
+}
+
+// ValidateControlPorts checks that the CP can release every registered slice
+// exactly once. The CP and the directory may enumerate the ports differently.
+func (d *Directory) ValidateControlPorts(ports []messaging.RemotePort) error {
+	unmatched := make(map[messaging.RemotePort]bool, len(ports))
+	for _, port := range ports {
+		if port == "" || unmatched[port] {
+			return fmt.Errorf("empty or repeated CP L2 control port %q", port)
+		}
+		unmatched[port] = true
+	}
+	for die, controls := range d.control {
+		if len(controls) == 0 {
+			return fmt.Errorf("XCD %d has no registered L2 control ports", die)
+		}
+		for _, port := range controls {
+			if !unmatched[port] {
+				return fmt.Errorf("XCD %d L2 control port %q has no distinct matching CP port", die, port)
+			}
+			delete(unmatched, port)
+		}
+	}
+	if len(unmatched) != 0 {
+		return fmt.Errorf("%d CP L2 control ports have no registered XCD slice", len(unmatched))
+	}
+	return nil
 }
 
 // Record runs after the memory-side ACK, including ordinary dirty replacements.

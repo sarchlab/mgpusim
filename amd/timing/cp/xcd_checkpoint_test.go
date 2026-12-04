@@ -1,8 +1,10 @@
 package cp
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
@@ -12,6 +14,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 type fenceRig struct {
@@ -243,4 +246,21 @@ func (r fenceRig) finishOlderPageBeforeFence() {
 		r.ack(msg)
 	}
 	r.t.Fatal("older page, fence and queued pages did not all make progress")
+}
+
+func TestKernelReleaseRejectsMissingPrivateL2ControlPort(t *testing.T) {
+	s := sim.MakeBuilder().Build()
+	d := xcd.NewDirectory(s, "Directory", 2, 128, 128)
+	d.AddSlice(0, "XCD0.Bottom", "XCD0.Control")
+	d.AddSlice(1, "XCD1.Bottom", "XCD1.Control")
+	spec := DefaultSpec()
+	spec.WritebackL2OnKernelCompletion = true
+	spec.L2Caches = []messaging.RemotePort{"XCD0.Control"}
+	c := MakeBuilder().WithSimulation(s).WithSpec(spec).WithXCDDirectory(d).Build("CP")
+	defer func() {
+		if msg := fmt.Sprint(recover()); !strings.Contains(msg, `XCD 1 L2 control port "XCD1.Control"`) {
+			t.Fatalf("initialization did not identify the missing private L2: %s", msg)
+		}
+	}()
+	c.State.Initialize(c)
 }

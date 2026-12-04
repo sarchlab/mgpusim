@@ -9,10 +9,10 @@ import "testing"
 // therefore not the ones of a coherent copy; a simulation that needs those
 // uses timed copies.
 
-// A magic download does not see what is only in a cache, and a magic upload
-// does not reach a line that a cache has: a dirty line of the L2 is written
-// back over it later.
-func TestMagicDownloadSeesBytesPublishedAtKernelCompletion(t *testing.T) {
+// A magic download reads the current contents of DRAM. MI300X publishes
+// kernel stores there at release, while R9 Nano can retain dirty lines in L2.
+// A subsequent magic upload bypasses the caches on both platforms.
+func TestMagicDownloadReflectsPublishedMemory(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
 			s := newSystem(t, gpuType, magicCopies)

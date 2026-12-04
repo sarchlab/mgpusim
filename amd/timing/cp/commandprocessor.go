@@ -229,8 +229,14 @@ type CUConfig = resource.CUConfig
 func DescribeCU(c CUInterfaceForCP) CUConfig { return resource.DescribeCU(c) }
 
 func (s *State) Initialize(c *Comp) {
-	if c.Spec.WritebackL2OnKernelCompletion && (c.Resources.XCDDirectory == nil || len(c.Spec.L2Caches) == 0) {
-		panic("cp: a kernel L2 release requires private cache controls and a write-set directory")
+	if c.Spec.WritebackL2OnKernelCompletion {
+		directory := c.Resources.XCDDirectory
+		if directory == nil {
+			panic("cp: a kernel L2 release requires a write-set directory")
+		}
+		if err := directory.ValidateControlPorts(c.Spec.L2Caches); err != nil {
+			panic("cp: invalid XCD L2 release wiring: " + err.Error())
+		}
 	}
 	if c.Spec.NumDispatchers < 1 {
 		panic("cp: at least one dispatcher is required")
