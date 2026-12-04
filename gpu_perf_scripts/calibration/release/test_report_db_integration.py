@@ -101,7 +101,8 @@ class DatabaseTest(unittest.TestCase):
                                       revision="sha"))
         lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
         self.assertEqual(lines["run_key"], f"mgpusim-mi300x-{tag}")
-        self.assertEqual([job["series"] for job in json.loads(lines["jobs"])], ["0", "1", "2"])
+        batches = json.loads(lines["batches"])
+        self.assertEqual([job["series"] for b in batches for job in b["jobs"]], ["0", "1", "2"])
         return lines["run_key"]
 
     def sweep(self, key, series, results):

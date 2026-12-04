@@ -31,7 +31,8 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			}
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
-				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Members: members[:n:n]})
+				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle,
+					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal})
 				members = members[n:]
 			}
 		}

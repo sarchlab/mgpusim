@@ -152,7 +152,7 @@ func MakeBuilder() Builder {
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
 		numMemoryBank:   16,
-		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
 		},
@@ -449,7 +449,7 @@ func (b *Builder) connectCPWithCUs() {
 func (b *Builder) connectCPWithCaches() {
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
-			ctrlPort := sa.L1VCaches[i].Ports.Control
+			_, _, ctrlPort := sa.VectorCachePorts(i)
 			b.internalConn.BindPort(ctrlPort)
 		}
 
@@ -497,7 +497,8 @@ func (b *Builder) connectL1ToL2() {
 
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
-			l1ToL2Conn.BindPort(sa.L1VCaches[i].Ports.Bottom)
+			_, bottom, _ := sa.VectorCachePorts(i)
+			l1ToL2Conn.BindPort(bottom)
 		}
 
 		l1ToL2Conn.BindPort(sa.L1SCache.Ports.Bottom)
@@ -694,6 +695,8 @@ func (b *Builder) buildL2Caches() {
 		spec.DirIssueWindow = 31
 	}
 	spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
+	// Issue consecutive write hits to a resident line on successive cache cycles.
+	spec.SameLineWriteHitInterval = 1
 	spec.BankLatency = b.l2BankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightFetches = 512
@@ -921,8 +924,9 @@ func (b *Builder) buildCP() {
 		for _, c := range sa.CUs {
 			spec.CUs = append(spec.CUs, cp.DescribeCU(cu.DispatcherView{CU: c}))
 		}
-		for _, c := range sa.L1VCaches {
-			spec.L1VCaches = append(spec.L1VCaches, c.Ports.Control.AsRemote())
+		for i := range sa.CUs {
+			_, _, ctrl := sa.VectorCachePorts(i)
+			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
 		}
 		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
 		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())

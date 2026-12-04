@@ -23,6 +23,8 @@ func Requests(env messaging.Msg) []messaging.Msg {
 		return unpack(env, p.Members)
 	case batchmemprotocol.BatchReadReq:
 		return unpack(env, p.Members)
+	case NTWriteReq:
+		return unpack(env, p.Members)
 	case batchmemprotocol.BatchWriteReq:
 		return unpack(env, p.Members)
 	default:

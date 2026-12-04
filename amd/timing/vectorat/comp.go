@@ -29,8 +29,10 @@ func DefaultSpec() Spec {
 }
 
 type Ports struct {
-	Top         messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.responder"`
-	Bottom      messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	Top messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.responder"`
+
+	Bottom messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol.requester"`
+
 	Translation messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol.requester"`
 	Control     messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
 }
@@ -40,6 +42,7 @@ type slot struct {
 	InTask, MemID, MemTask uint64
 	PhysicalAddress        uint64
 	Words                  []uint64
+	NonTemporal            bool
 }
 
 type lookupPhase uint8
@@ -120,7 +123,7 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 		panic("invalid vector AT batch width")
 	}
 	g := group{ID: env.ID, Src: env.Src, Slots: make([]slot, len(reqs))}
-	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok {
+	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok && masked.Words != nil {
 		if len(masked.Words) != len(reqs) {
 			panic("vector read word selections do not match its members")
 		}
@@ -134,6 +137,7 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 	perBank := make([]int, spec.NumBanks)
 	for i, req := range reqs {
 		g.Slots[i].Req = req
+		g.Slots[i].NonTemporal = vectorbatch.IsNonTemporal(env)
 		pid, addr := address(req)
 		bank := (addr >> spec.Log2LineSize) % uint64(spec.NumBanks)
 		round := perBank[bank]
