@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 	"slices"
 
 	"testing"
@@ -623,5 +624,25 @@ func TestTextureReadWords(t *testing.T) {
 	got := m.readWords()
 	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 31 {
 		t.Fatalf("read words = %v, want [0 1 31]", got)
+	}
+}
+
+func TestTextureCopiesPolicyBeforeWaveAdvances(t *testing.T) {
+	for _, op := range []byte{20, 28} {
+		f := newTextureFixture(t, 7)
+		w := f.wave(op, 1, 0, 0)
+		w.Inst().NonTemporal = true
+		f.u.AcceptWave(w)
+		// TA retains this instruction's batches after the wave moves on.
+		f.at(0)
+		f.u.Run()
+		w.Inst().NonTemporal = false
+		for cycle := 1; cycle <= 27; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		if len(f.p.sent) != 1 || !vectorbatch.IsNonTemporal(f.p.sent[0]) {
+			t.Fatalf("opcode %d lost NT at TA exit", op)
+		}
 	}
 }

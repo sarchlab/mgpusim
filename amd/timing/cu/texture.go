@@ -96,6 +96,7 @@ type textureBatch struct {
 	ID, Inst, Task uint64
 	Wave           waveHandle
 	Members        []textureMember
+	NonTemporal    bool
 	FirstRead      bool // first real read batch of this instruction
 	ReadDepth      int  // on its last real read batch only
 	HandedOffAt    timing.VTimeInPicoSec
@@ -234,6 +235,9 @@ func (u *textureUnit) issue() bool {
 		}
 	} else {
 		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
+	}
+	if b.NonTemporal {
+		envelope = vectorbatch.WithNonTemporal(envelope)
 	}
 	for _, m := range msgs {
 		u.cu.startRequest(m, c.State.InstTasks[b.Inst])

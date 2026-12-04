@@ -1,6 +1,7 @@
 package vectorat
 
 import (
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -180,9 +181,15 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 	case memprotocol.ReadReq:
 		p.PID, p.Address = 0, pa
 		req.Payload = p
+		if s.NonTemporal {
+			req.Payload = vectorcacheprotocol.NTReadReq(p)
+		}
 	case memprotocol.WriteReq:
 		p.PID, p.Address = 0, pa
 		req.Payload = p
+		if s.NonTemporal {
+			req.Payload = vectorcacheprotocol.NTWriteReq(p)
+		}
 		req.TrafficBytes += len(p.Data)
 	}
 	s.MemID, s.PhysicalAddress = req.ID, pa

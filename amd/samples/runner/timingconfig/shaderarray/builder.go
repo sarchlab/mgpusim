@@ -22,6 +22,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 )
 
@@ -47,12 +48,13 @@ type ShaderArray struct {
 
 	CUs []*cu.Comp
 
-	L1VROBs      []*rob.Comp
-	L1VBatchROBs []*vectorrob.Comp
-	L1VATs       []*addresstranslator.Comp
-	L1VBatchATs  []*vectorat.Comp
-	L1VCaches    []*writethroughcache.Comp
-	L1VTLBs      []*tlb.Comp
+	L1VROBs       []*rob.Comp
+	L1VBatchROBs  []*vectorrob.Comp
+	L1VATs        []*addresstranslator.Comp
+	L1VBatchATs   []*vectorat.Comp
+	L1VCaches     []*writethroughcache.Comp
+	TextureCaches []*vectorcache.Comp
+	L1VTLBs       []*tlb.Comp
 
 	L1SROB   *rob.Comp
 	L1SAT    *addresstranslator.Comp
@@ -63,6 +65,16 @@ type ShaderArray struct {
 	L1IAT    *addresstranslator.Comp
 	L1ICache *writethroughcache.Comp
 	L1ITLB   *tlb.Comp
+}
+
+// VectorCachePorts returns the selected vector cache's Top, Bottom and Control ports.
+func (sa *ShaderArray) VectorCachePorts(i int) (top, bottom, control messaging.Port) {
+	if len(sa.TextureCaches) > 0 {
+		p := sa.TextureCaches[i].Ports
+		return p.Top, p.Bottom, p.Control
+	}
+	p := sa.L1VCaches[i].Ports
+	return p.Top, p.Bottom, p.Control
 }
 
 // Builder builds a shader array.
@@ -465,7 +477,7 @@ func (b *Builder) connectVectorMem() {
 		robTop, robBottom := b.vectorROBPorts(i)
 		atTop, atBottom, atTranslation := b.vectorATPorts(i)
 		tlbComp := b.sa.L1VTLBs[i]
-		l1v := b.sa.L1VCaches[i]
+		l1v, _, _ := b.sa.VectorCachePorts(i)
 
 		vectorPort := cuComp.Ports.VectorMem
 		if len(cuComp.Ports.VectorBatch) != 0 {
@@ -480,7 +492,7 @@ func (b *Builder) connectVectorMem() {
 			atTranslation, tlbComp.Ports.Top)
 
 		b.connectWithDirectConnection(
-			l1v.Ports.Top, atBottom)
+			l1v, atBottom)
 	}
 }
 
@@ -743,7 +755,7 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.BatchWidth = b.texture.BatchWidth
 			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
-			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}}
+			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.TextureCaches[i].Ports.Top.AsRemote()}}
 			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
 			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)
 			b.buildPort(at, "Top", 1)
@@ -860,9 +872,30 @@ func (b *Builder) buildL1VCaches() {
 
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VCache[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			b.sa.TextureCaches = append(b.sa.TextureCaches, b.buildTextureCache(name, spec))
+			continue
+		}
 		cache := b.buildL1Cache(name, spec, b.l1AddressMapper)
 		b.sa.L1VCaches = append(b.sa.L1VCaches, cache)
 	}
+}
+
+// The texture path retains the geometry and timing of the physical L1 it replaces.
+func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *vectorcache.Comp {
+	cfg := vectorcache.Spec{
+		Freq: spec.Freq, Bottom: *b.l1AddressMapper, Log2BlockSize: spec.Log2BlockSize,
+		NumSets: spec.NumSets, NumWays: spec.NumWays, NumBanks: spec.NumBanks, SetIndexing: spec.SetIndexing,
+		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
+		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
+	}
+	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
+	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).
+		WithResources(vectorcache.Resources{Storage: storage}).Build(name)
+	for _, p := range []string{"Top", "Bottom", "Control"} {
+		b.buildPort(l1, p, cfg.NumReqPerCycle)
+	}
+	return l1
 }
 
 func (b *Builder) buildL1SReorderBuffer() {

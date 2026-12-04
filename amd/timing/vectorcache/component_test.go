@@ -1,0 +1,285 @@
+package vectorcache
+
+import (
+	"bytes"
+	"path/filepath"
+	"testing"
+
+	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/messaging/direct"
+	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
+	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
+)
+
+func TestModelingContract(t *testing.T) { modelingtest.CheckTicking(t, (*Comp)(nil), DefaultSpec()) }
+
+type rig struct {
+	t     *testing.T
+	c     *Comp
+	s     *sim.Simulation
+	cycle uint64
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	s := sim.MakeBuilder().WithTaskTracking().Build()
+	t.Cleanup(func() {
+		if err := s.Terminate(); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg := DefaultSpec()
+	cfg.Bottom.Destinations = []messaging.RemotePort{"L2.Top"}
+	cfg.BankLatency = 2
+	cfg.DirLatency = 2
+	cfg.NumReqPerCycle = 2
+	cfg.NumSets = 4
+	c := modeling.MakeBuilder[*Comp](cfg).WithSimulation(s).
+		WithResources(Resources{Storage: mem.MakeStorageBuilder().WithSimulation(s).
+			WithCapacity(cfg.ByteSize()).Build("L1.Storage")}).Build("L1")
+	link := direct.NewConnection("Link", s, cfg.Freq)
+	for _, n := range []string{"Top", "Bottom", "Control"} {
+		p := twowaybuffered.MakeBuilder().WithSimulation(s).
+			WithSpec(twowaybuffered.Spec{IncomingCapacity: 16, OutgoingCapacity: 16}).Build()
+		c.BindPort(n, p)
+		link.BindPort(p)
+	}
+	if err := s.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	return &rig{t: t, c: c, s: s}
+}
+func (r *rig) step(n int) {
+	for range n {
+		r.c.Middlewares.Pipeline.step(r.cycle)
+		r.cycle++
+	}
+}
+func (r *rig) send(p messaging.Port, body any, to uint64) uint64 {
+	msg := messaging.Msg{ID: r.c.NewID(), RspTo: to, Src: "Peer.Top", Dst: p.AsRemote(), Payload: body}
+	p.Deliver(msg)
+	return msg.ID
+}
+func (r *rig) take(p messaging.Port) messaging.Msg {
+	r.t.Helper()
+	for range 60 {
+		if msg, ok := p.RetrieveOutgoing(); ok {
+			return msg
+		}
+		r.step(1)
+	}
+	r.t.Fatalf("no outgoing message on %s (state %+v)", p.Name(), r.c.State.Active)
+	return messaging.Msg{}
+}
+func (r *rig) empty(p messaging.Port) {
+	r.t.Helper()
+	if m, ok := p.PeekOutgoing(); ok {
+		r.t.Fatalf("unexpected output on %s: %T", p.Name(), m.Payload)
+	}
+}
+func (r *rig) read(nt bool, addr uint64) uint64 {
+	p := memprotocol.ReadReq{Address: addr, AccessByteSize: 4}
+	if nt {
+		return r.send(r.c.Ports.Top, vectorcacheprotocol.NTReadReq(p), 0)
+	}
+	return r.send(r.c.Ports.Top, p, 0)
+}
+func (r *rig) data(id uint64, b []byte) {
+	r.send(r.c.Ports.Bottom, memprotocol.DataReadyRsp{Data: b}, id)
+}
+func (r *rig) dataIs(id uint64, want []byte) {
+	r.t.Helper()
+	msg := r.take(r.c.Ports.Top)
+	if msg.RspTo != id || !bytes.Equal(msg.Payload.(memprotocol.DataReadyRsp).Data, want) {
+		r.t.Fatalf("response %+v, want %d %v", msg, id, want)
+	}
+}
+
+func TestTemporalFillAndNonTemporalEviction(t *testing.T) {
+	r := newRig(t)
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	a := r.read(false, 0)
+	b := r.read(false, 4)
+	fill := r.take(bottom)
+	if fill.Payload.(memprotocol.ReadReq).AccessByteSize != 128 {
+		t.Fatal("wrong fill size")
+	}
+	r.empty(bottom)
+	line := bytes.Repeat([]byte{1}, 128)
+	r.data(fill.ID, line)
+	r.dataIs(b, line[:4])
+	r.dataIs(a, line[:4])
+	hit := r.read(false, 0)
+	r.dataIs(hit, line[:4])
+	r.empty(bottom)
+	nt := r.read(true, 4)
+	bypass := r.take(bottom)
+	lower := bypass.Payload.(memprotocol.ReadReq)
+	if lower.Address != 4 || lower.AccessByteSize != 4 {
+		t.Fatalf("NT downstream %+v", lower)
+	}
+	r.data(bypass.ID, []byte{2, 3, 4, 5})
+	r.dataIs(nt, []byte{2, 3, 4, 5})
+	r.read(false, 0)
+	if q := r.take(bottom); q.Payload.(memprotocol.ReadReq).AccessByteSize != 128 {
+		t.Fatal("NT read refilled evicted line")
+	}
+	r.empty(top)
+}
+
+func TestPendingFillMaskedStoreAndYoungerRead(t *testing.T) {
+	r := newRig(t)
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	r.read(false, 0)
+	fill := r.take(bottom)
+	wr := memprotocol.WriteReq{Address: 2, Data: []byte{7, 9}, DirtyMask: []bool{true, false}}
+	store := r.send(top, vectorcacheprotocol.NTWriteReq(wr), 0)
+	young := r.read(false, 0)
+	r.step(8)
+	r.empty(bottom)
+	r.data(fill.ID, make([]byte, 128))
+	_ = r.take(top)
+	q := r.take(bottom)
+	w := q.Payload.(memprotocol.WriteReq)
+	if w.Address != 2 || !bytes.Equal(w.Data, wr.Data) || !w.DirtyMask[0] || w.DirtyMask[1] {
+		t.Fatalf("wrong masked write %+v", w)
+	}
+	r.step(10)
+	r.empty(top)
+	r.empty(bottom)
+	r.send(bottom, memprotocol.WriteDoneRsp{}, q.ID)
+	if ack := r.take(top); ack.RspTo != store {
+		t.Fatal("lost lower acknowledgement")
+	}
+	reload := r.take(bottom)
+	fresh := make([]byte, 128)
+	fresh[2] = 7
+	r.data(reload.ID, fresh)
+	r.dataIs(young, fresh[:4])
+}
+
+func TestConcurrentBypassReadsMatchOutOfOrderAfterCheckpoint(t *testing.T) {
+	r := newRig(t)
+	a := r.read(true, 0)
+	b := r.read(true, 4)
+	first, second := r.take(r.c.Ports.Bottom), r.take(r.c.Ports.Bottom)
+	if first.Payload.(memprotocol.ReadReq).Address != 0 || second.Payload.(memprotocol.ReadReq).Address != 4 {
+		t.Fatal("bad addresses")
+	}
+	path := filepath.Join(t.TempDir(), "bypass.zip")
+	if err := r.s.SaveCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	next := newRig(t)
+	if err := next.s.LoadCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	next.cycle = r.cycle
+	next.data(second.ID, []byte{2, 2, 2, 2})
+	next.dataIs(b, []byte{2, 2, 2, 2})
+	next.data(first.ID, []byte{1, 1, 1, 1})
+	next.dataIs(a, []byte{1, 1, 1, 1})
+}
+
+func TestRangeInvalidateOrdersAndChargesDirectory(t *testing.T) {
+	r := newRig(t)
+	c := r.c
+	first := r.read(false, 0)
+	q := r.take(c.Ports.Bottom)
+	cmd := memcontrolprotocol.Req{Command: memcontrolprotocol.CmdInvalidate, HasRange: true,
+		Range: memcontrolprotocol.AddressRange{End: 512}}
+	ackID := r.send(c.Ports.Control, cmd, 0)
+	r.step(2)
+	r.read(false, 0)
+	other := r.read(true, 1024)
+	outside := r.take(c.Ports.Bottom)
+	if outside.Payload.(memprotocol.ReadReq).Address != 1024 {
+		t.Fatal("invalidate failed to gate younger access")
+	}
+	r.data(outside.ID, []byte{1, 2, 3, 4})
+	r.dataIs(other, []byte{1, 2, 3, 4})
+	r.empty(c.Ports.Control)
+	data := make([]byte, 128)
+	r.data(q.ID, data)
+	r.dataIs(first, data[:4])
+	// Four affected sets, width two and a two-cycle directory pipeline.
+	r.step(1)
+	r.empty(c.Ports.Control)
+	if a := r.take(c.Ports.Control); a.RspTo != ackID || !a.Payload.(memcontrolprotocol.Rsp).Success {
+		t.Fatal("bad invalidation acknowledgement")
+	}
+	if q := r.take(c.Ports.Bottom); q.Payload.(memprotocol.ReadReq).Address != 0 {
+		t.Fatal("younger read did not refetch")
+	}
+}
+
+func TestTemporalWriteUpdatesHitAndWaitsForLower(t *testing.T) {
+	r := newRig(t)
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	first := r.read(false, 0)
+	fill := r.take(bottom)
+	line := bytes.Repeat([]byte{3}, 128)
+	r.data(fill.ID, line)
+	r.dataIs(first, line[:4])
+	w := memprotocol.WriteReq{Address: 0, Data: []byte{9, 8, 7, 6}, DirtyMask: []bool{true, false, false, true}}
+	id := r.send(top, w, 0)
+	forward := r.take(bottom)
+	r.step(12)
+	r.empty(top)
+	// Wait for the lower-level write acknowledgement even after the bank update.
+	r.send(bottom, memprotocol.WriteDoneRsp{}, forward.ID)
+	if r.take(top).RspTo != id {
+		t.Fatal("wrong write response")
+	}
+	hit := r.read(false, 0)
+	r.dataIs(hit, []byte{9, 3, 3, 6})
+	r.empty(bottom)
+}
+
+func TestBypassStoresStreamAndYoungerReadWaitsForBothAcks(t *testing.T) {
+	r := newRig(t)
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	w := vectorcacheprotocol.NTWriteReq{Address: 8, Data: []byte{1}}
+	a := r.send(top, w, 0)
+	w.Data = []byte{2}
+	b := r.send(top, w, 0)
+	r.read(false, 8)
+	first, second := r.take(bottom), r.take(bottom)
+	if first.Payload.(memprotocol.WriteReq).Data[0] != 1 || second.Payload.(memprotocol.WriteReq).Data[0] != 2 {
+		t.Fatal("stores passed in lower issue order")
+	}
+	r.send(bottom, memprotocol.WriteDoneRsp{}, second.ID)
+	if r.take(top).RspTo != b {
+		t.Fatal("wrong ACK")
+	}
+	r.step(8)
+	r.empty(bottom)
+	r.send(bottom, memprotocol.WriteDoneRsp{}, first.ID)
+	if r.take(top).RspTo != a {
+		t.Fatal("wrong ACK")
+	}
+	if q := r.take(bottom); q.Payload.(memprotocol.ReadReq).AccessByteSize != 128 {
+		t.Fatal("expected temporal miss")
+	}
+}
+
+func TestResetDiscardsLateReply(t *testing.T) {
+	r := newRig(t)
+	r.read(true, 0)
+	q := r.take(r.c.Ports.Bottom)
+	r.send(r.c.Ports.Control, memcontrolprotocol.Req{Command: memcontrolprotocol.CmdReset}, 0)
+	_ = r.take(r.c.Ports.Control)
+	r.data(q.ID, []byte{0, 0, 0, 0})
+	r.step(4)
+	r.empty(r.c.Ports.Top)
+	current := r.read(true, 0)
+	next := r.take(r.c.Ports.Bottom)
+	r.data(next.ID, []byte{4, 5, 6, 7})
+	r.dataIs(current, []byte{4, 5, 6, 7})
+}

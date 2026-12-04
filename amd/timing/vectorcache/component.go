@@ -1,0 +1,144 @@
+// Package vectorcache models the clean, write-through vector L1 on the MI300X
+// texture path. The CU and vector AT model wave issue and grouped return ports;
+// this component owns physical lines, outstanding fills and cache policy.
+package vectorcache
+
+import (
+	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/mem/vm"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
+	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
+)
+
+type Spec struct {
+	Freq                                                timing.Freq
+	Bottom                                              mem.AddressMapper
+	Log2BlockSize                                       uint64
+	NumSets, NumWays, NumBanks                          int
+	NumReqPerCycle, NumMSHREntries, MaxInFlightRequests int
+	DirLatency, BankLatency                             int
+	SetIndexing                                         cache.SetIndexing
+}
+
+func (s Spec) ByteSize() uint64 { return uint64(s.NumSets) * uint64(s.NumWays) << s.Log2BlockSize }
+
+// DefaultSpec describes the MI300X CU-local vector cache.
+func DefaultSpec() Spec {
+	return Spec{Freq: timing.GHz, Log2BlockSize: 7, NumSets: 4, NumWays: 64, NumBanks: 4,
+		NumReqPerCycle: 8, NumMSHREntries: 128, MaxInFlightRequests: 128, DirLatency: 2, BankLatency: 13,
+		SetIndexing: cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}}
+}
+
+type Resources struct{ Storage *mem.Storage }
+type Ports struct {
+	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol.responder"`
+	Bottom  messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	Control messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
+}
+
+type phase uint8
+
+const (
+	directory phase = iota
+	waitingLower
+	mergedRead
+	bankQueue
+	bank
+	complete
+)
+
+type transaction struct {
+	Request                         messaging.Msg
+	PID                             vm.PID
+	Address, Line, Size             uint64
+	Write, NT, Deferred, LookupDone bool
+	WorkTask                        uint64
+	WaitKind                        tasks.MilestoneKind
+	WaitWhat                        string
+	Phase                           phase
+	ReadyAt                         uint64
+	Set, Way                        int
+	// A fill owns a replacement way until its bank write completes. Merged
+	// readers may use the returning lower response before that bank write.
+	Fill                             bool
+	Leader, LowerID, InTask, OutTask uint64
+	Data                             []byte
+}
+
+type State struct {
+	Directory   cache.DirectoryState
+	BankQueued  []int
+	Active      []transaction
+	Paused      bool
+	PausedAt    uint64
+	Control     messaging.Msg
+	Maintenance maintenance
+}
+
+type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
+type Middlewares struct{ Pipeline *pipeline }
+type pipeline struct{ c *Comp }
+
+func (s *State) Initialize(c *Comp) {
+	v := c.Spec
+	if v.Freq <= 0 || v.NumSets < 1 || v.NumWays < 1 || v.NumBanks < 1 ||
+		v.NumReqPerCycle < 1 || v.NumMSHREntries < 1 || v.MaxInFlightRequests < 1 ||
+		v.DirLatency < 1 || v.BankLatency < 0 || v.Log2BlockSize >= 63 {
+		panic("invalid vector L1 configuration")
+	}
+	if uint64(v.NumSets) > ((^uint64(0) >> v.Log2BlockSize) / uint64(v.NumWays)) {
+		panic("vector L1 capacity overflows uint64")
+	}
+	if err := v.SetIndexing.Validate(); err != nil {
+		panic(err)
+	}
+	if err := v.Bottom.Validate(); err != nil {
+		panic(err)
+	}
+	s.BankQueued = make([]int, v.NumBanks)
+	cache.DirectoryReset(&s.Directory, v.NumSets, v.NumWays, 1<<v.Log2BlockSize)
+}
+func (m *Middlewares) Initialize(c *Comp) {
+	if c.Resources.Storage == nil {
+		panic("vector L1 requires storage")
+	}
+	m.Pipeline = &pipeline{c}
+}
+
+func decode(msg messaging.Msg, log2 uint64) transaction {
+	t := transaction{Request: msg}
+	switch p := msg.Payload.(type) {
+	case memprotocol.ReadReq:
+		t.PID, t.Address, t.Size = p.PID, p.Address, p.AccessByteSize
+	case vectorcacheprotocol.NTReadReq:
+		t.PID, t.Address, t.Size, t.NT = p.PID, p.Address, p.AccessByteSize, true
+	case memprotocol.WriteReq:
+		t.PID, t.Address, t.Size, t.Write = p.PID, p.Address, uint64(len(p.Data)), true
+	case vectorcacheprotocol.NTWriteReq:
+		t.PID, t.Address, t.Size, t.Write, t.NT = p.PID, p.Address, uint64(len(p.Data)), true, true
+	default:
+		panic("unsupported vector L1 request")
+	}
+	t.Line = t.Address >> log2 << log2
+	if t.Size == 0 || t.Size > (1<<log2)-(t.Address-t.Line) {
+		panic("vector L1 request must fit in one line")
+	}
+	if t.Write {
+		w := t.writeRequest()
+		if w.DirtyMask != nil && len(w.DirtyMask) != len(w.Data) {
+			panic("invalid vector write byte mask")
+		}
+	}
+	return t
+}
+func (t *transaction) writeRequest() memprotocol.WriteReq {
+	if t.NT {
+		return memprotocol.WriteReq(t.Request.Payload.(vectorcacheprotocol.NTWriteReq))
+	}
+	return t.Request.Payload.(memprotocol.WriteReq)
+}

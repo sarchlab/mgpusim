@@ -91,8 +91,11 @@ func (m *pipeline) issue() bool {
 		reqs[i] = sh
 	}
 	sh := vectorbatch.Request(t.Shadow, reqs)
-	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok {
+	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok && masked.Words != nil {
 		sh = vectorbatch.WithReadWords(sh, masked.Words)
+	}
+	if vectorbatch.IsNonTemporal(env) {
+		sh = vectorbatch.WithNonTemporal(sh)
 	}
 	t.OutTask = c.TaskTracker().StartReqOut(c, sh, t.InTask)
 	c.Ports.Bottom.Send(sh)
