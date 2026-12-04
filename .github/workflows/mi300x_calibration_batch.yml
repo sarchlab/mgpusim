@@ -1,0 +1,56 @@
+name: MI300X Calibration Batch
+on:
+  workflow_call:
+    inputs:
+      jobs:
+        type: string
+        required: true
+      parallel:
+        type: number
+        required: true
+      run_key:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+    secrets:
+      CALIBRATION_REPORT_DSN:
+        required: true
+
+env:
+  CALIBRATION: gpu_perf_scripts/calibration/release/workflow.py
+  PSYCOPG: psycopg[binary]==3.2.13
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  sweep:
+    name: "${{ matrix.job.name }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.parallel }}
+      matrix:
+        job: ${{ fromJSON(inputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install "$PSYCOPG"
+      - name: Build benchmark and run series
+        env:
+          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+          RUN_KEY: ${{ inputs.run_key }}
+          SAMPLE: ${{ matrix.job.sample }}
+          SERIES: ${{ matrix.job.series }}
+        run: |
+          go build -o "$RUNNER_TEMP/sample" "./amd/samples/$SAMPLE"
+          python "$CALIBRATION" run "$SERIES" "$RUNNER_TEMP/sample" result \
+            --run-key "$RUN_KEY" --version "$VERSION" --revision "$GITHUB_SHA"

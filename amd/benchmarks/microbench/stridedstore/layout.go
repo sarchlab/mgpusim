@@ -36,7 +36,10 @@ func (p Parameters) Validate() error {
 	switch p.LaneStrideBytes {
 	case 1024, 2048, 4096, 16384, 524288:
 	default:
-		if p.LaneStrideBytes < 0 || p.LaneStrideBytes > 256 || p.LaneStrideBytes%wordBytes != 0 {
+		s := p.LaneStrideBytes
+		byteStride := s >= 0 && s <= 256 && s%wordBytes == 0
+		lineStride := s >= lineBytes && s <= 256*lineBytes && s%lineBytes == 0
+		if !byteStride && !lineStride {
 			return fmt.Errorf("unsupported lane stride %d", p.LaneStrideBytes)
 		}
 	}

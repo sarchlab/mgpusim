@@ -142,7 +142,7 @@ Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
 benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
-(13 benchmarks, 3,618 series, 16,438 points) and the full benchmarks those of tier
+(16 benchmarks, 10,500 series, 44,010 points) and the full benchmarks those of tier
 2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
 the `tier` that the plan gives each case, and fail on any other tier.
 `code_fetch_latency` and `strided_access`, whose builders read no plan, are
@@ -153,9 +153,10 @@ is selected.
 The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. A series
 with at most `SMALL_SERIES_CASES` cases shares a job with other small series of
-its sample: they are dealt in turn to at most `BATCHES_PER_SAMPLE` jobs. Every
-other series has its own job. One matrix holds all jobs, so `plan` fails when a
-run needs more than 256.
+its sample. The planner distributes these round-robin, with at most 64
+small series per job. Every larger series has its own job. The release
+uses reusable workflows with at most 256 jobs per matrix and a shared
+limit of 40 parallel jobs.
 
 ### `strided_access` collection
 
@@ -182,15 +183,26 @@ byte-for-byte. The two source CSVs preserve each minimum, median and maximum
 in nanoseconds. The reference records their SHA-256 digests and those of the
 raw evidence archives.
 
-The baseline contains 228 earlier benchmark series, 700 global series and 2,800
-buffer series. The 3,500 `strided_access` series share 19 of the release's 249
-jobs, 184 or 185 series each. The 700 global series retain IDs 228–927.
+The original 700 global and 2,800 buffer series retain their IDs. The new
+vector memory collection appends 6,880 four-point series. It covers byte
+strides for stores, shared-wave cache-line strides from 1 through 256 lines
+for reads and stores, and single-wave grouped reads and stores. Independent
+byte-stride and cache-line measurements retain their own series at overlapping
+strides. The grouped executable uses the GPU Benchmarks gfx942 assembly at
+`59ee47ff5ffd575e1c3df8bb68b3ac6fae0cf6fa` and performs one measured dispatch.
+
+To rebuild the reference from the original seven-repetition native summaries:
+
+```sh
+python3 build_vector_memory_reference.py strided-store-summary.csv stride-timing.csv timings.csv mi300x-vector-memory.json.gz
+```
+
+The reference records SHA-256 hashes of all three input CSVs.
 
 The simulator supports `buffer_load_dword idxen` with zero instruction
 offset and checks the record index against the descriptor bounds. Address swizzle (descriptor bit 63) selects the address
-transformation. Cache swizzle (bit 62) and the NT instruction bit use the
-existing vector-cache timing path. The timing model has no distinct policy
-for these hints.
+transformation. Cache swizzle (bit 62) and the NT instruction bit are carried in the code
+object. The MI300X vector L1 selects a cache policy using the NT hint.
 
 ```sh
 cd gpu_perf_scripts/calibration/release

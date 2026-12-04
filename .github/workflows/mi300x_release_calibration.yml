@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_key: ${{ steps.plan.outputs.run_key }}
-      jobs: ${{ steps.plan.outputs.jobs }}
+      batches: ${{ steps.plan.outputs.batches }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -55,35 +55,18 @@ jobs:
 
   sweep:
     needs: plan
-    name: "${{ matrix.job.name }}"
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 40
       matrix:
-        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - run: python -m pip install "$PSYCOPG"
-      - name: Build benchmark and run series
-        env:
-          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
-          RUN_KEY: ${{ needs.plan.outputs.run_key }}
-          SAMPLE: ${{ matrix.job.sample }}
-          SERIES: ${{ matrix.job.series }}
-        run: |
-          go build -o "$RUNNER_TEMP/sample" "./amd/samples/$SAMPLE"
-          python "$CALIBRATION" run "$SERIES" "$RUNNER_TEMP/sample" result \
-            --run-key "$RUN_KEY" --version "$VERSION" --revision "$GITHUB_SHA"
+        batch: ${{ fromJSON(needs.plan.outputs.batches) }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      jobs: ${{ toJSON(matrix.batch.jobs) }}
+      parallel: ${{ matrix.batch.parallel }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+      version: ${{ github.event.release.tag_name || github.ref_name }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
 
   finalize:
     needs: [plan, sweep]

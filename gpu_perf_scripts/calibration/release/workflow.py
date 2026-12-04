@@ -28,6 +28,8 @@ SMALL_SERIES_CASES = 4
 BATCHES_PER_SAMPLE = 19
 # GitHub's limit for one matrix.
 MAX_JOBS = 256
+MAX_PARALLEL = 40
+MAX_SMALL_SERIES_PER_JOB = 64
 # Cases skipped after the budget expired share writes of about this many points,
 # so that the job can record them all before the write deadline.
 SKIPPED_WRITE_POINTS = 500
@@ -47,6 +49,7 @@ BASELINE_SOURCES = {
         "mi300x-loop-kernels.json.gz",
         "mi300x-strided-access.json.gz",
         "mi300x-vector-pointer-chase.json.gz",
+        "mi300x-vector-memory.json.gz",
     ),
 }
 
@@ -75,6 +78,8 @@ COMMON = [
 ]
 UNITS = {
     "array_bytes": "B",
+    "instruction_stride_bytes": "B",
+    "group_stride_bytes": "B",
     "buffer_size_mb": "MiB",
     "cacheline_bytes": "B",
     "lane_stride_bytes": "B",
@@ -126,10 +131,8 @@ def matrix_jobs(reference, benchmark):
         else:
             groups.append([row])
     for rows in small.values():
-        count = min(BATCHES_PER_SAMPLE, len(rows))
+        count = min(len(rows), max(BATCHES_PER_SAMPLE, math.ceil(len(rows) / MAX_SMALL_SERIES_PER_JOB)))
         groups += [rows[i::count] for i in range(count)]
-    if len(groups) > MAX_JOBS:
-        raise ValueError(f"The calibration needs {len(groups)} jobs, but one matrix holds {MAX_JOBS}")
     jobs = []
     for rows in groups:
         first = rows[0]["id"]
@@ -140,6 +143,16 @@ def matrix_jobs(reference, benchmark):
             "series": " ".join(str(row["id"]) for row in rows),
         })
     return jobs
+
+
+def matrix_batches(jobs):
+    """Spread jobs across legal Actions matrices sharing the run's runner budget."""
+    count = math.ceil(len(jobs) / MAX_JOBS)
+    if not 1 <= count <= MAX_PARALLEL:
+        raise ValueError(f"Cannot schedule {len(jobs)} calibration jobs")
+    parallel, extra = divmod(MAX_PARALLEL, count)
+    return [{"jobs": jobs[i::count], "parallel": parallel + (i < extra)}
+            for i in range(count)]
 
 
 def timestamp():
@@ -568,7 +581,7 @@ def plan(reference, args):
     )
     print(f"run_key={key}")
     print(f"url={SITE_URL}{key}")
-    print("jobs=" + json.dumps(jobs, separators=(",", ":")))
+    print("batches=" + json.dumps(matrix_batches(jobs), separators=(",", ":")))
 
 
 def sweep(reference, args):

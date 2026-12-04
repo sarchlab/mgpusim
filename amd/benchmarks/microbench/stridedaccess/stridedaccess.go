@@ -54,7 +54,8 @@ func CheckParameters(waves, stride, reads int, mode string, cache, address bool)
 	if mode == "global" && (cache || address) {
 		return fmt.Errorf("swizzle controls require buffer mode")
 	}
-	if !smallStride(stride) && !largeStride(stride) {
+	lineStride := mode == "global" && stride >= 128 && stride <= 256*128 && stride%128 == 0
+	if !smallStride(stride) && !largeStride(stride) && !lineStride {
 		return fmt.Errorf("unsupported lane-stride-bytes: %d", stride)
 	}
 	switch reads {
