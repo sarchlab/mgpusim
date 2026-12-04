@@ -250,38 +250,43 @@ func TestVectorTagTimingIsScopedToMI300X(t *testing.T) {
 			p := buildStandaloneGPU(t, g.name, g.log2PageSize, false, nil)
 			checkVectorBatchPath(t, p, g.name == "mi300x")
 			checkVectorTLBGeometry(t, p, g.name == "mi300x")
-			var units, vectorCaches, otherCaches int
-			for _, component := range p.sim.Components() {
-				switch c := component.(type) {
-				case *cu.Comp:
-					units++
-					if c.Spec.DwordCoalescingAtL1 != (g.name == "mi300x") {
-						t.Errorf("%s: unexpected CU timing", c.Name())
-					}
-				case *vectorcache.Comp:
-					if g.name != "mi300x" {
-						t.Fatalf("unexpected vector cache on %s", g.name)
-					}
-					vectorCaches++
-					checkTextureCache(t, c)
-				case *writethrough.Comp:
-					vector := strings.Contains(c.Name(), ".L1VCache[")
-					if vector {
-						vectorCaches++
-					} else {
-						otherCaches++
-					}
-					if vector && g.name == "mi300x" {
-						t.Errorf("generic L1 on texture path")
-					} else if c.Spec.TagBanks.Enabled() {
-						t.Errorf("%s: unexpected tag bank configuration %+v", c.Name(), c.Spec.TagBanks)
-					}
-				}
-			}
-			if units == 0 || vectorCaches == 0 || otherCaches == 0 {
-				t.Fatalf("missing components: %d CUs, %d vector and %d other L1s", units, vectorCaches, otherCaches)
-			}
+			checkVectorCacheTypes(t, p, g.name == "mi300x")
 		})
+	}
+}
+
+func checkVectorCacheTypes(t *testing.T, p standaloneGPU, mi300x bool) {
+	t.Helper()
+	var units, vectorCaches, otherCaches int
+	for _, component := range p.sim.Components() {
+		switch c := component.(type) {
+		case *cu.Comp:
+			units++
+			if c.Spec.DwordCoalescingAtL1 != mi300x {
+				t.Errorf("%s: unexpected CU timing", c.Name())
+			}
+		case *vectorcache.Comp:
+			if !mi300x {
+				t.Fatalf("%s: unexpected MI300X vector L1", c.Name())
+			}
+			vectorCaches++
+			checkTextureCache(t, c)
+		case *writethrough.Comp:
+			vector := strings.Contains(c.Name(), ".L1VCache[")
+			if vector {
+				vectorCaches++
+			} else {
+				otherCaches++
+			}
+			if vector && mi300x {
+				t.Errorf("generic L1 on texture path")
+			} else if c.Spec.TagBanks.Enabled() {
+				t.Errorf("%s: unexpected tag bank configuration %+v", c.Name(), c.Spec.TagBanks)
+			}
+		}
+	}
+	if units == 0 || vectorCaches == 0 || otherCaches == 0 {
+		t.Fatalf("missing components: %d CUs, %d vector and %d other L1s", units, vectorCaches, otherCaches)
 	}
 }
 
@@ -306,7 +311,7 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 		t.Errorf("%s: want single-cache modulo indexing, got %+v", c.Name(), got)
 	}
 	if c.Spec.BankLatency != 13 {
-		t.Errorf("%s: cache must perform the data lookup without repeating vector AT tag arbitration", c.Name())
+		t.Errorf("%s: vector L1 bank latency = %d cycles, want 13", c.Name(), c.Spec.BankLatency)
 	}
 }
 

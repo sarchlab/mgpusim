@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 	"slices"
-
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
@@ -16,6 +14,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 

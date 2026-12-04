@@ -2,6 +2,7 @@ package vectorat
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/onsi/gomega"
@@ -16,6 +17,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 func testAT(t *testing.T, spec Spec, depth int) (*sim.Simulation, *Comp) {
@@ -209,5 +211,41 @@ func TestFaultAndHoldWhileTranslating(t *testing.T) {
 	for _, offset := range []uint64{128, 256} {
 		p := outgoing(t, c.Ports.Bottom).Payload.(memprotocol.ReadReq)
 		g.Expect(p.Address).To(gomega.Equal(uint64(2<<21) + offset))
+	}
+}
+
+// An NT batch still goes through ordinary address translation. L1V consumes
+// the policy on each physical member after translation.
+func TestNonTemporalPolicyOnPhysicalRequest(t *testing.T) {
+	const va = 0x200080
+	const pa = 0x800080
+	data := []byte{3, 2, 1, 0}
+	mask := []bool{true, false, true, false}
+	for _, tc := range []struct {
+		name              string
+		virtual, physical any
+	}{
+		{"read", memprotocol.ReadReq{PID: 7, Address: va, AccessByteSize: 4},
+			vectorcacheprotocol.NTReadReq{Address: pa, AccessByteSize: 4}},
+		{"write", memprotocol.WriteReq{PID: 7, Address: va, Data: data, DirtyMask: mask},
+			vectorcacheprotocol.NTWriteReq{Address: pa, Data: data, DirtyMask: mask}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := testAT(t, DefaultSpec(), 1)
+			member := messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(), Payload: tc.virtual}
+			req := vectorbatch.WithNonTemporal(vectorbatch.Request(c.NewID(), []messaging.Msg{member}))
+			c.Ports.Top.Deliver(req)
+			modelingtest.Tick(c)
+			lookup := outgoing(t, c.Ports.Translation)
+			if r := lookup.Payload.(addrtransprotocol.Req); r.PID != 7 || r.VAddr != 0x200000 {
+				t.Fatalf("translation %+v", r)
+			}
+			translatedReply(c, lookup, 0x800000)
+			modelingtest.Tick(c)
+			physical := outgoing(t, c.Ports.Bottom)
+			if !reflect.DeepEqual(physical.Payload, tc.physical) {
+				t.Fatalf("physical request %#v, want %#v", physical.Payload, tc.physical)
+			}
+		})
 	}
 }

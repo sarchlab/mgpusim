@@ -882,6 +882,8 @@ func (b *Builder) buildL1VCaches() {
 }
 
 // The texture path retains the geometry and timing of the physical L1 it replaces.
+// Its directory and each storage bank accept NumReqPerCycle requests per cycle,
+// the same width configured for BankWidth and DirectoryWidth in buildL1VCaches.
 func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *vectorcache.Comp {
 	cfg := vectorcache.Spec{
 		Freq: spec.Freq, Bottom: *b.l1AddressMapper, Log2BlockSize: spec.Log2BlockSize,

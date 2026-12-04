@@ -1,7 +1,6 @@
 package vectorat
 
 import (
-	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -10,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 func (m *pipeline) Handle(timing.Event) bool {

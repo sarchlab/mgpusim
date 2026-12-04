@@ -252,7 +252,7 @@ func TestBypassStoresStreamAndYoungerReadWaitsForBothAcks(t *testing.T) {
 	r.read(false, 8)
 	first, second := r.take(bottom), r.take(bottom)
 	if first.Payload.(memprotocol.WriteReq).Data[0] != 1 || second.Payload.(memprotocol.WriteReq).Data[0] != 2 {
-		t.Fatal("stores passed in lower issue order")
+		t.Fatal("stores reached L2 out of issue order")
 	}
 	r.send(bottom, memprotocol.WriteDoneRsp{}, second.ID)
 	if r.take(top).RspTo != b {
@@ -282,4 +282,59 @@ func TestResetDiscardsLateReply(t *testing.T) {
 	next := r.take(r.c.Ports.Bottom)
 	r.data(next.ID, []byte{4, 5, 6, 7})
 	r.dataIs(current, []byte{4, 5, 6, 7})
+}
+
+func TestPauseFreezesFillBankUntilEnabled(t *testing.T) {
+	r := newRig(t)
+	id := r.read(false, 0)
+	q := r.take(r.c.Ports.Bottom)
+	data := bytes.Repeat([]byte{6}, 128)
+	r.data(q.ID, data)
+	r.step(1)
+	stop := r.cycle
+	ready := r.c.State.Active[0].ReadyAt
+	if ready <= stop {
+		t.Fatal("expected an in-flight bank fill")
+	}
+	r.send(r.c.Ports.Control, memcontrolprotocol.Req{Command: memcontrolprotocol.CmdPause}, 0)
+	_ = r.take(r.c.Ports.Control)
+	r.step(20)
+	r.empty(r.c.Ports.Top)
+	resume := r.cycle
+	r.send(r.c.Ports.Control, memcontrolprotocol.Req{Command: memcontrolprotocol.CmdEnable}, 0)
+	_ = r.take(r.c.Ports.Control)
+	if got := r.c.State.Active[0].ReadyAt; got != ready+(resume-stop) {
+		t.Fatalf("bank completion moved to cycle %d", got)
+	}
+	r.dataIs(id, data[:4])
+}
+
+func TestBypassRetriesFullLowerPortWithoutEarlyEviction(t *testing.T) {
+	r := newRig(t)
+	c := r.c
+	first := r.read(false, 0)
+	q := r.take(c.Ports.Bottom)
+	initial := make([]byte, 128)
+	r.data(q.ID, initial)
+	r.dataIs(first, initial[:4])
+	var occupied int
+	for c.Ports.Bottom.CanSend() {
+		c.Ports.Bottom.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: "L2.Top",
+			Payload: memprotocol.ReadReq{AccessByteSize: 4}})
+		occupied++
+	}
+	nt := r.read(true, 0)
+	r.step(8)
+	_, _, hit := c.Spec.SetIndexing.Lookup(&c.State.Directory, c.Spec.NumSets, 1<<c.Spec.Log2BlockSize, 0, 0)
+	if !hit {
+		t.Fatal("blocked NT request evicted the resident copy before issue")
+	}
+	for range occupied {
+		r.take(c.Ports.Bottom)
+	}
+	bypass := r.take(c.Ports.Bottom)
+	r.step(5)
+	r.empty(c.Ports.Bottom)
+	r.data(bypass.ID, []byte{1, 2, 3, 4})
+	r.dataIs(nt, []byte{1, 2, 3, 4})
 }

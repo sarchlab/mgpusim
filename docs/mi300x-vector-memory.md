@@ -85,11 +85,10 @@ the AT and TD, including read-return bank arbitration and VGPR writeback.
 This policy models the wave-scope T/NT comparison; additional scope-specific
 coherence and L2 replacement hints are outside this model.
 
-Cache swizzle is
-address-neutral and uses the configured L1 tag-bank mapping. The scalar and
-instruction paths use their existing memory protocol. A conventional CU binds
-and uses `VectorMem`. A grouped CU uses `VectorBatch[0]` for reads and writes and leaves the legacy
-`VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
+Cache swizzle is address-neutral and uses the configured L1 tag-bank mapping.
+The scalar and instruction paths use their existing memory protocol. A
+conventional CU binds and uses `VectorMem`. A grouped CU uses `VectorBatch[0]`
+for reads and writes and leaves the legacy `VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
 sends ordinary batched reads and the return path skips bank arbitration.
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals

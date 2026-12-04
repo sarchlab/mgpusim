@@ -6,7 +6,9 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 )
 
-// A running invalidate uses the same lookup width and latency as an access.
+// Preserve the ordinary L1 control-port contract for clients invalidating a
+// physical range while unrelated traffic is running. An invalidate shares the lookup
+// width and latency of a demand access.
 // A large range scans each set once, limiting work to the size of this L1.
 type maintenance struct {
 	Jobs               []maintenanceLookup
