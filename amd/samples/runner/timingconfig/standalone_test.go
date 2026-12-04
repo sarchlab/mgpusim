@@ -463,8 +463,9 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		case *writeback.Comp:
 			banks++
-			if c.Spec.BankLatency != 100 {
-				t.Errorf("%s: unexpected L2 bank latency %d", c.Name(), c.Spec.BankLatency)
+			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 4 {
+				t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 4 cycles",
+					c.Name(), c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
 			}
 			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
 				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
@@ -489,6 +490,9 @@ func TestR9NanoCacheGeometry(t *testing.T) {
 	for _, c := range p.sim.Components() {
 		if _, ok := c.(*lineadapter.Comp); ok {
 			t.Errorf("%s: unexpected MALL adapter", c.Name())
+		}
+		if l2, ok := c.(*writeback.Comp); ok && l2.Spec.SameLineWriteHitInterval != 0 {
+			t.Errorf("%s: R9 Nano must keep the default exclusive write-hit behavior", l2.Name())
 		}
 	}
 }
