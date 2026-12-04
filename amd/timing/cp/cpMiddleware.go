@@ -166,11 +166,12 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	// starts (the acquire at kernel start). The request stays in the buffer
 	// while the kernel-start sequence runs; see ctrlMiddleware.go.
 	if state.KernelStartReqID != req.ID {
-		directory := m.comp.Resources.XCDDirectory
-		state.AcquireRemoteWrites = directory != nil && directory.HasExternalWrites()
-		if state.AcquireRemoteWrites && m.ctrlMW().l2OpsStarted() {
+		needAcquire := m.comp.Spec.WritebackL2OnKernelCompletion && m.comp.Resources.XCDDirectory.HasExternalWrites()
+		state.WaitingForL2Acquire = needAcquire && m.ctrlMW().l2OpsStarted()
+		if state.WaitingForL2Acquire {
 			return false
 		}
+		state.AcquireRemoteWrites = needAcquire
 		state.KernelStartReqID = req.ID
 		m.ctrlMW().startSeq(ctrlSeqKernelStart)
 

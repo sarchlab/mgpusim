@@ -136,7 +136,9 @@ wrote different bytes of a line, the lower cache receives each dirty-byte
 mask, and all private copies of that line are invalidated. Unmodified lines
 remain warm. Dirty replacements during the kernel participate in the same
 procedure. Completion is reported to Driver after the L2s are enabled again.
-A kernel's recorded duration includes this release.
+A kernel's recorded duration includes this release. The CP issues a given
+control phase to all private L2 slices and collects ready acknowledgements
+in parallel. The last slice to acknowledge determines when it can proceed.
 
 This policy models visibility between ordered kernels. The simulator does
 not snoop private L2s while work-groups execute, and the per-kernel release is

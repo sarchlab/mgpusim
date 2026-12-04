@@ -12,7 +12,7 @@ import "testing"
 // A magic download does not see what is only in a cache, and a magic upload
 // does not reach a line that a cache has: a dirty line of the L2 is written
 // back over it later.
-func TestAMagicCopyDoesNotSeeTheDirtyLinesOfTheL2(t *testing.T) {
+func TestMagicDownloadSeesBytesPublishedAtKernelCompletion(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
 			s := newSystem(t, gpuType, magicCopies)

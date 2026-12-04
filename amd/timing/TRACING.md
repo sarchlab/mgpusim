@@ -41,6 +41,10 @@ completion message can be sent.
 There is no CU flush/replay teardown. See `slots_test.go` and `lifecycle_test.go`
 for completion ordering, tracking-disabled execution, and backpressure coverage.
 The CP's ordinary cache `FlushReq` req_in closes when the flush-done response is sent.
+On MI300X the launch request stays open through the XCD L2 release. Dependency
+milestones identify when the final work-group permits the release and when
+all dirty writebacks have been acknowledged. The task closes after the
+private caches are enabled and the CP sends the completion signal.
 
 ## Milestones (blocked-time attribution)
 

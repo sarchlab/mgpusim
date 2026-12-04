@@ -18,6 +18,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 func checkpointCP(t *testing.T, alg string, change func(*Spec),
@@ -55,9 +56,18 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 	if change != nil {
 		change(&spec)
 	}
-	c := MakeBuilder().WithSimulation(s).WithSpec(spec).WithMonitor(monitor).Build("CP")
-	for _, name := range []string{"ToDriver", "ToCUs", "ToDMA", "ToCaches", "ToRDMA",
-		"ToTranslation", "ToDataMover", "PageMigration"} {
+	cpBuilder := MakeBuilder().WithSimulation(s).WithSpec(spec).WithMonitor(monitor)
+	names := []string{"ToDriver", "ToCUs", "ToDMA", "ToCaches", "ToRDMA", "ToTranslation", "ToDataMover", "PageMigration"}
+	if spec.WritebackL2OnKernelCompletion {
+		d := xcd.NewDirectory(s, "Directory", spec.NumDies, 128, 128)
+		for die := range spec.NumDies {
+			d.AddSlice(die, messaging.RemotePort(fmt.Sprintf("XCD%d.Bottom", die)), spec.L2Caches[die])
+			names = append(names, fmt.Sprintf("XCDDispatch[%d]", die))
+		}
+		cpBuilder = cpBuilder.WithXCDDirectory(d)
+	}
+	c := cpBuilder.Build("CP")
+	for _, name := range names {
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).WithSpec(twowaybuffered.Spec{IncomingCapacity: 64,
 			OutgoingCapacity: 1}).Build()
 		c.BindPort(name, p)

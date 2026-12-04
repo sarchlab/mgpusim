@@ -197,3 +197,42 @@ func TestCleanKernelReleaseKeepsResidentLinesWithoutWritingToMemory(t *testing.T
 		t.Fatalf("clean release issued %d writes; resident copies %v, %v", writes, r.resident(0, addr), r.resident(1, addr))
 	}
 }
+
+func TestKernelReleaseFansOutAndCollectsAllReadyAcknowledgements(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	type key struct {
+		cmd memcontrolprotocol.Command
+		pos *hooking.HookPos
+	}
+	times := map[key][]int64{}
+	p := r.processor
+	p.Ports.ToCaches.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		if p.State.CtrlSeq != "kernelRelease" {
+			return
+		}
+		var cmd memcontrolprotocol.Command
+		switch v := h.Item.(messaging.Msg).Payload.(type) {
+		case memcontrolprotocol.Req:
+			cmd = v.Command
+		case memcontrolprotocol.Rsp:
+			cmd = v.Command
+		default:
+			return
+		}
+		k := key{cmd, h.Pos}
+		times[k] = append(times[k], int64(p.CurrentTime()))
+	}})
+	r.fence(t)
+	phases := []memcontrolprotocol.Command{
+		memcontrolprotocol.CmdDrain, memcontrolprotocol.CmdFlush, memcontrolprotocol.CmdEnable,
+	}
+	for _, phase := range phases {
+		for _, pos := range []*hooking.HookPos{messaging.HookPosPortMsgSend, messaging.HookPosPortMsgRecvd,
+			messaging.HookPosPortMsgRetrieveIncoming} {
+			at := times[key{phase, pos}]
+			if len(at) != 128 || at[0] != at[len(at)-1] {
+				t.Fatalf("command %d, %s: want all 128 slices on the same cycle, got %v", phase, pos.Name, at)
+			}
+		}
+	}
+}

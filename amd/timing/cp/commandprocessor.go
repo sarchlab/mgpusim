@@ -127,11 +127,14 @@ type State struct {
 	// L1 invalidation has been started. The request stays in the incoming
 	// buffer until the sequence finishes; it is then dispatched and the ID
 	// is cleared.
-	KernelStartReqID    uint64 `json:"kernel_start_req_id"`
-	ReleaseKernelID     uint64
-	ReleaseTaskID       uint64
-	ReleaseReady        bool
-	AcquireRemoteWrites bool
+	KernelStartReqID uint64 `json:"kernel_start_req_id"`
+	// ReleaseKernelID reserves priority for the completed kernel while an
+	// earlier page operation or another control sequence is still finishing.
+	ReleaseKernelID     uint64 `json:"release_kernel_id"`
+	ReleaseTaskID       uint64 `json:"release_task_id"`
+	ReleaseReady        bool   `json:"release_ready"`
+	WaitingForL2Acquire bool   `json:"waiting_for_l2_acquire"`
+	AcquireRemoteWrites bool   `json:"acquire_remote_writes"`
 
 	// Outbound message queues, drained by the control middleware as the
 	// corresponding ports become available.

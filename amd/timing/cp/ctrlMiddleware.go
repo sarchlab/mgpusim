@@ -197,9 +197,9 @@ func (m *ctrlMiddleware) processRspFromRDMA() bool {
 	return true
 }
 
-// processRspFromCaches takes in the acknowledgements of the caches: every
-// acknowledgement of the L2 maintenance of a page job, and one
-// acknowledgement of the control sequence per tick.
+// A package-wide private-L2 fence can collect all ready slice ACKs in one
+// tick. Page jobs also drain their ready ACKs. The existing L1 acquire and
+// driver flush controller consume one sequence ACK per tick.
 func (m *ctrlMiddleware) processRspFromCaches() bool {
 	port := m.toCaches()
 	madeProgress := false
@@ -222,7 +222,7 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 			continue
 		}
 
-		if sequenceAcked {
+		if sequenceAcked && !m.inXCDFence() {
 			return madeProgress
 		}
 
@@ -232,6 +232,14 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 		sequenceAcked = true
 		madeProgress = true
 	}
+}
+
+const kernelStartL2Step = 3 // after L1 Drain, Invalidate and Enable
+
+func (m *ctrlMiddleware) inXCDFence() bool {
+	s := &m.comp.State
+	return s.CtrlSeq == ctrlSeqKernelRelease ||
+		(s.CtrlSeq == ctrlSeqKernelStart && s.AcquireRemoteWrites && s.CtrlStep >= kernelStartL2Step)
 }
 
 func mustBeSuccessfulCtrlRsp(msg messaging.Msg) {
@@ -346,8 +354,8 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 			m.l1DataCaches(), memcontrolprotocol.CmdEnable, nil, 0)
 	default:
 		if state.AcquireRemoteWrites {
-			if step < 7 {
-				return m.execL2FenceStep(step - 3)
+			if step < kernelStartL2Step+4 {
+				return m.execL2FenceStep(step - kernelStartL2Step)
 			}
 			state.AcquireRemoteWrites = false
 		}
@@ -366,11 +374,13 @@ func (m *ctrlMiddleware) releaseKernel(id, task uint64) bool {
 		s.ReleaseTaskID = 0
 		return true
 	}
-	if s.ReleaseKernelID == 0 && s.CtrlSeq == ctrlSeqNone && !m.l2OpsStarted() {
+	if s.ReleaseKernelID == 0 {
 		s.ReleaseKernelID = id
 		s.ReleaseTaskID = task
 		m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: task, Kind: tasks.MilestoneKindDependency,
 			What: "work-group completion permits kernel L2 release"})
+	}
+	if s.ReleaseKernelID == id && s.CtrlSeq == ctrlSeqNone && !m.l2OpsStarted() {
 		m.startSeq(ctrlSeqKernelRelease)
 	}
 	return false
@@ -397,7 +407,7 @@ func (m *ctrlMiddleware) execL2FenceStep(step int) int {
 	case 1:
 		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdFlush, nil, 0)
 	case 2:
-		if s.ReleaseTaskID != 0 {
+		if s.CtrlSeq == ctrlSeqKernelRelease && s.ReleaseTaskID != 0 {
 			m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.ReleaseTaskID, Kind: tasks.MilestoneKindDependency,
 				What: "L2 writebacks acknowledged"})
 		}
