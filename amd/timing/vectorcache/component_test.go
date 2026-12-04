@@ -28,6 +28,11 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigWithWays(t, DefaultSpec().NumWays)
+}
+
+func newRigWithWays(t *testing.T, ways int) *rig {
+	t.Helper()
 	s := sim.MakeBuilder().WithTaskTracking().Build()
 	t.Cleanup(func() {
 		if err := s.Terminate(); err != nil {
@@ -40,6 +45,7 @@ func newRig(t *testing.T) *rig {
 	cfg.DirLatency = 2
 	cfg.NumReqPerCycle = 2
 	cfg.NumSets = 4
+	cfg.NumWays = ways
 	c := modeling.MakeBuilder[*Comp](cfg).WithSimulation(s).
 		WithResources(Resources{Storage: mem.MakeStorageBuilder().WithSimulation(s).
 			WithCapacity(cfg.ByteSize()).Build("L1.Storage")}).Build("L1")
@@ -337,4 +343,101 @@ func TestBypassRetriesFullLowerPortWithoutEarlyEviction(t *testing.T) {
 	r.empty(c.Ports.Bottom)
 	r.data(bypass.ID, []byte{1, 2, 3, 4})
 	r.dataIs(nt, []byte{1, 2, 3, 4})
+}
+
+func (r *rig) command(cmd memcontrolprotocol.Command) {
+	r.t.Helper()
+	id := r.send(r.c.Ports.Control, memcontrolprotocol.Req{Command: cmd}, 0)
+	rsp := r.take(r.c.Ports.Control)
+	if rsp.RspTo != id || !rsp.Payload.(memcontrolprotocol.Rsp).Success {
+		r.t.Fatalf("command %v failed: %+v", cmd, rsp)
+	}
+}
+
+func TestRefillUsesEmptyWayLeftByNT(t *testing.T) {
+	r := newRigWithWays(t, 2)
+	// All three addresses map to set zero. The first two fill both ways.
+	firstFour := []byte{1, 1, 1, 1}
+	for _, addr := range []uint64{0, 512} {
+		id := r.read(false, addr)
+		q := r.take(r.c.Ports.Bottom)
+		r.data(q.ID, bytes.Repeat([]byte{1}, 128))
+		r.dataIs(id, firstFour)
+	}
+	id := r.read(true, 512)
+	q := r.take(r.c.Ports.Bottom)
+	r.data(q.ID, firstFour)
+	r.dataIs(id, firstFour)
+	// The NT access evicted the MRU way. Its hole must be used for the new tag.
+	id = r.read(false, 1024)
+	q = r.take(r.c.Ports.Bottom)
+	r.data(q.ID, bytes.Repeat([]byte{2}, 128))
+	r.dataIs(id, []byte{2, 2, 2, 2})
+	id = r.read(false, 0)
+	r.dataIs(id, firstFour)
+	r.empty(r.c.Ports.Bottom)
+}
+
+func TestInvalidatedFillCannotServeReadAfterWriteAround(t *testing.T) {
+	r := newRigWithWays(t, 2)
+	bottom, top := r.c.Ports.Bottom, r.c.Ports.Top
+	before := r.read(false, 0)
+	staleFill := r.take(bottom)
+	r.command(memcontrolprotocol.CmdPause)
+	r.command(memcontrolprotocol.CmdInvalidate)
+	r.command(memcontrolprotocol.CmdEnable)
+
+	updated := []byte{1, 2, 3, 4}
+	store := r.send(top, memprotocol.WriteReq{Address: 0, Data: updated}, 0)
+	after := r.read(false, 0)
+	write := r.take(bottom)
+	if _, ok := write.Payload.(memprotocol.WriteReq); !ok {
+		t.Fatalf("expected write-around, got %T", write.Payload)
+	}
+	r.step(5)
+	r.empty(bottom)
+	r.empty(top)
+
+	// The store completes while the invalidated, pre-store read is still in flight.
+	r.send(bottom, memprotocol.WriteDoneRsp{}, write.ID)
+	if r.take(top).RspTo != store {
+		t.Fatal("wrong write acknowledgement")
+	}
+	freshFill := r.take(bottom)
+	if _, ok := freshFill.Payload.(memprotocol.ReadReq); !ok {
+		t.Fatalf("expected a fresh fill, got %T", freshFill.Payload)
+	}
+	fresh := make([]byte, 128)
+	copy(fresh, updated)
+	r.data(freshFill.ID, fresh)
+	r.dataIs(after, updated)
+	stale := make([]byte, 128)
+	r.data(staleFill.ID, stale)
+	r.dataIs(before, stale[:4])
+	r.dataIs(r.read(false, 0), updated)
+	r.empty(bottom)
+}
+
+func TestCPDrainInvalidateEnableWaitsForBypass(t *testing.T) {
+	r := newRig(t)
+	bottom, ctrl := r.c.Ports.Bottom, r.c.Ports.Control
+	id := r.read(true, 0)
+	q := r.take(bottom)
+	drain := r.send(ctrl, memcontrolprotocol.Req{Command: memcontrolprotocol.CmdDrain}, 0)
+	r.step(4)
+	r.empty(ctrl)
+	queued := r.read(false, 0)
+	r.data(q.ID, []byte{9, 8, 7, 6})
+	r.dataIs(id, []byte{9, 8, 7, 6})
+	if ack := r.take(ctrl); ack.RspTo != drain || !ack.Payload.(memcontrolprotocol.Rsp).Success {
+		t.Fatal("bad drain ACK")
+	}
+	r.step(3)
+	r.empty(bottom)
+	r.command(memcontrolprotocol.CmdInvalidate)
+	r.command(memcontrolprotocol.CmdEnable)
+	fetch := r.take(bottom)
+	line := bytes.Repeat([]byte{4}, 128)
+	r.data(fetch.ID, line)
+	r.dataIs(queued, line[:4])
 }

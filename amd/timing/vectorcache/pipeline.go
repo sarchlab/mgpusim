@@ -138,6 +138,7 @@ func (m *pipeline) lineBlocked(idx int) bool {
 	// T reads can join an outstanding T fill. Ordinary write-around misses can
 	// stream in lower-port order. Mode transitions wait for the prior line
 	// operation so that an old fill cannot resurrect an evicted copy.
+	var leader *transaction
 	for i := 0; i < idx; i++ {
 		old := &s.Active[i]
 		if old.Deferred || old.Phase == complete || old.PID != t.PID || old.Line != t.Line {
@@ -153,16 +154,25 @@ func (m *pipeline) lineBlocked(idx int) bool {
 			m.blocked(t, tasks.MilestoneKindDependency, ".line")
 			return true
 		}
-		if !t.Write && !old.Write && old.Fill && old.Phase == waitingLower {
-			t.Phase, t.Leader = mergedRead, old.Request.ID
-			m.tag(t, "read-mshr-hit")
-			return false
+		if !t.Write && old.Fill && old.Phase == waitingLower {
+			// Pause followed by invalidate can detach a still-outstanding fill.
+			// Its original readers receive it, but later reads must refetch.
+			b := m.block(old)
+			if b.IsValid && b.Tag == t.Line && b.PID == uint32(t.PID) {
+				leader = old
+			}
 		}
 		if old.Write && (!t.Write || old.Phase == bank || old.Phase == bankQueue) {
 			m.blocked(t, tasks.MilestoneKindDependency, ".line")
 			return true
 		}
 	}
+	// Check every older store before joining a fill on this line.
+	if leader != nil {
+		t.Phase, t.Leader = mergedRead, leader.Request.ID
+		m.tag(t, "read-mshr-hit")
+	}
+
 	return false
 }
 
@@ -196,11 +206,11 @@ func (m *pipeline) miss(t *transaction) bool {
 	if outstanding >= c.Spec.NumMSHREntries {
 		return m.blocked(t, tasks.MilestoneKindHardwareResource, ".mshr")
 	}
-	t.Set, t.Way = c.Spec.SetIndexing.FindVictim(&c.State.Directory, c.Spec.NumSets, 1<<c.Spec.Log2BlockSize, t.Line)
-	b := m.block(t)
-	if b.IsLocked || b.ReadCount > 0 {
+	t.Way = replacementWay(&c.State.Directory.Sets[t.Set])
+	if t.Way < 0 {
 		return m.blocked(t, tasks.MilestoneKindHardwareResource, ".way")
 	}
+	b := m.block(t)
 	if !m.sendLower(t) {
 		return false
 	}
@@ -210,6 +220,26 @@ func (m *pipeline) miss(t *transaction) bool {
 	m.tag(t, "read-miss")
 	return true
 }
+
+// Prefer an empty, available way, even if NT or maintenance just freed the
+// most recently accessed way. Ties and replacement both follow set LRU order.
+func replacementWay(set *cache.SetState) int {
+	lru := -1
+	for _, way := range set.LRUOrder {
+		b := &set.Blocks[way]
+		if b.IsLocked || b.ReadCount > 0 {
+			continue
+		}
+		if !b.IsValid {
+			return way
+		}
+		if lru < 0 {
+			lru = way
+		}
+	}
+	return lru
+}
+
 func (m *pipeline) block(t *transaction) *cache.BlockState {
 	return &m.c.State.Directory.Sets[t.Set].Blocks[t.Way]
 }

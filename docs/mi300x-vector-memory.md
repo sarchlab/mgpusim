@@ -78,7 +78,10 @@ vector L1 consumes it. Temporal loads hit or allocate on a miss and coalesce
 outstanding fills. Temporal stores update a resident copy, forward the byte
 mask to L2 and do not allocate on a miss. An NT access evicts any resident
 copy, forwards the read or masked write to L2 and leaves the line unallocated.
-A write completes after the lower acknowledgement and any local bank update.
+A temporal store to a line being filled waits for the bank to install it.
+A temporal read waits for older stores on its line to receive their lower
+acknowledgements. A write completes after the lower acknowledgement and any
+local bank update.
 A change of policy on a busy line waits for the older operation. Independent
 NT reads can overlap. Both policies use the ordinary grouped path back through
 the AT and TD, including read-return bank arbitration and VGPR writeback.
