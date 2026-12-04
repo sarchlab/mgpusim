@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 func (m *pipeline) Handle(timing.Event) bool {
@@ -180,9 +181,15 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 	case memprotocol.ReadReq:
 		p.PID, p.Address = 0, pa
 		req.Payload = p
+		if s.NonTemporal {
+			req.Payload = vectorcacheprotocol.NTReadReq(p)
+		}
 	case memprotocol.WriteReq:
 		p.PID, p.Address = 0, pa
 		req.Payload = p
+		if s.NonTemporal {
+			req.Payload = vectorcacheprotocol.NTWriteReq(p)
+		}
 		req.TrafficBytes += len(p.Data)
 	}
 	s.MemID, s.PhysicalAddress = req.ID, pa

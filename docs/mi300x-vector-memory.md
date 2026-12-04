@@ -72,11 +72,26 @@ Stores from different lanes that race on the same byte have no guaranteed winner
 Indexed BUFFER dword loads use the descriptor's address swizzle and record bounds.
 Out-of-range active lanes write zero at TD's normal writeback rate, with no
 memory traffic. BUFFER loads use VMCNT; FLAT/GLOBAL also use LGKMCNT.
-Temporal and non-temporal loads share the same timing path. Cache swizzle is
-address-neutral and uses the configured L1 tag-bank mapping. The scalar and
-instruction paths use their existing memory protocol. A conventional CU binds
-and uses `VectorMem`. A grouped CU uses `VectorBatch[0]` for reads and writes and leaves the legacy
-`VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
+On the TA/TD path, the CU marks non-temporal (NT) vector loads and stores
+in the batch. The ROB and AT retain the hint through translation. The physical
+vector L1 consumes it. Temporal loads hit or allocate on a miss and coalesce
+outstanding fills. Temporal stores update a resident copy, forward the byte
+mask to L2 and do not allocate on a miss. An NT access evicts any resident
+copy, forwards the read or masked write to L2 and leaves the line unallocated.
+A temporal store to a line being filled waits for the bank to install it.
+A temporal read waits for older stores on its line to receive their lower
+acknowledgements. A write completes after the lower acknowledgement and any
+local bank update.
+A change of policy on a busy line waits for the older operation. Independent
+NT reads can overlap. Both policies use the ordinary grouped path back through
+the AT and TD, including read-return bank arbitration and VGPR writeback.
+This policy models the wave-scope T/NT comparison; additional scope-specific
+coherence and L2 replacement hints are outside this model.
+
+Cache swizzle is address-neutral and uses the configured L1 tag-bank mapping.
+The scalar and instruction paths use their existing memory protocol. A
+conventional CU binds and uses `VectorMem`. A grouped CU uses `VectorBatch[0]`
+for reads and writes and leaves the legacy `VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
 sends ordinary batched reads and the return path skips bank arbitration.
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals

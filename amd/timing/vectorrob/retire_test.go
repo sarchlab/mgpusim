@@ -91,7 +91,7 @@ func TestROBForwardsSelectedWordsWithShadowReads(t *testing.T) {
 			Payload: memprotocol.ReadReq{Address: 256, AccessByteSize: 128}},
 	}
 	words := [][]uint64{{0, 12, 16}, {31}}
-	req := vectorbatch.WithReadWords(vectorbatch.Request(c.NewID(), members), words)
+	req := vectorbatch.WithNonTemporal(vectorbatch.WithReadWords(vectorbatch.Request(c.NewID(), members), words))
 	c.Ports.Top.Deliver(req)
 	modelingtest.Tick(c)
 	shadow, ok := c.Ports.Bottom.RetrieveOutgoing()
@@ -99,6 +99,7 @@ func TestROBForwardsSelectedWordsWithShadowReads(t *testing.T) {
 	g.Expect(shadow.ID).NotTo(gomega.Equal(req.ID))
 	out, ok := shadow.Payload.(vectorbatch.ReadReq)
 	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(out.NonTemporal).To(gomega.BeTrue())
 	g.Expect(out.Words).To(gomega.Equal(words))
 	got := vectorbatch.Requests(shadow)
 	g.Expect(got).To(gomega.HaveLen(len(members)))
