@@ -50,6 +50,7 @@ BASELINE_SOURCES = {
         "mi300x-strided-access.json.gz",
         "mi300x-vector-pointer-chase.json.gz",
         "mi300x-vector-memory.json.gz",
+        "mi300x-empty-kernel.json.gz",
     ),
 }
 

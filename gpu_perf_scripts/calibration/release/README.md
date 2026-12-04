@@ -94,6 +94,15 @@ The preset drives the CUs, caches and command dispatcher. DRAM has its own
 1 GHz clock. The existing cycle counts for caches and dispatch now translate
 to longer times than under the previous 2100 MHz preset.
 
+### Empty kernel dispatch sweep
+
+The release runs one job per block size at 32 threads and every multiple of 64
+through 1024. Each job sweeps the same 11 grid sizes (1 through 2,097,152
+workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
+`mi300x-empty-kernel.json.gz` adds the other 13 sizes. Its per-case samples
+are seven independent ROCprofiler dispatch durations in nanoseconds, collected
+with the standard vector-add warmer and a 1680 MHz GPU clock cap.
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
@@ -142,7 +151,7 @@ Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
 benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
-(16 benchmarks, 10,500 series, 44,010 points) and the full benchmarks those of tier
+(16 benchmarks, 10,513 series, 44,153 points) and the full benchmarks those of tier
 2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
 the `tier` that the plan gives each case, and fail on any other tier.
 `code_fetch_latency` and `strided_access`, whose builders read no plan, are
