@@ -152,7 +152,7 @@ func MakeBuilder() Builder {
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
 		numMemoryBank:   16,
-		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
 		},
@@ -695,9 +695,8 @@ func (b *Builder) buildL2Caches() {
 		spec.DirIssueWindow = 31
 	}
 	spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
-	// Allow successive store hits to a resident line to overlap in the bank,
-	// with at least four cycles between directory issues.
-	spec.SameLineWriteHitInterval = 4
+	// Issue consecutive write hits to a resident line on successive cache cycles.
+	spec.SameLineWriteHitInterval = 1
 	spec.BankLatency = b.l2BankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightFetches = 512

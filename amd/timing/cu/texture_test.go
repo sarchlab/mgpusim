@@ -41,6 +41,9 @@ func configuredTextureFixture(t *testing.T, spec Spec, tracking bool) *textureFi
 	c.ToVectorMem = f.p
 	f.u.state().TA.BindClock(f.clock)
 	f.u.state().TD.BindClock(f.clock)
+	if spec.Texture.StoreAckLatency > 0 {
+		f.u.state().StoreAcks.BindClock(f.clock)
+	}
 	return f
 }
 
@@ -281,6 +284,59 @@ func crossBlockHalfwordStore(t *testing.T, log2Line uint64) {
 	}
 	if !f.u.IsIdle() || w.execution().OutstandingScalarMemAccess != 0 {
 		t.Fatal("store did not drain")
+	}
+}
+
+// Four consecutive write replies can mature on consecutive cycles. The
+// following read must enter TD in order and retain its normal latency.
+func TestPipelinedStoreAckVisibility(t *testing.T) {
+	spec := DefaultSpec()
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, StoreAckLatency: 6, BatchWidth: 4, WritebackWidth: 16}
+	f := configuredTextureFixture(t, spec, false)
+	f.u.AcceptWave(f.wave(26, ^uint64(0), 0, 0))
+	for cycle := 0; cycle < 4; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	f.u.AcceptWave(f.wave(20, 1, 0x1000, 0))
+	for cycle := 4; cycle <= 5; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if len(f.p.sent) != 5 {
+		t.Fatalf("issued %d batches, want 4 stores and 1 load", len(f.p.sent))
+	}
+	for i, req := range f.p.sent {
+		if i == 4 {
+			f.p.Deliver(f.reply(req))
+			break
+		}
+		var replies []messaging.Msg
+		for _, member := range req.Payload.(batchmemprotocol.BatchWriteReq).Members {
+			replies = append(replies, messaging.Msg{ID: f.u.cu.comp.NewID(), RspTo: member.ID,
+				Src: req.Dst, Dst: req.Src, Payload: memprotocol.WriteDoneRsp{}})
+		}
+		f.p.Deliver(batchmemprotocol.NewWriteDoneRsp(f.u.cu.comp.NewID(), req.ID, replies))
+	}
+	for cycle := 6; cycle <= 17; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+		s := f.u.state()
+		if cycle < 12 && s.TD.Size() != 0 {
+			t.Fatalf("cycle %d: store ACK became visible early", cycle)
+		}
+		if cycle == 9 && s.StoreAcks.Size() != 4 {
+			t.Fatalf("cycle %d: want four overlapping ACKs", cycle)
+		}
+		if cycle >= 12 && cycle <= 15 && s.StoreAcks.Size() != 15-cycle {
+			t.Fatalf("cycle %d: ACKs failed to advance at one per cycle", cycle)
+		}
+		if cycle < 16 && len(s.Outstanding) == 0 {
+			t.Fatalf("cycle %d: read bypassed older ACKs", cycle)
+		}
+	}
+	if !f.u.IsIdle() {
+		t.Fatal("read failed to retire immediately after the last store")
 	}
 }
 
