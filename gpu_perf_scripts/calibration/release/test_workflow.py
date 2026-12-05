@@ -457,12 +457,12 @@ class ReferenceTest(unittest.TestCase):
             points[row["kind"]] += sum(len(case["launches"]) for case in row["cases"])
         self.assertEqual(benchmarks["micro"], {
             "cache_latency", "cache_latency_vector", "code_fetch_latency", "empty_kernel", "fp16_throughput",
-            "fp32_throughput", "fp64_throughput", "instruction_cost", "int32_throughput",
+            "fp32_throughput", "fp64_throughput", "global_memory_concurrency", "instruction_cost", "int32_throughput",
             "loop_wait", "memory_bandwidth", "mixbench", "shared_mem_bandwidth", "strided_access", "strided_store", "vmem_group",
         })
         self.assertEqual(len(benchmarks["full"]), 34)
-        self.assertEqual(series, {"micro": 10500, "full": 110})
-        self.assertEqual(points, {"micro": 44010, "full": 454469})
+        self.assertEqual(series, {"micro": 10516, "full": 110})
+        self.assertEqual(points, {"micro": 44410, "full": 454469})
 
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
@@ -504,7 +504,7 @@ class ReferenceTest(unittest.TestCase):
             [path.name for path in V12_REFERENCES],
             ["mi300x-v1.2.json.gz", "mi300x-code-fetch-latency.json.gz",
              "mi300x-loop-kernels.json.gz", "mi300x-strided-access.json.gz", "mi300x-vector-pointer-chase.json.gz",
-             "mi300x-vector-memory.json.gz"],
+             "mi300x-vector-memory.json.gz", "mi300x-global-memory-concurrency.json.gz"],
         )
         with gzip.open(V12_REFERENCES[0], "rt") as file:
             main = json.load(file)
@@ -519,8 +519,9 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(series[len(v12): len(v12) + len(fetch)], fetch)
         loops = read_reference(V12_REFERENCES[2:3])["series"]
         byte_load = read_reference(V12_REFERENCES[3:4])["series"]
-        vector = read_reference(V12_REFERENCES[4:])["series"]
-        self.assertEqual(series, v12 + fetch + loops + byte_load + vector)
+        vector = read_reference(V12_REFERENCES[4:6])["series"]
+        concurrency = read_reference(V12_REFERENCES[6:])["series"]
+        self.assertEqual(series, v12 + fetch + loops + byte_load + vector + concurrency)
         self.assertEqual(
             {row["benchmark"] for row in loops}, {"instruction_cost", "loop_wait"}
         )
@@ -618,7 +619,7 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
 
     def test_vector_memory_reference_covers_native_grid(self):
-        with gzip.open(V12_REFERENCES[-1], "rt") as file:
+        with gzip.open(V12_REFERENCES[5], "rt") as file:
             series = json.load(file)["series"]
         lines, groups, stores = set(), set(), set()
         for row in series:
@@ -644,16 +645,45 @@ class ReferenceTest(unittest.TestCase):
         native = [*range(0, 257, 4), 1024, 2048, 4096, 16384, 524288]
         self.assertEqual(stores, set(product(["shared", "private"], policies, waves, native)))
 
+    def test_global_memory_concurrency_reference_matches_dispatch_geometry(self):
+        with gzip.open(V12_REFERENCES[6], "rt") as file:
+            series = json.load(file)["series"]
+        self.assertEqual(len(series), 16)
+        sample = "global_memory_concurrency"
+        definition = benchmark_definitions(series)[sample]
+        self.assertEqual(definition["scaling_param"], "payload_bytes")
+        self.assertEqual(definition["params"]["payload_bytes"]["unit"], "B")
+        sizes = sorted({*(2**n for n in range(16, 25)), 1500160, 3000320,
+                        *(mib << 20 for mib in range(24, 129, 8))})
+        combinations = set()
+        for row in series:
+            self.assertEqual((row["kind"], row["sample"]), ("micro", sample))
+            grid, op = (row["parameters"][name] for name in ("grid", "operation"))
+            combinations.add((grid, op))
+            self.assertEqual([case["x"] for case in row["cases"]], sizes)
+            for case in row["cases"]:
+                size = case["x"]
+                pitch = (size // 4 + 319) // 320 * 64
+                groups = (pitch + 255) // 256 if grid == "cfd5" else int(grid.removeprefix("fixed"))
+                self.assertEqual(case["args"], [f"-operation={op}", f"-grid={grid}", f"-payload-bytes={size}"])
+                self.assertEqual(case["repetitions"], 7)
+                ((name, *shape, median),) = case["launches"]
+                self.assertEqual(name, f"global_memory_{op}")
+                self.assertEqual(shape, [groups * 256, 1, 1, 256, 1, 1])
+                self.assertGreater(median, 0)
+        self.assertEqual(combinations, set(product(["fixed8", "fixed64", "fixed256", "cfd5"],
+                                                   ["read", "write", "control_read", "control_write"])))
+
     def test_full_plan_covers_every_series_once_across_matrices(self):
         reference = read_reference(V12_REFERENCES)
         jobs = matrix_jobs(reference, None)
         batches = matrix_batches(jobs)
-        self.assertEqual(len(reference["series"]), 10610)
+        self.assertEqual(len(reference["series"]), 10626)
         self.assertGreater(len(batches), 1)
         self.assertEqual(sum(batch["parallel"] for batch in batches), 40)
         self.assertTrue(all(len(batch["jobs"]) <= MAX_JOBS for batch in batches))
         ids = [i for batch in batches for job in batch["jobs"] for i in series_ids(job["series"])]
-        self.assertEqual(sorted(ids), list(range(10610)))
+        self.assertEqual(sorted(ids), list(range(10626)))
         self.assertLess(len(json.dumps(batches).encode("utf-16-le")), 1024**2)
         for job in jobs:
             self.assertEqual({reference["series"][i]["sample"] for i in series_ids(job["series"])},

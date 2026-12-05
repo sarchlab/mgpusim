@@ -142,7 +142,7 @@ Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
 benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
-(16 benchmarks, 10,500 series, 44,010 points) and the full benchmarks those of tier
+(17 benchmarks, 10,516 series, 44,410 points) and the full benchmarks those of tier
 2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
 the `tier` that the plan gives each case, and fail on any other tier.
 `code_fetch_latency` and `strided_access`, whose builders read no plan, are
@@ -419,6 +419,23 @@ a measured `vector_pointer_chase_kernel` on one shared byte-offset chain.
 Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
 simulated launches in order and compares the second one. The sample omits the
 hardware harness's optional vector-add clock warm-up.
+
+The `global_memory_concurrency` microbenchmark contributes 16 series, one
+per operation (read, write, control_read, control_write) and grid (fixed8,
+fixed64, fixed256, cfd5). Each series sweeps 25 payload sizes from 64 KiB
+through 128 MiB including the two CFD payload sizes. The axis is allocated
+payload bytes. The controls omit the payload memory instruction and retain
+the per-wave status store. Each hardware value is the median duration in ns
+of seven successful rocprofv3 kernel traces with the vector-add warm-up
+disabled and no hardware counters collected. Each simulated value is the
+duration of the matching dispatch in ns. The release records both as raw
+durations and does not subtract a control or derive memory traffic from the
+payload size. Rebuild the reference using the original and extended archives
+in this order:
+
+```sh
+python3 build_global_memory_concurrency_reference.py original/final.tgz extended/final.tgz mi300x-global-memory-concurrency.json.gz
+```
 
 The release includes 52 vector chase configurations from GPU Benchmarks
 revision `bf41ccd6155b55b15820c250c2a4fe9450edf190`. Each active-lane count
