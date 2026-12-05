@@ -3,15 +3,21 @@
 package lineadapter
 
 import (
+	"slices"
+
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 type Spec struct {
-	Freq           timing.Freq          `json:"freq"`
-	LowerLineBytes int                  `json:"lower_line_bytes"`
+	Freq           timing.Freq `json:"freq"`
+	LowerLineBytes int         `json:"lower_line_bytes"`
+	// LowerMemory selects the memory channel independently for each fragment.
+	LowerMemory    mem.AddressMapper    `json:"lower_memory"`
 	Destination    messaging.RemotePort `json:"destination"`
 	Width          int                  `json:"width"`
 	MaxOutstanding int                  `json:"max_outstanding"`
@@ -29,6 +35,8 @@ type parentRequest struct {
 }
 
 type fragment struct {
+	Address    uint64
+	Written    bool
 	SendTaskID uint64
 	ParentID   uint64
 	Offset     int
@@ -42,7 +50,7 @@ type State struct {
 	Fragments  map[uint64]fragment
 }
 
-type Resources struct{}
+type Resources struct{ XCDDirectory *xcd.Directory }
 type Ports struct {
 	Top    messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.responder"`
 	Bottom messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
@@ -52,8 +60,15 @@ type Middlewares struct{ Forward *forwarder }
 type forwarder struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
-	if c.Spec.LowerLineBytes <= 0 || c.Spec.Width <= 0 || c.Spec.MaxOutstanding <= 0 || c.Spec.Destination == "" {
+	if c.Spec.LowerLineBytes <= 0 || c.Spec.Width <= 0 || c.Spec.MaxOutstanding <= 0 {
 		panic("invalid line adapter configuration")
+	}
+	if len(c.Spec.LowerMemory.Destinations) > 0 {
+		if err := c.Spec.LowerMemory.Validate(); err != nil || c.Spec.Destination != "" {
+			panic("lineadapter: invalid lower memory routing")
+		}
+	} else if c.Spec.Destination == "" {
+		panic("lineadapter: destination required")
 	}
 	m.Forward = &forwarder{c}
 }
@@ -82,13 +97,14 @@ func (m *forwarder) issue() bool {
 	}
 	lower := c.Spec.LowerLineBytes
 	piece, total, bytes := split(req.Payload, offset, lower)
+	address := addressOf(piece)
 	if offset == 0 {
 		if s.Parents == nil {
 			s.Parents = make(map[uint64]parentRequest)
 			s.Fragments = make(map[uint64]fragment)
 		}
 		p := parentRequest{
-			Src: req.Src, Remaining: (total + lower - 1) / lower,
+			Src: req.Src, Remaining: (int(address%uint64(lower)) + total + lower - 1) / lower,
 			RecvTaskID: c.TaskTracker().StartReqIn(c, req),
 		}
 		if _, ok := piece.(memprotocol.ReadReq); ok {
@@ -101,13 +117,20 @@ func (m *forwarder) issue() bool {
 	if _, write := piece.(memprotocol.WriteReq); write {
 		traffic += bytes
 	}
+	dst := c.Spec.Destination
+	if len(c.Spec.LowerMemory.Destinations) != 0 {
+		dst = c.Spec.LowerMemory.Find(address)
+	}
 	msg := messaging.Msg{
-		ID: id, Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Destination,
+		ID: id, Src: c.Ports.Bottom.AsRemote(), Dst: dst,
 		Payload: piece, TrafficBytes: traffic,
 	}
 	taskID := c.TaskTracker().StartReqOut(c, msg, s.Parents[req.ID].RecvTaskID)
 	c.Ports.Bottom.Send(msg)
-	s.Fragments[id] = fragment{ParentID: req.ID, Offset: offset, Size: bytes, SendTaskID: taskID}
+	write, isWrite := piece.(memprotocol.WriteReq)
+	written := isWrite && (write.DirtyMask == nil || slices.Contains(write.DirtyMask, true))
+	s.Fragments[id] = fragment{ParentID: req.ID, Offset: offset, Size: bytes, SendTaskID: taskID,
+		Address: address, Written: written}
 	s.NextOffset = offset + bytes
 	if s.NextOffset == total {
 		s.NextOffset = 0
@@ -139,11 +162,21 @@ func split(payload any, offset, lower int) (any, int, int) {
 	}
 }
 
-func fragmentSize(address uint64, total, offset, lower int) int {
-	if address%uint64(lower) != 0 || total <= offset {
-		panic("invalid aligned L2 request")
+func addressOf(payload any) uint64 {
+	switch r := payload.(type) {
+	case memprotocol.ReadReq:
+		return r.Address
+	case memprotocol.WriteReq:
+		return r.Address
 	}
-	return min(total-offset, lower)
+	panic("unexpected lower-cache request")
+}
+
+func fragmentSize(address uint64, total, offset, lower int) int {
+	if total <= offset {
+		panic("empty lower-memory fragment")
+	}
+	return min(total-offset, lower-int((address+uint64(offset))%uint64(lower)))
 }
 
 func (m *forwarder) respond() bool {
@@ -173,6 +206,9 @@ func (m *forwarder) respond() bool {
 		}
 	default:
 		panic("unexpected lower-cache response")
+	}
+	if f.Written && c.Resources.XCDDirectory != nil {
+		c.Resources.XCDDirectory.Record(p.Src, f.Address)
 	}
 	c.Ports.Bottom.RetrieveIncoming()
 	c.TaskTracker().EndReqOut(f.SendTaskID)

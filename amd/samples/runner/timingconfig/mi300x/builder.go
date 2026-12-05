@@ -4,6 +4,7 @@ package mi300x
 
 import (
 	"fmt"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
@@ -45,9 +46,8 @@ import (
 // directly: NumXCD dies, each NumShaderArrayPerXCD shader arrays, each
 // NumCUPerShaderArray CUs. The XCD grouping is what the per-die dispatchers use.
 //
-// The L2/MALL cache hierarchy is still modeled as a single device-wide L2
-// (4 MB, address-interleaved over numMemoryBank banks) backed by a 256 MB MALL.
-// Per-XCD L2 capacity (8 x 4 MB = 32 MB) remains a separate calibration.
+// Each XCD owns an independent 4 MiB L2. Its misses reach the package's
+// shared 256 MiB memory-side cache on the four I/O dies.
 const (
 	// NumCUPerShaderArray is the number of compute units per shader array
 	// (CDNA3: 2 CUs share one L1 instruction cache).
@@ -61,6 +61,20 @@ const (
 	// (8 XCD x 19 SA = 152 SAs; 152 x 2 CU = 304 CUs).
 	NumShaderArray = NumXCD * NumShaderArrayPerXCD
 )
+
+// An MI300X I/O die backs two HBM stacks, each with sixteen MALL channels.
+// Channel numbers below are address-stripe indices; the low stripes rotate
+// over I/O dies. AMD documents the geometry, not the physical address hash.
+const (
+	numIODs          = 4
+	stacksPerIOD     = 2
+	channelsPerStack = 16
+	l2SlicesPerXCD   = 16
+)
+
+func (b *Builder) memoryStackName(channel int) string {
+	return fmt.Sprintf("%s.IOD[%d].HBM[%d]", b.name, channel%numIODs, channel/numIODs/channelsPerStack)
+}
 
 // Port buffer sizes. The CP and DMA-to-CP ports mirror the v4 4096-deep
 // buffers (v4 used 40M for DMA ToCP; 4096 is plenty). The other sizes mirror
@@ -108,23 +122,26 @@ type Builder struct {
 	driverPort                     messaging.RemotePort
 	pageMigration                  gpubuilder.PageMigrationConfig
 
-	gpu                  *gpubuilder.GPU
-	cp                   *cp.Comp
-	rdmaEngine           *rdma.Comp
-	dmaEngine            *dma.Comp
-	dataMover            *datamover.Comp
-	sas                  []*shaderarray.ShaderArray
-	l2Caches             []*writeback.Comp
-	malls                []*writethroughcache.Comp
-	lineAdapters         []*lineadapter.Comp
-	l2TLBs               []*tlb.Comp
-	drams                []*simplebankedmemory.Comp
-	internalConn         *directconnection.Connection
-	l2ToMALLConnection   *directconnection.Connection
-	mallToDramConnection *directconnection.Connection
-	l1AddressMapper      *mem.AddressMapper
-	l1TLBAddressMapper   *mem.AddressMapper
-	dmaLocalDataSource   *mem.AddressMapper
+	gpu                *gpubuilder.GPU
+	cp                 *cp.Comp
+	rdmaEngine         *rdma.Comp
+	dmaEngine          *dma.Comp
+	dataMover          *datamover.Comp
+	sas                []*shaderarray.ShaderArray
+	l2Caches           []*writeback.Comp
+	malls              []*writethroughcache.Comp
+	lineAdapters       []*lineadapter.Comp
+	l2TLBs             []*tlb.Comp
+	drams              []*simplebankedmemory.Comp
+	internalConn       *directconnection.Connection
+	l2ToMALLConnection *directconnection.Connection
+
+	xcdL2              [NumXCD]mem.AddressMapper
+	walkerL2           mem.AddressMapper
+	sharedMemory       mem.AddressMapper
+	writeDirectory     *xcd.Directory
+	l1TLBAddressMapper *mem.AddressMapper
+	dmaLocalDataSource *mem.AddressMapper
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
@@ -151,7 +168,7 @@ func MakeBuilder() Builder {
 		mallCacheSize: 256 * mem.MB,
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
-		numMemoryBank:   16,
+		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
@@ -234,7 +251,7 @@ func (b Builder) WithNumShaderArray(numShaderArray int) Builder {
 	return b
 }
 
-// WithL2CacheSize sets the size of the L2 cache.
+// WithL2CacheSize sets the total capacity of each XCD's private L2.
 func (b Builder) WithL2CacheSize(size uint64) Builder {
 	b.l2CacheSize = size
 	return b
@@ -266,7 +283,7 @@ func (b Builder) WithMALLBankLatency(latency int) Builder {
 	return b
 }
 
-// WithNumMemoryBank sets the number of memory banks.
+// WithNumMemoryBank sets the number of shared MALL/HBM channels.
 func (b Builder) WithNumMemoryBank(numMemoryBank int) Builder {
 	b.numMemoryBank = numMemoryBank
 	return b
@@ -335,9 +352,19 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 		panic("MI300X memory-bank interleaving must cover a complete L2 line")
 	}
 
-	b.l1AddressMapper = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
-	b.l1AddressMapper.RangeLow = b.memAddrOffset
-	b.l1AddressMapper.RangeHigh = b.memAddrOffset + b.dramSize
+	if b.numShaderArray < NumXCD || b.numShaderArray%NumXCD != 0 {
+		panic("mi300x: shader arrays must partition evenly across the eight XCDs")
+	}
+	router := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize,
+		RangeLow: b.memAddrOffset, RangeHigh: b.memAddrOffset + b.dramSize,
+		Fallback: messaging.RemotePort(name + ".RDMA.RDMARequestInside")}
+	for die := range b.xcdL2 {
+		b.xcdL2[die] = router
+	}
+	b.walkerL2 = router
+	b.sharedMemory = router
+	b.writeDirectory = xcd.NewDirectory(b.simulation, name+".L2ReleaseDirectory", NumXCD,
+		1<<b.log2DataCacheLineSize, router.InterleavingSize)
 
 	b.l1TLBAddressMapper = &mem.AddressMapper{}
 
@@ -352,7 +379,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	b.buildRDMAEngine()
 	if b.walkerSpec != nil {
 		spec := *b.walkerSpec
-		spec.Memory = *b.l1AddressMapper
+		spec.Memory = b.walkerL2
 		spec.Log2PageSize = uint(b.log2PageSize)
 		b.walker = gpubuilder.BuildLocalPageTableMMU(b.simulation, name+".GMMU", spec, b.log2DataCacheLineSize)
 		b.translation = b.walker.Ports.Top.AsRemote()
@@ -439,9 +466,15 @@ func (b *Builder) connectCP() {
 }
 
 func (b *Builder) connectCPWithCUs() {
-	for _, sa := range b.sas {
-		for _, cuComp := range sa.CUs {
-			b.internalConn.BindPort(cuComp.Ports.Top)
+	arraysPerXCD := len(b.sas) / len(b.cp.Ports.XCDDispatch)
+	for xcd, port := range b.cp.Ports.XCDDispatch {
+		link := directconnection.NewConnection(fmt.Sprintf("%s.XCD[%d].Dispatch", b.name, xcd),
+			b.simulation, b.freq)
+		link.BindPort(port)
+		for _, sa := range b.sas[xcd*arraysPerXCD : (xcd+1)*arraysPerXCD] {
+			for _, cuComp := range sa.CUs {
+				link.BindPort(cuComp.Ports.Top)
+			}
 		}
 	}
 }
@@ -466,7 +499,7 @@ func (b *Builder) connectCPWithCaches() {
 	}
 
 	// The MALL is deliberately NOT registered in the CP control list: it is a
-	// write-around cache backing authoritative DRAM, so it never needs draining
+	// write-through cache backing authoritative DRAM, so it never needs draining
 	// or flushing. Its Control port is still plugged into the internal
 	// connection so the control protocol topology stays fully connected.
 	for _, c := range b.malls {
@@ -489,7 +522,6 @@ func (b *Builder) connectL1ToL2() {
 		l1ToL2Conn.BindPort(b.walker.Ports.Memory)
 	}
 	l1ToL2Conn.BindPort(b.rdmaEngine.Ports.RDMARequestInside)
-	l1ToL2Conn.BindPort(b.rdmaEngine.Ports.RDMADataInside)
 
 	for _, l2 := range b.l2Caches {
 		l1ToL2Conn.BindPort(l2.Ports.Top)
@@ -526,6 +558,7 @@ func (b *Builder) connectL2AndMALL() {
 	}
 
 	b.l2ToMALLConnection.BindPort(b.dmaEngine.Ports.ToMem)
+	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
 
 	// Page copies go around the L2 on both ends but, like every other
 	// memory access, through the MALL: the data mover of this GPU writes
@@ -546,18 +579,12 @@ func (b *Builder) connectL2AndMALL() {
 }
 
 func (b *Builder) connectMALLAndDRAM() {
-	b.mallToDramConnection = directconnection.NewConnection(b.name+".MALLToDRAM", b.simulation, b.freq)
-
-	// MALL is the sole front end for DRAM: the only things on this connection
-	// are the MALL bottoms and the DRAM tops. GPU L2 misses and host DMA both
-	// reach DRAM through the MALL (wired in connectL2AndMALL), so the MALL is a
-	// true proxy of DRAM for every memory access.
-	for _, mall := range b.malls {
-		b.mallToDramConnection.BindPort(mall.Ports.Bottom)
-	}
-
-	for _, dramComp := range b.drams {
-		b.mallToDramConnection.BindPort(dramComp.Ports.Top)
+	for iod := 0; iod < min(numIODs, len(b.malls)); iod++ {
+		conn := directconnection.NewConnection(fmt.Sprintf("%s.IOD[%d].MALLToHBM", b.name, iod), b.simulation, b.freq)
+		for channel := iod; channel < len(b.malls); channel += numIODs {
+			conn.BindPort(b.malls[channel].Ports.Bottom)
+			conn.BindPort(b.drams[channel].Ports.Top)
+		}
 	}
 }
 
@@ -592,7 +619,6 @@ func (b *Builder) buildSAs() {
 		WithLog2CacheLineSize(b.log2CacheLineSize).
 		WithLog2VectorCacheLineSize(b.log2DataCacheLineSize).
 		WithLog2PageSize(b.log2PageSize).
-		WithL1AddressMapper(b.l1AddressMapper).
 		WithL1TLBAddressMapper(b.l1TLBAddressMapper).
 		// Use the CDNA3 ALU for MI300X timing simulation.
 		WithALUBuilder(func() emu.ALU { return cdna3.NewALU(nil) }).
@@ -663,22 +689,23 @@ func (b *Builder) buildSAs() {
 
 	for i := 0; i < b.numShaderArray; i++ {
 		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
-		sa := saBuilder.Build(saName)
+		die := i / (b.numShaderArray / NumXCD)
+		sa := saBuilder.WithL1AddressMapper(&b.xcdL2[die]).Build(saName)
 
 		b.sas = append(b.sas, sa)
 	}
 }
 
 func (b *Builder) buildL2Caches() {
-	byteSize := b.l2CacheSize / uint64(b.numMemoryBank)
+	byteSize := b.l2CacheSize / l2SlicesPerXCD
 
 	spec := writeback.DefaultSpec()
 	// With one line per stripe, consecutive lines within a slice are
-	// numMemoryBank global lines apart. Wider stripes keep the default hash.
+	// l2SlicesPerXCD global lines apart. Wider stripes keep the default hash.
 	if b.log2MemoryBankInterleavingSize == b.log2DataCacheLineSize {
 		spec.SetIndexing = cache.SetIndexing{
 			Mapping:    cache.SetMappingModulo,
-			LineStride: uint64(b.numMemoryBank),
+			LineStride: l2SlicesPerXCD,
 		}
 	}
 	spec.Freq = b.freq
@@ -702,44 +729,47 @@ func (b *Builder) buildL2Caches() {
 	spec.MaxInFlightFetches = 512
 	spec.MaxInFlightEvictions = 512
 
-	for i := 0; i < b.numMemoryBank; i++ {
-		cacheName := fmt.Sprintf("%s.L2Cache[%d]", b.name, i)
-		// L2 bank i misses fetch from MALL bank i (which in turn backs DRAM
-		// controller i), inserting the Infinity Cache between L2 and HBM.
-		dst := b.malls[i].Ports.Top.AsRemote()
-		if b.log2DataCacheLineSize > b.log2CacheLineSize {
-			dst = b.buildLineAdapter(cacheName, dst)
-		}
-		spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{dst}}
-		l2 := modeling.MakeBuilder[*writeback.Comp](spec).WithSimulation(b.simulation).
-			WithResources(writeback.Resources{
-				Storage: mem.MakeStorageBuilder().
-					WithSimulation(b.simulation).
-					WithCapacity(spec.ByteSize()).
-					Build(cacheName + ".Storage"),
-			}).
-			Build(cacheName)
-
-		b.buildPort(l2, "Top", l2CachePortBufSize)
-		b.buildPort(l2, "Bottom", l2CachePortBufSize)
-		b.buildPort(l2, "Control", l2CachePortBufSize)
-
-		b.l2Caches = append(b.l2Caches, l2)
-
-		b.l1AddressMapper.Destinations = append(
-			b.l1AddressMapper.Destinations,
-			l2.Ports.Top.AsRemote(),
-		)
+	for _, mall := range b.malls {
+		dst := b.buildLineAdapter(mall.Name())
+		b.sharedMemory.Destinations = append(b.sharedMemory.Destinations, dst)
+	}
+	spec.Bottom = mem.AddressMapper{Destinations: b.sharedMemory.Destinations,
+		InterleavingSize: b.sharedMemory.InterleavingSize}
+	for die := range b.xcdL2 {
+		b.buildPrivateL2(die, spec)
+	}
+	// The package GMMU consistently accesses each PTE through the same
+	// physical L2 slice. Adjacent stripes spread the walker's accesses across
+	// XCDs while preserving the same slice index used by each local L1.
+	for n := range NumXCD * l2SlicesPerXCD {
+		b.walkerL2.Destinations = append(b.walkerL2.Destinations, b.xcdL2[n/l2SlicesPerXCD].Destinations[n%l2SlicesPerXCD])
 	}
 }
 
-func (b *Builder) buildLineAdapter(name string, dst messaging.RemotePort) messaging.RemotePort {
+func (b *Builder) buildPrivateL2(die int, spec writeback.Spec) {
+	for slice := range l2SlicesPerXCD {
+		name := fmt.Sprintf("%s.XCD[%d].L2Cache[%d]", b.name, die, slice)
+		l2 := modeling.MakeBuilder[*writeback.Comp](spec).WithSimulation(b.simulation).
+			WithResources(writeback.Resources{
+				Storage: mem.MakeStorageBuilder().WithSimulation(b.simulation).
+					WithCapacity(spec.ByteSize()).Build(name + ".Storage"),
+			}).Build(name)
+		b.buildPort(l2, "Top", l2CachePortBufSize)
+		b.buildPort(l2, "Bottom", l2CachePortBufSize)
+		b.buildPort(l2, "Control", l2CachePortBufSize)
+		b.l2Caches = append(b.l2Caches, l2)
+		b.xcdL2[die].Destinations = append(b.xcdL2[die].Destinations, l2.Ports.Top.AsRemote())
+		b.writeDirectory.AddSlice(die, l2.Ports.Bottom.AsRemote(), l2.Ports.Control.AsRemote())
+	}
+}
+
+func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
 	spec.Freq = b.freq
 	spec.LowerLineBytes = 1 << b.log2CacheLineSize
-	spec.Destination = dst
+	spec.LowerMemory = *b.dmaLocalDataSource
 	adapter := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).
-		Build(name + ".MALLInterface")
+		WithResources(lineadapter.Resources{XCDDirectory: b.writeDirectory}).Build(name + ".MALLInterface")
 	b.buildPort(adapter, "Top", l2CachePortBufSize)
 	b.buildPort(adapter, "Bottom", l2CachePortBufSize)
 	b.lineAdapters = append(b.lineAdapters, adapter)
@@ -748,8 +778,8 @@ func (b *Builder) buildLineAdapter(name string, dst messaging.RemotePort) messag
 
 // buildMALL builds the 256 MB MALL (Memory-Attached Last-Level cache, a.k.a.
 // Infinity Cache) that MI300X places on the IODs between the per-XCD L2 caches
-// and HBM. It is banked the same way as the L2 (one bank per memory channel,
-// each backing its own DRAM controller), so the banks together form a single
+// and HBM. There is one MALL slice per memory channel,
+// each backing its own DRAM controller, so the slices together form a single
 // device-wide last-level cache striped across the channels.
 //
 // The MALL is modeled as a read- and write-allocating write-through cache
@@ -781,7 +811,7 @@ func (b *Builder) buildMALL() {
 	spec.MaxInFlightRequests = 512
 
 	for i := 0; i < b.numMemoryBank; i++ {
-		cacheName := fmt.Sprintf("%s.MALL[%d]", b.name, i)
+		cacheName := fmt.Sprintf("%s.MALL[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
 		spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.drams[i].Ports.Top.AsRemote()}}
 		mall := modeling.MakeBuilder[*writethroughcache.Comp](spec).WithSimulation(b.simulation).
 			WithResources(writethroughcache.Resources{
@@ -811,12 +841,12 @@ func (b *Builder) buildDRAMControllers() {
 	b.dmaLocalDataSource = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
 
 	for i := 0; i < b.numMemoryBank; i++ {
-		dramName := fmt.Sprintf("%s.DRAM[%d]", b.name, i)
+		dramName := fmt.Sprintf("%s.DRAM[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
 
-		// Storage is global: all 16 DRAM controllers share one mem.Storage and
+		// Storage is global: all HBM channels share one mem.Storage and
 		// read/write it at the request's address (no storage conversion).
 		//
-		// The L2->DRAM mapper interleaves addresses across the 16 controllers
+		// The L2->DRAM mapper interleaves addresses across the HBM channels
 		// at log2MemoryBankInterleavingSize (128 B), so each controller sees a
 		// strided address. The bank selector is a contiguous-bit modulo, so to
 		// stripe finely across all 16 banks we first strip the inter-controller
@@ -857,8 +887,7 @@ func (b *Builder) buildRDMAEngine() {
 
 	spec := rdma.DefaultSpec()
 	spec.Freq = 1 * timing.GHz
-	b.l1AddressMapper.Fallback = messaging.RemotePort(name + ".RDMARequestInside")
-	spec.LocalModules = *b.l1AddressMapper
+	spec.LocalModules = b.sharedMemory
 	spec.RemoteRDMAAddressTable = b.rdmaAddressMapper
 	spec.DeviceID = b.gpuID
 	spec.Log2PageSize = b.log2PageSize
@@ -912,6 +941,7 @@ func (b *Builder) buildCP() {
 	// correspond to about 0.74 and 1.56 ns, respectively, per work-group
 	// for one- and sixteen-wave work-groups.
 	spec.Alg = "per-die"
+	spec.WritebackL2OnKernelCompletion = true
 	spec.NumDies = NumXCD
 	spec.WavefrontDispatchCycles = 21
 	spec.WavefrontsPerDispatchPeriod = 16
@@ -941,7 +971,7 @@ func (b *Builder) buildCP() {
 		spec.DataMover = b.dataMover.Ports.Top.AsRemote()
 	}
 
-	b.cp = cp.MakeBuilder().WithSampler(b.sampler).
+	b.cp = cp.MakeBuilder().WithSampler(b.sampler).WithXCDDirectory(b.writeDirectory).
 		WithSimulation(b.simulation).
 		WithSpec(spec).
 		WithMonitor(b.monitor).
@@ -950,6 +980,9 @@ func (b *Builder) buildCP() {
 	b.buildPort(b.cp, "ToDriver", cpPortBufSize)
 	b.buildPort(b.cp, "ToDMA", cpPortBufSize)
 	b.buildPort(b.cp, "ToCUs", cpPortBufSize)
+	for die := range spec.NumDies {
+		b.buildPort(b.cp, fmt.Sprintf("XCDDispatch[%d]", die), cpPortBufSize)
+	}
 	b.buildPort(b.cp, "ToCaches", cpPortBufSize)
 	b.buildPort(b.cp, "ToRDMA", cpPortBufSize)
 	b.buildPort(b.cp, "ToTranslation", cpPortBufSize)

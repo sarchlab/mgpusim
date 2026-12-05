@@ -549,12 +549,10 @@ global storage themselves. On a timing platform it is **not coherent with
 the caches**, and MGPUSim does not make it so. The global storage is the
 DRAM. What a GPU has of a buffer can differ from it:
 
-- **A download does not see dirty lines.** What a kernel wrote is in the L2
-  of its GPU until the lines are written back. A magic download returns what
-  the DRAM has: the contents from before the kernel, zeros for new memory.
-  The output of a kernel therefore cannot be read back with magic copies,
-  with or without page migration: a benchmark that verifies its results
-  fails.
+- **A download sees bytes already written to DRAM.** R9 Nano can keep
+  kernel output dirty in its L2, so a magic download may return the old bytes.
+  MI300X writes its private L2s back at kernel release. A magic download after
+  completion therefore sees those stores through the write-through MALL.
 - **An upload does not reach cached lines.** A cache that has a line of the
   buffer keeps it, so the GPU goes on using the old contents, and a dirty L2
   line is written back over the upload later, for example when the page

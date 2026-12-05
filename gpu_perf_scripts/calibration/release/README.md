@@ -23,6 +23,20 @@ The workflow keeps no artifacts. For a case that is not complete, the job log
 shows the series ID, scaling value, status, full reason and the end of the
 simulator output.
 
+### Benchmark names
+
+The release planner and new reports use the public sample names below. While
+loading historical captures, the planner translates their benchmark and sample
+IDs. Case IDs, series order, dispatch symbols and hardware timings are preserved.
+
+| Capture ID | Sample and report ID |
+|---|---|
+| `strided_access` | `strided_read` |
+| `strided_store` | `strided_write` |
+| `cache_latency` | `pointer_chasing_scalar` |
+| `cache_latency_vector` | `pointer_chasing_vector` |
+| `vmem_group` | `grouped_memory_access` |
+
 ## Live results
 
 Results are at
@@ -54,7 +68,8 @@ writer.
 
 The release report uses one hardware baseline, **MI300X v1.2 kernel time
 (median)**, under the stable `mi300x` key for every benchmark. This includes
-`code_fetch_latency`, `instruction_cost`, `loop_wait` and `strided_access`.
+`code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
+`strided_access`.
 `BASELINE_VERSION` in `workflow.py` selects both the legend and the ordered
 source files from `BASELINE_SOURCES`. Collection dates, machine details,
 toolchain versions and input hashes describe the individual measurements.
@@ -93,6 +108,22 @@ GPU preset, the core clock cap of the hardware collection.
 The preset drives the CUs, caches and command dispatcher. DRAM has its own
 1 GHz clock. The existing cycle counts for caches and dispatch now translate
 to longer times than under the previous 2100 MHz preset.
+
+### CU issue and concurrency
+The default release plan includes `cu_loop` (132 configurations), `cu_grid`
+(30), and `cu_vmem` (768). The grid series fix the work per group and vary
+the number of workgroups from 1 to 8,192. The other series use four round
+counts so that kernel time per iteration can be fitted separately for each
+instruction sequence or memory-access shape. Timing uses seven independent
+kernel traces per point, with the vector-add warmup disabled.
+
+To rebuild this part of the baseline from the native collection plan and
+verified per-repeat kernel traces:
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.json.gz --revision GPU_BENCHMARKS_COMMIT
+```
 
 ### Empty kernel dispatch sweep
 
@@ -150,12 +181,12 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
-(16 benchmarks, 10,513 series, 44,153 points) and the full benchmarks those of tier
-2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
-the `tier` that the plan gives each case, and fail on any other tier.
-`code_fetch_latency` and `strided_access`, whose builders read no plan, are
-always `micro`. Both groups are declared even in a run limited to one benchmark.
+benchmarks by default. The micro group contains 21 benchmarks, 10,887
+series and 46,003 points. The full group contains 34 benchmarks, 110 series
+and 454,469 points. The main tiered collection and the original loop-kernel
+collection derive the kind from each plan case (tier 1 for micro, tier 2 for
+full). Specialized microbenchmark collections, including the CU issue and
+loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
 In such a run of a micro benchmark the default summary is empty until its group
 is selected.
 
@@ -309,6 +340,34 @@ identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
 
+### Fixed-clock loop-head layout sweep
+
+`loop_wait_layout` compares the first instruction of a loop at every
+four-byte offset from 0 to 256 bytes, inclusive, measured from the kernel's
+256-byte-aligned anchor. Each iteration executes two dependent `v_add_u32`
+instructions in one workgroup of 64 or 1,024 threads. The default release
+schedules 130 series, one per offset and workgroup size. Each runs the
+`loop_wait` sample at 64, 128, 256 and 512 iterations, for 520 configurations.
+
+GPU Benchmarks' `scripts/loop_wait_layout_plan.py` emits the schedule as JSON
+lines. Each MI300X invocation runs without the vector-add warmer. Both GFX
+clock limits are set to 1,680 MHz on all eight XCDs. For each invocation the
+counter-free rocprofv3 kernel trace records the target symbol, grid and workgroup,
+and start and end timestamps. Seven independent invocations produce the median
+duration of each point. The reference also retains their seven individual
+durations in nanoseconds.
+
+```bash
+python build_loop_wait_layout_reference.py plan.jsonl passes.jsonl mi300x-loop-wait-layout.json.gz \
+  --revision GPU_BENCHMARKS_COMMIT --clock-before clock-before.txt --clock-after clock-after.txt
+```
+
+The ledger has one JSON object per repetition with `offset`, `threads`,
+`iterations`, `rep` (0–6), `sample`, `symbol`, X dimensions `grid` and
+`workgroup`, `start_ns`, `end_ns` and their difference `ns`. Before and after
+clock snapshots must contain the output of `amd-smi metric --clock` for the
+single GPU being measured.
+
 ### `instruction_cost` and `loop_wait` collection
 
 `mi300x-loop-kernels.json.gz` adds 1,564 configurations in 60 series for the
@@ -420,14 +479,31 @@ batch commands already pass `-disable-rtm`. Emulation ignores the timing option.
 A comparison requires matching kernel names, launch order and grid and
 workgroup dimensions. The report shows
 verification failures with a warning and includes their timing when it is
-available and matches the hardware launch sequence. For `cache_latency`,
+available and matches the hardware launch sequence. For `pointer_chasing_scalar`,
 pairing omits the simulated cache primer from the comparison when both simulated
 pointer-chase launches match the single measured hardware launch's name and
-geometry. The gfx942 `cache_latency_vector` sample likewise issues a primer and
+geometry. The gfx942 `pointer_chasing_vector` sample likewise issues a primer and
 a measured `vector_pointer_chase_kernel` on one shared byte-offset chain.
 Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
 simulated launches in order and compares the second one. The sample omits the
 hardware harness's optional vector-add clock warm-up.
+
+The `global_memory_concurrency` microbenchmark contributes 16 series, one
+per operation (read, write, control_read, control_write) and grid (fixed8,
+fixed64, fixed256, cfd5). Each series sweeps 25 payload sizes from 64 KiB
+through 128 MiB including the two CFD payload sizes. The axis is allocated
+payload bytes. The controls omit the payload memory instruction and retain
+the per-wave status store. Each hardware value is the median duration in ns
+of seven successful rocprofv3 kernel traces with the vector-add warm-up
+disabled and no hardware counters collected. Each simulated value is the
+duration of the matching dispatch in ns. The release records both as raw
+durations and does not subtract a control or derive memory traffic from the
+payload size. Rebuild the reference using the original and extended archives
+in this order:
+
+```sh
+python3 build_global_memory_concurrency_reference.py original/final.tgz extended/final.tgz mi300x-global-memory-concurrency.json.gz
+```
 
 The release includes 52 vector chase configurations from GPU Benchmarks
 revision `bf41ccd6155b55b15820c250c2a4fe9450edf190`. Each active-lane count

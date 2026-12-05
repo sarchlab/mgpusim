@@ -29,7 +29,7 @@ from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
 there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
 
-The `strided_store` sample embeds separate temporal and non-temporal objects
+The `strided_write` sample embeds separate temporal and non-temporal objects
 assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
 Rebuild both with `make -C amd/benchmarks/microbench/stridedstore/native update-embedded`.
 
@@ -96,3 +96,31 @@ its ROCm optimization settings. In particular, FFT, Needleman–Wunsch, CutCP,
 LBM and Binomial Options use `-O3` without simulator-only fast-math flags.
 The gfx803 device binaries and their build recipes retain their existing
 toolchains.
+
+The `global_memory_concurrency` sample also embeds its four upstream code
+objects unchanged. Build them from the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/74129312e96796e6ccd79e6f041fc2440f7e126e/tier1/global_memory_concurrency/hip)
+with ROCm 10.2.0 and copy
+`global_memory_{read,write,control_read,control_write}.hsaco` into
+`amd/benchmarks/microbench/globalmemoryconcurrency/`. Both hosts launch
+one 256-thread work-group per offered group and verify results after the
+timed dispatch. For example:
+
+```sh
+go run ./amd/samples/global_memory_concurrency -arch cdna3 -gpu mi300x \
+  -timing -verify -payload-bytes 1500160 -grid cfd5 -operation write
+```
+
+### CU issue and concurrency probes
+
+The `cu_loop`, `cu_grid`, and `cu_vmem` samples embed the gfx942 ELF objects
+from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/8884299e5e1178cafe3013f4aece66c72e5086f6/common_hip/cu_issue).
+Build each native target with ROCm 10.2.0 and copy the corresponding
+`tier1/<sample>/hip/<sample>.hsaco` to `amd/benchmarks/microbench/cuissue/`.
+The same ELF supplies every symbol for that family. The calibration uses one
+dispatch per invocation with the native vector-add warmup disabled.
+
+```sh
+go run ./amd/samples/cu_loop -arch cdna3 -gpu mi300x -verify -program address_serial_k4 -waves-per-group 4 -rounds 16
+go run ./amd/samples/cu_grid -arch cdna3 -gpu mi300x -verify -program control_read -workgroups 32
+go run ./amd/samples/cu_vmem -arch cdna3 -gpu mi300x -verify -operation write -pattern rotate -shape k4_g8 -rounds 8
+```

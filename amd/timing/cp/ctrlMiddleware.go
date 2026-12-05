@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
@@ -196,9 +197,9 @@ func (m *ctrlMiddleware) processRspFromRDMA() bool {
 	return true
 }
 
-// processRspFromCaches takes in the acknowledgements of the caches: every
-// acknowledgement of the L2 maintenance of a page job, and one
-// acknowledgement of the control sequence per tick.
+// A package-wide private-L2 fence can collect all ready slice ACKs in one
+// tick. Page jobs also drain their ready ACKs. The existing L1 acquire and
+// driver flush controller consume one sequence ACK per tick.
 func (m *ctrlMiddleware) processRspFromCaches() bool {
 	port := m.toCaches()
 	madeProgress := false
@@ -221,7 +222,7 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 			continue
 		}
 
-		if sequenceAcked {
+		if sequenceAcked && !m.inXCDFence() {
 			return madeProgress
 		}
 
@@ -231,6 +232,14 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 		sequenceAcked = true
 		madeProgress = true
 	}
+}
+
+const kernelStartL2Step = 3 // after L1 Drain, Invalidate and Enable
+
+func (m *ctrlMiddleware) inXCDFence() bool {
+	s := &m.comp.State
+	return s.CtrlSeq == ctrlSeqKernelRelease ||
+		(s.CtrlSeq == ctrlSeqKernelStart && s.AcquireRemoteWrites && s.CtrlStep >= kernelStartL2Step)
 }
 
 func mustBeSuccessfulCtrlRsp(msg messaging.Msg) {
@@ -291,6 +300,8 @@ func (m *ctrlMiddleware) execStep() int {
 	switch state.CtrlSeq {
 	case ctrlSeqFlush:
 		return m.execFlushStep(state.CtrlStep)
+	case ctrlSeqKernelRelease:
+		return m.execReleaseStep(state.CtrlStep)
 	case ctrlSeqKernelStart:
 		return m.execKernelStartStep(state.CtrlStep)
 	default:
@@ -341,11 +352,78 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 	case 2:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.l1DataCaches(), memcontrolprotocol.CmdEnable, nil, 0)
-	case 3:
+	default:
+		if state.AcquireRemoteWrites {
+			if step < kernelStartL2Step+4 {
+				return m.execL2FenceStep(step - kernelStartL2Step)
+			}
+			state.AcquireRemoteWrites = false
+		}
 		state.CtrlSeq = ctrlSeqNone
 		return 0
+	}
+}
+
+// releaseKernel is called after the last WG completes and the return port can
+// send. A single release owns the private caches until every enable is acked.
+func (m *ctrlMiddleware) releaseKernel(id, task uint64) bool {
+	s := &m.comp.State
+	if s.ReleaseKernelID == id && s.ReleaseReady {
+		s.ReleaseKernelID = 0
+		s.ReleaseReady = false
+		s.ReleaseTaskID = 0
+		return true
+	}
+	if s.ReleaseKernelID == 0 {
+		s.ReleaseKernelID = id
+		s.ReleaseTaskID = task
+		m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: task, Kind: tasks.MilestoneKindDependency,
+			What: "work-group completion permits kernel L2 release"})
+	}
+	if s.ReleaseKernelID == id && s.CtrlSeq == ctrlSeqNone && !m.l2OpsStarted() {
+		m.startSeq(ctrlSeqKernelRelease)
+	}
+	return false
+}
+
+func (m *ctrlMiddleware) execReleaseStep(step int) int {
+	if step < 4 {
+		return m.execL2FenceStep(step)
+	}
+	m.comp.State.ReleaseReady = true
+	m.comp.State.CtrlSeq = ctrlSeqNone
+	return 0
+}
+
+// Stop admissions, publish all dirty bytes, then invalidate only stale copies.
+// The L2 writeback ACK includes its lower-memory write ACK. At step 2, all
+// writers (including demand evictions) have reached the memory-side directory.
+func (m *ctrlMiddleware) execL2FenceStep(step int) int {
+	s := &m.comp.State
+	caches := m.comp.Spec.L2Caches
+	switch step {
+	case 0:
+		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdDrain, nil, 0)
+	case 1:
+		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdFlush, nil, 0)
+	case 2:
+		if s.CtrlSeq == ctrlSeqKernelRelease && s.ReleaseTaskID != 0 {
+			m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.ReleaseTaskID, Kind: tasks.MilestoneKindDependency,
+				What: "L2 writebacks acknowledged"})
+		}
+		stale := m.comp.Resources.XCDDirectory.Take()
+		count := 0
+		for _, dst := range caches {
+			if lines := stale[dst]; len(lines) > 0 {
+				count += m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), []messaging.RemotePort{dst},
+					memcontrolprotocol.CmdInvalidate, lines, 0)
+			}
+		}
+		return count
+	case 3:
+		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdEnable, nil, 0)
 	default:
-		panic("invalid kernel start step")
+		panic("invalid L2 fence step")
 	}
 }
 
@@ -372,6 +450,9 @@ func (m *ctrlMiddleware) execFlushStep(step int) int {
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.comp.Spec.L2Caches, memcontrolprotocol.CmdInvalidate, nil, 0)
 	case 6:
+		if directory := m.comp.Resources.XCDDirectory; directory != nil {
+			directory.Cleared()
+		}
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.allCaches(), memcontrolprotocol.CmdEnable, nil, 0)
 	case 7:

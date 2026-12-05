@@ -8,17 +8,21 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/resource"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 // Spec contains the immutable configuration of the Command Processor.
 type Spec struct {
-	Driver    messaging.RemotePort   `json:"driver"`
-	DMAEngine messaging.RemotePort   `json:"dma_engine"`
-	RDMA      messaging.RemotePort   `json:"rdma"`
-	L1VCaches []messaging.RemotePort `json:"l1v_caches"`
-	L1SCaches []messaging.RemotePort `json:"l1s_caches"`
-	L1ICaches []messaging.RemotePort `json:"l1i_caches"`
-	L2Caches  []messaging.RemotePort `json:"l2_caches"`
+	// WritebackL2OnKernelCompletion models the device-scoped release of a
+	// private-L2 system before returning the launch completion to the driver.
+	WritebackL2OnKernelCompletion bool                   `json:"writeback_l2_on_kernel_completion"`
+	Driver                        messaging.RemotePort   `json:"driver"`
+	DMAEngine                     messaging.RemotePort   `json:"dma_engine"`
+	RDMA                          messaging.RemotePort   `json:"rdma"`
+	L1VCaches                     []messaging.RemotePort `json:"l1v_caches"`
+	L1SCaches                     []messaging.RemotePort `json:"l1s_caches"`
+	L1ICaches                     []messaging.RemotePort `json:"l1i_caches"`
+	L2Caches                      []messaging.RemotePort `json:"l2_caches"`
 
 	// Page migration: the Control ports of every address translator
 	// (vector, scalar, and instruction) and every TLB of the GPU, and the Top
@@ -79,9 +83,10 @@ type Spec struct {
 // commands are not control sequences: they run per page, next to each other
 // and next to a control sequence (see migration.go).
 const (
-	ctrlSeqNone        = ""
-	ctrlSeqFlush       = "flush"
-	ctrlSeqKernelStart = "kernelStart"
+	ctrlSeqNone          = ""
+	ctrlSeqFlush         = "flush"
+	ctrlSeqKernelStart   = "kernelStart"
+	ctrlSeqKernelRelease = "kernelRelease"
 )
 
 // Driver-response kinds queued in State.PendingDriverRsps.
@@ -93,11 +98,14 @@ const (
 
 // State contains the mutable runtime data of the Command Processor.
 type State struct {
-	CopyRecvTasks map[uint64]uint64
-	CopySendTasks map[uint64]uint64
-	FlushTaskID   uint64
-	Dispatchers   []dispatching.State
-	CUResources   []resource.CUState
+	// XCDIssueCycles is the time until each local work-group dispatcher can
+	// issue again. Concurrent kernels share the same physical issue links.
+	XCDIssueCycles []int
+	CopyRecvTasks  map[uint64]uint64
+	CopySendTasks  map[uint64]uint64
+	FlushTaskID    uint64
+	Dispatchers    []dispatching.State
+	CUResources    []resource.CUState
 
 	// In-flight memory-copy bookkeeping: cloned request ID -> original
 	// request from the driver.
@@ -120,6 +128,13 @@ type State struct {
 	// buffer until the sequence finishes; it is then dispatched and the ID
 	// is cleared.
 	KernelStartReqID uint64 `json:"kernel_start_req_id"`
+	// ReleaseKernelID reserves priority for the completed kernel while an
+	// earlier page operation or another control sequence is still finishing.
+	ReleaseKernelID     uint64 `json:"release_kernel_id"`
+	ReleaseTaskID       uint64 `json:"release_task_id"`
+	ReleaseReady        bool   `json:"release_ready"`
+	WaitingForL2Acquire bool   `json:"waiting_for_l2_acquire"`
+	AcquireRemoteWrites bool   `json:"acquire_remote_writes"`
 
 	// Outbound message queues, drained by the control middleware as the
 	// corresponding ports become available.
@@ -161,15 +176,18 @@ type State struct {
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 
 type Resources struct {
-	Monitor *monitoring.Monitor
-	Sampler *sampling.SampledEngine
+	XCDDirectory *xcd.Directory
+	Monitor      *monitoring.Monitor
+	Sampler      *sampling.SampledEngine
 }
 type Ports struct {
 	ToDriver messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	ToDMA    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	ToCUs    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
-	ToCaches messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
-	ToRDMA   messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/rdma.requester"`
+	// XCDDispatch is populated for systems with independent XCD dispatch links.
+	XCDDispatch []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToCaches    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
+	ToRDMA      messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/rdma.requester"`
 
 	ToTranslation messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
 	ToDataMover   messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
@@ -211,6 +229,15 @@ type CUConfig = resource.CUConfig
 func DescribeCU(c CUInterfaceForCP) CUConfig { return resource.DescribeCU(c) }
 
 func (s *State) Initialize(c *Comp) {
+	if c.Spec.WritebackL2OnKernelCompletion {
+		directory := c.Resources.XCDDirectory
+		if directory == nil {
+			panic("cp: a kernel L2 release requires a write-set directory")
+		}
+		if err := directory.ValidateControlPorts(c.Spec.L2Caches); err != nil {
+			panic("cp: invalid XCD L2 release wiring: " + err.Error())
+		}
+	}
 	if c.Spec.NumDispatchers < 1 {
 		panic("cp: at least one dispatcher is required")
 	}
@@ -226,6 +253,12 @@ func (s *State) Initialize(c *Comp) {
 	s.PageJobs = make(map[uint64]pageJob)
 	s.CtrlWaits = make(map[uint64]ctrlWait)
 	s.MoveJobs = make(map[uint64]ctrlWait)
+	if n := len(c.Ports.XCDDispatch); n > 0 {
+		if c.Spec.Alg != "per-die" || n != c.Spec.NumDies {
+			panic("cp: XCD dispatch requires one local link per die")
+		}
+		s.XCDIssueCycles = make([]int, n)
+	}
 	s.CUResources = resource.InitialState(c.Spec.CUs)
 	for i := 0; i < c.Spec.NumDispatchers; i++ {
 		s.Dispatchers = append(s.Dispatchers, dispatching.NewState(c.Spec.Alg, c.Spec.NumDies))
