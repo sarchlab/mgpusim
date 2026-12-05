@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 
 import report_db
+from benchmark_names import canonical_name
 
 BUDGET_SECONDS = 5.5 * 60 * 60
 # Database retries end before the 360-minute job timeout, leaving time for
@@ -23,7 +24,7 @@ WRITE_DEADLINE_SECONDS = 345 * 60
 # A series with at most this many cases shares a job with other small series of
 # its sample. The small series of a sample are dealt to this many jobs.
 SMALL_SERIES_CASES = 4
-# The count is coprime with the 140-series period of the strided_access strides and
+# The count is coprime with the 140-series period of the strided_read strides and
 # cache policies, so that each batch gets the full mix.
 BATCHES_PER_SAMPLE = 19
 # GitHub's limit for one matrix.
@@ -100,6 +101,8 @@ def read_reference(paths):
             series += json.load(file)["series"]
     kinds = {}
     for row in series:
+        row["benchmark"] = canonical_name(row["benchmark"])
+        row["sample"] = canonical_name(row["sample"])
         bench, kind = row["benchmark"], row.get("kind")
         if kind not in GROUPS:
             raise ValueError(f"A series of {bench} has kind {kind!r}, not one of {list(GROUPS)}")
@@ -109,6 +112,7 @@ def read_reference(paths):
 
 
 def matrix_rows(reference, benchmark):
+    benchmark = canonical_name(benchmark)
     rows = [
         {"id": i, "benchmark": row["benchmark"], "sample": row["sample"]}
         for i, row in enumerate(reference["series"])
@@ -253,7 +257,7 @@ def same_kernel(hardware, simulated):
 # Names verified against each measured workload. ROCprof retains C++ namespaces
 # for CFD/LBM and records the historical global strided-load symbol.
 KERNEL_ALIASES = {
-    "strided_access": {"strided_access": "byte_load_coalescing"},
+    "strided_read": {"strided_access": "byte_load_coalescing"},
     "altis_cfd": {
         "compute_step_factor_kernel": "cfd_device::compute_step_factor_kernel",
         "compute_flux_kernel": "cfd_device::compute_flux_kernel",
@@ -449,8 +453,8 @@ def paired_timings(bench, hardware, simulated, demangled):
     # just the primer is indistinguishable from one containing just the chase.
     paired = [None] * len(hardware)
     chase_kernels = {
-        "cache_latency": "pointer_chase_kernel",
-        "cache_latency_vector": "vector_pointer_chase_kernel",
+        "pointer_chasing_scalar": "pointer_chase_kernel",
+        "pointer_chasing_vector": "vector_pointer_chase_kernel",
     }
     if (
         bench in chase_kernels
@@ -460,7 +464,7 @@ def paired_timings(bench, hardware, simulated, demangled):
         and same_dispatch(hardware[0], simulated[0], demangled)
     ):
         simulated = simulated[1:]
-    elif bench == "cache_latency_vector":
+    elif bench == "pointer_chasing_vector":
         return paired
     if len(simulated) == len(hardware):
         for index, (real, sim) in enumerate(zip(hardware, simulated)):

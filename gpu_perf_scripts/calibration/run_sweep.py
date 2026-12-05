@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 
+from release.benchmark_names import canonical_name
 from calib_common import parse_ns, xparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -91,10 +92,10 @@ SPECS = {
                              "params": {"num_blocks": "-num-blocks", "block_size": "-block-size"}},
     # Pass the real benchmark's params so the sim builds the same cacheline-strided
     # chain and derives the same timed-access count (measure_laps x lines, clamped).
-    "cache_latency":        {"sample": "cache_latency",        "scaling_flag": "-array-bytes",
+    "pointer_chasing_scalar":        {"sample": "pointer_chasing_scalar",        "scaling_flag": "-array-bytes",
                              "params": {"cacheline_bytes": "-cacheline-bytes",
                                         "measure_laps": "-measure-laps", "rng_seed": "-seed"}},
-    "cache_latency_vector": {"sample": "cache_latency_vector", "scaling_flag": "-array-bytes",
+    "pointer_chasing_vector": {"sample": "pointer_chasing_vector", "scaling_flag": "-array-bytes",
                              "params": {"cacheline_bytes": "-cacheline-bytes", "measure_laps": "-measure-laps",
                                         "rng_seed": "-seed", "active_lanes": "-active-lanes",
                                         "num_accesses": "-num-accesses"},
@@ -217,7 +218,7 @@ def load_configs(ref, benchmark):
     out = []
     with open(ref, newline="") as f:
         for r in csv.DictReader(f):
-            if r["benchmark"] != benchmark:
+            if canonical_name(r["benchmark"]) != benchmark:
                 continue
             try:
                 real = float(r["kernel_ms_mean"])
@@ -289,6 +290,7 @@ def main():
     ap.add_argument("--ref", default=os.path.join(SCRIPT_DIR, "mi300x_ground_truth.csv"))
     args = ap.parse_args()
 
+    args.benchmark = canonical_name(args.benchmark)
     spec = SPECS.get(args.benchmark)
     if spec is None:
         sys.exit(f"no sweep spec for benchmark '{args.benchmark}'")

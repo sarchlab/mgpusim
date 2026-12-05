@@ -80,7 +80,7 @@ CFD_COMPLETE = {
 
 def measured_strided_access_series():
     reference = read_reference(reference_paths("v1.2"))
-    return [series for series in reference["series"] if series["benchmark"] == "strided_access"]
+    return [series for series in reference["series"] if series["benchmark"] == "strided_read"]
 
 
 @unittest.skipUnless(INGEST and ADMIN, "needs CALIBRATION_REPORT_TEST_DSN and _ADMIN_DSN")
@@ -217,7 +217,7 @@ class DatabaseTest(unittest.TestCase):
         reference = {"series": [global_series, {**buffer_series, "hardware": "MI300X VF kernel time (median)"}]}
         tag = f"test-{uuid.uuid4().hex[:12]}"
         with patch("builtins.print") as output:
-            plan(reference, Namespace(benchmark="strided_access", tag=tag, run_id="1",
+            plan(reference, Namespace(benchmark="strided_read", tag=tag, run_id="1",
                                       version=tag, revision="test"))
         lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
         key = lines["run_key"]
