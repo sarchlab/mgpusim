@@ -125,6 +125,15 @@ cd gpu_perf_scripts/calibration/release
 python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.json.gz --revision GPU_BENCHMARKS_COMMIT
 ```
 
+### Empty kernel dispatch sweep
+
+The release runs one job per block size at 32 threads and every multiple of 64
+through 1024. Each job sweeps the same 11 grid sizes (1 through 2,097,152
+workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
+`mi300x-empty-kernel.json.gz` adds the other 13 sizes. Its per-case samples
+are seven independent ROCprofiler dispatch durations in nanoseconds, collected
+with the standard vector-add warmer and a 1680 MHz GPU clock cap.
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
@@ -172,8 +181,8 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. The micro group contains 21 benchmarks, 10,874
-series and 45,860 points. The full group contains 34 benchmarks, 110 series
+benchmarks by default. The micro group contains 21 benchmarks, 10,887
+series and 46,003 points. The full group contains 34 benchmarks, 110 series
 and 454,469 points. The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and

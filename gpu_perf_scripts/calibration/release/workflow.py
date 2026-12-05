@@ -54,6 +54,7 @@ BASELINE_SOURCES = {
         "mi300x-global-memory-concurrency.json.gz",
         "mi300x-cu-issue.json.gz",
         "mi300x-loop-wait-layout.json.gz",
+        "mi300x-empty-kernel.json.gz",
     ),
 }
 
