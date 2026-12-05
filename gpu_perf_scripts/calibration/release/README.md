@@ -68,7 +68,8 @@ writer.
 
 The release report uses one hardware baseline, **MI300X v1.2 kernel time
 (median)**, under the stable `mi300x` key for every benchmark. This includes
-`code_fetch_latency`, `instruction_cost`, `loop_wait` and `strided_access`.
+`code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
+`strided_access`.
 `BASELINE_VERSION` in `workflow.py` selects both the legend and the ordered
 source files from `BASELINE_SOURCES`. Collection dates, machine details,
 toolchain versions and input hashes describe the individual measurements.
@@ -171,12 +172,12 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
-(17 benchmarks, 10,516 series, 44,410 points) and the full benchmarks those of tier
-2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
-the `tier` that the plan gives each case, and fail on any other tier.
-`code_fetch_latency` and `strided_access`, whose builders read no plan, are
-always `micro`. Both groups are declared even in a run limited to one benchmark.
+benchmarks by default. The micro group contains 21 benchmarks, 10,874
+series and 45,860 points. The full group contains 34 benchmarks, 110 series
+and 454,469 points. The main tiered collection and the original loop-kernel
+collection derive the kind from each plan case (tier 1 for micro, tier 2 for
+full). Specialized microbenchmark collections, including the CU issue and
+loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
 In such a run of a micro benchmark the default summary is empty until its group
 is selected.
 
@@ -329,6 +330,34 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### Fixed-clock loop-head layout sweep
+
+`loop_wait_layout` compares the first instruction of a loop at every
+four-byte offset from 0 to 256 bytes, inclusive, measured from the kernel's
+256-byte-aligned anchor. Each iteration executes two dependent `v_add_u32`
+instructions in one workgroup of 64 or 1,024 threads. The default release
+schedules 130 series, one per offset and workgroup size. Each runs the
+`loop_wait` sample at 64, 128, 256 and 512 iterations, for 520 configurations.
+
+GPU Benchmarks' `scripts/loop_wait_layout_plan.py` emits the schedule as JSON
+lines. Each MI300X invocation runs without the vector-add warmer. Both GFX
+clock limits are set to 1,680 MHz on all eight XCDs. For each invocation the
+counter-free rocprofv3 kernel trace records the target symbol, grid and workgroup,
+and start and end timestamps. Seven independent invocations produce the median
+duration of each point. The reference also retains their seven individual
+durations in nanoseconds.
+
+```bash
+python build_loop_wait_layout_reference.py plan.jsonl passes.jsonl mi300x-loop-wait-layout.json.gz \
+  --revision GPU_BENCHMARKS_COMMIT --clock-before clock-before.txt --clock-after clock-after.txt
+```
+
+The ledger has one JSON object per repetition with `offset`, `threads`,
+`iterations`, `rep` (0–6), `sample`, `symbol`, X dimensions `grid` and
+`workgroup`, `start_ns`, `end_ns` and their difference `ns`. Before and after
+clock snapshots must contain the output of `amd-smi metric --clock` for the
+single GPU being measured.
 
 ### `instruction_cost` and `loop_wait` collection
 
