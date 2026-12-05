@@ -316,6 +316,33 @@ identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
 
+### Fixed-clock loop-head layout sweep
+
+`loop_wait_layout` compares five positions of the first instruction of a loop
+modulo 64 bytes. Each iteration executes two dependent `v_add_u32` instructions
+in one workgroup of 64 or 1,024 threads. Each of the ten series measures 64,
+128, 256 and 512 iterations. The 0-byte series runs the aligned, chained
+`instruction_cost` sample. The other four run the `loop_wait` sample at offsets
+8, 20, 28 and 52 bytes. The regular release includes all 40 configurations.
+
+GPU Benchmarks' `scripts/loop_wait_layout_plan.py` emits the schedule as JSON
+lines. Each MI300X invocation runs without the vector-add warmer. Both GFX
+clock limits are set to 1,680 MHz on all eight XCDs. For each invocation the
+counter-free rocprofv3 kernel trace records the target symbol, grid and workgroup,
+and start and end timestamps. Seven independent invocations produce the median
+duration of each point. The reference also retains their seven individual
+durations in nanoseconds.
+
+```bash
+python build_loop_wait_layout_reference.py plan.jsonl passes.jsonl mi300x-loop-wait-layout.json.gz \
+  --revision GPU_BENCHMARKS_COMMIT --clock-before clock-before.txt --clock-after clock-after.txt
+```
+
+The ledger has one JSON object per repetition with `offset`, `threads`,
+`iterations`, `rep` (0–6), `sample`, `symbol`, X dimensions `grid` and
+`workgroup`, `start_ns`, `end_ns` and their difference `ns`. Before and after
+clock snapshots use the output of `amd-smi metric --clock`.
+
 ### `instruction_cost` and `loop_wait` collection
 
 `mi300x-loop-kernels.json.gz` adds 1,564 configurations in 60 series for the
