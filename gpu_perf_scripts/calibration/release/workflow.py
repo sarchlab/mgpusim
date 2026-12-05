@@ -50,6 +50,7 @@ BASELINE_SOURCES = {
         "mi300x-strided-access.json.gz",
         "mi300x-vector-pointer-chase.json.gz",
         "mi300x-vector-memory.json.gz",
+        "mi300x-global-memory-concurrency.json.gz",
     ),
 }
 
@@ -78,6 +79,7 @@ COMMON = [
 ]
 UNITS = {
     "array_bytes": "B",
+    "payload_bytes": "B",
     "instruction_stride_bytes": "B",
     "group_stride_bytes": "B",
     "buffer_size_mb": "MiB",

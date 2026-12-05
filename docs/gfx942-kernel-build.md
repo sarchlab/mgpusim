@@ -96,3 +96,16 @@ its ROCm optimization settings. In particular, FFT, Needleman–Wunsch, CutCP,
 LBM and Binomial Options use `-O3` without simulator-only fast-math flags.
 The gfx803 device binaries and their build recipes retain their existing
 toolchains.
+
+The `global_memory_concurrency` sample also embeds its four upstream code
+objects unchanged. Build them from the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/74129312e96796e6ccd79e6f041fc2440f7e126e/tier1/global_memory_concurrency/hip)
+with ROCm 10.2.0 and copy
+`global_memory_{read,write,control_read,control_write}.hsaco` into
+`amd/benchmarks/microbench/globalmemoryconcurrency/`. Both hosts launch
+one 256-thread work-group per offered group and verify results after the
+timed dispatch. For example:
+
+```sh
+go run ./amd/samples/global_memory_concurrency -arch cdna3 -gpu mi300x \
+  -timing -verify -payload-bytes 1500160 -grid cfd5 -operation write
+```
