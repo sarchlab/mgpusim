@@ -51,6 +51,7 @@ BASELINE_SOURCES = {
         "mi300x-vector-pointer-chase.json.gz",
         "mi300x-vector-memory.json.gz",
         "mi300x-global-memory-concurrency.json.gz",
+        "mi300x-cu-issue.json.gz",
     ),
 }
 
