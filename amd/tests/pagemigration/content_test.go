@@ -7,13 +7,12 @@ import (
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-// A page that a kernel has written holds its newest lines only in the L2 of
-// its GPU. The migration must write them back before the copy, which reads
-// the memory below the L2.
+// Migration must copy the latest kernel stores, including any lines that
+// remained dirty in the source L2 after kernel completion.
 func TestMigrationCopiesTheDirtyLinesOfTheSource(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
-			s := newSystem(t, gpuType)
+			s := newSystem(t, gpuType, withPendingStores)
 
 			const floats = 1024
 			data := ramp(1, floats)
@@ -25,12 +24,10 @@ func TestMigrationCopiesTheDirtyLinesOfTheSource(t *testing.T) {
 			s.touch(1, shared, staging, floats)
 			s.run()
 
-			// The lines are dirty in the L2 of GPU 1: its memory does not
-			// have the data yet.
+			// Check the platform-specific visibility before initiating the copy.
 			frame := s.page(shared)
-			if !s.dirtyInL2(frame.PAddr, floats*floatBytes) {
-				t.Fatal("the kernel output is in memory already; the test needs dirty L2 lines")
-			}
+			s.requirePostKernelStorage(frame.PAddr, data)
+			data[0] = s.leavePendingStore(1, frame.PAddr, data[0])
 
 			// GPU 2 reads the buffer: the page faults and migrates.
 			result := s.local(2, floats*floatBytes)
@@ -56,18 +53,18 @@ func TestMigrationCopiesTheDirtyLinesOfTheSource(t *testing.T) {
 }
 
 // With the buddy allocator, the frames of a freed buffer are handed out
-// again at once. The L2 of the destination still holds dirty lines of the
+// again at once. The L2 of the destination still holds lines of the
 // freed buffer; a page that migrates into such a frame must not meet them,
 // and they must not be written back over it.
 func TestMigrationIntoAFrameThatWasUsedBefore(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
-			s := newSystem(t, gpuType, buddyAllocator)
+			s := newSystem(t, gpuType, buddyAllocator, withPendingStores)
 
 			const floats = 1024
 
 			// GPU 2 writes junk into a page of its own with a kernel, so the
-			// lines stay dirty in its L2, and the page is freed.
+			// lines remain cached, and the page is freed.
 			junkSource := s.local(2, floats*floatBytes)
 			junk := s.local(2, s.pageSize)
 			s.upload(junkSource, ramp(-1e6, floats))
@@ -75,9 +72,8 @@ func TestMigrationIntoAFrameThatWasUsedBefore(t *testing.T) {
 			s.run()
 
 			freed := s.page(junk).PAddr
-			if !s.dirtyInL2(freed, floats*floatBytes) {
-				t.Fatal("the junk is in memory already; the test needs dirty L2 lines")
-			}
+			s.requirePostKernelStorage(freed, ramp(-1e6, floats))
+			s.leavePendingStore(2, freed, -1e6)
 
 			// A unified page on GPU 1 with data in the same place. GPU 2
 			// reads it with the next kernel, so the page migrates before any
@@ -107,8 +103,7 @@ func TestMigrationIntoAFrameThatWasUsedBefore(t *testing.T) {
 }
 
 // writeJunk lets a GPU write junk into a page of its own with a kernel, so
-// that the lines stay dirty in its L2, and returns the page and its frame.
-// Nothing flushes the L2 until the page is freed and its frame is used again.
+// that the L2 caches the data, and returns the page and its frame.
 func (s *system) writeJunk(gpu, floats int) (junk gpuruntime.Ptr, frame uint64) {
 	s.t.Helper()
 
@@ -119,9 +114,8 @@ func (s *system) writeJunk(gpu, floats int) (junk gpuruntime.Ptr, frame uint64) 
 	s.run()
 
 	frame = s.page(junk).PAddr
-	if !s.dirtyInL2(frame, uint64(floats)*floatBytes) {
-		s.t.Fatal("the junk is in memory already; the test needs dirty L2 lines")
-	}
+	s.requirePostKernelStorage(frame, ramp(-1e6, floats))
+	s.leavePendingStore(gpu, frame, -1e6)
 
 	return junk, frame
 }
@@ -133,7 +127,7 @@ func (s *system) writeJunk(gpu, floats int) (junk gpuruntime.Ptr, frame uint64) 
 func TestAnUploadIntoAFrameThatWasUsedBefore(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
-			s := newSystem(t, gpuType, buddyAllocator)
+			s := newSystem(t, gpuType, buddyAllocator, withPendingStores)
 
 			const floats = 1024
 
@@ -174,7 +168,7 @@ func TestAnUploadIntoAFrameThatWasUsedBefore(t *testing.T) {
 func TestAnUploadIntoADistributedFrameThatWasUsedBefore(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
-			s := newSystem(t, gpuType, buddyAllocator)
+			s := newSystem(t, gpuType, buddyAllocator, withPendingStores)
 
 			const floats = 1024
 
@@ -226,7 +220,7 @@ func TestAnotherContextUploadsIntoARemappedFrameThatWasUsedBefore(t *testing.T) 
 	for _, gpuType := range platforms {
 		for _, destination := range remapDestinations {
 			t.Run(gpuType+"/"+destination.name, func(t *testing.T) {
-				s := newSystem(t, gpuType, buddyAllocator)
+				s := newSystem(t, gpuType, buddyAllocator, withPendingStores)
 				other := s.sibling()
 
 				const floats = 1024
@@ -267,7 +261,7 @@ func TestADownloadOfWhatTheKernelOfAnotherContextWrote(t *testing.T) {
 	for _, gpuType := range platforms {
 		for _, through := range []string{"kernel-context", "buffer-context"} {
 			t.Run(gpuType+"/"+through, func(t *testing.T) {
-				s := newSystem(t, gpuType)
+				s := newSystem(t, gpuType, withPendingStores)
 				other := s.sibling()
 
 				const floats = 1024
@@ -281,9 +275,8 @@ func TestADownloadOfWhatTheKernelOfAnotherContextWrote(t *testing.T) {
 				other.touch(1, output, source, floats)
 				other.run()
 
-				if !s.dirtyInL2(s.page(output).PAddr, floats*floatBytes) {
-					t.Fatal("the kernel output is in memory already; the test needs dirty L2 lines")
-				}
+				s.requirePostKernelStorage(s.page(output).PAddr, data)
+				data[0] = s.leavePendingStore(1, s.page(output).PAddr, data[0])
 
 				reader := s
 				if through == "kernel-context" {

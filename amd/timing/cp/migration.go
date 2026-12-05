@@ -237,10 +237,12 @@ func (m *ctrlMiddleware) flushIsNext() bool {
 // frame in common, so such frames are maintained in arrival order. No
 // operation starts while the flush sequence of the driver runs or is next
 // at the driver port, so flushes that follow each other all go before the
-// operations that have not started.
+// operations that have not started. An XCD release or external-write acquire
+// also takes priority once waiting for currently active page operations.
 func (m *ctrlMiddleware) startL2Ops() bool {
 	state := &m.comp.State
-	if state.CtrlSeq == ctrlSeqFlush || m.flushIsNext() {
+	if state.CtrlSeq == ctrlSeqFlush || (state.ReleaseKernelID != 0 && !state.ReleaseReady) || state.WaitingForL2Acquire ||
+		(state.CtrlSeq == ctrlSeqKernelStart && state.AcquireRemoteWrites) || m.flushIsNext() {
 		return false
 	}
 

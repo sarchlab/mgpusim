@@ -1,0 +1,238 @@
+package timingconfig
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+
+	"github.com/sarchlab/akita/v5/mem/cache/writeback"
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/hooking"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
+	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
+)
+
+type xcdReleaseRig struct {
+	p                                standaloneGPU
+	cache                            [2]*writeback.Comp
+	data, dispatch, peer, memorySide messaging.Port
+	processor                        *cp.Comp
+}
+
+func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
+	t.Helper()
+	r := xcdReleaseRig{p: buildStandaloneGPU(t, "mi300x", 21, false, nil)}
+	for _, component := range r.p.sim.Components() {
+		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil {
+			r.memorySide = a.Ports.Top
+		}
+		if c, ok := component.(*cp.Comp); ok {
+			r.processor = c
+		}
+		for die := range r.cache {
+			if component.Name() == fmt.Sprintf("GPU[1].XCD[%d].L2Cache[0]", die) {
+				r.cache[die] = component.(*writeback.Comp)
+			}
+		}
+	}
+	client := pageTestClient{r.p.sim}
+	bind := func(name string, target messaging.Port) messaging.Port {
+		port := twowaybuffered.MakeBuilder().WithSimulation(r.p.sim).
+			WithSpec(twowaybuffered.Spec{IncomingCapacity: 16, OutgoingCapacity: 16}).Build()
+		client.BindPort(name, port)
+		target.Connection().BindPort(port)
+		return port
+	}
+	r.data = bind("Data", r.cache[0].Ports.Top)
+	r.dispatch = bind("Dispatch", r.p.gpu.CommandProcessorPort)
+	r.peer = bind("Peer", r.memorySide)
+	if err := r.p.sim.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r xcdReleaseRig) request(t *testing.T, src, dst messaging.Port, payload any) any {
+	t.Helper()
+	id := r.p.sim.NewID()
+	dst.Deliver(messaging.Msg{ID: id, Src: src.AsRemote(), Dst: dst.AsRemote(), Payload: payload})
+	if err := r.p.sim.Run(); err != nil {
+		t.Fatal(err)
+	}
+	rsp, ok := src.RetrieveIncoming()
+	if !ok || rsp.RspTo != id {
+		t.Fatalf("missing response to %T %d", payload, id)
+	}
+	return rsp.Payload
+}
+
+func (r xcdReleaseRig) read(t *testing.T, die int, addr uint64) []byte {
+	t.Helper()
+	rsp := r.request(t, r.data, r.cache[die].Ports.Top, memprotocol.ReadReq{Address: addr, AccessByteSize: 2})
+	return rsp.(memprotocol.DataReadyRsp).Data
+}
+
+func (r xcdReleaseRig) write(t *testing.T, die int, addr uint64, v byte) {
+	t.Helper()
+	r.request(t, r.data, r.cache[die].Ports.Top, memprotocol.WriteReq{Address: addr, Data: []byte{v}})
+}
+
+func (r xcdReleaseRig) fence(t *testing.T) {
+	t.Helper()
+	// An empty WG selection isolates the real CP acquire/release path.
+	r.request(t, r.dispatch, r.p.gpu.CommandProcessorPort, protocol.LaunchKernelReq{
+		Packet: kernels.HsaKernelDispatchPacket{GridSizeX: 1, GridSizeY: 1, GridSizeZ: 1,
+			WorkgroupSizeX: 1, WorkgroupSizeY: 1, WorkgroupSizeZ: 1},
+		Selection: kernels.WGSelection{Partitioned: true},
+	})
+}
+
+func (r xcdReleaseRig) resident(die int, addr uint64) bool {
+	c := r.cache[die]
+	_, _, hit := c.Spec.SetIndexing.Lookup(&c.State.DirectoryState, c.Spec.NumSets, 1<<c.Spec.Log2BlockSize, 0, addr)
+	return hit
+}
+
+func TestKernelReleasePreservesHotLinesAndMergesIndependentXCDWrites(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	const addr, hot = deviceBytes, deviceBytes + 16*128
+	for die := range r.cache {
+		r.read(t, die, addr)
+		r.read(t, die, hot)
+	}
+	r.write(t, 0, addr, 0xa1)
+	r.fence(t)
+	if !r.resident(0, addr) || r.resident(1, addr) || !r.resident(0, hot) || !r.resident(1, hot) {
+		t.Fatal("release did not retain the writer's clean copy and unrelated hot lines")
+	}
+	if got := r.read(t, 1, addr); !bytes.Equal(got, []byte{0xa1, 0}) {
+		t.Fatalf("peer read %x", got)
+	}
+	r.write(t, 0, addr, 0xb2)
+	r.write(t, 1, addr+1, 0xc3)
+	var atCompletion []byte
+	r.processor.Ports.ToDriver.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		_, complete := h.Item.(messaging.Msg).Payload.(protocol.LaunchKernelRsp)
+		if h.Pos == messaging.HookPosPortMsgSend && complete {
+			atCompletion = bytes.Clone(r.p.driver.Resources.GlobalStorage.Read(addr, 2))
+		}
+	}})
+	r.fence(t)
+	if r.resident(0, addr) || r.resident(1, addr) {
+		t.Fatal("both partial writers retained stale bytes")
+	}
+	if !bytes.Equal(atCompletion, []byte{0xb2, 0xc3}) {
+		t.Fatalf("memory at the kernel completion signal: %x", atCompletion)
+	}
+	if got := r.read(t, 0, addr); !bytes.Equal(got, []byte{0xb2, 0xc3}) {
+		t.Fatalf("post-release read %x", got)
+	}
+}
+
+func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	const addr = deviceBytes
+	r.read(t, 1, addr)
+	r.write(t, 0, addr, 0xa1)
+	c := r.cache[0]
+	stride := uint64(16*c.Spec.NumSets) << c.Spec.Log2BlockSize
+	for way := 1; way <= c.Spec.NumWays; way++ {
+		r.read(t, 0, addr+uint64(way)*stride)
+	}
+	if r.resident(0, addr) || !r.resident(1, addr) {
+		t.Fatal("did not create a dirty victim with a stale peer")
+	}
+	r.fence(t)
+	if got := r.read(t, 1, addr); got[0] != 0xa1 {
+		t.Fatalf("victim remained stale: %x", got)
+	}
+}
+
+type fenceProbe struct{ visit func(hooking.HookCtx) }
+
+func (p *fenceProbe) Func(h hooking.HookCtx) { p.visit(h) }
+
+func TestRemoteWriteAcquiredBeforeKernelExecution(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	const addr = deviceBytes
+	r.read(t, 0, addr)
+	r.request(t, r.peer, r.memorySide, memprotocol.WriteReq{Address: addr, Data: []byte{0x78}})
+	acquired := false
+	r.cache[0].Ports.Control.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		command, ok := h.Item.(messaging.Msg).Payload.(memcontrolprotocol.Req)
+		if h.Pos == messaging.HookPosPortMsgRecvd && ok && command.Command == memcontrolprotocol.CmdInvalidate {
+			acquired = r.processor.State.KernelStartReqID != 0
+		}
+	}})
+	r.fence(t)
+	if !acquired || r.resident(0, addr) || r.read(t, 0, addr)[0] != 0x78 {
+		t.Fatal("peer write was not published at kernel acquire")
+	}
+}
+
+func TestCleanKernelReleaseKeepsResidentLinesWithoutWritingToMemory(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	const addr = deviceBytes
+	r.read(t, 0, addr)
+	r.read(t, 1, addr)
+	writes := 0
+	probe := &fenceProbe{func(h hooking.HookCtx) {
+		_, write := h.Item.(messaging.Msg).Payload.(memprotocol.WriteReq)
+		if h.Pos == messaging.HookPosPortMsgSend && write {
+			writes++
+		}
+	}}
+	for _, c := range r.p.sim.Components() {
+		if l2, ok := c.(*writeback.Comp); ok {
+			l2.Ports.Bottom.AcceptHook(probe)
+		}
+	}
+	r.fence(t)
+	if writes != 0 || !r.resident(0, addr) || !r.resident(1, addr) {
+		t.Fatalf("clean release issued %d writes; resident copies %v, %v", writes, r.resident(0, addr), r.resident(1, addr))
+	}
+}
+
+func TestKernelReleaseFansOutAndCollectsAllReadyAcknowledgements(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	type key struct {
+		cmd memcontrolprotocol.Command
+		pos *hooking.HookPos
+	}
+	times := map[key][]int64{}
+	p := r.processor
+	p.Ports.ToCaches.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		if p.State.CtrlSeq != "kernelRelease" {
+			return
+		}
+		var cmd memcontrolprotocol.Command
+		switch v := h.Item.(messaging.Msg).Payload.(type) {
+		case memcontrolprotocol.Req:
+			cmd = v.Command
+		case memcontrolprotocol.Rsp:
+			cmd = v.Command
+		default:
+			return
+		}
+		k := key{cmd, h.Pos}
+		times[k] = append(times[k], int64(p.CurrentTime()))
+	}})
+	r.fence(t)
+	phases := []memcontrolprotocol.Command{
+		memcontrolprotocol.CmdDrain, memcontrolprotocol.CmdFlush, memcontrolprotocol.CmdEnable,
+	}
+	for _, phase := range phases {
+		for _, pos := range []*hooking.HookPos{messaging.HookPosPortMsgSend, messaging.HookPosPortMsgRecvd,
+			messaging.HookPosPortMsgRetrieveIncoming} {
+			at := times[key{phase, pos}]
+			if len(at) != 128 || at[0] != at[len(at)-1] {
+				t.Fatalf("command %d, %s: want all 128 slices on the same cycle, got %v", phase, pos.Name, at)
+			}
+		}
+	}
+}

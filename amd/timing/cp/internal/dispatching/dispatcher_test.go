@@ -133,6 +133,33 @@ var _ = Describe("Dispatcher", func() {
 		Expect(dispatcher.state().Inflight).To(HaveLen(1))
 	})
 
+	It("issues on independent XCD links and shares each link's service time between kernels", func() {
+		ports := []*MockPort{NewMockPort(ctrl), NewMockPort(ctrl)}
+		busy := []int{0, 0}
+		builder := MakeBuilder().WithAlg("per-die").WithCP(cp).WithNumDies(2).
+			WithXCDDispatchPorts([]messaging.Port{ports[0], ports[1]}, func() []int { return busy }).
+			WithPerDieDispatchRate(1, 1, 10)
+		// XCD 0's output is full for both kernels. The first kernel uses
+		// XCD 1's available issue slot, which the second kernel must respect.
+		ports[0].EXPECT().CanSend().Return(false).Times(2)
+		ports[1].EXPECT().CanSend().Return(true)
+		ports[1].EXPECT().AsRemote().Return(messaging.RemotePort("CP.XCDDispatch[1]"))
+		ports[1].EXPECT().Send(gomock.Any())
+		for i := range 2 {
+			d := builder.Build("dispatcher").(*DispatcherImpl)
+			alg := NewMockdieAwareAlgorithm(ctrl)
+			d.dieAware = alg
+			d.state().Dispatching = makeLaunchReq()
+			if i == 0 {
+				alg.EXPECT().NextForDie(1).Return(dispatchLocation{
+					valid: true, cu: "CU1.Top", wg: kernels.NewWorkGroup(testNewID()),
+				})
+			}
+			Expect(d.tickPerDie()).To(Equal(i == 0))
+		}
+		Expect(busy).To(Equal([]int{0, 10}))
+	})
+
 	DescribeTable("should throttle each die by the work-group and wavefront rates",
 		func(cycles, wavesPerPeriod, minimum, waves, interval int) {
 			dispatcher = MakeBuilder().

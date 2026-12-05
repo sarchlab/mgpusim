@@ -17,6 +17,15 @@ import (
 
 func newAdapter(t *testing.T, tracking bool) (*sim.Simulation, *Comp) {
 	t.Helper()
+	spec := DefaultSpec()
+	spec.Destination, spec.Width, spec.MaxOutstanding = "MALL.Top", 1, 1
+	return newAdapterWithSpec(t, tracking, spec, nil)
+}
+
+func newAdapterWithSpec(
+	t *testing.T, tracking bool, spec Spec, resources func(*sim.Simulation) Resources,
+) (*sim.Simulation, *Comp) {
+	t.Helper()
 	g := gomega.NewWithT(t)
 	builder := sim.MakeBuilder()
 	if tracking {
@@ -24,9 +33,11 @@ func newAdapter(t *testing.T, tracking bool) (*sim.Simulation, *Comp) {
 	}
 	s := builder.Build()
 	t.Cleanup(func() { g.Expect(s.Terminate()).To(gomega.Succeed()) })
-	spec := DefaultSpec()
-	spec.Destination, spec.Width, spec.MaxOutstanding = "MALL.Top", 1, 1
-	c := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).Build("Adapter")
+	b := modeling.MakeBuilder[*Comp](spec).WithSimulation(s)
+	if resources != nil {
+		b = b.WithResources(resources(s))
+	}
+	c := b.Build("Adapter")
 	conn := direct.NewConnection("Link", s, spec.Freq)
 	for _, name := range []string{"Top", "Bottom"} {
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).

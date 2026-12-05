@@ -3,7 +3,6 @@ package timingconfig
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/datamover"
@@ -344,10 +343,7 @@ func checkDataMover(t *testing.T, p migrationPlatform, gpu int, lowerMemory stri
 
 	// Inside is the local memory below the L2, and Outside the port of the
 	// other GPU that reaches its memory below the L2.
-	inside := string(mover.Spec.Inside.Find(local))
-	if !strings.HasPrefix(inside, name+"."+lowerMemory+"[") {
-		t.Fatalf("%s writes inside to %s", mover.Name(), inside)
-	}
+	inside := mover.Spec.Inside.Find(local)
 
 	if got := mover.Spec.Outside.Find(remote); got != messaging.RemotePort(
 		peer+".RDMA.MigrationOutside") {
@@ -356,10 +352,9 @@ func checkDataMover(t *testing.T, p migrationPlatform, gpu int, lowerMemory stri
 
 	// The RDMA engine passes the page copies of the other GPU to the same
 	// memory below the L2, not to the L2 as it does with remote accesses.
-	below := string(rdmaSpec.MigrationModules.Find(local))
-	if !strings.HasPrefix(below, name+"."+lowerMemory+"[") ||
-		!strings.HasPrefix(string(rdmaSpec.LocalModules.Find(local)), name+".L2Cache[") {
-		t.Fatalf("%s routes page copies to %s", name, below)
+	below := rdmaSpec.MigrationModules.Find(local)
+	if inside != below || !checkPeerMemoryRoute(name, lowerMemory, below, rdmaSpec.LocalModules.Find(local)) {
+		t.Fatalf("%s routes page copies to %s and local copies to %s", name, below, inside)
 	}
 
 	if cpSpec.DataMover != mover.Ports.Top.AsRemote() {

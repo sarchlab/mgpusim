@@ -1,6 +1,7 @@
 package timingconfig
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -450,15 +451,14 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 	p := buildStandaloneGPU(t, "mi300x", 12, false, nil)
 	checkBuiltGeometry(t, p, 7, []cacheGeometry{
 		{"L1ICache", 6, 8, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
-		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 256 * mem.MB / 16},
+		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
 	var adapters, banks int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
 		case *lineadapter.Comp:
 			adapters++
-			mall := strings.Replace(strings.TrimSuffix(c.Name(), ".MALLInterface"), ".L2Cache[", ".MALL[", 1)
-			if c.Spec.LowerLineBytes != 64 || c.Spec.Destination != messaging.RemotePort(mall+".Top") {
+			if c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 128 {
 				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
 			}
 		case *writeback.Comp:
@@ -470,13 +470,16 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
 				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
 			}
-			want := []messaging.RemotePort{messaging.RemotePort(c.Name() + ".MALLInterface.Top")}
-			if !slices.Equal(c.Spec.Bottom.Destinations, want) {
-				t.Errorf("%s: L2 has wrong adapter %+v", c.Name(), c.Spec.Bottom)
+			for channel := range 128 {
+				want := fmt.Sprintf("%s.IOD[%d].HBM[%d].MALL[%d].MALLInterface.Top",
+					strings.Split(c.Name(), ".XCD[")[0], channel%4, channel/64, channel/4%16)
+				if dst := c.Spec.Bottom.Find(uint64(channel * 128)); string(dst) != want {
+					t.Fatalf("%s: stripe %d maps to %s, want %s", c.Name(), channel, dst, want)
+				}
 			}
 		}
 	}
-	if adapters != 16 || banks != adapters {
+	if adapters != 128 || banks != 128 {
 		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
 	}
 }

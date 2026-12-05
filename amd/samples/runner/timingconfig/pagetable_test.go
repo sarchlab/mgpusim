@@ -204,7 +204,11 @@ func TestRemotePTEUsesOrdinaryL2AfterWalkCache(t *testing.T) {
 		t.Run(gpu.name, func(t *testing.T) {
 			p := buildMigrationPlatform(t, gpu.name, defaultPlatform)
 			walker := p.walkers["GPU[2].GMMU"]
-			h := &walkerBankTraffic{t: t, mapper: p.rdmas["GPU[2].RDMA"].Spec.LocalModules,
+			mapper := p.rdmas["GPU[2].RDMA"].Spec.LocalModules
+			if gpu.name == "mi300x" {
+				mapper = walker.Spec.Memory
+			}
+			h := &walkerBankTraffic{t: t, mapper: mapper,
 				pending: make(map[uint64]messaging.RemotePort)}
 			walker.Ports.Memory.AcceptHook(h)
 			io := &pteTraffic{}

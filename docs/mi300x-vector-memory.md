@@ -109,3 +109,41 @@ of the memory reply with a data milestone. Individual and envelope `req_out`
 tasks cover the path through the ROB, address translator, and memory hierarchy.
 
 See [the measured counters and model design](https://github.com/sarchlab/mgpusim/issues/398).
+
+## Package routing and kernel visibility
+
+The timing platform exposes one SPX GPU and one command processor to Driver.
+The CP assigns successive work-groups to eight XCDs round-robin, preserving
+the original three-dimensional work-group IDs. Each XCD reserves its own
+CUs, issues at the configured per-die rate, and returns completions on its
+own link. Concurrent dispatches share each physical issue slot.
+
+Each XCD's 38 CUs share 4 MiB of private L2, organized as sixteen 256 KiB
+slices. Instruction, scalar and vector caches select a slice in their own
+XCD. The device-wide GMMU uses a stable physical-address home for each PTE.
+Outside the XCDs, all eight share 256 MiB of MALL. Each of four I/O dies
+serves two HBM stacks, with sixteen 2 MiB MALL channels per stack. The model
+stripes successive 128-byte physical regions across these channels, cycling
+across I/O dies first. Each channel has its own memory-controller path. The
+stripe order is a model choice. The XCD and I/O die capacities and channel
+counts follow the [AMD CDNA 3 white paper, pp. 10–11](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf#page=10).
+
+At a simulated kernel's completion, the CP drains admissions to all private
+L2s and orders dirty data written through the MALL. It waits for memory-side
+acknowledgements before invalidating peer copies of the modified physical
+lines. A write by just one XCD preserves its clean copy. If different XCDs
+wrote different bytes of a line, the lower cache receives each dirty-byte
+mask, and all private copies of that line are invalidated. Unmodified lines
+remain warm. Dirty replacements during the kernel participate in the same
+procedure. Completion is reported to Driver after the L2s are enabled again.
+A kernel's recorded duration includes this release. The CP issues a given
+control phase to all private L2 slices and collects ready acknowledgements
+in parallel. The last slice to acknowledge determines when it can proceed.
+
+This policy models visibility between ordered kernels. The simulator does
+not snoop private L2s while work-groups execute, and the per-kernel release is
+a modeling assumption, not a measured MI300X firmware sequence. Host DMA
+uses the existing Driver flush for kernel-touched allocations. Page migration
+uses its per-page drain, writeback and invalidate protocol. Ordinary peer
+RDMA requests use the shared MALL, and peer writes cause stale private copies
+to be discarded before the next kernel dispatch on the receiving GPU.

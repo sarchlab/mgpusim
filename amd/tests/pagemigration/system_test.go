@@ -1,11 +1,12 @@
 package pagemigration
 
 import (
+	"encoding/binary"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
@@ -41,11 +42,12 @@ var slowWorkloads = flag.Bool("slow", false,
 type option func(*config)
 
 type config struct {
-	numGPUs   int
-	spec      driver.PageMigrationSpec
-	allocator gpuruntime.AllocatorType
-	magicCopy bool
-	resources []naming.Named
+	numGPUs       int
+	spec          driver.PageMigrationSpec
+	allocator     gpuruntime.AllocatorType
+	magicCopy     bool
+	pendingStores bool
+	resources     []naming.Named
 }
 
 func gpus(n int) option { return func(c *config) { c.numGPUs = n } }
@@ -70,14 +72,15 @@ func magicCopies(c *config) { c.magicCopy = true }
 // copy kernel: FIR with one tap of 1.0, which reads its input and writes its
 // output, on R9 Nano (GCN3) and on MI300X (CDNA3).
 type system struct {
-	t       *testing.T
-	gpuType string
-	sim     *sim.Simulation
-	engine  *timing.SerialEngine
-	rt      *gpuruntime.Runtime
-	driver  *driver.Comp
-	storage *mem.Storage
-	movers  []*datamover.Comp // by GPU-1
+	t          *testing.T
+	gpuType    string
+	sim        *sim.Simulation
+	engine     *timing.SerialEngine
+	rt         *gpuruntime.Runtime
+	driver     *driver.Comp
+	storage    *mem.Storage
+	movers     []*datamover.Comp // by GPU-1
+	storePorts []testStorePort   // by GPU-1
 
 	ctx      gpuruntime.Context
 	queues   []gpuruntime.CommandQueue // by GPU-1
@@ -119,6 +122,7 @@ func newSystem(t *testing.T, gpuType string, opts ...option) *system {
 	}
 
 	s.rt = builder.Build()
+	s.attachTestStores(cfg)
 
 	for _, r := range cfg.resources {
 		s.sim.RegisterResource(r)
@@ -432,13 +436,20 @@ func (s *system) owners(ptr gpuruntime.Ptr, n uint64) []uint64 {
 	return owners
 }
 
-// dirtyInL2 reports whether nothing of what a kernel wrote to a frame has
-// reached the memory below the L2: the frame is still all zeros there, so
-// the lines are in the L2 only.
-func (s *system) dirtyInL2(pAddr, bytes uint64) bool {
-	return !slices.ContainsFunc(s.storage.Read(pAddr, bytes), func(b byte) bool {
-		return b != 0
-	})
+// MI300X publishes dirty lines to its write-through MALL at kernel release.
+// R9 Nano retains them in L2 until a host or page-migration flush.
+func (s *system) requirePostKernelStorage(pAddr uint64, written []float32) {
+	s.t.Helper()
+	raw := s.storage.Read(pAddr, uint64(len(written))*floatBytes)
+	got := make([]float32, len(written))
+	for i := range got {
+		got[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
+	}
+	if s.gpuType == "mi300x" {
+		mustEqualFloats(s.t, "memory after MI300X kernel release", got, written)
+	} else {
+		mustEqualFloats(s.t, "memory before R9 Nano L2 writeback", got, make([]float32, len(written)))
+	}
 }
 
 // ramp returns n floats that count up from start.

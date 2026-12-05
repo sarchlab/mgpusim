@@ -36,6 +36,12 @@ func (m *cpMiddleware) Tick() bool {
 }
 
 func (m *cpMiddleware) tickDispatchers() (madeProgress bool) {
+	for die, cycles := range m.comp.State.XCDIssueCycles {
+		if cycles > 0 {
+			m.comp.State.XCDIssueCycles[die]--
+			madeProgress = true
+		}
+	}
 	for _, d := range m.dispatchers {
 		madeProgress = d.Tick() || madeProgress
 	}
@@ -160,6 +166,12 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	// starts (the acquire at kernel start). The request stays in the buffer
 	// while the kernel-start sequence runs; see ctrlMiddleware.go.
 	if state.KernelStartReqID != req.ID {
+		needAcquire := m.comp.Spec.WritebackL2OnKernelCompletion && m.comp.Resources.XCDDirectory.HasExternalWrites()
+		state.WaitingForL2Acquire = needAcquire && m.ctrlMW().l2OpsStarted()
+		if state.WaitingForL2Acquire {
+			return false
+		}
+		state.AcquireRemoteWrites = needAcquire
 		state.KernelStartReqID = req.ID
 		m.ctrlMW().startSeq(ctrlSeqKernelStart)
 
