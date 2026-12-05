@@ -23,6 +23,20 @@ The workflow keeps no artifacts. For a case that is not complete, the job log
 shows the series ID, scaling value, status, full reason and the end of the
 simulator output.
 
+### Benchmark names
+
+The release planner and new reports use the public sample names below. While
+loading historical captures, the planner translates their benchmark and sample
+IDs. Case IDs, series order, dispatch symbols and hardware timings are preserved.
+
+| Capture ID | Sample and report ID |
+|---|---|
+| `strided_access` | `strided_read` |
+| `strided_store` | `strided_write` |
+| `cache_latency` | `pointer_chasing_scalar` |
+| `cache_latency_vector` | `pointer_chasing_vector` |
+| `vmem_group` | `grouped_memory_access` |
+
 ## Live results
 
 Results are at
@@ -427,10 +441,10 @@ batch commands already pass `-disable-rtm`. Emulation ignores the timing option.
 A comparison requires matching kernel names, launch order and grid and
 workgroup dimensions. The report shows
 verification failures with a warning and includes their timing when it is
-available and matches the hardware launch sequence. For `cache_latency`,
+available and matches the hardware launch sequence. For `pointer_chasing_scalar`,
 pairing omits the simulated cache primer from the comparison when both simulated
 pointer-chase launches match the single measured hardware launch's name and
-geometry. The gfx942 `cache_latency_vector` sample likewise issues a primer and
+geometry. The gfx942 `pointer_chasing_vector` sample likewise issues a primer and
 a measured `vector_pointer_chase_kernel` on one shared byte-offset chain.
 Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
 simulated launches in order and compares the second one. The sample omits the
