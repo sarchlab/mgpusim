@@ -25,6 +25,12 @@ type geometry struct {
 	groups, firstLimit, stepWords int
 }
 
+// Validate checks whether the native benchmark supports this configuration.
+func (p Parameters) Validate() error {
+	_, err := p.geometry()
+	return err
+}
+
 func (p Parameters) geometry() (geometry, error) {
 	if !slices.Contains([]int{65536, 131072, 262144, 524288, 1048576, 1500160,
 		2097152, 3000320, 4194304, 8388608, 16777216}, p.PayloadBytes) {

@@ -18,3 +18,31 @@ func TestCFDGeometry(t *testing.T) {
 		}
 	}
 }
+
+func TestFixedGeometry(t *testing.T) {
+	for _, tc := range []struct {
+		grid         string
+		groups, step int
+	}{
+		{"fixed8", 8, 2048},
+		{"fixed64", 64, 16384},
+		{"fixed256", 256, 65536},
+	} {
+		got, err := (Parameters{65536, tc.grid, "write"}).geometry()
+		if err != nil || got != (geometry{tc.groups, 16384, tc.step}) {
+			t.Errorf("%s: got %+v, %v", tc.grid, got, err)
+		}
+	}
+}
+
+func TestInvalidParameters(t *testing.T) {
+	for _, p := range []Parameters{
+		{65535, "fixed8", "write"},
+		{65536, "fixed32", "read"},
+		{65536, "cfd5", "copy"},
+	} {
+		if err := p.Validate(); err == nil {
+			t.Errorf("accepted invalid parameters %+v", p)
+		}
+	}
+}

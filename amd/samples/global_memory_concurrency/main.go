@@ -2,6 +2,8 @@ package main
 
 import (
 	"flag"
+	"fmt"
+	"os"
 
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/globalmemoryconcurrency"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
@@ -14,6 +16,10 @@ func main() {
 	flag.StringVar(&p.Grid, "grid", "fixed8", "Offered work-group grid: fixed8, fixed64, fixed256 or cfd5.")
 	flag.StringVar(&p.Operation, "operation", "write", "Operation: read, write, control_read or control_write.")
 	flag.Parse()
+	if err := p.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	cfg := sample.ParseConfig()
 	sim, rt, finish := cfg.Build()
 	b := globalmemoryconcurrency.NewBenchmark(rt)
