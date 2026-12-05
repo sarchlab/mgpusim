@@ -94,6 +94,22 @@ The preset drives the CUs, caches and command dispatcher. DRAM has its own
 1 GHz clock. The existing cycle counts for caches and dispatch now translate
 to longer times than under the previous 2100 MHz preset.
 
+### CU issue and concurrency
+The default release plan includes `cu_loop` (132 configurations), `cu_grid`
+(30), and `cu_vmem` (768). The grid series fix the work per group and vary
+the number of workgroups from 1 to 8,192. The other series use four round
+counts so that kernel time per iteration can be fitted separately for each
+instruction sequence or memory-access shape. Timing uses seven independent
+kernel traces per point, with the vector-add warmup disabled.
+
+To rebuild this part of the baseline from the native collection plan and
+verified per-repeat kernel traces:
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.json.gz --revision GPU_BENCHMARKS_COMMIT
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
