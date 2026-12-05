@@ -462,8 +462,8 @@ class ReferenceTest(unittest.TestCase):
             "cu_loop", "cu_grid", "cu_vmem",
         })
         self.assertEqual(len(benchmarks["full"]), 34)
-        self.assertEqual(series, {"micro": 10754, "full": 110})
-        self.assertEqual(points, {"micro": 45380, "full": 454469})
+        self.assertEqual(series, {"micro": 10874, "full": 110})
+        self.assertEqual(points, {"micro": 45860, "full": 454469})
 
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
@@ -680,25 +680,24 @@ class ReferenceTest(unittest.TestCase):
 
     def test_loop_wait_layout_has_the_matched_hardware_and_simulation_schedule(self):
         rows = read_reference(V12_REFERENCES)["series"]
-        wanted = set(product((0, 8, 20, 28, 52), (64, 1024), (64, 128, 256, 512)))
+        wanted = set(product(range(0, 257, 4), (64, 1024), (64, 128, 256, 512)))
         observed = []
         for row in rows:
             if row["benchmark"] != "loop_wait_layout":
                 continue
             p = row["parameters"]
             offset, threads = p["loop_head_offset"], p["threads_per_block"]
-            sample = "loop_wait" if offset else "instruction_cost"
-            self.assertEqual(row["sample"], sample)
+            self.assertEqual(row["sample"], "loop_wait")
             self.assertEqual(row["axis"], "iterations")
-            layout = f"head_offset_{offset}"
-            symbol = f"lw_{layout}_v_add_u32_k2" if offset else "ic_v_add_u32_chained_k2"
+            layout = f"entry_offset_{offset}"
+            symbol = f"lw_{layout}_v_add_u32_k2"
             for case in row["cases"]:
                 x = case["x"]
                 observed.append((offset, threads, x))
                 self.assertCountEqual(case["args"], [
                     "-instruction=v_add_u32", "-num-blocks=1", "-ops-per-iter=2",
                     f"-threads-per-block={threads}", f"-iterations={x}",
-                    f"-layout={layout}" if offset else "-dependency=chained",
+                    f"-layout={layout}",
                 ])
                 times = case["measured_ns"]
                 self.assertEqual(case["repetitions"], 7)
@@ -713,12 +712,12 @@ class ReferenceTest(unittest.TestCase):
         reference = read_reference(V12_REFERENCES)
         jobs = matrix_jobs(reference, None)
         batches = matrix_batches(jobs)
-        self.assertEqual(len(reference["series"]), 10864)
+        self.assertEqual(len(reference["series"]), 10984)
         self.assertGreater(len(batches), 1)
         self.assertEqual(sum(batch["parallel"] for batch in batches), 40)
         self.assertTrue(all(len(batch["jobs"]) <= MAX_JOBS for batch in batches))
         ids = [i for batch in batches for job in batch["jobs"] for i in series_ids(job["series"])]
-        self.assertEqual(sorted(ids), list(range(10864)))
+        self.assertEqual(sorted(ids), list(range(10984)))
         self.assertLess(len(json.dumps(batches).encode("utf-16-le")), 1024**2)
         for job in jobs:
             self.assertEqual({reference["series"][i]["sample"] for i in series_ids(job["series"])},

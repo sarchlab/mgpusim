@@ -18,28 +18,31 @@ def plan_cases(plan):
     cases = {}
     for case in plan:
         sample, p = case["benchmark"], case["params"]
-        placement = {"dependency": "chained"} if sample == "instruction_cost" else {"layout": p["layout"]}
-        offset = 0 if sample == "instruction_cost" else int(p["layout"].removeprefix("head_offset_"))
-        threads, iterations = p["threads_per_block"], p["iterations"]
-        key = offset, threads, iterations
-        if (sample != ("loop_wait" if offset else "instruction_cost")
-                or p != {"instruction": "v_add_u32", "ops_per_iter": 2, "num_blocks": 1,
-                         "threads_per_block": threads, "iterations": iterations,
-                         "vector_add_warmup": "false", **placement}
-                or case["symbol"] != kernel(sample, p) or key in cases):
-            raise ValueError(f"Unexpected or repeated native case {key}")
+        layout = p.get("layout", "")
+        match = re.fullmatch(r"entry_offset_(0|[1-9][0-9]*)", layout)
+        if sample != "loop_wait" or not match:
+            raise ValueError(f"Unexpected sample or loop layout: {sample}, {layout}")
+        key = int(match[1]), p.get("threads_per_block"), p.get("iterations")
+        if p != {"instruction": "v_add_u32", "ops_per_iter": 2, "num_blocks": 1,
+                 "threads_per_block": key[1], "iterations": key[2],
+                 "vector_add_warmup": "false", "layout": layout}:
+            raise ValueError(f"Unexpected native kernel parameters for {key}")
+        if case["symbol"] != kernel(sample, p) or key in cases:
+            raise ValueError(f"Unexpected symbol or repeated native case {key}")
         cases[key] = case
-    expected = set(product((0, 8, 20, 28, 52), (64, 1024), (64, 128, 256, 512)))
+    expected = set(product(range(0, 257, 4), (64, 1024), (64, 128, 256, 512)))
     if cases.keys() != expected:
         raise ValueError("Incomplete or unexpected loop-layout schedule")
     return cases
 
 
-def build(plan, readings, revision):
+def build_series(plan, readings):
     cases = plan_cases(plan)
     repetitions = defaultdict(dict)
     for row in readings:
         key = row["offset"], row["threads"], row["iterations"]
+        if key not in cases:
+            raise ValueError(f"Unknown measurement {key}")
         case = cases[key]
         rep = row["rep"]
         if (row["sample"] != case["benchmark"] or row["symbol"] != case["symbol"]
@@ -69,9 +72,7 @@ def build(plan, readings, revision):
             "measured_ns": times,
             "launches": [[case["symbol"], threads, 1, 1, threads, 1, 1, median(times)]],
         })
-    return {"benchmark_revision": revision, "gfx_clock_min_mhz": 1680, "gfx_clock_max_mhz": 1680,
-            "vector_add_warmup": False, "timer": "Median of seven counter-free rocprofv3 kernel traces",
-            "series": list(series.values())}
+    return list(series.values())
 
 
 def check_clock(path):
@@ -93,7 +94,10 @@ if __name__ == "__main__":
     for clock in (args.clock_before, args.clock_after):
         check_clock(clock)
     with args.plan.open() as plan, args.readings.open() as readings:
-        result = build(map(json.loads, plan), map(json.loads, readings), args.revision)
-    result["sources_sha256"] = {path.name: sha256(path.read_bytes()).hexdigest()
-                                for path in (args.plan, args.readings, args.clock_before, args.clock_after)}
-    write(args.output, result)
+        series = build_series(map(json.loads, plan), map(json.loads, readings))
+    sources = (args.plan, args.readings, args.clock_before, args.clock_after)
+    write(args.output, {
+        "benchmark_revision": args.revision, "gfx_clock_min_mhz": 1680, "gfx_clock_max_mhz": 1680,
+        "vector_add_warmup": False, "timer": "Median of seven counter-free rocprofv3 kernel traces",
+        "series": series, "sources_sha256": {path.name: sha256(path.read_bytes()).hexdigest() for path in sources},
+    })
