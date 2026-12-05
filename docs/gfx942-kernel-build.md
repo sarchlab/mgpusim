@@ -29,7 +29,7 @@ from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
 there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
 
-The `strided_store` sample embeds separate temporal and non-temporal objects
+The `strided_write` sample embeds separate temporal and non-temporal objects
 assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
 Rebuild both with `make -C amd/benchmarks/microbench/stridedstore/native update-embedded`.
 
