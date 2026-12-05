@@ -32,8 +32,7 @@ func (p Parameters) Validate() error {
 }
 
 func (p Parameters) geometry() (geometry, error) {
-	if !slices.Contains([]int{65536, 131072, 262144, 524288, 1048576, 1500160,
-		2097152, 3000320, 4194304, 8388608, 16777216}, p.PayloadBytes) {
+	if !supportsPayload(p.PayloadBytes) {
 		return geometry{}, fmt.Errorf("unsupported payload size %d", p.PayloadBytes)
 	}
 	if !slices.Contains([]string{"read", "write", "control_read", "control_write"}, p.Operation) {
@@ -60,3 +59,12 @@ func (p Parameters) geometry() (geometry, error) {
 }
 
 func payloadValue(i int) uint32 { return uint32(i) ^ 0x5a5a5a5a }
+
+func supportsPayload(bytes int) bool {
+	const mib = 1 << 20
+	if bytes >= 24*mib && bytes <= 128*mib {
+		return bytes%(8*mib) == 0
+	}
+	return slices.Contains([]int{65536, 131072, 262144, 524288, 1048576, 1500160,
+		2097152, 3000320, 4194304, 8388608, 16777216}, bytes)
+}

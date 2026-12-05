@@ -98,7 +98,7 @@ The gfx803 device binaries and their build recipes retain their existing
 toolchains.
 
 The `global_memory_concurrency` sample also embeds its four upstream code
-objects unchanged. Build them from the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/dbbe5d8895649aa0fd6e5bacb9eaec4b2c670b98/tier1/global_memory_concurrency/hip)
+objects unchanged. Build them from the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/74129312e96796e6ccd79e6f041fc2440f7e126e/tier1/global_memory_concurrency/hip)
 with ROCm 10.2.0 and copy
 `global_memory_{read,write,control_read,control_write}.hsaco` into
 `amd/benchmarks/microbench/globalmemoryconcurrency/`. Both hosts launch
