@@ -50,7 +50,7 @@ from workflow import (
     sweep,
 )
 
-V12_REFERENCES = reference_paths("v1.2")
+V12_REFERENCES = reference_paths("v1.2-original")
 SHAPE = [64, 64, 1, 16, 16, 1]
 HARDWARE = ["kernel(float*)", *SHAPE, 2000]
 SIMULATED = ["kernel", *SHAPE, 1500]
@@ -504,11 +504,11 @@ class ReferenceTest(unittest.TestCase):
             with gzip.open(updated_path, "wt") as stream:
                 json.dump(collection, stream)
 
-            sources = list(BASELINE_SOURCES["v1.2"])
+            sources = list(BASELINE_SOURCES["v1.2-original"])
             sources[1] = updated_path
             with patch.dict(BASELINE_SOURCES, {"v1.3": sources}):
                 selected = reference_paths("v1.3")
-                self.assertEqual(reference_paths("v1.2"), V12_REFERENCES)
+                self.assertEqual(reference_paths("v1.2-original"), V12_REFERENCES)
                 self.assertEqual(selected, [V12_REFERENCES[0], updated_path, *V12_REFERENCES[2:]])
                 revised = read_reference(selected[1:2])
         changed = revised["series"][0]["cases"][0]["launches"][0]

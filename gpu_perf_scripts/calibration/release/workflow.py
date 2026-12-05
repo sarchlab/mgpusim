@@ -44,7 +44,7 @@ SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
 # One logical hardware baseline. Source files retain collection-specific provenance.
 BASELINE_VERSION = "v1.2"
 BASELINE_SOURCES = {
-    "v1.2": (
+    "v1.2-original": (
         "mi300x-v1.2.json.gz",
         "mi300x-code-fetch-latency.json.gz",
         "mi300x-loop-kernels.json.gz",
@@ -53,6 +53,16 @@ BASELINE_SOURCES = {
         "mi300x-vector-memory.json.gz",
         "mi300x-global-memory-concurrency.json.gz",
         "mi300x-cu-issue.json.gz",
+    ),
+    "v1.2": (
+        "mi300x-v1.2.json.gz",
+        "mi300x-code-fetch-latency.json.gz",
+        "mi300x-loop-kernels.json.gz",
+        "mi300x-strided-access-warmed.json.gz",
+        "mi300x-vector-pointer-chase.json.gz",
+        "mi300x-vector-memory-warmed.json.gz",
+        "mi300x-global-memory-concurrency-warmed.json.gz",
+        "mi300x-cu-issue-warmed.json.gz",
     ),
 }
 

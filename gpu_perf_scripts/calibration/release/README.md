@@ -84,6 +84,16 @@ repetition was 1691 MHz. Each configuration ran in 7 fresh processes with the
 suite's vector-add warmer on, and the times are the dispatch durations that
 `rocprofv3 --kernel-trace` records.
 
+The December 5 timing refresh covers 28,290 distinct configurations on the strided
+memory report. Each timestamp pair comes from the target dispatch in a counter-free
+ROCm kernel trace after a vector-add on separate scratch. Each refreshed case stores
+the seven durations in repetition order in `measured_ns` and their median in
+`launches`. The four refreshed files record their source file hashes. The
+`v1.2-original` source list reproduces the previous baseline. Buffer-mode reads,
+private-layout writes and workloads outside the collection inherit their original
+measurements. The refresh uses the same benchmark suite and preserves series order,
+case IDs and simulator arguments.
+
 The reference keeps the 2,861 configurations of the earlier v1.1 reference,
 with the same case numbers, simulator arguments and series order: 164 series
 and 455,291 median dispatch timings. Every configuration had 7 successful
@@ -114,7 +124,8 @@ The default release plan includes `cu_loop` (132 configurations), `cu_grid`
 the number of workgroups from 1 to 8,192. The other series use four round
 counts so that kernel time per iteration can be fitted separately for each
 instruction sequence or memory-access shape. Timing uses seven independent
-kernel traces per point, with the vector-add warmup disabled.
+kernel traces per point. The original v1.2 capture disabled vector-add warmup.
+The December 5 refresh enables it for every target.
 
 To rebuild this part of the baseline from the native collection plan and
 verified per-repeat kernel traces:
