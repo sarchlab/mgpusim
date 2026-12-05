@@ -174,13 +174,13 @@ class PointTest(unittest.TestCase):
         different_geometry = ["pointer_chase_kernel", 2, *geometry[1:], 100]
         other_kernel = ["other_kernel", *geometry, 100]
         for benchmark, launches, expected in (
-            ("cache_latency", [primer, measured], 1500),
-            ("cache_latency", [measured], 1500),
-            ("cache_latency", [primer, primer, measured], None),
-            ("cache_latency", [different_geometry, measured], None),
-            ("cache_latency", [primer, different_geometry], None),
-            ("cache_latency", [other_kernel, measured], None),
-            ("cache_latency", [primer, other_kernel], None),
+            ("pointer_chasing_scalar", [primer, measured], 1500),
+            ("pointer_chasing_scalar", [measured], 1500),
+            ("pointer_chasing_scalar", [primer, primer, measured], None),
+            ("pointer_chasing_scalar", [different_geometry, measured], None),
+            ("pointer_chasing_scalar", [primer, different_geometry], None),
+            ("pointer_chasing_scalar", [other_kernel, measured], None),
+            ("pointer_chasing_scalar", [primer, other_kernel], None),
             ("example", [primer, measured], None),
         ):
             with self.subTest(benchmark=benchmark, launches=launches):
@@ -217,7 +217,7 @@ class PointTest(unittest.TestCase):
                 (scalar, [scalar, scalar], None),
             ):
                 with self.subTest(lanes=lanes, real=real, simulated=simulated):
-                    series = {**SERIES, "benchmark": "cache_latency_vector",
+                    series = {**SERIES, "benchmark": "pointer_chasing_vector",
                               "cases": [{"case": 1, "x": 64, "launches": [real]}]}
                     self.assertEqual(point_for(series, simulated)["values"]["mgpusim"], expected)
 
@@ -449,6 +449,22 @@ class ReferenceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     read_reference(paths)
 
+    def test_historical_names_select_the_same_jobs_as_renamed_samples(self):
+        reference = read_reference(V12_REFERENCES)
+        for old, new in (
+            ("strided_access", "strided_read"),
+            ("strided_store", "strided_write"),
+            ("cache_latency", "pointer_chasing_scalar"),
+            ("cache_latency_vector", "pointer_chasing_vector"),
+            ("vmem_group", "grouped_memory_access"),
+        ):
+            with self.subTest(benchmark=new):
+                jobs = matrix_rows(reference, new)
+                self.assertEqual(jobs, matrix_rows(reference, old))
+                self.assertTrue(all(row["sample"] == new for row in jobs))
+                self.assertTrue((Path(__file__).resolve().parents[3] / "amd/samples" /
+                                 new / "main.go").is_file())
+
     def test_checked_in_references_have_the_expected_kinds(self):
         benchmarks, series, points = {}, Counter(), Counter()
         for row in read_reference(V12_REFERENCES)["series"]:
@@ -456,9 +472,9 @@ class ReferenceTest(unittest.TestCase):
             series[row["kind"]] += 1
             points[row["kind"]] += sum(len(case["launches"]) for case in row["cases"])
         self.assertEqual(benchmarks["micro"], {
-            "cache_latency", "cache_latency_vector", "code_fetch_latency", "empty_kernel", "fp16_throughput",
+            "pointer_chasing_scalar", "pointer_chasing_vector", "code_fetch_latency", "empty_kernel", "fp16_throughput",
             "fp32_throughput", "fp64_throughput", "global_memory_concurrency", "instruction_cost", "int32_throughput",
-            "loop_wait", "loop_wait_layout", "memory_bandwidth", "mixbench", "shared_mem_bandwidth", "strided_access", "strided_store", "vmem_group",
+            "loop_wait", "loop_wait_layout", "memory_bandwidth", "mixbench", "shared_mem_bandwidth", "strided_read", "strided_write", "grouped_memory_access",
             "cu_loop", "cu_grid", "cu_vmem",
         })
         self.assertEqual(len(benchmarks["full"]), 34)
@@ -516,6 +532,8 @@ class ReferenceTest(unittest.TestCase):
         v12 = main["series"]
         self.assertEqual(sum(len(row["cases"]) for row in v12), 2861)
         series = read_reference(V12_REFERENCES)["series"]
+        v12 = [dict(row, benchmark="pointer_chasing_scalar", sample="pointer_chasing_scalar")
+               if row["benchmark"] == "cache_latency" else row for row in v12]
         self.assertEqual(series[: len(v12)], v12)
         fetch = read_reference(V12_REFERENCES[1:2])["series"]
         self.assertEqual(series[len(v12): len(v12) + len(fetch)], fetch)
@@ -617,9 +635,11 @@ class ReferenceTest(unittest.TestCase):
         # From the ordered measurements preceding the label unification (4bbe2b9)
         # and the kinds, which are not measurements.
         digest = hashlib.sha256()
-        for series in read_reference(V12_REFERENCES[:4])["series"]:
-            series = {key: value for key, value in series.items() if key != "kind"}
-            digest.update(json.dumps(series, sort_keys=True, separators=(",", ":")).encode() + b"\n")
+        for path in V12_REFERENCES[:4]:
+            with gzip.open(path, "rt") as stream:
+                for series in json.load(stream)["series"]:
+                    series.pop("kind", None)
+                    digest.update(json.dumps(series, sort_keys=True, separators=(",", ":")).encode() + b"\n")
         self.assertEqual(digest.hexdigest(), "9c84ab08c97ef2ef3a647d7e27f6c6a734d3fbf0b24a50c50e806c28e4229bc3")
 
     def test_vector_memory_reference_covers_native_grid(self):
