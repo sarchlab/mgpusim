@@ -3,6 +3,7 @@ package cu
 import (
 	"strings"
 
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
@@ -14,6 +15,11 @@ type IssueArbiter struct {
 
 	// rotation serves one SIMD per cycle instead of all of them.
 	rotation bool
+
+	// fairVectorMem lets only the waiting wavefront that least recently issued
+	// a vector memory instruction issue the next one, on its SIMD's turn.
+	fairVectorMem bool
+	vectorTurn    waveHandle
 }
 
 // NewIssueArbiter returns a newly created IssueArbiter
@@ -32,6 +38,9 @@ func (a *IssueArbiter) Arbitrate(
 
 	wfToIssue := make([]*Wavefront, 0)
 	if a.rotation {
+		if a.fairVectorMem {
+			a.vectorTurn = a.fairVectorWave(wfPools)
+		}
 		return a.arbitratePool(wfPools[a.cu.servedSIMD()], wfToIssue)
 	}
 
@@ -82,6 +91,7 @@ func (a *IssueArbiter) arbitratePool(
 		}
 
 		switch {
+		case a.rotation && a.fairVectorMem && next.ExeUnit == insts.ExeUnitVMem && handle != a.vectorTurn:
 		case next.ExeUnit == insts.ExeUnitSpecial:
 			wfToIssue = append(wfToIssue, wf)
 		case a.rotation && next.ExeUnit == insts.ExeUnitVALU:
@@ -96,6 +106,35 @@ func (a *IssueArbiter) arbitratePool(
 	}
 
 	return wfToIssue
+}
+
+// fairVectorWave returns the wavefront, among those ready to issue a vector
+// memory instruction, whose previous one issued longest ago. The SIMD served
+// now breaks ties, so an uncontended wavefront never waits for another's turn.
+func (a *IssueArbiter) fairVectorWave(wfPools []*WavefrontPool) waveHandle {
+	var best waveHandle
+	var bestAt timing.VTimeInPicoSec
+	served := a.cu.servedSIMD()
+	for i := range wfPools {
+		pool := wfPools[(served+i)%len(wfPools)]
+		for _, handle := range pool.ids() {
+			wf := pool.cu.wave(handle)
+			if wf.execution().State != wavefront.WfReady {
+				continue
+			}
+			next := wf.NextInst()
+			if next == nil || next.ExeUnit != insts.ExeUnitVMem {
+				continue
+			}
+			if a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next) {
+				continue
+			}
+			if at := wf.state().VectorIssuedAt; best == 0 || at < bestAt {
+				best, bestAt = handle, at
+			}
+		}
+	}
+	return best
 }
 
 // valuSlotsTaken returns how many of the VALU slots of a SIMD's turn the

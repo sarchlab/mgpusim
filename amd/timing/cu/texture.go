@@ -33,6 +33,30 @@ type TextureSpec struct {
 	ReadNoticeAfterLastWrite  int `json:"read_notice_after_last_write"`
 	// Additional half cycles per extra distinct word at the busiest SIMD16 position.
 	ExtraWordHalfCycles int `json:"extra_word_half_cycles"`
+	// FairIssue serves wavefronts waiting to issue a vector memory instruction
+	// least-recently-served first instead of by SIMD turn and pool order.
+	FairIssue bool `json:"fair_issue"`
+	// A temporal store's payload leaves TA StoreDataLatency cycles after its
+	// address stage. With StoreDataSerial the vector AT keeps StoreDataEntries
+	// payloads in order and serves one at a time when its address reaches the
+	// L1 data banks: a cycle per line at its busiest dword position and, with
+	// StoreLanesPerBeat, at least a cycle per that many lanes.
+	StoreDataLatency  int  `json:"store_data_latency"`
+	StoreDataSerial   bool `json:"store_data_serial"`
+	StoreLanesPerBeat int  `json:"store_lanes_per_beat"`
+	// StoreReply sends one completion through TD per temporal store instruction
+	// once every batch has been acknowledged. TD is busy on that store from its
+	// last address handoff. A zero-count wait sees the store StoreNoticeLatency
+	// cycles after the completion leaves TD.
+	StoreReply         bool `json:"store_reply"`
+	StoreNoticeLatency int  `json:"store_notice_latency"`
+	// With StoreBufferEntries the vector L1 buffers that many members of whole
+	// store instructions and streams each instruction once all of it has
+	// arrived. A line parity takes a sector every StoreSectorInterval cycles
+	// and L1 acknowledges StoreAcksPerCycle member sectors per cycle.
+	StoreBufferEntries  int `json:"store_buffer_entries"`
+	StoreSectorInterval int `json:"store_sector_interval"`
+	StoreAcksPerCycle   int `json:"store_acks_per_cycle"`
 	TDLatency           int `json:"td_latency"`
 	BatchWidth          int `json:"batch_width"`     // maximum cache-line requests in an envelope
 	WritebackWidth      int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
@@ -57,6 +81,11 @@ func (s TextureSpec) validate(limit int) {
 	}
 	if min(s.ReadNoticeAfterHandoff, s.ReadNoticeAfterFirstWrite, s.ReadNoticeAfterLastWrite, s.ExtraWordHalfCycles) < 0 {
 		panic("cu: negative vector read completion latency")
+	}
+	if min(s.StoreDataLatency, s.StoreNoticeLatency, s.StoreLanesPerBeat, s.StoreBufferEntries,
+		s.StoreSectorInterval, s.StoreAcksPerCycle) < 0 || (s.StoreNoticeLatency > 0 && !s.StoreReply) ||
+		(s.StoreLanesPerBeat > 0 && !s.StoreDataSerial) {
+		panic("cu: invalid vector store timing")
 	}
 	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
 		panic("cu: TA and TD require positive latencies and widths, and an in-flight limit that fits a batch")
@@ -85,6 +114,7 @@ type textureMember struct {
 	Message      messaging.Msg
 	Destinations []textureDest
 	Sectors      []vectorcacheprotocol.StoreSector
+	StoreLanes   int // lanes with bytes in this store member
 }
 
 // Duplicated lane reads of one word share its bank access. An unaligned
@@ -107,6 +137,7 @@ type textureBatch struct {
 	Wave           waveHandle
 	Members        []textureMember
 	NonTemporal    bool
+	StoreReply     bool // acknowledgement of a store that completes through one TD reply
 	FirstRead      bool // first real read batch of this instruction
 	ReadDepth      int  // on its last real read batch only
 	HandedOffAt    timing.VTimeInPicoSec
@@ -127,7 +158,8 @@ type textureState struct {
 	Wave                              waveHandle     // decoded wave waiting to generate addresses
 	Pending                           []textureBatch // unsent suffix of one wave
 	TA, TD                            queueing.FastPipeline[textureBatch]
-	Outstanding                       []textureBatch        // from TA handoff to receipt of an in-order reply or local completion
+	Outstanding                       []textureBatch        // awaiting an in-order reply or local completion
+	StoreReplies                      int                   // stores awaiting TD after final TA handoff
 	PressureSent                      bool                  // sent a release notice for this credit stall
 	InFlight                          int                   // member slots from issue until writeback
 	Member, Destination               int                   // cursor within the complete batch at TD's exit
@@ -236,6 +268,12 @@ func (u *textureUnit) issue() bool {
 	if !ok {
 		return false
 	}
+	// A stalled data exit holds the stages between it and the address exit.
+	if b.PayloadID != 0 && s.StoreData.Ahead > u.cu.comp.Spec.Texture.StoreDataLatency &&
+		u.cu.comp.Spec.Texture.StoreDataLatency > 0 {
+		u.setAddressWait(false)
+		return false
+	}
 	if wait := u.issueWait(b); wait != "" {
 		return wait == tasks.MilestoneKindHardwareResource && u.signalStorePressure(b)
 	}
@@ -305,9 +343,20 @@ func (u *textureUnit) releaseTA(id uint64) {
 	s.TAWait = ""
 	s.TAOfferedAt = 0
 	u.cu.comp.TaskTracker().EndTask(b.Task)
-	b.ID, b.Task = id, u.pipelineTask(b.Inst, "TD")
+	b.ID, b.Task = id, 0
+	switch {
+	case !b.StoreReply:
+		b.Task = u.pipelineTask(b.Inst, "TD")
+	case b.Last:
+		// TD waits for this store from the handoff of its last address batch.
+		b.Task = u.pipelineTask(b.Inst, "TD")
+		s.StoreReplies++
+	}
 	if b.ReadDepth > 0 {
 		b.HandedOffAt = u.cu.CurrentTime()
+	}
+	if b.PayloadID != 0 {
+		s.StoreData.Ahead++
 	}
 	s.InFlight += b.slots()
 	s.Outstanding = append(s.Outstanding, b)
@@ -340,10 +389,12 @@ func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 }
 
 // One CU cycle counts as a cache wait when TD can take the oldest memory
-// response but none enters TD.
+// response but none enters TD. A store with a single reply is waited for only
+// after its last batch has left TA; its earlier acknowledgements do not enter TD.
 func (u *textureUnit) acceptTDInput() bool {
 	s := u.state()
-	pending := len(s.Outstanding) > 0 && s.Outstanding[0].ZeroLanes == 0
+	pending := len(s.Outstanding) > 0 && s.Outstanding[0].ZeroLanes == 0 &&
+		(!s.Outstanding[0].StoreReply || s.StoreReplies > 0)
 	eligible := pending && s.TD.CanPush()
 	before := s.TD.Size()
 	received := u.receive()
@@ -371,7 +422,9 @@ func (u *textureUnit) receive() bool {
 		return false
 	}
 	b := s.Outstanding[0]
-	if !s.TD.CanPush() {
+	// Only the final acknowledgement of a single-reply store occupies TD.
+	enters := !b.StoreReply || b.Last
+	if enters && !s.TD.CanPush() {
 		return false
 	}
 	if b.ZeroLanes == 0 && !u.receiveMemoryReply(&b) {
@@ -382,7 +435,14 @@ func (u *textureUnit) receive() bool {
 			TaskID: b.Task, Kind: tasks.MilestoneKindData, What: u.port().Name(),
 		})
 	}
-	s.TD.Push(b)
+	if enters {
+		if b.StoreReply {
+			s.StoreReplies--
+		}
+		s.TD.Push(b)
+	} else {
+		s.InFlight -= b.slots()
+	}
 	s.Outstanding[0] = textureBatch{}
 	s.Outstanding = s.Outstanding[1:]
 	return true
@@ -431,6 +491,11 @@ func (u *textureUnit) receiveMember(member *textureMember, rsp messaging.Msg) {
 func (u *textureUnit) signalStorePressure(head textureBatch) bool {
 	s := u.state()
 	if s.PressureSent || len(head.Members) == 0 || len(head.Members[0].Sectors) == 0 || !u.port().CanSend() {
+		return false
+	}
+	// A whole-store buffer drains older stores without help; they return the
+	// slots this batch waits for. Only the oldest store can be stuck on itself.
+	if u.cu.comp.Spec.Texture.StoreBufferEntries > 0 && len(s.Outstanding) > 0 && s.Outstanding[0].Inst != head.Inst {
 		return false
 	}
 	for _, b := range s.Outstanding {

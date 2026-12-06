@@ -18,10 +18,13 @@ const StoreSectorBytes = 64
 // StoreSector identifies the participants from one vector instruction that
 // write the same sector. Offset is relative to the member's cache line; ID
 // survives translation and the ROB's replacement of individual request IDs.
+// Store names the instruction, which has StoreMembers line members in all.
 type StoreSector struct {
-	ID      uint64
-	Offset  int
-	Members int
+	ID           uint64
+	Offset       int
+	Members      int
+	Store        uint64
+	StoreMembers int
 }
 
 type SectorWriteReq struct {

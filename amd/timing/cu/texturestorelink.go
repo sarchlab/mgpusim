@@ -17,6 +17,25 @@ type sentStoreData struct{ ID, Task uint64 }
 type storeDataSource struct {
 	Pending []storeDataOffer
 	Sent    []sentStoreData
+	// Ahead counts batches whose address left TA while their payload is still
+	// in its data stages. TA is one pipeline, so the address exit cannot run
+	// further ahead than those stages.
+	Ahead int
+	// A ready payload held at the TA data exit because the link is occupied.
+	Stalled               bool
+	StallStart, StallTime timing.VTimeInPicoSec
+}
+
+func (s *storeDataSource) wait(now timing.VTimeInPicoSec, blocked bool) {
+	if s.Stalled == blocked {
+		return
+	}
+	if blocked {
+		s.StallStart = now
+	} else {
+		s.StallTime += now - s.StallStart
+	}
+	s.Stalled = blocked
 }
 
 func (u *textureUnit) setAddressWait(blocked bool) {
@@ -34,20 +53,23 @@ func (u *textureUnit) setAddressWait(blocked bool) {
 }
 
 // Fork the batch into ordered address and payload streams at TA admission.
-// ReadyAt is the same TA traversal as the address; no second pipeline is inserted.
+// The payload shares the address's TA traversal and then StoreDataLatency
+// further data stages; its latches are those stages plus the pair entries.
 func (u *textureUnit) queueStoreData(b *textureBatch) bool {
 	c := u.cu.comp
 	if c.Spec.Texture.StorePairEntries == 0 || b.NonTemporal || len(b.Members) == 0 || len(b.Members[0].Sectors) == 0 {
 		return true
 	}
 	s := &u.state().StoreData
-	if len(s.Pending)+len(s.Sent) >= c.Spec.Texture.TALatency+c.Spec.Texture.StorePairEntries {
+	stages := c.Spec.Texture.TALatency + c.Spec.Texture.StoreDataLatency
+	if len(s.Pending)+len(s.Sent) >= stages+c.Spec.Texture.StorePairEntries {
 		return false
 	}
 	b.PayloadID = c.NewID()
 	lines := make([]storedata.Line, len(b.Members))
-	size := 0
+	size, lanes := 0, 0
 	for i := range b.Members {
+		lanes += b.Members[i].StoreLanes
 		m := &b.Members[i].Message
 		w := m.Payload.(memprotocol.WriteReq)
 		lines[i] = storedata.Line{Data: w.Data, DirtyMask: w.DirtyMask}
@@ -57,10 +79,10 @@ func (u *textureUnit) queueStoreData(b *textureBatch) bool {
 		m.Payload = w
 		m.TrafficBytes = 4
 	}
-	at := c.CurrentTime() + timing.VTimeInPicoSec(c.Spec.Texture.TALatency)*c.Spec.Freq.Period()
+	at := c.CurrentTime() + timing.VTimeInPicoSec(stages)*c.Spec.Freq.Period()
 	offer := storeDataOffer{
 		Msg: messaging.Msg{ID: b.PayloadID, Src: c.Ports.StoreData[0].AsRemote(), Dst: c.Spec.StoreDataTarget,
-			TrafficBytes: 4 + size, Payload: storedata.Batch{Lines: lines}},
+			TrafficBytes: 4 + size, Payload: storedata.Batch{Lines: lines, Lanes: lanes}},
 		ReadyAt: at, Task: u.pipelineTask(b.Inst, "TA"),
 	}
 	s.Pending = append(s.Pending, offer)
@@ -85,17 +107,21 @@ func (u *textureUnit) serviceStoreData() bool {
 		progress = true
 	}
 	if len(s.Pending) == 0 {
+		s.wait(c.CurrentTime(), false)
 		return progress
 	}
 	h := s.Pending[0]
 	if h.ReadyAt > c.CurrentTime() {
+		s.wait(c.CurrentTime(), false)
 		c.TickAt(h.ReadyAt)
 		return progress
 	}
+	s.wait(c.CurrentTime(), !port.CanSend())
 	if !port.CanSend() {
 		return progress
 	}
 	port.Send(h.Msg)
+	s.Ahead--
 	s.Sent = append(s.Sent, sentStoreData{h.Msg.ID, h.Task})
 	s.Pending[0] = storeDataOffer{}
 	s.Pending = s.Pending[1:]

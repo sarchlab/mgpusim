@@ -41,6 +41,9 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	}
 	if !u.addresses.isLoadInst(op.Inst()) && !op.Inst().NonTemporal {
 		u.planStoreSectors(batches)
+		for i := range batches {
+			batches[i].StoreReply = u.cu.comp.Spec.Texture.StoreReply
+		}
 	}
 	// Only real read batches participate in the completion notification.
 	if len(batches) > 0 && u.cu.comp.Spec.Texture.modelsReadCompletion() && u.addresses.isLoadInst(op.Inst()) {
@@ -117,6 +120,9 @@ func (u *textureUnit) planLane(
 				})
 			} else {
 				p := m.Message.Payload.(memprotocol.WriteReq)
+				if word == 0 && offset == 0 {
+					m.StoreLanes++
+				}
 				copy(p.Data[inLine:inLine+n], value[offset:offset+n])
 				for j := range n {
 					p.DirtyMask[inLine+j] = true
@@ -184,11 +190,16 @@ func (u *textureUnit) planStoreSectors(batches []textureBatch) {
 			}
 		}
 	}
+	store, members := u.cu.comp.NewID(), 0
+	for _, batch := range batches {
+		members += len(batch.Members)
+	}
 	for _, batch := range batches {
 		for _, member := range batch.Members {
 			addr := member.Message.Payload.(memprotocol.WriteReq).Address
 			for i, s := range member.Sectors {
 				member.Sectors[i].Members = byAddress[addr+uint64(s.Offset)].members
+				member.Sectors[i].Store, member.Sectors[i].StoreMembers = store, members
 			}
 		}
 	}

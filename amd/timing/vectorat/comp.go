@@ -24,8 +24,16 @@ type Spec struct {
 	StorePairEntries                            int // Completed payloads that can wait for matching addresses.
 	StoreAddressEntries                         int // Addresses that can wait for the later write data.
 	StoreDataEntries                            int // Payload assembly contexts sharing the dword input banks.
-	ReadBanks                                   int // one dword per bank per cycle on the L1 return path
-	ReadReplayCycles                            int // additional assembly latency per conflicting word in a batch
+	// StoreDataSerial keeps StoreDataEntries payloads in arrival order and
+	// acknowledges each to TA on entry. One payload at a time takes a cycle
+	// per line at its busiest dword position, starting StoreBankLatency
+	// cycles after its address batch has translated.
+	StoreDataSerial  bool
+	StoreBankLatency int
+	// A serial payload also needs a cycle per StoreLanesPerBeat lanes; zero ignores lanes.
+	StoreLanesPerBeat int
+	ReadBanks         int // one dword per bank per cycle on the L1 return path
+	ReadReplayCycles  int // additional assembly latency per conflicting word in a batch
 }
 
 func DefaultSpec() Spec {
@@ -80,6 +88,26 @@ type group struct {
 	Lookups                      []lookup
 	NextRound, Rounds, Completed int
 	DataReadyAt                  timing.VTimeInPicoSec
+	TranslatedAt                 timing.VTimeInPicoSec // latest translation of this batch's lookups
+}
+
+// issued reports that every member has left for L1 (or has already replied).
+func (g *group) issued() bool {
+	for _, s := range g.Slots {
+		if s.MemID == 0 && s.Reply.ID == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *group) translated() bool {
+	for _, q := range g.Lookups {
+		if q.Phase < translated {
+			return false
+		}
+	}
+	return true
 }
 
 type State struct {
@@ -104,6 +132,10 @@ func (m *Middlewares) Initialize(c *Comp) {
 	if !storedata.ValidCapacities(s.StorePairEntries, s.StoreAddressEntries, s.StoreDataEntries) ||
 		(s.StorePairEntries > 0) != (len(c.Ports.StoreData) == 1) || len(c.Ports.StoreData) > 1 {
 		panic("vector AT: invalid store-data port configuration")
+	}
+	if s.StoreBankLatency < 0 || (s.StoreDataSerial && s.StorePairEntries == 0) ||
+		(s.StoreBankLatency > 0 && !s.StoreDataSerial) {
+		panic("vector AT: invalid serial store-data configuration")
 	}
 	if s.ReadReplayCycles < 0 || (s.ReadReplayCycles > 0 && s.ReadBanks == 0) || s.ReadBanks < 0 ||
 		s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||

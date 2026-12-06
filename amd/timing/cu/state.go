@@ -19,6 +19,7 @@ type InstructionState struct {
 }
 type WaveState struct {
 	VectorReadVisibleAt timing.VTimeInPicoSec // zero-count wait must observe all completed reads
+	VectorIssuedAt      timing.VTimeInPicoSec // issue of its latest vector memory instruction
 	ID                  uint64
 	Generation          uint32
 	Group, Index        int
