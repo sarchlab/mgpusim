@@ -10,8 +10,12 @@ type Line struct {
 	DirtyMask []bool
 }
 
-// Batch orders the payload lines exactly as their address members.
-type Batch struct{ Lines []Line }
+// Batch orders the payload lines exactly as their address members. Lanes is
+// the number of wave lanes whose values the batch carries.
+type Batch struct {
+	Lines []Line
+	Lanes int
+}
 
 // Accepted completes this data handshake; the memory write still needs its L2 ACK.
 type Accepted struct{}

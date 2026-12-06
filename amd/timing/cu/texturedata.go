@@ -7,6 +7,7 @@ import (
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
@@ -67,6 +68,11 @@ func (u *textureUnit) writeback() bool {
 	}
 	if b.Last {
 		w := u.cu.wave(b.Wave)
+		if b.StoreReply {
+			// The count drops here; a zero-count wait sees it after the notice.
+			notice := timing.VTimeInPicoSec(u.cu.comp.Spec.Texture.StoreNoticeLatency) * u.cu.comp.Spec.Freq.Period()
+			w.state().VectorReadVisibleAt = max(w.state().VectorReadVisibleAt, u.cu.CurrentTime()+notice)
+		}
 		if u.cu.instruction(b.Inst).FormatType == insts.FLAT {
 			w.execution().OutstandingScalarMemAccess--
 		}

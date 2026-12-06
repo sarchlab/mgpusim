@@ -33,10 +33,13 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    without reserving the shared bank ports for that extra time. The ROB retires completed batches in CU issue order.
 4. One complete reply batch enters TD each cycle. A ready read remains at the
    exit until all its lane/register destinations have consumed writeback slots.
-   Unaligned values are assembled from the returned blocks. Stores traverse TD
-   and complete without consuming VGPR slots. TD retires at most one batch per
-   CU cycle, including store batches. The last batch decrements the wave's
-   memory counters and completes the instruction.
+   Unaligned values are assembled from the returned blocks. TD retires at most
+   one batch per CU cycle. The last batch decrements the wave's memory counters
+   and completes the instruction. A temporal store sends a single reply through
+   TD: the acknowledgements of its earlier batches only return their slots, and
+   the acknowledgement of its last batch traverses TD and completes the
+   instruction without consuming VGPR slots. Non-temporal store batches each
+   traverse TD.
 
 For a load, the scheduler also models when a zero vector count becomes
 visible to `s_waitcnt vmcnt(0)`. A single load's completion time is the latest
@@ -46,9 +49,14 @@ cycles. Here `depth` is the largest number of distinct dwords at one of 16
 dword positions within a SIMD16 slice. Broadcasts count once. Reads completing
 before a pending CU notification may share that notification. Each wave waits
 for its latest read notification. Register writes and the TD busy counter still
-end at writeback. Stores and nonzero count waits follow the existing counters.
+end at writeback. A zero-count wait sees a temporal store 24 cycles after its
+reply leaves TD. Nonzero count waits follow the existing counters.
 The completion, replay, and writeback timing are empirical fits to temporal
 strided access and vector pointer chasing on MI300X.
+
+Wavefronts waiting to issue a vector memory instruction are served
+least-recently-served first, each on its own SIMD's issue turn. When the path is
+saturated every wave of a work-group therefore gets the same share of it.
 
 MI300X uses 128-byte blocks for vector requests and L2, and 64-byte lines for
 instruction fetch, scalar reads and MALL. A full wave of dword loads at stride
@@ -79,15 +87,22 @@ outstanding fills. Temporal stores update a resident copy and do not allocate
 on a miss. The CU labels the original line members of one temporal store by
 their aligned 64-byte sectors. Its batches, tag arbitration, and translation
 lookups use the original addresses. At L1 directory issue each member
-contributes only its dirty bytes. The final contributor makes its sector
-eligible to send as one masked L2 write. Each member waits for all its sector
-ACKs and its own local bank work.
+contributes only its dirty bytes to the store buffer, which holds 256 members.
+Once every member of the instruction has arrived, the buffer streams its
+sectors to L2 as masked writes, one sector at a time per instruction: a beat
+for each member with bytes in the sector and one closing beat. Instructions
+stream independently. Lines of one parity share an egress lane that takes one
+sector every two cycles. A member leaves the buffer when its last sector has
+been sent. It then waits for all its sector ACKs and its own local bank work,
+and L1 acknowledges two member sectors per cycle, oldest member first.
 
 An actual credit stall at the CU or ROB, a page hold or drain, or a conflicting
 access can require some members to complete before the rest can arrive.
 In these cases L1 can send the bytes that have arrived in a partial packet.
-Subsequent packets carry only their own bytes. The same rule applies when
-L1 runs out of admission slots. There is no time-based gathering window.
+Subsequent packets carry only their own bytes. A full store buffer waits while
+an older instruction is draining and releases partial packets only when
+nothing is. The CU asks for a release only for the oldest outstanding store.
+There is no time-based gathering window.
 
 An NT access evicts any resident
 copy, forwards the read or masked write to L2 and leaves the line unallocated.
@@ -109,21 +124,36 @@ sends ordinary batched reads and the return path skips bank arbitration.
 
 For temporal stores, TA sends ordered address batches through the ROB and
 sends their bytes and dirty-byte masks on a separate link to the same vector
-AT. Both paths start at TA admission. The address can undergo tag arbitration
-and translation while its payload is still in transit. At the data input,
-two assembly entries share one bank per dword position in a cache block.
-Each bank accepts one distinct line/dword write per cycle. A younger batch
-can use the banks left free by an older batch. Assembly completes and delivers
-in FIFO order. Stores touching the same dword position in several lines
-therefore apply more pressure than stores touching distinct positions.
+AT. Both paths start at TA admission. The payload leaves TA eight cycles after
+its address stage, and the address exit runs at most those eight batches ahead
+of the data exit. The address undergoes tag arbitration and translation while
+its payload is in transit. The data input is a six-entry queue; entering it
+acknowledges the payload to TA, and a full queue holds TA's data exit. The
+queue serves one payload at a time, in order, when its address reaches the L1
+data banks: after translation, the link, the directory and the 13-cycle bank.
+A payload takes one cycle per line at its busiest dword position and at least
+one cycle per four lanes, so a wave's 64 lanes take at least 16 cycles however
+they coalesce. Stores touching the same dword position in several lines apply
+more pressure than stores touching distinct positions. The next payload starts
+once L1 has taken the members of the previous one.
 
-The default allows 16 early address batches or one fully assembled early
-data batch per CU. A physical write requires a matching pair. A local payload
-acknowledgment frees the CU's data slot, while the wave waits for its memory
-write acknowledgment from the cache path. A migration Hold preserves the
+The default allows 16 address batches to wait for their data per CU. A
+physical write requires a matching pair. The wave waits for its memory write
+acknowledgment from the cache path. A migration Hold preserves the
 pending data and translates the address again after Release. During a drain,
 the address translator finishes admitted address batches and leaves unmatched
 input available for the next Enable.
+
+The temporal store timing follows MI300X `strided_store` with the shared wave
+layout, strides of 0 to 256 B and 1 to 16 waves. TA busy and the TA data stall
+give the eight payload stages, the six-entry queue and its service; TD busy,
+the TD cache stall and the round time give the single reply, the start of the
+TD wait and the 24-cycle notice; the 16-wave throughput gives one sector per
+cycle over two line parities, two member sectors acknowledged per cycle and
+16 payload cycles per wave. The per-member stream beat, the whole-instruction
+release and the buffer size are the structures that best reproduce the round
+time; hardware has not confirmed them directly. L2 keeps its 100-cycle bank.
+Non-temporal stores are not part of this fit and keep one TD reply per batch.
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
 over the run. Each row names its CU, vector AT or vector L1 TLB in `Location`.
@@ -132,8 +162,10 @@ over the run. Each row names its CU, vector AT or vector L1 TLB in `Location`.
 | --- | --- | --- |
 | `ta_busy_cycles` | CU cycles | Union of batch intervals from TA admission to address handoff and, for a split store, local payload acknowledgment. |
 | `ta_address_stall_cycles` | CU cycles | Time spent presenting a ready address batch while the ROB link cannot accept it. |
-| `ta_write_data_stall_cycles` | vector AT cycles | Time a write payload is valid at the data input and cannot enter assembly. It can coincide with an address stall. |
-| `td_busy_cycles` | CU cycles | From the batch leaving TA through its final register write or store completion. Includes the wait for the ROB and memory, the TD pipeline, and writeback. |
+| `ta_write_data_stall_cycles` | vector AT cycles | Time a write payload is valid at the data input and cannot enter the payload queue. It can coincide with an address stall. |
+| `ta_data_exit_stall_cycles` | CU cycles | Time a ready write payload is held at TA's data exit because the link still holds the previous one. |
+| `td_busy_cycles` | CU cycles | From the batch leaving TA through its final register write. Includes the wait for the ROB and memory, the TD pipeline, and writeback. For a temporal store: from the handoff of its last address batch until its reply leaves TD. |
+| `td_tc_stall_cycles` | CU cycles | Cycles in which TD can take the oldest memory response and none enters it. A temporal store counts from the handoff of its last address batch until its single reply enters TD. |
 | `l1v_tlb_transactions` | requests | Lookups processed by the vector L1 TLB, summed from hits, misses, and MSHR hits. Multiple requests can translate the same page. |
 
 For each CU and unit, overlapping batch intervals count once. TA and TD can

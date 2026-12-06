@@ -66,7 +66,7 @@ func (m *pipeline) step(now uint64) bool {
 		progress = true
 	}
 	admitted := m.admit(now)
-	return m.issueSectors(lowerCredits) || admitted || progress
+	return m.issueSectors(lowerCredits, now) || admitted || progress
 }
 
 func (m *pipeline) admit(now uint64) bool {
@@ -84,8 +84,10 @@ func (m *pipeline) admit(now uint64) bool {
 			}
 			continue
 		}
-		if len(c.State.Active) >= c.Spec.MaxInFlightRequests {
-			m.flushGathered()
+		if m.full() {
+			if !m.sectorsDraining() {
+				m.flushGathered()
+			}
 			break
 		}
 		t := decode(msg, c.Spec.Log2BlockSize)
@@ -428,6 +430,7 @@ func (m *pipeline) finishBank(t *transaction) {
 func (m *pipeline) respond() bool {
 	c := m.c
 	n := 0
+	acks, acked := c.Spec.StoreAcksPerCycle, false
 	for i := 0; i < len(c.State.Active) && n < c.Spec.NumReqPerCycle; {
 		t := &c.State.Active[i]
 		if t.Phase != complete {
@@ -437,6 +440,18 @@ func (m *pipeline) respond() bool {
 		if !c.Ports.Top.CanSend() {
 			m.blocked(t, tasks.MilestoneKindNetworkBusy, ".Top")
 			break
+		}
+		// Store members are acknowledged oldest first at the sector rate.
+		if w, ok := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq); ok && c.Spec.StoreAcksPerCycle > 0 {
+			take := min(acks, len(w.Sectors)-t.AckedSectors)
+			acks -= take
+			t.AckedSectors += take
+			acked = acked || take > 0
+			if t.AckedSectors < len(w.Sectors) {
+				acks = 0
+				i++
+				continue
+			}
 		}
 		r := messaging.Msg{ID: c.NewID(), RspTo: t.Request.ID, Src: c.Ports.Top.AsRemote(),
 			Dst: t.Request.Src, Payload: memprotocol.WriteDoneRsp{}, TrafficBytes: 4}
@@ -450,5 +465,5 @@ func (m *pipeline) respond() bool {
 		c.State.Active = slices.Delete(c.State.Active, i, i+1)
 		n++
 	}
-	return n > 0
+	return n > 0 || acked
 }

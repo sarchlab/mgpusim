@@ -159,6 +159,7 @@ func (m *pipeline) receiveTranslation() bool {
 				return true
 			}
 			q.Phase, q.PAddr = translated, r.Page.PAddr
+			g.TranslatedAt = c.CurrentTime()
 			return true
 		}
 	}

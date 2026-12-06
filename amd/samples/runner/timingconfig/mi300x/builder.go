@@ -170,10 +170,18 @@ func MakeBuilder() Builder {
 		mallBankLatency: 185,
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		texture: cu.TextureSpec{
-			StorePairEntries: 1, StoreAddressEntries: 16, StoreDataEntries: 2,
+			StorePairEntries: 1, StoreAddressEntries: 16, StoreDataEntries: 6,
 			TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
+			// strided_store on MI300X (docs/mi300x-vector-memory.md): TA busy and data
+			// stall give the payload stages, the six-entry payload queue and four
+			// lanes per beat; TD busy and stall give one reply per store and the
+			// notice; 16-wave throughput gives the sector lanes and acknowledgements.
+			FairIssue:        true,
+			StoreDataLatency: 8, StoreDataSerial: true, StoreLanesPerBeat: 4,
+			StoreReply: true, StoreNoticeLatency: 24,
+			StoreBufferEntries: 256, StoreSectorInterval: 2, StoreAcksPerCycle: 2,
 		},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
 		// and 128 B for vector L1 and L2.

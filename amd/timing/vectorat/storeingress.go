@@ -21,6 +21,9 @@ type assembly struct {
 	Lines    []storedata.Line
 	Banks    []int
 	Complete bool
+	// Serial service: remaining beats, and whether TA still awaits the handshake.
+	Beats   int
+	Unacked bool
 }
 
 type storeIngress struct {
@@ -118,6 +121,9 @@ func (m *pipeline) acceptStoreData() bool {
 	if len(c.Ports.StoreData) == 0 {
 		return false
 	}
+	if c.Spec.StoreDataSerial {
+		return m.acceptSerialStoreData()
+	}
 	p := c.Ports.StoreData[0]
 	s := &c.State.StoreIngress
 	next, valid := p.PeekIncoming()
@@ -138,6 +144,95 @@ func (m *pipeline) acceptStoreData() bool {
 		progress = true
 	}
 	return progress
+}
+
+func accepted(c *Comp, a assembly) messaging.Msg {
+	p := c.Ports.StoreData[0]
+	return messaging.Msg{ID: c.NewID(), RspTo: a.ID, Src: p.AsRemote(), Dst: a.Src,
+		TrafficBytes: 4, Payload: storedata.Accepted{}}
+}
+
+// The serial ingress is a FIFO in front of the L1 data banks. Entering it
+// completes the payload's handshake with TA; a full FIFO holds TA's data exit.
+func (m *pipeline) acceptSerialStoreData() bool {
+	c := m.c
+	p := c.Ports.StoreData[0]
+	s := &c.State.StoreIngress
+	progress := m.serveStoreData()
+	next, valid := p.PeekIncoming()
+	canAdmit := valid && len(s.Assembly) < c.Spec.StoreDataEntries && p.CanSend()
+	if canAdmit && c.State.ControlState == draining && next.ID > s.DiscardThrough {
+		canAdmit = slices.ContainsFunc(c.State.Groups, func(g group) bool { return g.PayloadID == next.ID })
+	}
+	s.wait(c.CurrentTime(), valid && !canAdmit)
+	if !canAdmit {
+		return progress
+	}
+	p.RetrieveIncoming()
+	a := assembly{ID: next.ID, Src: next.Src}
+	if next.ID > s.DiscardThrough {
+		a = newAssembly(next, c.Spec.Log2LineSize)
+		a.Beats = 1
+		for _, n := range a.Banks {
+			a.Beats = max(a.Beats, n)
+		}
+		if per := c.Spec.StoreLanesPerBeat; per > 0 {
+			a.Beats = max(a.Beats, (next.Payload.(storedata.Batch).Lanes+per-1)/per)
+		}
+	}
+	p.Send(accepted(c, a))
+	s.Assembly = append(s.Assembly, a)
+	return true
+}
+
+// The head payload reaches the data banks with its address: its beats begin
+// once that address batch has translated and passed the bank latency.
+func (m *pipeline) serveStoreData() bool {
+	c := m.c
+	s := &c.State.StoreIngress
+	if len(s.Assembly) == 0 {
+		return false
+	}
+	h := &s.Assembly[0]
+	if h.ID <= s.DiscardThrough {
+		if h.Unacked {
+			if !c.Ports.StoreData[0].CanSend() {
+				return false
+			}
+			c.Ports.StoreData[0].Send(accepted(c, *h))
+		}
+		s.Assembly = slices.Delete(s.Assembly, 0, 1)
+		return true
+	}
+	var addr *group
+	for i := range c.State.Groups {
+		g := &c.State.Groups[i]
+		if g.PayloadID != 0 {
+			addr = g
+			break
+		}
+		// The banks take a batch only after L1 has taken the previous store batch.
+		if len(g.Slots[0].Sectors) > 0 && !g.issued() {
+			return false
+		}
+	}
+	if addr == nil || !addr.translated() {
+		return false
+	}
+	if addr.PayloadID != h.ID {
+		panic("vector AT: out-of-order store data")
+	}
+	at := addr.TranslatedAt + timing.VTimeInPicoSec(c.Spec.StoreBankLatency)*c.Spec.Freq.Period()
+	if at > c.CurrentTime() {
+		c.TickAt(at)
+		return false
+	}
+	h.Beats--
+	if h.Beats == 0 {
+		joinPayload(addr, h.Lines)
+		s.Assembly = slices.Delete(s.Assembly, 0, 1)
+	}
+	return true
 }
 
 // Oldest entry wins a contested bank. Free banks can serve later entries.
@@ -234,7 +329,10 @@ func (m *pipeline) resetStoreData() storeIngress {
 	}
 	for _, a := range old.Assembly {
 		s.DiscardThrough = max(s.DiscardThrough, a.ID)
-		s.Assembly = append(s.Assembly, assembly{ID: a.ID, Src: a.Src, Complete: true})
+		// The serial FIFO has already acknowledged its occupants.
+		if !c.Spec.StoreDataSerial || a.Unacked {
+			s.Assembly = append(s.Assembly, assembly{ID: a.ID, Src: a.Src, Complete: true, Unacked: true})
+		}
 	}
 	for {
 		msg, ok := c.Ports.Top.RetrieveIncoming()
@@ -252,7 +350,7 @@ func (m *pipeline) resetStoreData() storeIngress {
 				break
 			}
 			s.DiscardThrough = max(s.DiscardThrough, msg.ID)
-			s.Assembly = append(s.Assembly, assembly{ID: msg.ID, Src: msg.Src, Complete: true})
+			s.Assembly = append(s.Assembly, assembly{ID: msg.ID, Src: msg.Src, Complete: true, Unacked: true})
 		}
 	}
 	return s

@@ -334,6 +334,10 @@ func (s *SchedulerImpl) DoIssue() bool {
 					s.sccToBranchCycles, s.cu.CurrentTime())
 			}
 
+			if inst.ExeUnit == insts.ExeUnitVMem {
+				wf.state().VectorIssuedAt = s.cu.CurrentTime()
+			}
+
 			unit.AcceptWave(wf)
 			wf.execution().State = wavefront.WfRunning
 

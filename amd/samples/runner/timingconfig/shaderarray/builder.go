@@ -754,6 +754,17 @@ func (b *Builder) vectorATPorts(i int) (messaging.Port, messaging.Port, messagin
 	return p.Top, p.Bottom, p.Translation
 }
 
+// A store payload meets its address at the L1 data banks: the AT-to-L1 link,
+// the directory, and the bank latency with its queue cycle after translation.
+func (b *Builder) l1vStoreBankLatency() int {
+	bank := 20
+	if b.l1vBankLatency > 0 {
+		bank = b.l1vBankLatency
+	}
+	const link, directory, queue = 1, 2, 1
+	return link + directory + bank + queue
+}
+
 func (b *Builder) buildL1VAddressTranslators() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VAddrTrans[%d]", b.name, i)
@@ -765,6 +776,11 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.StorePairEntries = b.texture.StorePairEntries
 			spec.StoreAddressEntries = b.texture.StoreAddressEntries
 			spec.StoreDataEntries = b.texture.StoreDataEntries
+			spec.StoreDataSerial = b.texture.StoreDataSerial
+			spec.StoreLanesPerBeat = b.texture.StoreLanesPerBeat
+			if spec.StoreDataSerial {
+				spec.StoreBankLatency = b.l1vStoreBankLatency()
+			}
 			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.TextureCaches[i].Ports.Top.AsRemote()}}
@@ -905,6 +921,8 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		NumSets: spec.NumSets, NumWays: spec.NumWays, NumBanks: spec.NumBanks, SetIndexing: spec.SetIndexing,
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
+		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
+		StoreAcksPerCycle: b.texture.StoreAcksPerCycle,
 	}
 	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
 	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).
