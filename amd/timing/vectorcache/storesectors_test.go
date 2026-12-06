@@ -179,3 +179,17 @@ func TestUnmaskedSectorWrite(t *testing.T) {
 		t.Fatalf("unmasked upper sector was not fully written: %+v", w)
 	}
 }
+
+func TestSectorWithoutInstructionMetadataDrains(t *testing.T) {
+	r := newStoreBufferRig(t)
+	id := r.sectorMember(0, []vectorcacheprotocol.StoreSector{{ID: r.c.NewID(), Members: 1}}, map[int]byte{0: 42})
+	msg := r.take(r.c.Ports.Bottom)
+	w := msg.Payload.(memprotocol.WriteReq)
+	if w.Data[0] != 42 || !w.DirtyMask[0] {
+		t.Fatal("missing dirty store byte")
+	}
+	r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, msg.ID)
+	if ack := r.take(r.c.Ports.Top); ack.RspTo != id {
+		t.Fatalf("ACK %d, want %d", ack.RspTo, id)
+	}
+}

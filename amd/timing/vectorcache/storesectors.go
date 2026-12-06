@@ -48,7 +48,7 @@ func (m *pipeline) gatherSectors(t *transaction, req vectorcacheprotocol.SectorW
 		seen := c.State.SectorMembersSeen[sector.ID] + 1
 		if seen == sector.Members {
 			delete(c.State.SectorMembersSeen, sector.ID)
-			w.Ready = !m.storeBuffer()
+			w.Ready = !m.storeBuffer() || sector.Store == 0
 		} else {
 			c.State.SectorMembersSeen[sector.ID] = seen
 		}
