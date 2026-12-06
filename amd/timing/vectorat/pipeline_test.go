@@ -274,6 +274,28 @@ func TestSectorSelectionSurvivesTranslation(t *testing.T) {
 	}
 }
 
+func TestSplitCacheRoutesUseOrdinaryWrites(t *testing.T) {
+	_, c := testAT(t, DefaultSpec(), 1)
+	c.Spec.Bottom.RangeHigh = 0x800000
+	c.Spec.Bottom.Fallback = "Other.Top"
+	v := memprotocol.WriteReq{PID: 7, Address: 0x200080, Data: make([]byte, 128), DirtyMask: make([]bool, 128)}
+	v.DirtyMask[64] = true
+	member := messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(), Payload: v}
+	sectors := []vectorcacheprotocol.StoreSector{{ID: c.NewID(), Offset: 64, Members: 2}}
+	env := vectorbatch.Request(c.NewID(), []messaging.Msg{member})
+	env = vectorbatch.WithStoreSectors(env, [][]vectorcacheprotocol.StoreSector{sectors}, 0)
+	c.Ports.Top.Deliver(env)
+	modelingtest.Tick(c)
+	lookup := outgoing(t, c.Ports.Translation)
+	translatedReply(c, lookup, 0x800000)
+	modelingtest.Tick(c)
+	req := outgoing(t, c.Ports.Bottom)
+	v.Address, v.PID = 0x800080, 0
+	if req.Dst != "Other.Top" || !reflect.DeepEqual(req.Payload, v) {
+		t.Fatalf("physical write: %+v", req.Payload)
+	}
+}
+
 func TestHoldReleasesOnlyArrivedSectorMembersAndRetranslates(t *testing.T) {
 	_, c := testAT(t, DefaultSpec(), 1)
 	env := twoMemberStore(c)

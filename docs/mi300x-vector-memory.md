@@ -212,3 +212,5 @@ uses the existing Driver flush for kernel-touched allocations. Page migration
 uses its per-page drain, writeback and invalidate protocol. Ordinary peer
 RDMA requests use the shared MALL, and peer writes cause stale private copies
 to be discarded before the next kernel dispatch on the receiving GPU.
+
+The MI300X vector AT sends sector metadata to its dedicated L1. If the AT routes writes to multiple independent caches, it sends ordinary masked writes so each destination can complete its requests independently.

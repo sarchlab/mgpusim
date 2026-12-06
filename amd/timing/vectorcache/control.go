@@ -135,6 +135,16 @@ func (m *pipeline) resume(now uint64) {
 			}
 		}
 	}
+	for i, at := range s.SectorIssueAt {
+		if at > s.PausedAt {
+			s.SectorIssueAt[i] += now - s.PausedAt
+		}
+	}
+	for store, at := range s.StoreIssueAt {
+		if at > s.PausedAt {
+			s.StoreIssueAt[store] += now - s.PausedAt
+		}
+	}
 	s.Paused = false
 }
 func (m *pipeline) ack(msg messaging.Msg, err string) {

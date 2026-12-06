@@ -183,8 +183,19 @@ func (m *pipeline) applyCommand(r memcontrolprotocol.Req) string {
 	case memcontrolprotocol.CmdReset:
 		m.reset()
 	case memcontrolprotocol.CmdPause:
+		if c.State.ControlState != paused {
+			c.State.PausedAt = c.CurrentTime()
+		}
 		c.State.ControlState = paused
 	case memcontrolprotocol.CmdEnable:
+		if c.State.ControlState == paused {
+			for i := range c.State.Groups {
+				g := &c.State.Groups[i]
+				if g.PayloadID != 0 && g.translated() {
+					g.TranslatedAt += c.CurrentTime() - c.State.PausedAt
+				}
+			}
+		}
 		c.State.ControlState = enabled
 	case memcontrolprotocol.CmdRelease:
 		for _, s := range m.spans(r) {

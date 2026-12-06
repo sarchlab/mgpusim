@@ -116,6 +116,7 @@ type State struct {
 	StoreFlushes   []messaging.Msg
 	ReadBankFreeAt []timing.VTimeInPicoSec
 	ControlState   controlState
+	PausedAt       timing.VTimeInPicoSec
 	Drain          messaging.Msg
 	Held           []pageSpan
 	Holds          []pendingHold

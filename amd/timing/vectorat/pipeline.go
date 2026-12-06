@@ -3,6 +3,7 @@ package vectorat
 import (
 	"slices"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -215,7 +216,7 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 		req.Payload = p
 		if s.NonTemporal {
 			req.Payload = vectorcacheprotocol.NTWriteReq(p)
-		} else if len(s.Sectors) > 0 {
+		} else if len(s.Sectors) > 0 && singleCache(c.Spec.Bottom) {
 			req.Payload = vectorcacheprotocol.SectorWriteReq{Write: p, Sectors: s.Sectors, Flush: s.FlushStore}
 		}
 		req.TrafficBytes += len(p.Data)
@@ -225,6 +226,20 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 		What: c.Ports.Bottom.Name()})
 	s.MemTask = c.TaskTracker().StartReqOut(c, req, s.InTask)
 	c.Ports.Bottom.Send(req)
+}
+
+// Independent caches cannot gather members routed to another destination.
+func singleCache(route mem.AddressMapper) bool {
+	first := route.Destinations[0]
+	if route.RangeHigh != 0 && route.Fallback != first {
+		return false
+	}
+	for _, dst := range route.Destinations[1:] {
+		if dst != first {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *pipeline) receiveMemory() bool {
