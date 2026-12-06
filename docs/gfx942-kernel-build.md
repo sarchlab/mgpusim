@@ -124,3 +124,16 @@ go run ./amd/samples/cu_loop -arch cdna3 -gpu mi300x -verify -program address_se
 go run ./amd/samples/cu_grid -arch cdna3 -gpu mi300x -verify -program control_read -workgroups 32
 go run ./amd/samples/cu_vmem -arch cdna3 -gpu mi300x -verify -operation write -pattern rotate -shape k4_g8 -rounds 8
 ```
+
+### Wide and sustained vector memory
+
+The simulator embeds the 22 unmodified, single-symbol gfx942 objects for the
+`wide_memory` and `sustained_memory` samples. In the matching GPU Benchmarks
+checkout, run the two native Makefiles with ROCm 10.2.0 and copy their objects
+to this checkout.
+
+```sh
+make -C "$GPU_BENCHMARKS/tier1/wide_memory/hip" PLATFORM=rocm
+make -C "$GPU_BENCHMARKS/tier1/sustained_memory/hip" PLATFORM=rocm
+cp "$GPU_BENCHMARKS"/tier1/{wide_memory,sustained_memory}/hip/*.hsaco amd/benchmarks/microbench/widememory/
+```
