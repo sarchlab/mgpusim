@@ -11,9 +11,32 @@ import (
 type NTReadReq memprotocol.ReadReq
 type NTWriteReq memprotocol.WriteReq
 
+// StoreSectorBytes is the write-request granularity of the MI300X vector L1
+// egress. A cache configured with smaller blocks never combines across blocks.
+const StoreSectorBytes = 64
+
+// StoreSector identifies the participants from one vector instruction that
+// write the same sector. Offset is relative to the member's cache line; ID
+// survives translation and the ROB's replacement of individual request IDs.
+type StoreSector struct {
+	ID      uint64
+	Offset  int
+	Members int
+}
+
+type SectorWriteReq struct {
+	Write   memprotocol.WriteReq
+	Sectors []StoreSector
+	Flush   bool
+}
+
+// FlushStoreMembers releases already-present bytes for the specified physical
+// requests when the upstream cannot deliver more contributors.
+type FlushStoreMembers struct{ IDs []uint64 }
+
 var Protocol = messaging.DefineProtocol(
 	messaging.RoleDef{Name: "requester", Sends: []any{
-		memprotocol.ReadReq{}, memprotocol.WriteReq{}, NTReadReq{}, NTWriteReq{},
+		memprotocol.ReadReq{}, memprotocol.WriteReq{}, NTReadReq{}, NTWriteReq{}, SectorWriteReq{}, FlushStoreMembers{},
 	}},
 	messaging.RoleDef{Name: "responder", Sends: []any{memprotocol.DataReadyRsp{}, memprotocol.WriteDoneRsp{}}},
 )

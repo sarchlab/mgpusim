@@ -249,3 +249,84 @@ func TestNonTemporalPolicyOnPhysicalRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestSectorSelectionSurvivesTranslation(t *testing.T) {
+	_, c := testAT(t, DefaultSpec(), 1)
+	v := memprotocol.WriteReq{PID: 7, Address: 0x200080, Data: make([]byte, 128), DirtyMask: make([]bool, 128)}
+	v.DirtyMask[64] = true
+	member := messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(), Payload: v}
+	sectors := []vectorcacheprotocol.StoreSector{{ID: c.NewID(), Offset: 64, Members: 2}}
+	env := vectorbatch.Request(c.NewID(), []messaging.Msg{member})
+	env = vectorbatch.WithStoreSectors(env, [][]vectorcacheprotocol.StoreSector{sectors})
+	c.Ports.Top.Deliver(env)
+	modelingtest.Tick(c)
+	lookup := outgoing(t, c.Ports.Translation)
+	translatedReply(c, lookup, 0x800000)
+	modelingtest.Tick(c)
+	req := outgoing(t, c.Ports.Bottom)
+	v.Address, v.PID = 0x800080, 0
+	if !reflect.DeepEqual(req.Payload, vectorcacheprotocol.SectorWriteReq{Write: v, Sectors: sectors}) {
+		t.Fatalf("physical write: %+v", req.Payload)
+	}
+}
+
+func TestHoldReleasesOnlyArrivedSectorMembersAndRetranslates(t *testing.T) {
+	_, c := testAT(t, DefaultSpec(), 1)
+	env := twoMemberStore(c)
+	c.Ports.Top.Deliver(env)
+	modelingtest.Tick(c)
+	q := outgoing(t, c.Ports.Translation)
+	translatedReply(c, q, 0)
+	modelingtest.Tick(c)
+	// One bottom slot prevents the second physical member from issuing.
+	hold := control(c, memcontrolprotocol.CmdHold)
+	modelingtest.Tick(c)
+	r1 := outgoing(t, c.Ports.Bottom)
+	if r1.Payload.(vectorcacheprotocol.SectorWriteReq).Flush {
+		t.Fatal("pre-hold store already forced")
+	}
+	modelingtest.Tick(c)
+	flush := outgoing(t, c.Ports.Bottom).Payload.(vectorcacheprotocol.FlushStoreMembers)
+	if !reflect.DeepEqual(flush.IDs, []uint64{r1.ID}) {
+		t.Fatal(flush)
+	}
+	if _, ok := c.Ports.Control.PeekOutgoing(); ok {
+		t.Fatal("hold acknowledged before physical write completed")
+	}
+	for {
+		extra, ok := c.Ports.Translation.RetrieveOutgoing()
+		if !ok {
+			break
+		}
+		translatedReply(c, extra, 0)
+		modelingtest.Tick(c)
+	}
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: r1.ID, Payload: memprotocol.WriteDoneRsp{}})
+	for range 4 {
+		modelingtest.Tick(c)
+	}
+	if outgoing(t, c.Ports.Control).RspTo != hold.ID {
+		t.Fatal("hold did not drain")
+	}
+	control(c, memcontrolprotocol.CmdRelease)
+	modelingtest.Tick(c)
+	retry := outgoing(t, c.Ports.Translation)
+	translatedReply(c, retry, 1<<21)
+	modelingtest.Tick(c)
+	r2 := outgoing(t, c.Ports.Bottom).Payload.(vectorcacheprotocol.SectorWriteReq)
+	if r2.Write.Address != 1<<21|128 || !r2.Flush {
+		t.Fatalf("post-release request %+v", r2)
+	}
+}
+
+func twoMemberStore(c *Comp) messaging.Msg {
+	var members []messaging.Msg
+	var groups [][]vectorcacheprotocol.StoreSector
+	sid := c.NewID()
+	for range 2 {
+		members = append(members, messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(),
+			Payload: memprotocol.WriteReq{PID: 1, Address: 128, Data: []byte{3}, DirtyMask: []bool{true}}})
+		groups = append(groups, []vectorcacheprotocol.StoreSector{{ID: sid, Members: 2}})
+	}
+	return vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), members), groups)
+}

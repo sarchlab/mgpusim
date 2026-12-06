@@ -30,6 +30,7 @@ type entry struct {
 	ID, Shadow, InTask, OutTask uint64
 	Src                         messaging.RemotePort
 	Read                        bool
+	SectorWrite                 bool
 	Members                     []member
 	Replies                     []messaging.Msg
 }
@@ -37,6 +38,7 @@ type entry struct {
 type State struct {
 	Entries       []entry
 	Used          int
+	PressureSent  bool
 	ControlState  controlState
 	CurrentCmdID  uint64
 	CurrentCmdSrc messaging.RemotePort
@@ -61,6 +63,9 @@ func (m *pipeline) Handle(timing.Event) bool {
 	}
 	progress = m.retire() || progress
 	progress = m.receive() || progress
+	if m.comp.State.ControlState == controlStateDraining {
+		return m.signalPressure() || progress
+	}
 	return m.comp.State.ControlState == controlStateEnabled && m.issue() || progress
 }
 
@@ -72,12 +77,17 @@ func (m *pipeline) issue() bool {
 	if !ok || !c.Ports.Bottom.CanSend() {
 		return false
 	}
+	if _, flush := env.Payload.(vectorbatch.FlushStoreMembers); flush {
+		c.Ports.Top.RetrieveIncoming()
+		m.signalPressure()
+		return true
+	}
 	reqs := vectorbatch.Requests(env)
 	if len(reqs) == 0 || len(reqs) > c.Spec.NumReqPerCycle {
 		panic("invalid vector ROB input width")
 	}
 	if c.State.Used+len(reqs) > c.Spec.BufferSize {
-		return false
+		return m.signalPressure()
 	}
 	c.Ports.Top.RetrieveIncoming()
 	_, read := reqs[0].Payload.(memprotocol.ReadReq)
@@ -94,6 +104,10 @@ func (m *pipeline) issue() bool {
 	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok && masked.Words != nil {
 		sh = vectorbatch.WithReadWords(sh, masked.Words)
 	}
+	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok {
+		t.SectorWrite = true
+		sh = vectorbatch.WithStoreSectors(sh, w.Sectors)
+	}
 	if vectorbatch.IsNonTemporal(env) {
 		sh = vectorbatch.WithNonTemporal(sh)
 	}
@@ -101,6 +115,7 @@ func (m *pipeline) issue() bool {
 	c.Ports.Bottom.Send(sh)
 	c.State.Entries = append(c.State.Entries, t)
 	c.State.Used += len(reqs)
+	c.State.PressureSent = false
 	return true
 }
 
@@ -170,4 +185,22 @@ func (m *pipeline) reset() {
 	c.State = State{}
 	drainIncoming(c.Ports.Top)
 	drainIncoming(c.Ports.Bottom)
+}
+
+// A full ROB cannot admit the later batch that would complete an earlier
+// store sector. This notification requires no member slot of its own.
+func (m *pipeline) signalPressure() bool {
+	c := m.comp
+	if c.State.PressureSent || !c.Ports.Bottom.CanSend() {
+		return false
+	}
+	for _, e := range c.State.Entries {
+		if e.SectorWrite && e.Replies == nil {
+			c.Ports.Bottom.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom,
+				TrafficBytes: 4, Payload: vectorbatch.FlushStoreMembers{}})
+			c.State.PressureSent = true
+			return true
+		}
+	}
+	return false
 }

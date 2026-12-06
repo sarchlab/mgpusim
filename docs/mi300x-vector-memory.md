@@ -75,8 +75,21 @@ memory traffic. BUFFER loads use VMCNT; FLAT/GLOBAL also use LGKMCNT.
 On the TA/TD path, the CU marks non-temporal (NT) vector loads and stores
 in the batch. The ROB and AT retain the hint through translation. The physical
 vector L1 consumes it. Temporal loads hit or allocate on a miss and coalesce
-outstanding fills. Temporal stores update a resident copy, forward the byte
-mask to L2 and do not allocate on a miss. An NT access evicts any resident
+outstanding fills. Temporal stores update a resident copy and do not allocate
+on a miss. The CU labels the original line members of one temporal store by
+their aligned 64-byte sectors. Its batches, tag arbitration, and translation
+lookups use the original addresses. At L1 directory issue each member
+contributes only its dirty bytes. The final contributor makes its sector
+eligible to send as one masked L2 write. Each member waits for all its sector
+ACKs and its own local bank work.
+
+An actual credit stall at the CU or ROB, a page hold or drain, or a conflicting
+access can require some members to complete before the rest can arrive.
+In these cases L1 can send the bytes that have arrived in a partial packet.
+Subsequent packets carry only their own bytes. The same rule applies when
+L1 runs out of admission slots. There is no time-based gathering window.
+
+An NT access evicts any resident
 copy, forwards the read or masked write to L2 and leaves the line unallocated.
 A temporal store to a line being filled waits for the bank to install it.
 A temporal read waits for older stores on its line to receive their lower

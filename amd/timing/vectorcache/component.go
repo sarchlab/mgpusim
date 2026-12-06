@@ -57,6 +57,8 @@ type transaction struct {
 	PID                             vm.PID
 	Address, Line, Size             uint64
 	Write, NT, Deferred, LookupDone bool
+	PendingSectors                  int
+	FlushSectors                    bool
 	WorkTask                        uint64
 	WaitKind                        tasks.MilestoneKind
 	WaitWhat                        string
@@ -71,13 +73,15 @@ type transaction struct {
 }
 
 type State struct {
-	Directory   cache.DirectoryState
-	BankQueued  []int
-	Active      []transaction
-	Paused      bool
-	PausedAt    uint64
-	Control     messaging.Msg
-	Maintenance maintenance
+	Directory         cache.DirectoryState
+	BankQueued        []int
+	SectorWrites      []sectorWrite
+	SectorMembersSeen map[uint64]int
+	Active            []transaction
+	Paused            bool
+	PausedAt          uint64
+	Control           messaging.Msg
+	Maintenance       maintenance
 }
 
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
@@ -119,6 +123,9 @@ func decode(msg messaging.Msg, log2 uint64) transaction {
 		t.PID, t.Address, t.Size, t.NT = p.PID, p.Address, p.AccessByteSize, true
 	case memprotocol.WriteReq:
 		t.PID, t.Address, t.Size, t.Write = p.PID, p.Address, uint64(len(p.Data)), true
+	case vectorcacheprotocol.SectorWriteReq:
+		t.PID, t.Address, t.Size, t.Write = p.Write.PID, p.Write.Address, uint64(len(p.Write.Data)), true
+		t.FlushSectors = p.Flush
 	case vectorcacheprotocol.NTWriteReq:
 		t.PID, t.Address, t.Size, t.Write, t.NT = p.PID, p.Address, uint64(len(p.Data)), true, true
 	default:
@@ -137,6 +144,9 @@ func decode(msg messaging.Msg, log2 uint64) transaction {
 	return t
 }
 func (t *transaction) writeRequest() memprotocol.WriteReq {
+	if w, ok := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq); ok {
+		return w.Write
+	}
 	if t.NT {
 		return memprotocol.WriteReq(t.Request.Payload.(vectorcacheprotocol.NTWriteReq))
 	}

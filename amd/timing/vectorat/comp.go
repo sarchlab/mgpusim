@@ -11,6 +11,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 type Spec struct {
@@ -42,7 +43,9 @@ type slot struct {
 	InTask, MemID, MemTask uint64
 	PhysicalAddress        uint64
 	Words                  []uint64
+	Sectors                []vectorcacheprotocol.StoreSector
 	NonTemporal            bool
+	FlushStore             bool
 }
 
 type lookupPhase uint8
@@ -75,6 +78,7 @@ type group struct {
 
 type State struct {
 	Groups         []group
+	StoreFlushes   []messaging.Msg
 	ReadBankFreeAt []timing.VTimeInPicoSec
 	ControlState   controlState
 	Drain          messaging.Msg
@@ -132,6 +136,14 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 				panic("empty vector read word selection")
 			}
 			g.Slots[i].Words = words
+		}
+	}
+	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok {
+		if len(w.Sectors) != len(reqs) {
+			panic("vector store sector selections do not match its members")
+		}
+		for i, sectors := range w.Sectors {
+			g.Slots[i].Sectors = sectors
 		}
 	}
 	perBank := make([]int, spec.NumBanks)

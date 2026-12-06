@@ -66,6 +66,7 @@ func (m *pipeline) hold(s pageSpan) {
 		s.Last = max(s.Last, h.Last)
 	}
 	c.State.Held = append(kept, s)
+	m.releaseStoreMembers(&s)
 	// A partially issued translation may still have unsent children. Keep
 	// already-issued accesses alive for the Hold ACK, and retranslate the
 	// remaining members after Release.
@@ -163,6 +164,7 @@ func (m *pipeline) command() bool {
 		}
 		c.State.Holds = append(c.State.Holds, pendingHold{Command: msg, Spans: spans})
 	case memcontrolprotocol.CmdDrain:
+		m.releaseStoreMembers(nil)
 		c.State.ControlState, c.State.Drain = draining, msg
 	default:
 		if !c.Ports.Control.CanSend() {

@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 func (m *pipeline) Handle(_ timing.Event) bool {
@@ -18,6 +19,14 @@ func (m *pipeline) Handle(_ timing.Event) bool {
 func (m *pipeline) step(now uint64) bool {
 	c := m.c
 	progress := m.control(now)
+	if c.State.Control.ID != 0 {
+		for i := range c.State.Active {
+			t := &c.State.Active[i]
+			if t.PendingSectors > 0 && m.blockedByControl(t) {
+				m.flushMember(t.Request.ID)
+			}
+		}
+	}
 	if c.State.Paused {
 		return progress
 	}
@@ -38,6 +47,7 @@ func (m *pipeline) step(now uint64) bool {
 			progress = true
 		}
 	}
+	lowerCredits := c.Spec.NumReqPerCycle
 	issued := m.issueMaintenance(now)
 	progress = issued > 0 || progress
 	for i := range c.State.Active {
@@ -49,18 +59,33 @@ func (m *pipeline) step(now uint64) bool {
 		if t.ReadyAt > now || issued == c.Spec.NumReqPerCycle || !m.issue(i) {
 			break
 		}
+		if t.LowerID != 0 {
+			lowerCredits--
+		}
 		issued++
 		progress = true
 	}
-	return m.admit(now) || progress
+	admitted := m.admit(now)
+	return m.issueSectors(lowerCredits) || admitted || progress
 }
 
 func (m *pipeline) admit(now uint64) bool {
 	c := m.c
 	n := 0
-	for ; n < c.Spec.NumReqPerCycle && len(c.State.Active) < c.Spec.MaxInFlightRequests; n++ {
+	for ; n < c.Spec.NumReqPerCycle; n++ {
 		msg, ok := c.Ports.Top.PeekIncoming()
 		if !ok {
+			break
+		}
+		if flush, ok := msg.Payload.(vectorcacheprotocol.FlushStoreMembers); ok {
+			c.Ports.Top.RetrieveIncoming()
+			for _, id := range flush.IDs {
+				m.flushMember(id)
+			}
+			continue
+		}
+		if len(c.State.Active) >= c.Spec.MaxInFlightRequests {
+			m.flushGathered()
 			break
 		}
 		t := decode(msg, c.Spec.Log2BlockSize)
@@ -114,7 +139,9 @@ func (m *pipeline) issue(idx int) bool {
 		}
 	}
 	if t.Write {
-		if !m.sendLower(t) {
+		if w, ok := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq); ok {
+			m.gatherSectors(t, w)
+		} else if !m.sendLower(t) {
 			return false
 		}
 		if !hit {
@@ -151,6 +178,9 @@ func (m *pipeline) lineBlocked(idx int) bool {
 			continue
 		}
 		if old.NT || t.NT {
+			if old.PendingSectors > 0 {
+				m.flushMember(old.Request.ID)
+			}
 			m.blocked(t, tasks.MilestoneKindDependency, ".line")
 			return true
 		}
@@ -161,6 +191,9 @@ func (m *pipeline) lineBlocked(idx int) bool {
 			if b.IsValid && b.Tag == t.Line && b.PID == uint32(t.PID) {
 				leader = old
 			}
+		}
+		if old.PendingSectors > 0 && !t.Write {
+			m.flushMember(old.Request.ID)
 		}
 		if old.Write && (!t.Write || old.Phase == bank || old.Phase == bankQueue) {
 			m.blocked(t, tasks.MilestoneKindDependency, ".line")
@@ -268,6 +301,9 @@ func (m *pipeline) startBank(t *transaction, now uint64) {
 
 func (m *pipeline) sendLower(t *transaction) bool {
 	c := m.c
+	if t.Write && m.flushOlderSectors(t) {
+		return m.blocked(t, tasks.MilestoneKindDependency, ".Bottom")
+	}
 	if !c.Ports.Bottom.CanSend() {
 		return m.blocked(t, tasks.MilestoneKindNetworkBusy, ".Bottom")
 	}
@@ -291,6 +327,10 @@ func (m *pipeline) receive() bool {
 	msg, ok := c.Ports.Bottom.PeekIncoming()
 	if !ok {
 		return false
+	}
+	if m.receiveSector(msg) {
+		c.Ports.Bottom.RetrieveIncoming()
+		return true
 	}
 	for i := range c.State.Active {
 		t := &c.State.Active[i]
@@ -379,7 +419,7 @@ func (m *pipeline) finishBank(t *transaction) {
 		b.ReadCount--
 	}
 	t.Phase = complete
-	if t.LowerID != 0 {
+	if t.LowerID != 0 || t.PendingSectors != 0 {
 		t.Phase = waitingLower
 	}
 }

@@ -153,6 +153,11 @@ func (m *pipeline) reset() {
 		c.TaskTracker().EndTask(t.WorkTask)
 		c.TaskTracker().EndReqIn(t.InTask)
 	}
+	for _, w := range c.State.SectorWrites {
+		if w.OutID != 0 {
+			c.TaskTracker().EndReqOut(w.Task)
+		}
+	}
 	c.State = State{}
 	c.State.Initialize(c)
 	for _, p := range []messaging.Port{c.Ports.Top, c.Ports.Bottom} {

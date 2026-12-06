@@ -4,6 +4,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/batchmemprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 // ReadReq adds the demanded dword indices within each cache line to an
@@ -14,13 +15,31 @@ type ReadReq struct {
 	NonTemporal bool
 }
 
+// SectorWriteReq carries one sector selection per original write member.
+type SectorWriteReq struct {
+	Members []batchmemprotocol.Member[memprotocol.WriteReq]
+	Sectors [][]vectorcacheprotocol.StoreSector
+}
+
+func WithStoreSectors(batch messaging.Msg, sectors [][]vectorcacheprotocol.StoreSector) messaging.Msg {
+	writes := batch.Payload.(batchmemprotocol.BatchWriteReq)
+	if len(sectors) != len(writes.Members) {
+		panic("vector store sector selections do not match its members")
+	}
+	batch.Payload = SectorWriteReq{Members: writes.Members, Sectors: sectors}
+	return batch
+}
+
 type NTWriteReq batchmemprotocol.BatchWriteReq
 
 // Protocol is the MI300X vector-memory link. An ordinary batch read requests
 // all its bytes; a ReadReq specifies the words needed on the L1 return path.
+type FlushStoreMembers struct{}
+
 var Protocol = messaging.DefineProtocol(
 	messaging.RoleDef{Name: "requester", Sends: []any{
-		ReadReq{}, NTWriteReq{}, batchmemprotocol.BatchReadReq{}, batchmemprotocol.BatchWriteReq{},
+		ReadReq{}, NTWriteReq{}, SectorWriteReq{}, FlushStoreMembers{},
+		batchmemprotocol.BatchReadReq{}, batchmemprotocol.BatchWriteReq{},
 	}},
 	messaging.RoleDef{Name: "responder", Sends: []any{
 		batchmemprotocol.BatchDataReadyRsp{}, batchmemprotocol.BatchWriteDoneRsp{},

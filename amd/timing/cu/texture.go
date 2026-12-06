@@ -14,6 +14,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 // TextureSpec configures the grouped vector memory path. The zero value selects
@@ -80,6 +81,7 @@ type textureDest struct {
 type textureMember struct {
 	Message      messaging.Msg
 	Destinations []textureDest
+	Sectors      []vectorcacheprotocol.StoreSector
 }
 
 // Duplicated lane reads of one word share its bank access. An unaligned
@@ -117,6 +119,7 @@ type textureState struct {
 	TA, TD              queueing.FastPipeline[textureBatch]
 	StoreAcks           queueing.FastPipeline[textureBatch]
 	Outstanding         []textureBatch        // from TA handoff to receipt of an in-order reply or local completion
+	PressureSent        bool                  // sent a release notice for this credit stall
 	InFlight            int                   // member slots from issue until writeback
 	Member, Destination int                   // cursor within the complete batch at TD's exit
 	TAWait              tasks.MilestoneKind   // current reason the head batch cannot leave TA
@@ -225,9 +228,14 @@ func (u *textureUnit) pipelineTask(inst uint64, name string) uint64 {
 func (u *textureUnit) issue() bool {
 	s := u.state()
 	b, ok := s.TA.Peek()
+	if ok && s.InFlight+b.slots() > u.cu.InFlightVectorMemAccessLimit && u.releaseStoreCredit() {
+		u.readyToIssue(b)
+		return true
+	}
 	if !ok || !u.readyToIssue(b) {
 		return false
 	}
+	s.PressureSent = false
 	if b.ZeroLanes != 0 {
 		u.releaseTA(0)
 		return true
@@ -249,6 +257,13 @@ func (u *textureUnit) issue() bool {
 		}
 	} else {
 		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
+		if !b.NonTemporal {
+			sectors := make([][]vectorcacheprotocol.StoreSector, len(b.Members))
+			for i, member := range b.Members {
+				sectors[i] = member.Sectors
+			}
+			envelope = vectorbatch.WithStoreSectors(envelope, sectors)
+		}
 	}
 	if b.NonTemporal {
 		envelope = vectorbatch.WithNonTemporal(envelope)
@@ -403,4 +418,20 @@ func (u *textureUnit) receiveMember(member *textureMember, rsp messaging.Msg) {
 	}
 	u.cu.completeRequest(rsp.RspTo)
 	member.Message = rsp
+}
+
+func (u *textureUnit) releaseStoreCredit() bool {
+	s := u.state()
+	if s.PressureSent || !u.port().CanSend() {
+		return false
+	}
+	for _, b := range s.Outstanding {
+		if len(b.Members) > 0 && len(b.Members[0].Sectors) > 0 {
+			u.port().Send(messaging.Msg{ID: u.cu.comp.NewID(), Src: u.port().AsRemote(),
+				Dst: u.cu.comp.Spec.VectorMemModules.Destinations[0], TrafficBytes: 4, Payload: vectorbatch.FlushStoreMembers{}})
+			s.PressureSent = true
+			return true
+		}
+	}
+	return false
 }
