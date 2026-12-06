@@ -127,7 +127,7 @@ go run ./amd/samples/cu_vmem -arch cdna3 -gpu mi300x -verify -operation write -p
 
 ### Wide and sustained vector memory
 
-The simulator embeds the 22 unmodified, single-symbol gfx942 objects for the
+The simulator embeds 22 single-symbol gfx942 objects from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/a1689589dc85e0a68adc84ab50aad5186766cc87) for the
 `wide_memory` and `sustained_memory` samples. In the matching GPU Benchmarks
 checkout, run the two native Makefiles with ROCm 10.2.0 and copy their objects
 to this checkout.

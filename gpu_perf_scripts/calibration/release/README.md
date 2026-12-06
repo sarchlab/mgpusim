@@ -561,3 +561,16 @@ Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
 a database with the calibration-report migrations (`0001` to `0004`) applied.
+
+The default MI300X reference also includes two single-workgroup bandwidth
+probes. `wide_memory` pairs temporal reads and writes at 1, 2, 3, 4 and 8
+dwords per lane; 8 uses two native dwordx4 operations. Each round ends with a
+wait. `sustained_memory` issues 32 packed dwordx4 operations per loop tile,
+with periodic waits every 1, 4, 8, 16 or 32 operations. Burst 0 drains only
+after the final tile. The ring spans 32 KiB per group or 32 KiB per wave.
+The references use target dispatch durations from counter-free kernel traces.
+`build_wide_memory_reference.py` requires seven timestamps for each of the
+1,040 configurations before it can produce the release input. The 280 wide
+read cases come from the earlier sweep that reused one host-initialized GPU
+allocation across cases. All five load kernels have identical instruction
+bytes in the paired suite. The other 760 cases use per-case allocations.
