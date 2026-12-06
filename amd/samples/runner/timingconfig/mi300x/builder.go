@@ -171,7 +171,7 @@ func MakeBuilder() Builder {
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		texture: cu.TextureSpec{
 			StorePairEntries: 1, StoreAddressEntries: 16, StoreDataEntries: 2,
-			TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
+			TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
 		},

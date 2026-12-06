@@ -41,9 +41,6 @@ func configuredTextureFixture(t *testing.T, spec Spec, tracking bool) *textureFi
 	c.ToVectorMem = f.p
 	f.u.state().TA.BindClock(f.clock)
 	f.u.state().TD.BindClock(f.clock)
-	if spec.Texture.StoreAckLatency > 0 {
-		f.u.state().StoreAcks.BindClock(f.clock)
-	}
 	return f
 }
 
@@ -289,9 +286,9 @@ func crossBlockHalfwordStore(t *testing.T, log2Line uint64) {
 
 // Four consecutive write replies can mature on consecutive cycles. The
 // following read must enter TD in order and retain its normal latency.
-func TestPipelinedStoreAckVisibility(t *testing.T) {
+func TestStoreAndLoadResponsesShareTD(t *testing.T) {
 	spec := DefaultSpec()
-	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, StoreAckLatency: 6, BatchWidth: 4, WritebackWidth: 16}
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 16}
 	f := configuredTextureFixture(t, spec, false)
 	f.u.AcceptWave(f.wave(26, ^uint64(0), 0, 0))
 	for cycle := 0; cycle < 4; cycle++ {
@@ -318,26 +315,15 @@ func TestPipelinedStoreAckVisibility(t *testing.T) {
 		}
 		f.p.Deliver(batchmemprotocol.NewWriteDoneRsp(f.u.cu.comp.NewID(), req.ID, replies))
 	}
-	for cycle := 6; cycle <= 17; cycle++ {
+	for cycle := 6; cycle <= 10; cycle++ {
 		f.at(cycle)
 		f.u.Run()
-		s := f.u.state()
-		if s.TDCacheWaiting != (cycle < 12) {
-			t.Fatalf("cycle %d: waiting for a TD-visible cache reply = %t", cycle, s.TDCacheWaiting)
-		}
-		if cycle < 12 && s.TD.Size() != 0 {
-			t.Fatalf("cycle %d: store ACK became visible early", cycle)
-		}
-		if cycle == 9 && s.StoreAcks.Size() != 4 {
-			t.Fatalf("cycle %d: want four overlapping ACKs", cycle)
-		}
-		if cycle >= 12 && cycle <= 15 && s.StoreAcks.Size() != 15-cycle {
-			t.Fatalf("cycle %d: ACKs failed to advance at one per cycle", cycle)
-		}
-		if cycle < 16 && len(s.Outstanding) == 0 {
-			t.Fatalf("cycle %d: read bypassed older ACKs", cycle)
+		if got := len(f.u.state().Outstanding); got != 10-cycle || f.u.state().TDCacheWaiting || f.u.state().TD.Size() != 1 {
+			t.Fatalf("cycle %d: expected one response in TD and %d outstanding, got %d outstanding", cycle, 10-cycle, got)
 		}
 	}
+	f.at(11)
+	f.u.Run()
 	if !f.u.IsIdle() {
 		t.Fatal("read failed to retire immediately after the last store")
 	}

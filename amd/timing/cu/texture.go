@@ -33,7 +33,6 @@ type TextureSpec struct {
 	ReadNoticeAfterLastWrite  int `json:"read_notice_after_last_write"`
 	// Additional half cycles per extra distinct word at the busiest SIMD16 position.
 	ExtraWordHalfCycles int `json:"extra_word_half_cycles"`
-	StoreAckLatency     int `json:"store_ack_latency"` // cycles from ROB store ACK to eligibility for TD
 	TDLatency           int `json:"td_latency"`
 	BatchWidth          int `json:"batch_width"`     // maximum cache-line requests in an envelope
 	WritebackWidth      int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
@@ -55,9 +54,6 @@ func (s TextureSpec) validate(limit int) {
 	}
 	if s.L1ReadBanks < 0 || s.L1ReadReplayCycles < 0 || (s.L1ReadReplayCycles > 0 && s.L1ReadBanks == 0) {
 		panic("cu: invalid L1 read bank or replay timing")
-	}
-	if s.StoreAckLatency < 0 {
-		panic("cu: negative store acknowledgement latency")
 	}
 	if min(s.ReadNoticeAfterHandoff, s.ReadNoticeAfterFirstWrite, s.ReadNoticeAfterLastWrite, s.ExtraWordHalfCycles) < 0 {
 		panic("cu: negative vector read completion latency")
@@ -131,7 +127,6 @@ type textureState struct {
 	Wave                              waveHandle     // decoded wave waiting to generate addresses
 	Pending                           []textureBatch // unsent suffix of one wave
 	TA, TD                            queueing.FastPipeline[textureBatch]
-	StoreAcks                         queueing.FastPipeline[textureBatch]
 	Outstanding                       []textureBatch        // from TA handoff to receipt of an in-order reply or local completion
 	PressureSent                      bool                  // sent a release notice for this credit stall
 	InFlight                          int                   // member slots from issue until writeback
@@ -144,9 +139,6 @@ type textureState struct {
 }
 
 func (s *textureState) initialize(c *Comp) {
-	if latency := c.Spec.Texture.StoreAckLatency; latency > 0 {
-		s.StoreAcks = queueing.MakeFastPipeline[textureBatch](1, latency, c.Spec.Freq, c)
-	}
 	s.TA = queueing.MakeFastPipeline[textureBatch](1, c.Spec.Texture.TALatency, c.Spec.Freq, c)
 	s.TD = queueing.MakeFastPipeline[textureBatch](1, c.Spec.Texture.TDLatency, c.Spec.Freq, c)
 }
@@ -176,11 +168,6 @@ func (u *textureUnit) Run() bool {
 	s := u.state()
 	if due, ok := s.TA.NextReadyTime(); ok {
 		u.cu.comp.TickAt(due)
-	}
-	if s.StoreAcks.Size() > 0 {
-		if due, ok := s.StoreAcks.NextReadyTime(); ok {
-			u.cu.comp.TickAt(due)
-		}
 	}
 	if due, ok := s.TD.NextReadyTime(); ok {
 		u.cu.comp.TickAt(due)
@@ -353,14 +340,12 @@ func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 }
 
 // One CU cycle counts as a cache wait when TD can take the oldest memory
-// response but none enters TD. A store ACK in the visibility pipeline is
-// still pending, even after the ROB has delivered it to the CU.
+// response but none enters TD.
 func (u *textureUnit) acceptTDInput() bool {
 	s := u.state()
-	pending := s.StoreAcks.Size() > 0 || (len(s.Outstanding) > 0 && s.Outstanding[0].ZeroLanes == 0)
+	pending := len(s.Outstanding) > 0 && s.Outstanding[0].ZeroLanes == 0
 	eligible := pending && s.TD.CanPush()
 	before := s.TD.Size()
-	forwarded := u.forwardStoreAck()
 	received := u.receive()
 	waiting := eligible && s.TD.Size() == before
 	if waiting != s.TDCacheWaiting {
@@ -372,21 +357,7 @@ func (u *textureUnit) acceptTDInput() bool {
 		}
 		s.TDCacheWaiting = waiting
 	}
-	return forwarded || received
-}
-
-// ACKs can overlap while they wait to become visible to TD.
-func (u *textureUnit) forwardStoreAck() bool {
-	s := u.state()
-	if s.StoreAcks.Size() == 0 || !s.TD.CanPush() {
-		return false
-	}
-	b, ok := s.StoreAcks.Pop()
-	if !ok {
-		return false
-	}
-	s.TD.Push(b)
-	return true
+	return received
 }
 
 // The batching ROB returns complete original groups, including singleton
@@ -400,14 +371,7 @@ func (u *textureUnit) receive() bool {
 		return false
 	}
 	b := s.Outstanding[0]
-	target := &s.TD
-	if u.cu.comp.Spec.Texture.StoreAckLatency > 0 && b.ZeroLanes == 0 {
-		if _, store := b.Members[0].Message.Payload.(memprotocol.WriteReq); store {
-			target = &s.StoreAcks
-		}
-	}
-	// Loads and local completions cannot overtake an earlier store at TD.
-	if (target == &s.TD && s.StoreAcks.Size() > 0) || !target.CanPush() {
+	if !s.TD.CanPush() {
 		return false
 	}
 	if b.ZeroLanes == 0 && !u.receiveMemoryReply(&b) {
@@ -418,7 +382,7 @@ func (u *textureUnit) receive() bool {
 			TaskID: b.Task, Kind: tasks.MilestoneKindData, What: u.port().Name(),
 		})
 	}
-	target.Push(b)
+	s.TD.Push(b)
 	s.Outstanding[0] = textureBatch{}
 	s.Outstanding = s.Outstanding[1:]
 	return true
