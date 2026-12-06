@@ -113,3 +113,33 @@ func TestStoreBufferFullWaitsForDrainingStore(t *testing.T) {
 		t.Fatalf("last ACK %d, want %d", got, second)
 	}
 }
+
+func TestStoreBufferOrdersOverlappingWritesAcrossStores(t *testing.T) {
+	r := newStoreBufferRig(t)
+	a, b := r.c.NewID(), r.c.NewID()
+	for i, v := range []struct {
+		store, address uint64
+		members        int
+	}{{a, 0, 2}, {a, 128, 2}, {b, 128, 1}} {
+		sector := vectorcacheprotocol.StoreSector{ID: r.c.NewID(), Members: 1, Store: v.store, StoreMembers: v.members}
+		r.sectorMember(v.address, []vectorcacheprotocol.StoreSector{sector}, map[int]byte{0: byte(i + 1)})
+	}
+	for _, want := range []byte{1, 2, 3} {
+		msg, _ := r.leaves(r.c.Ports.Bottom)
+		if got := msg.Payload.(memprotocol.WriteReq).Data[0]; got != want {
+			t.Fatalf("write byte %d, want %d", got, want)
+		}
+	}
+}
+
+func TestStoreBufferKeepsOrdinaryAdmissionLimit(t *testing.T) {
+	r := newStoreBufferRig(t)
+	r.c.Spec.MaxInFlightRequests = 1
+	m := pipeline{c: r.c}
+	read := messaging.Msg{Payload: memprotocol.ReadReq{}}
+	store := messaging.Msg{Payload: vectorcacheprotocol.SectorWriteReq{}}
+	r.c.State.Active = []transaction{{Request: read}}
+	if !m.full(read) || m.full(store) {
+		t.Fatal("ordinary requests and store members must use their own capacities")
+	}
+}

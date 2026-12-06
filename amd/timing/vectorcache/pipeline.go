@@ -84,7 +84,7 @@ func (m *pipeline) admit(now uint64) bool {
 			}
 			continue
 		}
-		if m.full() {
+		if m.full(msg) {
 			if !m.sectorsDraining() {
 				m.flushGathered()
 			}

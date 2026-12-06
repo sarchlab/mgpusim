@@ -117,17 +117,26 @@ func (m *pipeline) flushMember(id uint64) {
 
 // A store member occupies the store buffer until its last gathered sector has
 // left for the lower cache; after that it only waits for acknowledgements.
-func (m *pipeline) full() bool {
-	n := len(m.c.State.Active)
+func (m *pipeline) full(msg messaging.Msg) bool {
 	if !m.storeBuffer() {
-		return n >= m.c.Spec.MaxInFlightRequests
+		return len(m.c.State.Active) >= m.c.Spec.MaxInFlightRequests
 	}
+	_, incomingStore := msg.Payload.(vectorcacheprotocol.SectorWriteReq)
+	used := 0
 	for _, t := range m.c.State.Active {
-		if t.PendingSectors > 0 && t.UnsentSectors == 0 {
-			n--
+		_, bufferedStore := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq)
+		if bufferedStore != incomingStore {
+			continue
 		}
+		if bufferedStore && t.PendingSectors > 0 && t.UnsentSectors == 0 {
+			continue
+		}
+		used++
 	}
-	return n >= m.c.Spec.StoreBufferEntries
+	if incomingStore {
+		return used >= m.c.Spec.StoreBufferEntries
+	}
+	return used >= m.c.Spec.MaxInFlightRequests
 }
 
 // A draining store buffer frees entries by itself; flushing it would only
@@ -178,7 +187,7 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 	}
 	for i := range c.State.SectorWrites {
 		w := &c.State.SectorWrites[i]
-		if !w.Ready || w.OutID != 0 {
+		if !w.Ready || w.OutID != 0 || m.hasOlderUnsentSector(i) {
 			continue
 		}
 		if n == credits || !c.Ports.Bottom.CanSend() {
@@ -214,6 +223,18 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 		n++
 	}
 	return n > 0
+}
+
+// A throttled store may be passed only by packets for other sectors.
+func (m *pipeline) hasOlderUnsentSector(index int) bool {
+	packet := &m.c.State.SectorWrites[index]
+	for i := 0; i < index; i++ {
+		older := &m.c.State.SectorWrites[i]
+		if older.OutID == 0 && older.Write.Address == packet.Write.Address && older.Write.PID == packet.Write.PID {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *pipeline) receiveSector(msg messaging.Msg) bool {
