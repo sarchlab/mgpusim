@@ -79,7 +79,8 @@ CFD_COMPLETE = {
 
 
 def measured_strided_access_series():
-    reference = read_reference(reference_paths("v1.2"))
+    # Exercise the archived global dispatch symbol in this compatibility test.
+    reference = read_reference(reference_paths("v1.2-original"))
     return [series for series in reference["series"] if series["benchmark"] == "strided_read"]
 
 

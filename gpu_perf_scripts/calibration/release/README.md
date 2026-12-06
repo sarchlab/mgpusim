@@ -68,7 +68,8 @@ writer.
 
 The release report uses one hardware baseline, **MI300X v1.2 kernel time
 (median)**, under the stable `mi300x` key for every benchmark. This includes
-`code_fetch_latency`, `instruction_cost`, `loop_wait` and `strided_access`.
+`code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
+`strided_access`.
 `BASELINE_VERSION` in `workflow.py` selects both the legend and the ordered
 source files from `BASELINE_SOURCES`. Collection dates, machine details,
 toolchain versions and input hashes describe the individual measurements.
@@ -83,6 +84,16 @@ UTC. The GPU core clock was capped at 1680 MHz with
 repetition was 1691 MHz. Each configuration ran in 7 fresh processes with the
 suite's vector-add warmer on, and the times are the dispatch durations that
 `rocprofv3 --kernel-trace` records.
+
+The December 5 timing refresh covers 28,290 distinct configurations on the strided
+memory report. Each timestamp pair comes from the target dispatch in a counter-free
+ROCm kernel trace after a vector-add on separate scratch. Each refreshed case stores
+the seven durations in repetition order in `measured_ns` and their median in
+`launches`. The four refreshed files record their source file hashes. The
+`v1.2-original` source list reproduces the previous baseline. Buffer-mode reads,
+private-layout writes and workloads outside the collection inherit their original
+measurements. The refresh uses the same benchmark suite and preserves series order,
+case IDs and simulator arguments.
 
 The reference keeps the 2,861 configurations of the earlier v1.1 reference,
 with the same case numbers, simulator arguments and series order: 164 series
@@ -114,7 +125,8 @@ The default release plan includes `cu_loop` (132 configurations), `cu_grid`
 the number of workgroups from 1 to 8,192. The other series use four round
 counts so that kernel time per iteration can be fitted separately for each
 instruction sequence or memory-access shape. Timing uses seven independent
-kernel traces per point, with the vector-add warmup disabled.
+kernel traces per point. The original v1.2 capture disabled vector-add warmup.
+The December 5 refresh enables it for every target.
 
 To rebuild this part of the baseline from the native collection plan and
 verified per-repeat kernel traces:
@@ -123,6 +135,15 @@ verified per-repeat kernel traces:
 cd gpu_perf_scripts/calibration/release
 python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.json.gz --revision GPU_BENCHMARKS_COMMIT
 ```
+
+### Empty kernel dispatch sweep
+
+The release runs one job per block size at 32 threads and every multiple of 64
+through 1024. Each job sweeps the same 11 grid sizes (1 through 2,097,152
+workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
+`mi300x-empty-kernel.json.gz` adds the other 13 sizes. Its per-case samples
+are seven independent ROCprofiler dispatch durations in nanoseconds, collected
+with the standard vector-add warmer and a 1680 MHz GPU clock cap.
 
 ### LDS slope regression
 
@@ -171,12 +192,13 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. The micro benchmarks are those of GPU Benchmarks tier 1
-(17 benchmarks, 10,516 series, 44,410 points) and the full benchmarks those of tier
-2 (34 benchmarks, 110 series, 454,469 points). The builders take the kind from
-the `tier` that the plan gives each case, and fail on any other tier.
-`code_fetch_latency` and `strided_access`, whose builders read no plan, are
-always `micro`. Both groups are declared even in a run limited to one benchmark.
+benchmarks by default. In the default v1.2 plan, the micro group contains 23
+benchmarks, 11,147 series and 47,043 dispatch points. The full group contains
+34 benchmarks, 110 series and 454,469 dispatch points from 2,039 configurations.
+The unfiltered release schedules 533 jobs in three matrices. The main tiered collection and the original loop-kernel
+collection derive the kind from each plan case (tier 1 for micro, tier 2 for
+full). Specialized microbenchmark collections, including the CU issue and
+loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
 In such a run of a micro benchmark the default summary is empty until its group
 is selected.
 
@@ -187,6 +209,35 @@ its sample. The planner distributes these round-robin, with at most 64
 small series per job. Every larger series has its own job. The release
 uses reusable workflows with at most 256 jobs per matrix and a shared
 limit of 40 parallel jobs.
+
+### Wide and sustained vector memory collections
+
+The default MI300X reference also includes two single-workgroup bandwidth
+probes. `wide_memory` pairs temporal reads and writes at 1, 2, 3, 4 and 8
+dwords per lane; 8 uses two native dwordx4 operations. Each round ends with a
+wait. `sustained_memory` issues 32 packed dwordx4 operations per loop tile,
+with periodic waits every 1, 4, 8, 16 or 32 operations. Burst 0 drains only
+after the final tile. The ring spans 32 KiB per group or 32 KiB per wave.
+The references use target dispatch durations from counter-free kernel traces.
+`build_wide_memory_reference.py` requires seven timestamps for each of the
+1,040 configurations before it can produce the release input. The 280 wide
+read cases come from the earlier sweep that reused one host-initialized GPU
+allocation across cases. All five load kernels have identical instruction
+bytes in the paired suite. The other 760 cases use per-case allocations.
+
+Rebuild from the two checked-in normalized dispatch tables, starting in this
+directory. The SHA-256 values in the reference identify the uncompressed CSV
+bytes. Each record includes its repetition, symbol, geometry parameters and
+target dispatch timestamps in nanoseconds. The new collection also records
+the elapsed time since the last warmup.
+
+```sh
+python3 build_wide_memory_reference.py \
+  --wide-reads wide-memory/legacy-read-dispatches.csv.gz \
+  --new-traces wide-memory/new-dispatches.csv.gz \
+  --revision a1689589dc85e0a68adc84ab50aad5186766cc87 \
+  --output mi300x-wide-memory.json.gz
+```
 
 ### `strided_access` collection
 
@@ -329,6 +380,34 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### Fixed-clock loop-head layout sweep
+
+`loop_wait_layout` compares the first instruction of a loop at every
+four-byte offset from 0 to 256 bytes, inclusive, measured from the kernel's
+256-byte-aligned anchor. Each iteration executes two dependent `v_add_u32`
+instructions in one workgroup of 64 or 1,024 threads. The default release
+schedules 130 series, one per offset and workgroup size. Each runs the
+`loop_wait` sample at 64, 128, 256 and 512 iterations, for 520 configurations.
+
+GPU Benchmarks' `scripts/loop_wait_layout_plan.py` emits the schedule as JSON
+lines. Each MI300X invocation runs without the vector-add warmer. Both GFX
+clock limits are set to 1,680 MHz on all eight XCDs. For each invocation the
+counter-free rocprofv3 kernel trace records the target symbol, grid and workgroup,
+and start and end timestamps. Seven independent invocations produce the median
+duration of each point. The reference also retains their seven individual
+durations in nanoseconds.
+
+```bash
+python build_loop_wait_layout_reference.py plan.jsonl passes.jsonl mi300x-loop-wait-layout.json.gz \
+  --revision GPU_BENCHMARKS_COMMIT --clock-before clock-before.txt --clock-after clock-after.txt
+```
+
+The ledger has one JSON object per repetition with `offset`, `threads`,
+`iterations`, `rep` (0–6), `sample`, `symbol`, X dimensions `grid` and
+`workgroup`, `start_ns`, `end_ns` and their difference `ns`. Before and after
+clock snapshots must contain the output of `amd-smi metric --clock` for the
+single GPU being measured.
 
 ### `instruction_cost` and `loop_wait` collection
 

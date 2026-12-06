@@ -43,17 +43,28 @@ RUN_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
 SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
 # One logical hardware baseline. Source files retain collection-specific provenance.
 BASELINE_VERSION = "v1.2"
+ORIGINAL_SOURCES = (
+    "mi300x-v1.2.json.gz",
+    "mi300x-code-fetch-latency.json.gz",
+    "mi300x-loop-kernels.json.gz",
+    "mi300x-strided-access.json.gz",
+    "mi300x-vector-pointer-chase.json.gz",
+    "mi300x-vector-memory.json.gz",
+    "mi300x-global-memory-concurrency.json.gz",
+    "mi300x-cu-issue.json.gz",
+    "mi300x-loop-wait-layout.json.gz",
+    "mi300x-empty-kernel.json.gz",
+)
+WARMED_REPLACEMENTS = {
+    "mi300x-strided-access.json.gz": "mi300x-strided-access-warmed.json.gz",
+    "mi300x-vector-memory.json.gz": "mi300x-vector-memory-warmed.json.gz",
+    "mi300x-global-memory-concurrency.json.gz": "mi300x-global-memory-concurrency-warmed.json.gz",
+    "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
+}
 BASELINE_SOURCES = {
-    "v1.2": (
-        "mi300x-v1.2.json.gz",
-        "mi300x-code-fetch-latency.json.gz",
-        "mi300x-loop-kernels.json.gz",
-        "mi300x-strided-access.json.gz",
-        "mi300x-vector-pointer-chase.json.gz",
-        "mi300x-vector-memory.json.gz",
-        "mi300x-global-memory-concurrency.json.gz",
-        "mi300x-cu-issue.json.gz",
-    ),
+    "v1.2-original": ORIGINAL_SOURCES,
+    "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
+    + ("mi300x-wide-memory.json.gz",),
 }
 
 
@@ -80,6 +91,7 @@ COMMON = [
     "-metric-file-name=timing",
 ]
 UNITS = {
+    "loop_head_offset": "B",
     "array_bytes": "B",
     "payload_bytes": "B",
     "instruction_stride_bytes": "B",
