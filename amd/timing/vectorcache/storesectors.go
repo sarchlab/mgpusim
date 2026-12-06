@@ -38,9 +38,9 @@ func (m *pipeline) gatherSectors(t *transaction, req vectorcacheprotocol.SectorW
 			panic("invalid vector L1 store sector")
 		}
 		w := m.openSector(t, sector, lo, end)
-		for j, dirty := range req.Write.DirtyMask[lo:end] {
-			if dirty {
-				w.Write.Data[j] = req.Write.Data[lo+j]
+		for j, data := range req.Write.Data[lo:end] {
+			if req.Write.DirtyMask == nil || req.Write.DirtyMask[lo+j] {
+				w.Write.Data[j] = data
 				w.Write.DirtyMask[j] = true
 			}
 		}

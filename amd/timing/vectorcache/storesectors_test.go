@@ -163,3 +163,19 @@ func (r *rig) completePressureHazard(mode string, other uint64) {
 		}
 	}
 }
+
+func TestUnmaskedSectorWrite(t *testing.T) {
+	r := newStoreBufferRig(t)
+	data := make([]byte, 128)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{
+		Write:   memprotocol.WriteReq{Address: 128, Data: data},
+		Sectors: []vectorcacheprotocol.StoreSector{{ID: r.c.NewID(), Offset: 64, Members: 1, Store: r.c.NewID(), StoreMembers: 1}},
+	}, 0)
+	w := r.take(r.c.Ports.Bottom).Payload.(memprotocol.WriteReq)
+	if w.Address != 192 || !bytes.Equal(w.Data, data[64:]) || len(w.DirtyMask) != 64 || slices.Contains(w.DirtyMask, false) {
+		t.Fatalf("unmasked upper sector was not fully written: %+v", w)
+	}
+}
