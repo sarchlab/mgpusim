@@ -164,6 +164,7 @@ func (m *pipeline) command() bool {
 		}
 		c.State.Holds = append(c.State.Holds, pendingHold{Command: msg, Spans: spans})
 	case memcontrolprotocol.CmdDrain:
+		m.resumeStoreTiming()
 		m.releaseStoreMembers(nil)
 		c.State.ControlState, c.State.Drain = draining, msg
 	default:
@@ -188,14 +189,7 @@ func (m *pipeline) applyCommand(r memcontrolprotocol.Req) string {
 		}
 		c.State.ControlState = paused
 	case memcontrolprotocol.CmdEnable:
-		if c.State.ControlState == paused {
-			for i := range c.State.Groups {
-				g := &c.State.Groups[i]
-				if g.PayloadID != 0 && g.translated() {
-					g.TranslatedAt += c.CurrentTime() - c.State.PausedAt
-				}
-			}
-		}
+		m.resumeStoreTiming()
 		c.State.ControlState = enabled
 	case memcontrolprotocol.CmdRelease:
 		for _, s := range m.spans(r) {
@@ -205,6 +199,18 @@ func (m *pipeline) applyCommand(r memcontrolprotocol.Req) string {
 		reason = memcontrolprotocol.ErrUnsupported
 	}
 	return reason
+}
+
+func (m *pipeline) resumeStoreTiming() {
+	c := m.c
+	if c.State.ControlState == paused {
+		for i := range c.State.Groups {
+			g := &c.State.Groups[i]
+			if g.PayloadID != 0 && g.translated() {
+				g.TranslatedAt += c.CurrentTime() - c.State.PausedAt
+			}
+		}
+	}
 }
 
 func (m *pipeline) completeHolds() bool {
