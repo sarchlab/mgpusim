@@ -11,10 +11,11 @@ func (s TextureSpec) validateStoreData() {
 	if s.AddressTagBanks < 0 {
 		panic("cu: negative address tag bank count")
 	}
-	if s.StoreDataLatency == 0 && s.StoreIssueQuarters == 0 && s.StoreReplayQuarters == 0 {
+	if s.StoreDataContexts == 0 && s.StoreDataLatency == 0 && s.StoreIssueQuarters == 0 && s.StoreReplayQuarters == 0 {
 		return
 	}
-	if s.AddressTagBanks < 1 || s.StoreIssueQuarters < 1 || s.StoreDataLatency < 0 || s.StoreReplayQuarters < 0 {
+	if min(s.AddressTagBanks, s.StoreDataContexts, s.StoreIssueQuarters) < 1 ||
+		min(s.StoreDataLatency, s.StoreReplayQuarters) < 0 {
 		panic("cu: invalid vector store data service")
 	}
 }
@@ -30,11 +31,31 @@ func (u *textureUnit) reserveStoreData(b *textureBatch) {
 	}
 	rounds := storeDataRounds(b.Members, spec.AddressTagBanks, c.Spec.Log2VectorCachelineSize)
 	service := spec.StoreIssueQuarters + (rounds-1)*spec.StoreReplayQuarters
-	state := u.state()
-	start := max(4*c.Spec.Freq.Cycle(c.CurrentTime()), state.StoreDataFreeQuarter)
-	state.StoreDataFreeQuarter = start + uint64(service)
-	readyCycle := (state.StoreDataFreeQuarter+3)/4 + uint64(spec.StoreDataLatency)
+	cursor := u.storeDataCursor(b.Inst)
+	start := max(4*c.Spec.Freq.Cycle(c.CurrentTime()), *cursor)
+	*cursor = start + uint64(service)
+	readyCycle := (*cursor+3)/4 + uint64(spec.StoreDataLatency)
 	b.StoreDataReadyAt = timing.VTimeInPicoSec(readyCycle) * c.Spec.Freq.Period()
+}
+
+// TA admits every batch of one instruction in order. Keep its payload on one
+// issuer. The next instruction can use the earliest available issuer while
+// its predecessor's payload drains. The address FIFO still sets handoff order.
+func (u *textureUnit) storeDataCursor(inst uint64) *uint64 {
+	s := u.state()
+	if s.StoreDataFreeQuarter == nil {
+		s.StoreDataFreeQuarter = make([]uint64, u.cu.comp.Spec.Texture.StoreDataContexts)
+	}
+	if inst != s.StoreDataInst {
+		s.StoreDataInst = inst
+		s.StoreDataContext = 0
+		for i, free := range s.StoreDataFreeQuarter {
+			if free < s.StoreDataFreeQuarter[s.StoreDataContext] {
+				s.StoreDataContext = i
+			}
+		}
+	}
+	return &s.StoreDataFreeQuarter[s.StoreDataContext]
 }
 
 // Each member represents a distinct cache line. One line per tag bank can

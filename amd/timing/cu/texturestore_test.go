@@ -30,7 +30,7 @@ func TestUnrelatedAccessesSkipStorePayloadService(t *testing.T) {
 		spec := &f.u.cu.comp.Spec.Texture
 		spec.AddressTagBanks = 4 // address geometry alone must not activate payload timing
 		if tc.enable {
-			spec.StoreIssueQuarters = 7
+			spec.StoreIssueQuarters, spec.StoreDataContexts = 7, 2
 		}
 		op := byte(28)
 		if tc.read {
@@ -40,7 +40,7 @@ func TestUnrelatedAccessesSkipStorePayloadService(t *testing.T) {
 		w.Inst().NonTemporal = tc.nt
 		for _, b := range f.u.plan(w) {
 			f.u.reserveStoreData(&b)
-			if b.StoreDataReadyAt != 0 || f.u.state().StoreDataFreeQuarter != 0 {
+			if b.StoreDataReadyAt != 0 || len(f.u.state().StoreDataFreeQuarter) != 0 {
 				t.Fatalf("unrelated batch reserved temporal store bandwidth: %+v", tc)
 			}
 		}

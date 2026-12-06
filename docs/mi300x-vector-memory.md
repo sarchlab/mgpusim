@@ -39,7 +39,10 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    memory counters and completes the instruction.
 
 For temporal stores, TA also reserves CU-shared write-data bandwidth at batch
-admission. A tag round selects one line from each tag bank. Within a round,
+admission. Each instruction uses one of two CU-wide payload issuers for all
+its batches. The next instruction chooses the earliest available issuer. The
+TA output still transfers one batch per cycle in its original order.
+A tag round selects one line from each tag bank. Within a round,
 each line can supply its dirty dword positions in parallel, but two lines
 using the same position require separate beats. The sum of those beats across
 tag rounds sets the service demand. The MI300X calibration allocates seven

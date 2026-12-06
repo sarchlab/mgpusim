@@ -169,7 +169,7 @@ func TestStorePayloadCheckpointAndHandoff(t *testing.T) {
 	check := func() uint64 {
 		runTo(38)
 		if len(f.u.state().Outstanding) != 1 || f.u.state().TA.Size() != 15 ||
-			f.u.state().StoreDataFreeQuarter != 16*13 {
+			f.u.state().StoreDataFreeQuarter[0] != 16*13 {
 			t.Fatal("data service or ROB backpressure lost after checkpoint")
 		}
 		if f.u.state().InFlight != 4 || f.u.IsIdle() {
@@ -192,7 +192,7 @@ func TestStorePayloadCheckpointAndHandoff(t *testing.T) {
 	}
 	c = f.u.cu.comp
 	c.State.Initialize(c)
-	if c.State.Texture.StoreDataFreeQuarter != 0 || !f.u.IsIdle() {
+	if len(c.State.Texture.StoreDataFreeQuarter) != 0 || !f.u.IsIdle() {
 		t.Fatal("fresh CU retained old write-data reservations")
 	}
 }
@@ -213,6 +213,48 @@ func assertStoreDataWait(t *testing.T, rec *cuMilestoneRecorder, task uint64, wh
 func storeDataSystem(t *testing.T) (*sim.Simulation, textureFixture, *vectorrob.Comp) {
 	t.Helper()
 	s, f, rob, _ := configuredTAHandoff(t, TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 4,
-		AddressTagBanks: 4, StoreDataLatency: 30, StoreIssueQuarters: 7, StoreReplayQuarters: 2})
+		AddressTagBanks: 4, StoreDataContexts: 2, StoreDataLatency: 30, StoreIssueQuarters: 7, StoreReplayQuarters: 2})
 	return s, f, rob
+}
+
+func TestTwoStorePayloadIssuersPreserveTAOrder(t *testing.T) {
+	s, f, rob := storeDataSystem(t)
+	rob.State.Used = rob.Spec.BufferSize
+	c := f.u.cu.comp
+	w := f.wave(28, ^uint64(0), 0, 32)
+	first := w.InstID()
+	f.u.AcceptWave(w)
+	f.u.Run()
+	c.TickLater()
+	engine := s.Engine().(*timing.SerialEngine)
+	var second uint64
+	for cycle := 1; cycle <= 110; cycle++ {
+		if err := engine.RunUntil(timing.VTimeInPicoSec(cycle) * c.Spec.Freq.Period()); err != nil {
+			t.Fatal(err)
+		}
+		rob.Ports.Top.RetrieveIncoming() // let the address link accept a packet per cycle
+		if cycle == 17 || cycle == 20 {
+			w = f.wave(28, 1, cycle*128, 0)
+			if cycle == 17 {
+				second = w.InstID()
+			}
+			f.u.AcceptWave(w)
+			f.u.Run()
+			c.TickLater()
+		}
+	}
+	st := f.u.state()
+	if len(st.StoreDataFreeQuarter) != 2 || len(st.Outstanding) != 18 {
+		t.Fatalf("got %d issuers and %d handoffs", len(st.StoreDataFreeQuarter), len(st.Outstanding))
+	}
+	for _, b := range st.Outstanding[:16] {
+		if b.Inst != first {
+			t.Fatal("a younger store batch passed the first instruction")
+		}
+	}
+	older, younger := st.Outstanding[15], st.Outstanding[16]
+	if younger.Inst != second || younger.StoreDataReadyAt >= older.StoreDataReadyAt ||
+		st.Outstanding[17].Inst != w.InstID() {
+		t.Fatal("independent issuers did not overlap their payloads or lost address order")
+	}
 }

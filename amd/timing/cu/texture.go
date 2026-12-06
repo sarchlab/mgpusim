@@ -21,6 +21,7 @@ import (
 // the conventional vector memory unit. Both pipelines admit one batch per cycle.
 type TextureSpec struct {
 	AddressTagBanks     int `json:"address_tag_banks"`     // modulo tag banks shared with the address translator
+	StoreDataContexts   int `json:"store_data_contexts"`   // simultaneous payload instruction streams
 	StoreDataLatency    int `json:"store_data_latency"`    // pipelined cycles following payload issue
 	StoreIssueQuarters  int `json:"store_issue_quarters"`  // quarter cycles for the first payload round
 	StoreReplayQuarters int `json:"store_replay_quarters"` // additional service per serialized word-position round
@@ -135,8 +136,10 @@ type textureState struct {
 	ReadNoticeAt        timing.VTimeInPicoSec // next CU-wide read-completion notification
 	Partial             []partialTextureValue // only for values crossing a cache block
 
-	WaitingForStoreData  bool   // distinguishes the payload resource from member credits
-	StoreDataFreeQuarter uint64 // end of the last shared write-data issue reservation
+	WaitingForStoreData  bool     // distinguishes the payload resource from member credits
+	StoreDataFreeQuarter []uint64 // end of each CU-shared issuer reservation
+	StoreDataInst        uint64   // instruction owning the current issuer
+	StoreDataContext     int
 }
 
 func (s *textureState) initialize(c *Comp) {
