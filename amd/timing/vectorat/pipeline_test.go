@@ -330,3 +330,41 @@ func twoMemberStore(c *Comp) messaging.Msg {
 	}
 	return vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), members), groups)
 }
+
+func TestPartialSectorPressureNamesIssuedAndFlagsUnsentMembers(t *testing.T) {
+	for _, cause := range []string{"credit", "drain"} {
+		t.Run(cause, func(t *testing.T) {
+			_, c := testAT(t, DefaultSpec(), 1)
+			c.Ports.Top.Deliver(twoMemberStore(c))
+			modelingtest.Tick(c)
+			translatedReply(c, outgoing(t, c.Ports.Translation), 0)
+			modelingtest.Tick(c)
+			if cause == "drain" {
+				control(c, memcontrolprotocol.CmdDrain)
+			} else {
+				c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom",
+					Dst: c.Ports.Top.AsRemote(), Payload: vectorbatch.FlushStoreMembers{}})
+			}
+			// The first physical write still owns the only outgoing slot.
+			modelingtest.Tick(c)
+			first := outgoing(t, c.Ports.Bottom)
+			if first.Payload.(vectorcacheprotocol.SectorWriteReq).Flush {
+				t.Fatal("first member was issued before release")
+			}
+			modelingtest.Tick(c)
+			flush := outgoing(t, c.Ports.Bottom).Payload.(vectorcacheprotocol.FlushStoreMembers)
+			if !reflect.DeepEqual(flush.IDs, []uint64{first.ID}) {
+				t.Fatalf("flush named %v, expected only %d", flush.IDs, first.ID)
+			}
+			// The second tag round can have a separate translation outstanding.
+			if q, ok := c.Ports.Translation.RetrieveOutgoing(); ok {
+				translatedReply(c, q, 0)
+			}
+			modelingtest.Tick(c)
+			second := outgoing(t, c.Ports.Bottom)
+			if second.ID == first.ID || !second.Payload.(vectorcacheprotocol.SectorWriteReq).Flush {
+				t.Fatal("release did not follow the previously unsent member")
+			}
+		})
+	}
+}

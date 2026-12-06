@@ -773,3 +773,24 @@ func TestNonTemporalStoreHasNoSectorSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestCUCreditStallBehindUnrelatedStore(t *testing.T) {
+	for _, op := range []byte{20, 28} {
+		f := newTextureFixture(t, 7)
+		f.u.cu.InFlightVectorMemAccessLimit = 1
+		f.u.AcceptWave(f.wave(28, 1, 0, 0))
+		for cycle := 0; cycle < 30; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		f.u.AcceptWave(f.wave(op, 1, 128, 0))
+		for cycle := 30; cycle < 60; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		head, ok := f.u.state().TA.Peek()
+		if !ok || head.Inst == f.u.state().Outstanding[0].Inst || len(f.p.sent) != 1 {
+			t.Fatalf("opcode %d: unrelated head signaled a store flush or was not blocked", op)
+		}
+	}
+}

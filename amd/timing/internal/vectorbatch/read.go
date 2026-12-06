@@ -21,6 +21,7 @@ type SectorWriteReq struct {
 	Sectors [][]vectorcacheprotocol.StoreSector
 }
 
+// WithStoreSectors annotates each write member with its instruction sector membership.
 func WithStoreSectors(batch messaging.Msg, sectors [][]vectorcacheprotocol.StoreSector) messaging.Msg {
 	writes := batch.Payload.(batchmemprotocol.BatchWriteReq)
 	if len(sectors) != len(writes.Members) {
@@ -32,10 +33,11 @@ func WithStoreSectors(batch messaging.Msg, sectors [][]vectorcacheprotocol.Store
 
 type NTWriteReq batchmemprotocol.BatchWriteReq
 
-// Protocol is the MI300X vector-memory link. An ordinary batch read requests
-// all its bytes; a ReadReq specifies the words needed on the L1 return path.
+// FlushStoreMembers signals that an upstream stall needs already-arrived writes released.
 type FlushStoreMembers struct{}
 
+// Protocol is the MI300X vector-memory link. An ordinary batch read requests
+// all its bytes; a ReadReq specifies the words needed on the L1 return path.
 var Protocol = messaging.DefineProtocol(
 	messaging.RoleDef{Name: "requester", Sends: []any{
 		ReadReq{}, NTWriteReq{}, SectorWriteReq{}, FlushStoreMembers{},

@@ -228,12 +228,11 @@ func (u *textureUnit) pipelineTask(inst uint64, name string) uint64 {
 func (u *textureUnit) issue() bool {
 	s := u.state()
 	b, ok := s.TA.Peek()
-	if ok && s.InFlight+b.slots() > u.cu.InFlightVectorMemAccessLimit && u.releaseStoreCredit() {
-		u.readyToIssue(b)
-		return true
-	}
-	if !ok || !u.readyToIssue(b) {
+	if !ok {
 		return false
+	}
+	if wait := u.issueWait(b); wait != "" {
+		return wait == tasks.MilestoneKindHardwareResource && u.signalStorePressure(b)
 	}
 	s.PressureSent = false
 	if b.ZeroLanes != 0 {
@@ -309,7 +308,7 @@ func (u *textureUnit) releaseTA(id uint64) {
 
 // A TA task first accounts for pipeline work. Further intervals end when
 // resources become available. Repeated retries do not create more milestones.
-func (u *textureUnit) readyToIssue(b textureBatch) bool {
+func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 	s := u.state()
 	var wait tasks.MilestoneKind
 	switch {
@@ -329,7 +328,7 @@ func (u *textureUnit) readyToIssue(b textureBatch) bool {
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: kind, What: what})
 		s.TAWait = wait
 	}
-	return wait == ""
+	return wait
 }
 
 // ACKs can overlap while they wait to become visible to TD.
@@ -420,13 +419,14 @@ func (u *textureUnit) receiveMember(member *textureMember, rsp messaging.Msg) {
 	member.Message = rsp
 }
 
-func (u *textureUnit) releaseStoreCredit() bool {
+// Only a later batch of this instruction can be a missing sector contributor.
+func (u *textureUnit) signalStorePressure(head textureBatch) bool {
 	s := u.state()
-	if s.PressureSent || !u.port().CanSend() {
+	if s.PressureSent || len(head.Members) == 0 || len(head.Members[0].Sectors) == 0 || !u.port().CanSend() {
 		return false
 	}
 	for _, b := range s.Outstanding {
-		if len(b.Members) > 0 && len(b.Members[0].Sectors) > 0 {
+		if b.Inst == head.Inst && len(b.Members) > 0 && len(b.Members[0].Sectors) > 0 {
 			u.port().Send(messaging.Msg{ID: u.cu.comp.NewID(), Src: u.port().AsRemote(),
 				Dst: u.cu.comp.Spec.VectorMemModules.Destinations[0], TrafficBytes: 4, Payload: vectorbatch.FlushStoreMembers{}})
 			s.PressureSent = true

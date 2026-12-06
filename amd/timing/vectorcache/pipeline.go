@@ -164,7 +164,8 @@ func (m *pipeline) lineBlocked(idx int) bool {
 	t := &s.Active[idx]
 	// T reads can join an outstanding T fill. Ordinary write-around misses can
 	// stream in lower-port order. Mode transitions wait for the prior line
-	// operation so that an old fill cannot resurrect an evicted copy.
+	// operation so that an old fill cannot resurrect an evicted copy. If that
+	// dependency waits on gathered bytes, release them so the line can drain.
 	var leader *transaction
 	for i := 0; i < idx; i++ {
 		old := &s.Active[i]
