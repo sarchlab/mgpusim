@@ -322,6 +322,9 @@ func TestPipelinedStoreAckVisibility(t *testing.T) {
 		f.at(cycle)
 		f.u.Run()
 		s := f.u.state()
+		if s.TDCacheWaiting != (cycle < 12) {
+			t.Fatalf("cycle %d: waiting for a TD-visible cache reply = %t", cycle, s.TDCacheWaiting)
+		}
 		if cycle < 12 && s.TD.Size() != 0 {
 			t.Fatalf("cycle %d: store ACK became visible early", cycle)
 		}

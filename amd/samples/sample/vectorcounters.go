@@ -48,6 +48,15 @@ func (r *reporter) reportVectorCounters() {
 		}
 	}
 	for _, t := range r.textureCounters {
+		texture := &t.cu.State.Texture
+		wait := texture.TDCacheWaitTime
+		if texture.TDCacheWaiting {
+			wait += t.cu.CurrentTime() - texture.TDCacheWaitStart
+		}
+		r.dataRecorder.InsertData(tableName, metric{
+			Location: t.cu.Name(), What: "td_tc_stall_cycles",
+			Value: float64(t.cu.Spec.Freq.Cycle(wait)), Unit: "cycle",
+		})
 		r.dataRecorder.InsertData(tableName, metric{
 			Location: t.cu.Name(), What: "ta_address_stall_cycles",
 			Value: float64(t.cu.Spec.Freq.Cycle(t.cu.State.Texture.AddressStallTime)), Unit: "cycle",

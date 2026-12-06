@@ -122,23 +122,25 @@ type textureBatch struct {
 func (b textureBatch) slots() int { return max(1, len(b.Members)) }
 
 type textureState struct {
-	StoreData           storeDataSource
-	AddressWaitStart    timing.VTimeInPicoSec
-	AddressStalled      bool
-	AddressStallTime    timing.VTimeInPicoSec
-	Wave                waveHandle     // decoded wave waiting to generate addresses
-	Pending             []textureBatch // unsent suffix of one wave
-	TA, TD              queueing.FastPipeline[textureBatch]
-	StoreAcks           queueing.FastPipeline[textureBatch]
-	Outstanding         []textureBatch        // from TA handoff to receipt of an in-order reply or local completion
-	PressureSent        bool                  // sent a release notice for this credit stall
-	InFlight            int                   // member slots from issue until writeback
-	Member, Destination int                   // cursor within the complete batch at TD's exit
-	TAWait              tasks.MilestoneKind   // current reason the head batch cannot leave TA
-	TAOfferedAt         timing.VTimeInPicoSec // start of the pending link handoff
-	FirstReadWrittenAt  timing.VTimeInPicoSec // batches retire in instruction order
-	ReadNoticeAt        timing.VTimeInPicoSec // next CU-wide read-completion notification
-	Partial             []partialTextureValue // only for values crossing a cache block
+	TDCacheWaiting                    bool
+	TDCacheWaitStart, TDCacheWaitTime timing.VTimeInPicoSec
+	StoreData                         storeDataSource
+	AddressWaitStart                  timing.VTimeInPicoSec
+	AddressStalled                    bool
+	AddressStallTime                  timing.VTimeInPicoSec
+	Wave                              waveHandle     // decoded wave waiting to generate addresses
+	Pending                           []textureBatch // unsent suffix of one wave
+	TA, TD                            queueing.FastPipeline[textureBatch]
+	StoreAcks                         queueing.FastPipeline[textureBatch]
+	Outstanding                       []textureBatch        // from TA handoff to receipt of an in-order reply or local completion
+	PressureSent                      bool                  // sent a release notice for this credit stall
+	InFlight                          int                   // member slots from issue until writeback
+	Member, Destination               int                   // cursor within the complete batch at TD's exit
+	TAWait                            tasks.MilestoneKind   // current reason the head batch cannot leave TA
+	TAOfferedAt                       timing.VTimeInPicoSec // start of the pending link handoff
+	FirstReadWrittenAt                timing.VTimeInPicoSec // batches retire in instruction order
+	ReadNoticeAt                      timing.VTimeInPicoSec // next CU-wide read-completion notification
+	Partial                           []partialTextureValue // only for values crossing a cache block
 }
 
 func (s *textureState) initialize(c *Comp) {
@@ -166,8 +168,7 @@ func (u *textureUnit) IsIdle() bool {
 
 func (u *textureUnit) Run() bool {
 	progress := u.writeback()
-	progress = u.forwardStoreAck() || progress
-	progress = u.receive() || progress
+	progress = u.acceptTDInput() || progress
 	progress = u.serviceStoreData() || progress
 	progress = u.issue() || progress
 	progress = u.prepare() || progress
@@ -349,6 +350,29 @@ func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 		s.TAWait = wait
 	}
 	return wait
+}
+
+// One CU cycle counts as a cache wait when TD can take the oldest memory
+// response but none enters TD. A store ACK in the visibility pipeline is
+// still pending, even after the ROB has delivered it to the CU.
+func (u *textureUnit) acceptTDInput() bool {
+	s := u.state()
+	pending := s.StoreAcks.Size() > 0 || (len(s.Outstanding) > 0 && s.Outstanding[0].ZeroLanes == 0)
+	eligible := pending && s.TD.CanPush()
+	before := s.TD.Size()
+	forwarded := u.forwardStoreAck()
+	received := u.receive()
+	waiting := eligible && s.TD.Size() == before
+	if waiting != s.TDCacheWaiting {
+		now := u.cu.comp.CurrentTime()
+		if waiting {
+			s.TDCacheWaitStart = now
+		} else {
+			s.TDCacheWaitTime += now - s.TDCacheWaitStart
+		}
+		s.TDCacheWaiting = waiting
+	}
+	return forwarded || received
 }
 
 // ACKs can overlap while they wait to become visible to TD.
