@@ -20,6 +20,11 @@ import (
 // TextureSpec configures the grouped vector memory path. The zero value selects
 // the conventional vector memory unit. Both pipelines admit one batch per cycle.
 type TextureSpec struct {
+	AddressTagBanks     int `json:"address_tag_banks"`     // modulo tag banks shared with the address translator
+	StoreDataLatency    int `json:"store_data_latency"`    // pipelined cycles following payload issue
+	StoreIssueQuarters  int `json:"store_issue_quarters"`  // quarter cycles for the first payload round
+	StoreReplayQuarters int `json:"store_replay_quarters"` // additional service per serialized word-position round
+
 	TALatency          int `json:"ta_latency"`
 	L1ReadBanks        int `json:"l1_read_banks"`         // dword banks on the L1V return path; zero disables arbitration
 	L1ReadReplayCycles int `json:"l1_read_replay_cycles"` // cycles per additional word at one tag/data position in a batch
@@ -49,6 +54,7 @@ func (s TextureSpec) validate(limit int) {
 	if s.L1ReadBanks < 0 || s.L1ReadReplayCycles < 0 || (s.L1ReadReplayCycles > 0 && s.L1ReadBanks == 0) {
 		panic("cu: invalid L1 read bank or replay timing")
 	}
+	s.validateStoreData()
 	if s.StoreAckLatency < 0 {
 		panic("cu: negative store acknowledgement latency")
 	}
@@ -99,15 +105,16 @@ func (m textureMember) readWords() []uint64 {
 }
 
 type textureBatch struct {
-	ID, Inst, Task uint64
-	Wave           waveHandle
-	Members        []textureMember
-	NonTemporal    bool
-	FirstRead      bool // first real read batch of this instruction
-	ReadDepth      int  // on its last real read batch only
-	HandedOffAt    timing.VTimeInPicoSec
-	Last           bool
-	ZeroLanes      uint64 // local BUFFER bounds result; these lanes issue no memory requests
+	ID, Inst, Task   uint64
+	Wave             waveHandle
+	Members          []textureMember
+	NonTemporal      bool
+	FirstRead        bool // first real read batch of this instruction
+	ReadDepth        int  // on its last real read batch only
+	HandedOffAt      timing.VTimeInPicoSec
+	StoreDataReadyAt timing.VTimeInPicoSec // zero for batches without modeled write payload service
+	Last             bool
+	ZeroLanes        uint64 // local BUFFER bounds result; these lanes issue no memory requests
 }
 
 // Every batch reserves a return record, including local bounds completions.
@@ -127,6 +134,9 @@ type textureState struct {
 	FirstReadWrittenAt  timing.VTimeInPicoSec // batches retire in instruction order
 	ReadNoticeAt        timing.VTimeInPicoSec // next CU-wide read-completion notification
 	Partial             []partialTextureValue // only for values crossing a cache block
+
+	WaitingForStoreData  bool   // distinguishes the payload resource from member credits
+	StoreDataFreeQuarter uint64 // end of the last shared write-data issue reservation
 }
 
 func (s *textureState) initialize(c *Comp) {
@@ -212,6 +222,7 @@ func (u *textureUnit) enterTA() bool {
 	}
 	b := s.Pending[0]
 	b.Task = u.pipelineTask(b.Inst, "TA")
+	u.reserveStoreData(&b)
 	s.TA.Push(b)
 	s.Pending[0] = textureBatch{}
 	s.Pending = s.Pending[1:]
@@ -232,7 +243,7 @@ func (u *textureUnit) issue() bool {
 		return false
 	}
 	if wait := u.issueWait(b); wait != "" {
-		return wait == tasks.MilestoneKindHardwareResource && u.signalStorePressure(b)
+		return wait == tasks.MilestoneKindHardwareResource && !s.WaitingForStoreData && u.signalStorePressure(b)
 	}
 	s.PressureSent = false
 	if b.ZeroLanes != 0 {
@@ -311,23 +322,31 @@ func (u *textureUnit) releaseTA(id uint64) {
 func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 	s := u.state()
 	var wait tasks.MilestoneKind
+	payload := b.StoreDataReadyAt > u.cu.CurrentTime()
 	switch {
+	case payload:
+		u.cu.comp.TickAt(b.StoreDataReadyAt)
+		wait = tasks.MilestoneKindHardwareResource
 	case s.InFlight+b.slots() > u.cu.InFlightVectorMemAccessLimit:
 		wait = tasks.MilestoneKindHardwareResource
 	case b.ZeroLanes == 0 && !u.port().CanSend():
 		wait = tasks.MilestoneKindNetworkBusy
 	}
-	if b.Task != 0 && (s.TAWait == "" || s.TAWait != wait) {
+	if b.Task != 0 && (s.TAWait == "" || s.TAWait != wait || s.WaitingForStoreData != payload) {
 		kind, what := s.TAWait, u.port().Name()
 		switch kind {
 		case "":
 			kind, what = tasks.MilestoneKindWork, u.cu.comp.Name()+".TA"
 		case tasks.MilestoneKindHardwareResource:
 			what = u.cu.comp.Name() + ".vmem-inflight-reg"
+			if s.WaitingForStoreData {
+				what = u.cu.comp.Name() + ".TA.store-data"
+			}
 		}
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: kind, What: what})
 		s.TAWait = wait
 	}
+	s.WaitingForStoreData = payload
 	return wait
 }
 

@@ -38,6 +38,17 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    CU cycle, including store batches. The last batch decrements the wave's
    memory counters and completes the instruction.
 
+For temporal stores, TA also reserves CU-shared write-data bandwidth at batch
+admission. A tag round selects one line from each tag bank. Within a round,
+each line can supply its dirty dword positions in parallel, but two lines
+using the same position require separate beats. The sum of those beats across
+tag rounds sets the service demand. The MI300X calibration allocates seven
+quarter cycles for the first beat and two more for each additional beat.
+After issue, the data pipeline has 30 cycles of latency that overlap later
+batches and TA address generation. A batch leaves TA once both paths are
+ready and the ROB link accepts it. Only the existing TA slots hold reservations.
+These are effective service parameters fitted to temporal dword stores.
+
 For a load, the scheduler also models when a zero vector count becomes
 visible to `s_waitcnt vmcnt(0)`. A single load's completion time is the latest
 of its last read handoff plus 76 cycles, first read batch writeback plus 24
