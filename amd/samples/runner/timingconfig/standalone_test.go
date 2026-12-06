@@ -314,6 +314,10 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 	if c.Spec.BankLatency != 13 {
 		t.Errorf("%s: vector L1 bank latency = %d cycles, want 13", c.Name(), c.Spec.BankLatency)
 	}
+	if s := c.Spec; s.StoreBufferEntries != 256 || s.SectorIssueInterval != 2 || s.StoreAcksPerCycle != 2 {
+		t.Errorf("%s: unexpected store buffer %d, sector interval %d, acks %d",
+			c.Name(), s.StoreBufferEntries, s.SectorIssueInterval, s.StoreAcksPerCycle)
+	}
 }
 
 func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
@@ -326,8 +330,14 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 			checkTextureWiring(t, c, mi300x)
 		case *vectorat.Comp:
 			ats++
-			if !mi300x || c.Spec.ReadBanks != 8 || c.Spec.ReadReplayCycles != 5 {
+			if !mi300x || len(c.Ports.StoreData) != 1 || c.Ports.StoreData[0].Connection() == nil ||
+				c.Spec.ReadBanks != 8 || c.Spec.ReadReplayCycles != 5 {
 				t.Fatalf("%s: unexpected vector AT read return timing", c.Name())
+			}
+			// The payload meets its address after the link, directory and 13-cycle bank.
+			if s := c.Spec; !s.StoreDataSerial || s.StoreDataEntries != 6 || s.StoreLanesPerBeat != 4 ||
+				s.StoreBankLatency != 17 {
+				t.Fatalf("%s: unexpected vector AT store data timing", c.Name())
 			}
 		case *vectorrob.Comp:
 			robs++
@@ -344,14 +354,21 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	t.Helper()
 	if mi300x {
-		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
+		want := cu.TextureSpec{
+			StorePairEntries: 1, StoreAddressEntries: 16, StoreDataEntries: 6,
+			TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
-			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3}
-		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
+			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
+			FairIssue: true, StoreDataLatency: 8, StoreDataSerial: true, StoreLanesPerBeat: 4,
+			StoreReply: true, StoreNoticeLatency: 24,
+			StoreBufferEntries: 256, StoreSectorInterval: 2, StoreAcksPerCycle: 2}
+		if c.Spec.Texture != want || len(c.Ports.StoreData) != 1 || c.Spec.StoreDataTarget == "" ||
+			c.Ports.StoreData[0].Connection() == nil || len(c.Ports.VectorBatch) != 1 ||
+			c.Ports.VectorBatch[0].Connection() == nil ||
 			c.Ports.VectorMem.Connection() != nil {
 			t.Fatalf("%s: incorrect batch port or timing", c.Name())
 		}
-	} else if len(c.Ports.VectorBatch) != 0 || c.Ports.VectorMem.Connection() == nil {
+	} else if len(c.Ports.VectorBatch) != 0 || len(c.Ports.StoreData) != 0 || c.Ports.VectorMem.Connection() == nil {
 		t.Fatalf("%s: incorrect scalar vector-memory path", c.Name())
 	}
 }

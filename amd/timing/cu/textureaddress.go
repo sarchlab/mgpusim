@@ -2,10 +2,12 @@ package cu
 
 import (
 	"encoding/binary"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
@@ -35,6 +37,12 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal})
 				members = members[n:]
 			}
+		}
+	}
+	if !u.addresses.isLoadInst(op.Inst()) && !op.Inst().NonTemporal {
+		u.planStoreSectors(batches)
+		for i := range batches {
+			batches[i].StoreReply = u.cu.comp.Spec.Texture.StoreReply
 		}
 	}
 	// Only real read batches participate in the completion notification.
@@ -112,6 +120,9 @@ func (u *textureUnit) planLane(
 				})
 			} else {
 				p := m.Message.Payload.(memprotocol.WriteReq)
+				if word == 0 && offset == 0 {
+					m.StoreLanes++
+				}
 				copy(p.Data[inLine:inLine+n], value[offset:offset+n])
 				for j := range n {
 					p.DirtyMask[inLine+j] = true
@@ -149,4 +160,47 @@ func (u *textureUnit) lineMember(
 	}
 	members = append(members, textureMember{Message: msg})
 	return members, &members[len(members)-1]
+}
+
+// Keep all the original TA batches and cache-line members. Sectors describe
+// which of their bytes contribute to each lower write.
+func (u *textureUnit) planStoreSectors(batches []textureBatch) {
+	type sectorPlan struct {
+		id      uint64
+		members int
+	}
+	byAddress := make(map[uint64]*sectorPlan)
+	for _, batch := range batches {
+		for i := range batch.Members {
+			member := &batch.Members[i]
+			write := member.Message.Payload.(memprotocol.WriteReq)
+			for off := 0; off < len(write.Data); off += vectorcacheprotocol.StoreSectorBytes {
+				end := min(off+vectorcacheprotocol.StoreSectorBytes, len(write.Data))
+				if !slices.Contains(write.DirtyMask[off:end], true) {
+					continue
+				}
+				addr := write.Address + uint64(off)
+				plan := byAddress[addr]
+				if plan == nil {
+					plan = &sectorPlan{id: u.cu.comp.NewID()}
+					byAddress[addr] = plan
+				}
+				plan.members++
+				member.Sectors = append(member.Sectors, vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off})
+			}
+		}
+	}
+	store, members := u.cu.comp.NewID(), 0
+	for _, batch := range batches {
+		members += len(batch.Members)
+	}
+	for _, batch := range batches {
+		for _, member := range batch.Members {
+			addr := member.Message.Payload.(memprotocol.WriteReq).Address
+			for i, s := range member.Sectors {
+				member.Sectors[i].Members = byAddress[addr+uint64(s.Offset)].members
+				member.Sectors[i].Store, member.Sectors[i].StoreMembers = store, members
+			}
+		}
+	}
 }

@@ -66,6 +66,7 @@ func (m *pipeline) hold(s pageSpan) {
 		s.Last = max(s.Last, h.Last)
 	}
 	c.State.Held = append(kept, s)
+	m.releaseStoreMembers(&s)
 	// A partially issued translation may still have unsent children. Keep
 	// already-issued accesses alive for the Hold ACK, and retranslate the
 	// remaining members after Release.
@@ -163,6 +164,8 @@ func (m *pipeline) command() bool {
 		}
 		c.State.Holds = append(c.State.Holds, pendingHold{Command: msg, Spans: spans})
 	case memcontrolprotocol.CmdDrain:
+		m.resumeStoreTiming()
+		m.releaseStoreMembers(nil)
 		c.State.ControlState, c.State.Drain = draining, msg
 	default:
 		if !c.Ports.Control.CanSend() {
@@ -181,8 +184,12 @@ func (m *pipeline) applyCommand(r memcontrolprotocol.Req) string {
 	case memcontrolprotocol.CmdReset:
 		m.reset()
 	case memcontrolprotocol.CmdPause:
+		if c.State.ControlState != paused {
+			c.State.PausedAt = c.CurrentTime()
+		}
 		c.State.ControlState = paused
 	case memcontrolprotocol.CmdEnable:
+		m.resumeStoreTiming()
 		c.State.ControlState = enabled
 	case memcontrolprotocol.CmdRelease:
 		for _, s := range m.spans(r) {
@@ -192,6 +199,18 @@ func (m *pipeline) applyCommand(r memcontrolprotocol.Req) string {
 		reason = memcontrolprotocol.ErrUnsupported
 	}
 	return reason
+}
+
+func (m *pipeline) resumeStoreTiming() {
+	c := m.c
+	if c.State.ControlState == paused {
+		for i := range c.State.Groups {
+			g := &c.State.Groups[i]
+			if g.PayloadID != 0 && g.translated() {
+				g.TranslatedAt += c.CurrentTime() - c.State.PausedAt
+			}
+		}
+	}
 }
 
 func (m *pipeline) completeHolds() bool {
@@ -251,8 +270,9 @@ func (m *pipeline) reset() {
 	for i := range c.State.Holds {
 		c.State.Holds[i].Canceled = true
 	}
-	c.State = State{Holds: c.State.Holds, NumFaults: c.State.NumFaults}
-	for _, port := range []messaging.Port{c.Ports.Top, c.Ports.Translation, c.Ports.Bottom} {
+	ingress := m.resetStoreData()
+	c.State = State{Holds: c.State.Holds, NumFaults: c.State.NumFaults, StoreIngress: ingress}
+	for _, port := range []messaging.Port{c.Ports.Translation, c.Ports.Bottom} {
 		for {
 			if _, ok := port.RetrieveIncoming(); !ok {
 				break

@@ -3,6 +3,7 @@ package vectorat
 import (
 	"slices"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -31,6 +32,8 @@ func (m *pipeline) Handle(timing.Event) bool {
 		}
 		progress = true
 	}
+	progress = m.sendStoreFlushes() || progress
+	progress = m.acceptStoreData() || progress
 	progress = m.issueMemory() || progress
 	// Backpressure at Translation retains the unsent part of the last
 	// arbitrated round. A held page does not block work for unrelated pages.
@@ -57,9 +60,26 @@ func (m *pipeline) hasBankWork() bool {
 
 func (m *pipeline) admit() bool {
 	c := m.c
-	env, ok := c.Ports.Top.RetrieveIncoming()
+	env, ok := c.Ports.Top.PeekIncoming()
 	if !ok {
 		return false
+	}
+	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok && w.PayloadID != 0 {
+		if c.Spec.StorePairEntries == 0 {
+			panic("vector AT: separate store data requires its data link")
+		}
+		if w.PayloadID <= c.State.StoreIngress.DiscardThrough {
+			c.Ports.Top.RetrieveIncoming()
+			return true
+		}
+		if !m.canAcceptStoreAddress(w.PayloadID) {
+			return false
+		}
+	}
+	c.Ports.Top.RetrieveIncoming()
+	if _, flush := env.Payload.(vectorbatch.FlushStoreMembers); flush {
+		m.releaseStoreMembers(nil)
+		return true
 	}
 	g := plan(c.Spec, env, vectorbatch.Requests(env))
 	g.InTask = c.TaskTracker().StartReqIn(c, env)
@@ -67,6 +87,7 @@ func (m *pipeline) admit() bool {
 		sl := &g.Slots[i]
 		sl.InTask = c.TaskTracker().StartReqIn(c, sl.Req)
 	}
+	m.pairEarlyData(&g)
 	c.State.Groups = append(c.State.Groups, g)
 	return true
 }
@@ -139,6 +160,7 @@ func (m *pipeline) receiveTranslation() bool {
 				return true
 			}
 			q.Phase, q.PAddr = translated, r.Page.PAddr
+			g.TranslatedAt = c.CurrentTime()
 			return true
 		}
 	}
@@ -150,6 +172,11 @@ func (m *pipeline) issueMemory() bool {
 	n := 0
 	for i := range c.State.Groups {
 		g := &c.State.Groups[i]
+		if g.PayloadID != 0 {
+			// A translated but unpaired store still precedes later memory
+			// accesses. Their tag and translation work can continue.
+			break
+		}
 		for j := range g.Lookups {
 			q := &g.Lookups[j]
 			if q.Phase != translated {
@@ -189,6 +216,8 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 		req.Payload = p
 		if s.NonTemporal {
 			req.Payload = vectorcacheprotocol.NTWriteReq(p)
+		} else if len(s.Sectors) > 0 && singleCache(c.Spec.Bottom) {
+			req.Payload = vectorcacheprotocol.SectorWriteReq{Write: p, Sectors: s.Sectors, Flush: s.FlushStore}
 		}
 		req.TrafficBytes += len(p.Data)
 	}
@@ -197,6 +226,20 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 		What: c.Ports.Bottom.Name()})
 	s.MemTask = c.TaskTracker().StartReqOut(c, req, s.InTask)
 	c.Ports.Bottom.Send(req)
+}
+
+// Independent caches cannot gather members routed to another destination.
+func singleCache(route mem.AddressMapper) bool {
+	first := route.Destinations[0]
+	if route.RangeHigh != 0 && route.Fallback != first {
+		return false
+	}
+	for _, dst := range route.Destinations[1:] {
+		if dst != first {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *pipeline) receiveMemory() bool {
@@ -272,4 +315,49 @@ func (m *pipeline) retire() bool {
 		return true
 	}
 	return false
+}
+
+// Release arrived bytes on an actual upstream credit stall, drain, or page
+// hold. Already-sent physical writes are named by request ID. Members still
+// awaiting translation carry the release flag when they eventually issue.
+func (m *pipeline) releaseStoreMembers(span *pageSpan) {
+	c := m.c
+	var dests []messaging.RemotePort
+	ids := make(map[messaging.RemotePort][]uint64)
+	for i := range c.State.Groups {
+		for j := range c.State.Groups[i].Slots {
+			s := &c.State.Groups[i].Slots[j]
+			if len(s.Sectors) == 0 || s.FlushStore || s.Reply.ID != 0 {
+				continue
+			}
+			pid, addr := address(s.Req)
+			page := addr >> c.Spec.Log2PageSize << c.Spec.Log2PageSize
+			if span != nil && !span.contains(pid, page) {
+				continue
+			}
+			s.FlushStore = true
+			if s.MemID != 0 {
+				dst := c.Spec.Bottom.Find(s.PhysicalAddress)
+				if len(ids[dst]) == 0 {
+					dests = append(dests, dst)
+				}
+				ids[dst] = append(ids[dst], s.MemID)
+			}
+		}
+	}
+	for _, dst := range dests {
+		c.State.StoreFlushes = append(c.State.StoreFlushes, messaging.Msg{
+			ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst,
+			TrafficBytes: 4, Payload: vectorcacheprotocol.FlushStoreMembers{IDs: ids[dst]}})
+	}
+}
+
+func (m *pipeline) sendStoreFlushes() bool {
+	c := m.c
+	if len(c.State.StoreFlushes) == 0 || !c.Ports.Bottom.CanSend() {
+		return false
+	}
+	c.Ports.Bottom.Send(c.State.StoreFlushes[0])
+	c.State.StoreFlushes = slices.Delete(c.State.StoreFlushes, 0, 1)
+	return true
 }

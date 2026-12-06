@@ -135,6 +135,16 @@ func (m *pipeline) resume(now uint64) {
 			}
 		}
 	}
+	for i, at := range s.SectorIssueAt {
+		if at > s.PausedAt {
+			s.SectorIssueAt[i] += now - s.PausedAt
+		}
+	}
+	for store, at := range s.StoreIssueAt {
+		if at > s.PausedAt {
+			s.StoreIssueAt[store] += now - s.PausedAt
+		}
+	}
 	s.Paused = false
 }
 func (m *pipeline) ack(msg messaging.Msg, err string) {
@@ -152,6 +162,11 @@ func (m *pipeline) reset() {
 		}
 		c.TaskTracker().EndTask(t.WorkTask)
 		c.TaskTracker().EndReqIn(t.InTask)
+	}
+	for _, w := range c.State.SectorWrites {
+		if w.OutID != 0 {
+			c.TaskTracker().EndReqOut(w.Task)
+		}
 	}
 	c.State = State{}
 	c.State.Initialize(c)

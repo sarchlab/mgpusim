@@ -151,6 +151,7 @@ func (b *Builder) equipScheduler(cu *ComputeUnit) {
 	issueArbitor := NewIssueArbiter(cu)
 	issueArbitor.scoreboardEnabled = b.spec.RegisterScoreboard
 	issueArbitor.rotation = b.spec.IssueRotation
+	issueArbitor.fairVectorMem = b.spec.Texture.FairIssue
 	scheduler := NewScheduler(cu, fetchArbitor, issueArbitor)
 	scheduler.scoreboardEnabled = b.spec.RegisterScoreboard
 	scheduler.uniformVALUCycles = b.spec.UniformVALUCycles

@@ -484,6 +484,9 @@ func (b *Builder) connectVectorMem() {
 			vectorPort = cuComp.Ports.VectorBatch[0]
 		}
 		b.connectWithDirectConnection(vectorPort, robTop)
+		if b.texture.StorePairEntries > 0 {
+			b.connectWithDirectConnection(cuComp.Ports.StoreData[0], b.sa.L1VBatchATs[i].Ports.StoreData[0])
+		}
 
 		b.connectWithDirectConnection(
 			robBottom, atTop)
@@ -630,6 +633,9 @@ func (b *Builder) buildCUs() {
 
 		robTop, _ := b.vectorROBPorts(i)
 		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{robTop.AsRemote()}}
+		if b.texture.StorePairEntries > 0 {
+			spec.StoreDataTarget = b.sa.L1VBatchATs[i].Ports.StoreData[0].AsRemote()
+		}
 		resources := cu.Resources{Sampler: b.sampler}
 		if b.aluBuilder != nil {
 			resources.ALU = b.aluBuilder()
@@ -655,6 +661,9 @@ func (b *Builder) buildCUs() {
 			computeUnit.BindPort(cu.VectorBatchPortName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
 		}
 
+		if b.texture.StorePairEntries > 0 {
+			b.buildPort(computeUnit, "StoreData[0]", 1)
+		}
 		b.sa.CUs = append(b.sa.CUs, computeUnit)
 	}
 }
@@ -745,6 +754,17 @@ func (b *Builder) vectorATPorts(i int) (messaging.Port, messaging.Port, messagin
 	return p.Top, p.Bottom, p.Translation
 }
 
+// A store payload meets its address at the L1 data banks: the AT-to-L1 link,
+// the directory, and the bank latency with its queue cycle after translation.
+func (b *Builder) l1vStoreBankLatency() int {
+	bank := 20
+	if b.l1vBankLatency > 0 {
+		bank = b.l1vBankLatency
+	}
+	const link, directory, queue = 1, 2, 1
+	return link + directory + bank + queue
+}
+
 func (b *Builder) buildL1VAddressTranslators() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VAddrTrans[%d]", b.name, i)
@@ -753,6 +773,14 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.Freq, spec.DeviceID = b.freq, b.gpuID
 			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
 			spec.BatchWidth = b.texture.BatchWidth
+			spec.StorePairEntries = b.texture.StorePairEntries
+			spec.StoreAddressEntries = b.texture.StoreAddressEntries
+			spec.StoreDataEntries = b.texture.StoreDataEntries
+			spec.StoreDataSerial = b.texture.StoreDataSerial
+			spec.StoreLanesPerBeat = b.texture.StoreLanesPerBeat
+			if spec.StoreDataSerial {
+				spec.StoreBankLatency = b.l1vStoreBankLatency()
+			}
 			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.TextureCaches[i].Ports.Top.AsRemote()}}
@@ -762,6 +790,9 @@ func (b *Builder) buildL1VAddressTranslators() {
 			b.buildPort(at, "Bottom", spec.Width)
 			b.buildPort(at, "Translation", spec.Width)
 			b.buildPort(at, "Control", ctrlPortBufSize)
+			if spec.StorePairEntries > 0 {
+				b.buildPort(at, "StoreData[0]", 1)
+			}
 			b.sa.L1VBatchATs = append(b.sa.L1VBatchATs, at)
 			continue
 		}
@@ -890,6 +921,8 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		NumSets: spec.NumSets, NumWays: spec.NumWays, NumBanks: spec.NumBanks, SetIndexing: spec.SetIndexing,
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
+		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
+		StoreAcksPerCycle: b.texture.StoreAcksPerCycle,
 	}
 	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
 	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).

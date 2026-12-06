@@ -1,0 +1,269 @@
+package vectorcache
+
+import (
+	"slices"
+
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/tasks"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
+)
+
+// sectorWrite holds only bytes whose original member has passed L1 directory
+// issue. A pressure flush closes this packet; later members start another.
+type sectorWrite struct {
+	Group, OutID, Task, ParentTask uint64
+	Store                          uint64 // the instruction this packet gathers for
+	Write                          memprotocol.WriteReq
+	Members                        []uint64
+	Ready                          bool
+}
+
+// With StoreBufferEntries the L1 store buffer holds a store instruction until
+// every member has arrived and then streams it to the lower cache.
+func (m *pipeline) storeBuffer() bool { return m.c.Spec.StoreBufferEntries > 0 }
+
+func (m *pipeline) gatherSectors(t *transaction, req vectorcacheprotocol.SectorWriteReq) {
+	c := m.c
+	if len(req.Sectors) == 0 {
+		panic("vector L1 store missing sector selection")
+	}
+	if c.State.SectorMembersSeen == nil {
+		c.State.SectorMembersSeen = make(map[uint64]int)
+	}
+	for _, sector := range req.Sectors {
+		lo := sector.Offset
+		end := min(lo+vectorcacheprotocol.StoreSectorBytes, len(req.Write.Data))
+		if sector.ID == 0 || sector.Members < 1 || lo < 0 || lo >= end || lo%vectorcacheprotocol.StoreSectorBytes != 0 {
+			panic("invalid vector L1 store sector")
+		}
+		w := m.openSector(t, sector, lo, end)
+		w.mergeBytes(req.Write, lo, end)
+		w.Members = append(w.Members, t.Request.ID)
+		seen := c.State.SectorMembersSeen[sector.ID] + 1
+		if seen == sector.Members {
+			delete(c.State.SectorMembersSeen, sector.ID)
+			w.Ready = !m.storeBuffer() || sector.Store == 0
+		} else {
+			c.State.SectorMembersSeen[sector.ID] = seen
+		}
+		if t.FlushSectors || m.blockedByControl(t) {
+			w.Ready = true
+		}
+		t.PendingSectors++
+		t.UnsentSectors++
+	}
+	// The store buffer drains an instruction once all of it has arrived.
+	if first := req.Sectors[0]; m.storeBuffer() && first.Store != 0 {
+		if c.State.StoreMembersSeen == nil {
+			c.State.StoreMembersSeen = make(map[uint64]int)
+		}
+		c.State.StoreMembersSeen[first.Store]++
+		if c.State.StoreMembersSeen[first.Store] == first.StoreMembers {
+			delete(c.State.StoreMembersSeen, first.Store)
+			for i := range c.State.SectorWrites {
+				if w := &c.State.SectorWrites[i]; w.Store == first.Store {
+					w.Ready = true
+				}
+			}
+		}
+	}
+	t.Phase = waitingLower
+}
+
+func (w *sectorWrite) mergeBytes(src memprotocol.WriteReq, lo, end int) {
+	for j, data := range src.Data[lo:end] {
+		if src.DirtyMask == nil || src.DirtyMask[lo+j] {
+			w.Write.Data[j] = data
+			w.Write.DirtyMask[j] = true
+		}
+	}
+}
+
+func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSector, lo, end int) *sectorWrite {
+	s := &m.c.State
+	addr := t.Address + uint64(lo)
+	for i := len(s.SectorWrites) - 1; i >= 0; i-- {
+		w := &s.SectorWrites[i]
+		if w.Write.Address != addr || w.Write.PID != t.PID {
+			continue
+		}
+		if w.Group == sector.ID && !w.Ready {
+			return w
+		}
+		// A different store now writes the same physical sector. Do not
+		// reorder its bytes past a previously gathered write.
+		w.Ready = true
+		break
+	}
+	s.SectorWrites = append(s.SectorWrites, sectorWrite{Group: sector.ID, Store: sector.Store, ParentTask: t.InTask,
+		Write: memprotocol.WriteReq{
+			Address: addr, PID: t.PID, Data: make([]byte, end-lo), DirtyMask: make([]bool, end-lo),
+		}})
+	return &s.SectorWrites[len(s.SectorWrites)-1]
+}
+
+func (m *pipeline) flushMember(id uint64) {
+	for i := range m.c.State.Active {
+		t := &m.c.State.Active[i]
+		if t.Request.ID == id {
+			t.FlushSectors = true
+			break
+		}
+	}
+	for i := range m.c.State.SectorWrites {
+		w := &m.c.State.SectorWrites[i]
+		if !w.Ready && slices.Contains(w.Members, id) {
+			w.Ready = true
+		}
+	}
+}
+
+// A store member occupies the store buffer until its last gathered sector has
+// left for the lower cache; after that it only waits for acknowledgements.
+func (m *pipeline) full(msg messaging.Msg) bool {
+	if !m.storeBuffer() {
+		return len(m.c.State.Active) >= m.c.Spec.MaxInFlightRequests
+	}
+	_, incomingStore := msg.Payload.(vectorcacheprotocol.SectorWriteReq)
+	used := 0
+	for _, t := range m.c.State.Active {
+		_, bufferedStore := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq)
+		if bufferedStore != incomingStore {
+			continue
+		}
+		if bufferedStore && t.PendingSectors > 0 && t.UnsentSectors == 0 {
+			continue
+		}
+		used++
+	}
+	if incomingStore {
+		return used >= m.c.Spec.StoreBufferEntries
+	}
+	return used >= m.c.Spec.MaxInFlightRequests
+}
+
+// A draining store buffer frees entries by itself; flushing it would only
+// split the sectors of the stores still arriving.
+func (m *pipeline) sectorsDraining() bool {
+	if !m.storeBuffer() {
+		return false
+	}
+	for _, w := range m.c.State.SectorWrites {
+		if w.Ready {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *pipeline) flushGathered() {
+	for i := range m.c.State.SectorWrites {
+		m.c.State.SectorWrites[i].Ready = true
+	}
+}
+
+// A conventional write sharing a line cannot pass gathered bytes which have
+// not yet entered the lower link.
+func (m *pipeline) flushOlderSectors(t *transaction) bool {
+	wait := false
+	for i := range m.c.State.SectorWrites {
+		w := &m.c.State.SectorWrites[i]
+		if w.OutID == 0 && w.Write.PID == t.PID && w.Write.Address>>m.c.Spec.Log2BlockSize == t.Line>>m.c.Spec.Log2BlockSize {
+			w.Ready = true
+			wait = true
+		}
+	}
+	return wait
+}
+
+// Ready sectors leave oldest first. With an issue interval, each line parity
+// is one egress lane that takes a sector every interval. A buffered store
+// instruction streams its sectors in turn: one beat for each member with bytes
+// in the sector and one closing beat.
+func (m *pipeline) issueSectors(credits int, now uint64) bool {
+	c := m.c
+	n := 0
+	for store, at := range c.State.StoreIssueAt {
+		if at <= now {
+			delete(c.State.StoreIssueAt, store)
+		}
+	}
+	for i := range c.State.SectorWrites {
+		w := &c.State.SectorWrites[i]
+		if !w.Ready || w.OutID != 0 || m.hasOlderUnsentSector(i) {
+			continue
+		}
+		if n == credits || !c.Ports.Bottom.CanSend() {
+			break
+		}
+		if at := c.State.StoreIssueAt[w.Store]; at > now {
+			m.wake(at)
+			continue
+		}
+		if c.Spec.SectorIssueInterval > 0 {
+			lane := &c.State.SectorIssueAt[w.Write.Address>>c.Spec.Log2BlockSize&1]
+			if *lane > now {
+				m.wake(*lane)
+				continue
+			}
+			*lane = now + uint64(c.Spec.SectorIssueInterval)
+		}
+		if m.storeBuffer() && w.Store != 0 {
+			if c.State.StoreIssueAt == nil {
+				c.State.StoreIssueAt = make(map[uint64]uint64)
+			}
+			c.State.StoreIssueAt[w.Store] = now + uint64(1+len(w.Members))
+		}
+		msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom.Find(w.Write.Address),
+			Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
+		w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
+		c.Ports.Bottom.Send(msg)
+		for j := range c.State.Active {
+			if t := &c.State.Active[j]; slices.Contains(w.Members, t.Request.ID) {
+				t.UnsentSectors--
+			}
+		}
+		n++
+	}
+	return n > 0
+}
+
+// A throttled store may be passed only by packets for other sectors.
+func (m *pipeline) hasOlderUnsentSector(index int) bool {
+	packet := &m.c.State.SectorWrites[index]
+	for i := 0; i < index; i++ {
+		older := &m.c.State.SectorWrites[i]
+		if older.OutID == 0 && older.Write.Address == packet.Write.Address && older.Write.PID == packet.Write.PID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *pipeline) receiveSector(msg messaging.Msg) bool {
+	c := m.c
+	for i, w := range c.State.SectorWrites {
+		if w.OutID == 0 || w.OutID != msg.RspTo {
+			continue
+		}
+		if _, ok := msg.Payload.(memprotocol.WriteDoneRsp); !ok {
+			panic("vector L1 expected sector write acknowledgement")
+		}
+		for j := range c.State.Active {
+			t := &c.State.Active[j]
+			if !slices.Contains(w.Members, t.Request.ID) {
+				continue
+			}
+			m.milestone(t, tasks.MilestoneKindDependency, ".Bottom")
+			t.PendingSectors--
+			if t.PendingSectors == 0 && t.Phase == waitingLower {
+				t.Phase = complete
+			}
+		}
+		c.TaskTracker().EndReqOut(w.Task)
+		c.State.SectorWrites = slices.Delete(c.State.SectorWrites, i, i+1)
+		return true
+	}
+	return false
+}

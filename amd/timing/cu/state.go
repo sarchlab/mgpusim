@@ -19,6 +19,7 @@ type InstructionState struct {
 }
 type WaveState struct {
 	VectorReadVisibleAt timing.VTimeInPicoSec // zero-count wait must observe all completed reads
+	VectorIssuedAt      timing.VTimeInPicoSec // issue of its latest vector memory instruction
 	ID                  uint64
 	Generation          uint32
 	Group, Index        int
@@ -152,9 +153,6 @@ func (s *State) AfterCheckpointLoad(c *Comp) {
 	if c.Spec.Texture.enabled() {
 		s.Texture.TA.BindClock(c)
 		s.Texture.TD.BindClock(c)
-		if c.Spec.Texture.StoreAckLatency > 0 {
-			s.Texture.StoreAcks.BindClock(c)
-		}
 		return
 	}
 	s.VectorUnit.InstructionsPipeline.BindClock(c)

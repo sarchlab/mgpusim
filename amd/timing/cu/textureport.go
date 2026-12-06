@@ -4,6 +4,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 )
 
 // NewTAOutputPort presents the last TA stage directly to the vector ROB link.
@@ -24,7 +25,7 @@ type taOutputPort struct{ *twowaybuffered.Port }
 // the next CU tick without inserting a bubble.
 func (p *taOutputPort) RetrieveOutgoing() (messaging.Msg, bool) {
 	msg, ok := p.Port.RetrieveOutgoing()
-	if ok {
+	if _, flush := msg.Payload.(vectorbatch.FlushStoreMembers); ok && !flush {
 		unit := MiddlewareOf(p.Owner().(*Comp)).VectorMemUnit.(*textureUnit)
 		unit.releaseTA(msg.ID)
 	}

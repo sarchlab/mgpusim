@@ -46,6 +46,8 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	// StoreDataTarget is the paired vector AT on the optional temporal store-data link.
+	StoreDataTarget messaging.RemotePort `json:"store_data_target,omitempty"`
 	// VectorMemModules selects the destination for vector memory requests.
 	VectorMemModules mem.AddressMapper `json:"vector_mem_modules"`
 	// InstMem and ScalarMem are fixed request destinations, supplied before Build.
@@ -252,8 +254,9 @@ type Resources struct {
 // Comp is the timing ComputeUnit component.
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 type Ports struct {
-	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cu"`
-	InstMem messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	StoreData []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata.sender"`
+	Top       messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cu"`
+	InstMem   messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	// InstPrefetch holds the instruction-prefetch requester port when
 	// Spec.InstPrefetchLines is positive, and nothing otherwise.
 	InstPrefetch []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
@@ -270,6 +273,10 @@ func (m *Middlewares) Initialize(c *Comp) {
 		panic("cu: VectorMemModules: " + err.Error())
 	}
 	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
+	paired := c.Spec.Texture.StorePairEntries > 0
+	if len(c.Ports.StoreData) > 1 || paired != (len(c.Ports.StoreData) == 1) || paired != (c.Spec.StoreDataTarget != "") {
+		panic("cu: invalid temporal store data port configuration")
+	}
 	if c.Spec.Texture.enabled() {
 		validateTextureRoute(c.Spec.VectorMemModules)
 	}
