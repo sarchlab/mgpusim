@@ -67,20 +67,24 @@ func (u *textureUnit) writeback() bool {
 		u.publishReadCompletion(b)
 	}
 	if b.Last {
-		w := u.cu.wave(b.Wave)
-		if b.StoreReply {
-			// The count drops here; a zero-count wait sees it after the notice.
-			notice := timing.VTimeInPicoSec(u.cu.comp.Spec.Texture.StoreNoticeLatency) * u.cu.comp.Spec.Freq.Period()
-			w.state().VectorReadVisibleAt = max(w.state().VectorReadVisibleAt, u.cu.CurrentTime()+notice)
-		}
-		if u.cu.instruction(b.Inst).FormatType == insts.FLAT {
-			w.execution().OutstandingScalarMemAccess--
-		}
-		w.execution().OutstandingVectorMemAccess--
-		u.cu.markInstDataReturned(b.Inst, "TD")
-		u.cu.completeInstruction(w, b.Inst)
+		u.completeTextureInstruction(b)
 	}
 	return true
+}
+
+func (u *textureUnit) completeTextureInstruction(b textureBatch) {
+	w := u.cu.wave(b.Wave)
+	if b.StoreReply {
+		// The count drops here; a zero-count wait sees it after the notice.
+		notice := timing.VTimeInPicoSec(u.cu.comp.Spec.Texture.StoreNoticeLatency) * u.cu.comp.Spec.Freq.Period()
+		w.state().VectorReadVisibleAt = max(w.state().VectorReadVisibleAt, u.cu.CurrentTime()+notice)
+	}
+	if u.cu.instruction(b.Inst).FormatType == insts.FLAT {
+		w.execution().OutstandingScalarMemAccess--
+	}
+	w.execution().OutstandingVectorMemAccess--
+	u.cu.markInstDataReturned(b.Inst, "TD")
+	u.cu.completeInstruction(w, b.Inst)
 }
 
 // Destination is the next unexamined lane in this local zero-write batch.

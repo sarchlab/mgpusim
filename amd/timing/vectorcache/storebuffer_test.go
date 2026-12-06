@@ -9,6 +9,7 @@ import (
 )
 
 func newStoreBufferRig(t *testing.T) *rig {
+	t.Helper()
 	r := newRig(t)
 	r.c.Spec.StoreBufferEntries, r.c.Spec.SectorIssueInterval, r.c.Spec.StoreAcksPerCycle = 8, 2, 2
 	return r

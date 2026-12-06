@@ -133,7 +133,8 @@ func (m *Middlewares) Initialize(c *Comp) {
 		(s.StorePairEntries > 0) != (len(c.Ports.StoreData) == 1) || len(c.Ports.StoreData) > 1 {
 		panic("vector AT: invalid store-data port configuration")
 	}
-	if s.StoreBankLatency < 0 || (s.StoreDataSerial && s.StorePairEntries == 0) || (s.StoreBankLatency > 0 && !s.StoreDataSerial) {
+	if s.StoreBankLatency < 0 || (s.StoreDataSerial && s.StorePairEntries == 0) ||
+		(s.StoreBankLatency > 0 && !s.StoreDataSerial) {
 		panic("vector AT: invalid serial store-data configuration")
 	}
 	if s.ReadReplayCycles < 0 || (s.ReadReplayCycles > 0 && s.ReadBanks == 0) || s.ReadBanks < 0 ||

@@ -158,8 +158,8 @@ type textureState struct {
 	Wave                              waveHandle     // decoded wave waiting to generate addresses
 	Pending                           []textureBatch // unsent suffix of one wave
 	TA, TD                            queueing.FastPipeline[textureBatch]
-	Outstanding                       []textureBatch        // from TA handoff to receipt of an in-order reply or local completion
-	StoreReplies                      int                   // stores whose last batch left TA and whose reply has not entered TD
+	Outstanding                       []textureBatch        // awaiting an in-order reply or local completion
+	StoreReplies                      int                   // stores awaiting TD after final TA handoff
 	PressureSent                      bool                  // sent a release notice for this credit stall
 	InFlight                          int                   // member slots from issue until writeback
 	Member, Destination               int                   // cursor within the complete batch at TD's exit
