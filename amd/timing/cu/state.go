@@ -152,9 +152,6 @@ func (s *State) AfterCheckpointLoad(c *Comp) {
 	if c.Spec.Texture.enabled() {
 		s.Texture.TA.BindClock(c)
 		s.Texture.TD.BindClock(c)
-		if c.Spec.Texture.StoreAckLatency > 0 {
-			s.Texture.StoreAcks.BindClock(c)
-		}
 		return
 	}
 	s.VectorUnit.InstructionsPipeline.BindClock(c)

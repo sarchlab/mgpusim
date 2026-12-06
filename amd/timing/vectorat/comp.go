@@ -10,7 +10,9 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 type Spec struct {
@@ -19,6 +21,9 @@ type Spec struct {
 	DeviceID                                    uint64
 	Log2LineSize, Log2PageSize, Log2CombineSize uint64
 	NumBanks, Width, BatchWidth                 int
+	StorePairEntries                            int // Completed payloads that can wait for matching addresses.
+	StoreAddressEntries                         int // Addresses that can wait for the later write data.
+	StoreDataEntries                            int // Payload assembly contexts sharing the dword input banks.
 	ReadBanks                                   int // one dword per bank per cycle on the L1 return path
 	ReadReplayCycles                            int // additional assembly latency per conflicting word in a batch
 }
@@ -29,7 +34,8 @@ func DefaultSpec() Spec {
 }
 
 type Ports struct {
-	Top messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.responder"`
+	StoreData []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata.receiver"`
+	Top       messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.responder"`
 
 	Bottom messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol.requester"`
 
@@ -42,7 +48,9 @@ type slot struct {
 	InTask, MemID, MemTask uint64
 	PhysicalAddress        uint64
 	Words                  []uint64
+	Sectors                []vectorcacheprotocol.StoreSector
 	NonTemporal            bool
+	FlushStore             bool
 }
 
 type lookupPhase uint8
@@ -65,6 +73,7 @@ type lookup struct {
 }
 
 type group struct {
+	PayloadID                    uint64 // cleared once its separately arriving data are paired
 	ID, InTask                   uint64
 	Src                          messaging.RemotePort
 	Slots                        []slot
@@ -74,7 +83,9 @@ type group struct {
 }
 
 type State struct {
+	StoreIngress   storeIngress
 	Groups         []group
+	StoreFlushes   []messaging.Msg
 	ReadBankFreeAt []timing.VTimeInPicoSec
 	ControlState   controlState
 	Drain          messaging.Msg
@@ -90,6 +101,10 @@ type pipeline struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
 	s := c.Spec
+	if !storedata.ValidCapacities(s.StorePairEntries, s.StoreAddressEntries, s.StoreDataEntries) ||
+		(s.StorePairEntries > 0) != (len(c.Ports.StoreData) == 1) || len(c.Ports.StoreData) > 1 {
+		panic("vector AT: invalid store-data port configuration")
+	}
 	if s.ReadReplayCycles < 0 || (s.ReadReplayCycles > 0 && s.ReadBanks == 0) || s.ReadBanks < 0 ||
 		s.NumBanks < 1 || s.Width < 1 || s.BatchWidth < 1 ||
 		s.Log2PageSize >= 64 || s.Log2CombineSize >= 64 || s.Log2LineSize > min(s.Log2CombineSize, s.Log2PageSize) {
@@ -132,6 +147,15 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 				panic("empty vector read word selection")
 			}
 			g.Slots[i].Words = words
+		}
+	}
+	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok {
+		g.PayloadID = w.PayloadID
+		if len(w.Sectors) != len(reqs) {
+			panic("vector store sector selections do not match its members")
+		}
+		for i, sectors := range w.Sectors {
+			g.Slots[i].Sectors = sectors
 		}
 	}
 	perBank := make([]int, spec.NumBanks)

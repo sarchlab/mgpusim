@@ -2,10 +2,12 @@ package cu
 
 import (
 	"encoding/binary"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
@@ -36,6 +38,9 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 				members = members[n:]
 			}
 		}
+	}
+	if !u.addresses.isLoadInst(op.Inst()) && !op.Inst().NonTemporal {
+		u.planStoreSectors(batches)
 	}
 	// Only real read batches participate in the completion notification.
 	if len(batches) > 0 && u.cu.comp.Spec.Texture.modelsReadCompletion() && u.addresses.isLoadInst(op.Inst()) {
@@ -149,4 +154,42 @@ func (u *textureUnit) lineMember(
 	}
 	members = append(members, textureMember{Message: msg})
 	return members, &members[len(members)-1]
+}
+
+// Keep all the original TA batches and cache-line members. Sectors describe
+// which of their bytes contribute to each lower write.
+func (u *textureUnit) planStoreSectors(batches []textureBatch) {
+	type sectorPlan struct {
+		id      uint64
+		members int
+	}
+	byAddress := make(map[uint64]*sectorPlan)
+	for _, batch := range batches {
+		for i := range batch.Members {
+			member := &batch.Members[i]
+			write := member.Message.Payload.(memprotocol.WriteReq)
+			for off := 0; off < len(write.Data); off += vectorcacheprotocol.StoreSectorBytes {
+				end := min(off+vectorcacheprotocol.StoreSectorBytes, len(write.Data))
+				if !slices.Contains(write.DirtyMask[off:end], true) {
+					continue
+				}
+				addr := write.Address + uint64(off)
+				plan := byAddress[addr]
+				if plan == nil {
+					plan = &sectorPlan{id: u.cu.comp.NewID()}
+					byAddress[addr] = plan
+				}
+				plan.members++
+				member.Sectors = append(member.Sectors, vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off})
+			}
+		}
+	}
+	for _, batch := range batches {
+		for _, member := range batch.Members {
+			addr := member.Message.Payload.(memprotocol.WriteReq).Address
+			for i, s := range member.Sectors {
+				member.Sectors[i].Members = byAddress[addr+uint64(s.Offset)].members
+			}
+		}
+	}
 }

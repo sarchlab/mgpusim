@@ -41,9 +41,6 @@ func configuredTextureFixture(t *testing.T, spec Spec, tracking bool) *textureFi
 	c.ToVectorMem = f.p
 	f.u.state().TA.BindClock(f.clock)
 	f.u.state().TD.BindClock(f.clock)
-	if spec.Texture.StoreAckLatency > 0 {
-		f.u.state().StoreAcks.BindClock(f.clock)
-	}
 	return f
 }
 
@@ -254,7 +251,7 @@ func crossBlockHalfwordStore(t *testing.T, log2Line uint64) {
 		f.u.Run()
 	}
 	req := f.p.sent[0]
-	ms := req.Payload.(batchmemprotocol.BatchWriteReq).Members
+	ms := req.Payload.(vectorbatch.SectorWriteReq).Members
 	if len(ms) != 2 {
 		t.Fatal("unaligned store must touch two blocks")
 	}
@@ -289,9 +286,9 @@ func crossBlockHalfwordStore(t *testing.T, log2Line uint64) {
 
 // Four consecutive write replies can mature on consecutive cycles. The
 // following read must enter TD in order and retain its normal latency.
-func TestPipelinedStoreAckVisibility(t *testing.T) {
+func TestStoreAndLoadResponsesShareTD(t *testing.T) {
 	spec := DefaultSpec()
-	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, StoreAckLatency: 6, BatchWidth: 4, WritebackWidth: 16}
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 16}
 	f := configuredTextureFixture(t, spec, false)
 	f.u.AcceptWave(f.wave(26, ^uint64(0), 0, 0))
 	for cycle := 0; cycle < 4; cycle++ {
@@ -312,29 +309,21 @@ func TestPipelinedStoreAckVisibility(t *testing.T) {
 			break
 		}
 		var replies []messaging.Msg
-		for _, member := range req.Payload.(batchmemprotocol.BatchWriteReq).Members {
+		for _, member := range req.Payload.(vectorbatch.SectorWriteReq).Members {
 			replies = append(replies, messaging.Msg{ID: f.u.cu.comp.NewID(), RspTo: member.ID,
 				Src: req.Dst, Dst: req.Src, Payload: memprotocol.WriteDoneRsp{}})
 		}
 		f.p.Deliver(batchmemprotocol.NewWriteDoneRsp(f.u.cu.comp.NewID(), req.ID, replies))
 	}
-	for cycle := 6; cycle <= 17; cycle++ {
+	for cycle := 6; cycle <= 10; cycle++ {
 		f.at(cycle)
 		f.u.Run()
-		s := f.u.state()
-		if cycle < 12 && s.TD.Size() != 0 {
-			t.Fatalf("cycle %d: store ACK became visible early", cycle)
-		}
-		if cycle == 9 && s.StoreAcks.Size() != 4 {
-			t.Fatalf("cycle %d: want four overlapping ACKs", cycle)
-		}
-		if cycle >= 12 && cycle <= 15 && s.StoreAcks.Size() != 15-cycle {
-			t.Fatalf("cycle %d: ACKs failed to advance at one per cycle", cycle)
-		}
-		if cycle < 16 && len(s.Outstanding) == 0 {
-			t.Fatalf("cycle %d: read bypassed older ACKs", cycle)
+		if got := len(f.u.state().Outstanding); got != 10-cycle || f.u.state().TDCacheWaiting || f.u.state().TD.Size() != 1 {
+			t.Fatalf("cycle %d: expected one response in TD and %d outstanding, got %d outstanding", cycle, 10-cycle, got)
 		}
 	}
+	f.at(11)
+	f.u.Run()
 	if !f.u.IsIdle() {
 		t.Fatal("read failed to retire immediately after the last store")
 	}
@@ -698,6 +687,99 @@ func TestTextureCopiesPolicyBeforeWaveAdvances(t *testing.T) {
 		}
 		if len(f.p.sent) != 1 || !vectorbatch.IsNonTemporal(f.p.sent[0]) {
 			t.Fatalf("opcode %d lost NT at TA exit", op)
+		}
+	}
+}
+
+// A member addresses a 128-byte line. Lower writes use the envelope shared
+// across members at sector granularity without changing the TA batch plan.
+func TestTemporalStoreSectorMembership(t *testing.T) {
+	for _, tc := range []struct{ stride, lines, sectors int }{
+		{0, 4, 1}, {4, 4, 4}, {8, 16, 8}, {16, 32, 16}, {28, 58, 28}, {32, 64, 32}, {36, 64, 36}, {64, 64, 64}, {128, 64, 64},
+	} {
+		f := newTextureFixture(t, 7)
+		w := f.wave(28, ^uint64(0), 0, tc.stride)
+		batches := f.u.plan(w)
+		type membership struct {
+			address        uint64
+			expected, seen int
+		}
+		sectors := map[uint64]membership{}
+		n := 0
+		for _, b := range batches {
+			for _, m := range b.Members {
+				n++
+				p := m.Message.Payload.(memprotocol.WriteReq)
+				for _, s := range m.Sectors {
+					addr := p.Address + uint64(s.Offset)
+					record, seen := sectors[s.ID]
+					if seen && (record.address != addr || record.expected != s.Members) {
+						t.Fatalf("stride %d inconsistent sector %+v", tc.stride, s)
+					}
+					sectors[s.ID] = membership{addr, s.Members, record.seen + 1}
+				}
+			}
+		}
+		if n != tc.lines || len(sectors) != tc.sectors {
+			t.Fatalf("stride %d members %d sectors %d", tc.stride, n, len(sectors))
+		}
+		for _, s := range sectors {
+			if s.expected != s.seen {
+				t.Fatalf("stride %d found %+v", tc.stride, s)
+			}
+		}
+	}
+}
+
+func TestCUStoreCreditPressureKeepsTAHead(t *testing.T) {
+	f := newTextureFixture(t, 7)
+	f.u.cu.InFlightVectorMemAccessLimit = 1
+	f.u.AcceptWave(f.wave(28, ^uint64(0), 0, 0))
+	for cycle := 0; cycle < 40; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if len(f.p.sent) != 2 {
+		t.Fatalf("sent %d messages; want one write and one pressure notification", len(f.p.sent))
+	}
+	if _, ok := f.p.sent[1].Payload.(vectorbatch.FlushStoreMembers); !ok {
+		t.Fatal(f.p.sent[1])
+	}
+	if len(f.u.state().Outstanding) != 1 || f.u.state().TA.Size() != 3 {
+		t.Fatal("pressure notice consumed a real TA member")
+	}
+}
+
+func TestNonTemporalStoreHasNoSectorSelection(t *testing.T) {
+	f := newTextureFixture(t, 7)
+	w := f.wave(28, ^uint64(0), 0, 32)
+	w.Inst().NonTemporal = true
+	for _, b := range f.u.plan(w) {
+		for _, m := range b.Members {
+			if len(m.Sectors) != 0 {
+				t.Fatal("NT store enrolled in temporal combining")
+			}
+		}
+	}
+}
+
+func TestCUCreditStallBehindUnrelatedStore(t *testing.T) {
+	for _, op := range []byte{20, 28} {
+		f := newTextureFixture(t, 7)
+		f.u.cu.InFlightVectorMemAccessLimit = 1
+		f.u.AcceptWave(f.wave(28, 1, 0, 0))
+		for cycle := 0; cycle < 30; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		f.u.AcceptWave(f.wave(op, 1, 128, 0))
+		for cycle := 30; cycle < 60; cycle++ {
+			f.at(cycle)
+			f.u.Run()
+		}
+		head, ok := f.u.state().TA.Peek()
+		if !ok || head.Inst == f.u.state().Outstanding[0].Inst || len(f.p.sent) != 1 {
+			t.Fatalf("opcode %d: unrelated head signaled a store flush or was not blocked", op)
 		}
 	}
 }

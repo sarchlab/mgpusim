@@ -5,6 +5,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/tasks/tracing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 )
 
 type textureCounter struct {
@@ -35,7 +36,31 @@ func (r *reporter) injectVectorCounters(s *simulation.Simulation) {
 }
 
 func (r *reporter) reportVectorCounters() {
+	if !*reportAll {
+		return
+	}
+	for _, comp := range r.simulation.Components() {
+		if c, ok := comp.(*vectorat.Comp); ok {
+			r.dataRecorder.InsertData(tableName, metric{
+				Location: c.Name(), What: "ta_write_data_stall_cycles",
+				Value: float64(c.Spec.Freq.Cycle(c.State.StoreIngress.StallTime)), Unit: "cycle",
+			})
+		}
+	}
 	for _, t := range r.textureCounters {
+		texture := &t.cu.State.Texture
+		wait := texture.TDCacheWaitTime
+		if texture.TDCacheWaiting {
+			wait += t.cu.CurrentTime() - texture.TDCacheWaitStart
+		}
+		r.dataRecorder.InsertData(tableName, metric{
+			Location: t.cu.Name(), What: "td_tc_stall_cycles",
+			Value: float64(t.cu.Spec.Freq.Cycle(wait)), Unit: "cycle",
+		})
+		r.dataRecorder.InsertData(tableName, metric{
+			Location: t.cu.Name(), What: "ta_address_stall_cycles",
+			Value: float64(t.cu.Spec.Freq.Cycle(t.cu.State.Texture.AddressStallTime)), Unit: "cycle",
+		})
 		r.dataRecorder.InsertData(tableName, metric{
 			Location: t.cu.Name(), What: "ta_busy_cycles",
 			Value: float64(t.cu.Spec.Freq.Cycle(t.ta.BusyTime())), Unit: "cycle",
