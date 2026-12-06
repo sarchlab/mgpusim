@@ -2,6 +2,8 @@
 
 import argparse
 import csv
+import gzip
+from io import StringIO
 from hashlib import sha256
 from itertools import chain, product
 from pathlib import Path
@@ -60,8 +62,13 @@ def build_series(rows):
     return list(series.values())
 
 
+def source_bytes(path):
+    data = path.read_bytes()
+    return gzip.decompress(data) if path.suffix == ".gz" else data
+
+
 def readings(path, archived_reads):
-    with path.open(newline="") as source:
+    with StringIO(source_bytes(path).decode("ascii"), newline="") as source:
         for row in csv.DictReader(source):
             if (row["mode"] == "width" and row["op"] == "read") != archived_reads:
                 raise ValueError(f"Unexpected collection for {row['symbol']} in {path}")
@@ -82,11 +89,12 @@ if __name__ == "__main__":
         "benchmark_revision": args.revision, "vector_add_warmup": True,
         "timer": "Median of seven counter-free rocprofv3 kernel traces",
         "collections": {
-            "wide_reads": {"source": args.wide_reads.name, "sha256": sha256(args.wide_reads.read_bytes()).hexdigest(),
+            "wide_reads": {"source": args.wide_reads.name.removesuffix(".gz"),
+                           "sha256": sha256(source_bytes(args.wide_reads)).hexdigest(),
                            "host_setup": "The original sweep reused a 2064388-byte input allocation across cases. "
                                          "All five target .text sections match the paired suite byte-for-byte."},
-            "wide_writes_and_sustained": {"source": args.new_traces.name,
-                                         "sha256": sha256(args.new_traces.read_bytes()).hexdigest(),
+            "wide_writes_and_sustained": {"source": args.new_traces.name.removesuffix(".gz"),
+                                         "sha256": sha256(source_bytes(args.new_traces)).hexdigest(),
                                          "host_setup": "The paired suite allocates and initializes buffers per case."},
         },
         "series": series,

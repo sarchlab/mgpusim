@@ -1,14 +1,31 @@
 """The default release matrix must select each measured vector memory launch once."""
 
+import gzip
+from hashlib import sha256
+from itertools import chain
+import json
+from pathlib import Path
 from statistics import median
 import unittest
 from unittest.mock import patch
 
-from build_wide_memory_reference import build_series, configurations
+from build_wide_memory_reference import build_series, configurations, readings, source_bytes
 from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
 
 
 class WideMemoryReferenceTests(unittest.TestCase):
+    def test_checked_in_traces_rebuild_release_observations(self):
+        root = Path(__file__).parent
+        with gzip.open(root / "mi300x-wide-memory.json.gz", "rt") as source:
+            reference = json.load(source)
+        streams = []
+        for name in ("wide_reads", "wide_writes_and_sustained"):
+            collection = reference["collections"][name]
+            path = root / "wide-memory" / (collection["source"] + ".gz")
+            self.assertEqual(sha256(source_bytes(path)).hexdigest(), collection["sha256"])
+            streams.append(readings(path, name == "wide_reads"))
+        self.assertEqual(build_series(chain(*streams)), reference["series"])
+
     def test_rejects_duplicate_or_incomplete_trace_repetitions(self):
         case = next(configurations())
         key, (_, _, _, symbol) = case
