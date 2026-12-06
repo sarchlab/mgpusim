@@ -38,12 +38,7 @@ func (m *pipeline) gatherSectors(t *transaction, req vectorcacheprotocol.SectorW
 			panic("invalid vector L1 store sector")
 		}
 		w := m.openSector(t, sector, lo, end)
-		for j, data := range req.Write.Data[lo:end] {
-			if req.Write.DirtyMask == nil || req.Write.DirtyMask[lo+j] {
-				w.Write.Data[j] = data
-				w.Write.DirtyMask[j] = true
-			}
-		}
+		w.mergeBytes(req.Write, lo, end)
 		w.Members = append(w.Members, t.Request.ID)
 		seen := c.State.SectorMembersSeen[sector.ID] + 1
 		if seen == sector.Members {
@@ -74,6 +69,15 @@ func (m *pipeline) gatherSectors(t *transaction, req vectorcacheprotocol.SectorW
 		}
 	}
 	t.Phase = waitingLower
+}
+
+func (w *sectorWrite) mergeBytes(src memprotocol.WriteReq, lo, end int) {
+	for j, data := range src.Data[lo:end] {
+		if src.DirtyMask == nil || src.DirtyMask[lo+j] {
+			w.Write.Data[j] = data
+			w.Write.DirtyMask[j] = true
+		}
+	}
 }
 
 func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSector, lo, end int) *sectorWrite {
