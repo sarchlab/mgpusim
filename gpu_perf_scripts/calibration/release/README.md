@@ -192,9 +192,10 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. The micro group contains 21 benchmarks, 10,887
-series and 46,003 points. The full group contains 34 benchmarks, 110 series
-and 454,469 points. The main tiered collection and the original loop-kernel
+benchmarks by default. In the default v1.2 plan, the micro group contains 23
+benchmarks, 11,147 series and 47,043 dispatch points. The full group contains
+34 benchmarks, 110 series and 454,469 dispatch points from 2,039 configurations.
+The unfiltered release schedules 533 jobs in three matrices. The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
 loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
@@ -208,6 +209,35 @@ its sample. The planner distributes these round-robin, with at most 64
 small series per job. Every larger series has its own job. The release
 uses reusable workflows with at most 256 jobs per matrix and a shared
 limit of 40 parallel jobs.
+
+### Wide and sustained vector memory collections
+
+The default MI300X reference also includes two single-workgroup bandwidth
+probes. `wide_memory` pairs temporal reads and writes at 1, 2, 3, 4 and 8
+dwords per lane; 8 uses two native dwordx4 operations. Each round ends with a
+wait. `sustained_memory` issues 32 packed dwordx4 operations per loop tile,
+with periodic waits every 1, 4, 8, 16 or 32 operations. Burst 0 drains only
+after the final tile. The ring spans 32 KiB per group or 32 KiB per wave.
+The references use target dispatch durations from counter-free kernel traces.
+`build_wide_memory_reference.py` requires seven timestamps for each of the
+1,040 configurations before it can produce the release input. The 280 wide
+read cases come from the earlier sweep that reused one host-initialized GPU
+allocation across cases. All five load kernels have identical instruction
+bytes in the paired suite. The other 760 cases use per-case allocations.
+
+Rebuild from the two checked-in normalized dispatch tables, starting in this
+directory. The SHA-256 values in the reference identify the uncompressed CSV
+bytes. Each record includes its repetition, symbol, geometry parameters and
+target dispatch timestamps in nanoseconds. The new collection also records
+the elapsed time since the last warmup.
+
+```sh
+python3 build_wide_memory_reference.py \
+  --wide-reads wide-memory/legacy-read-dispatches.csv.gz \
+  --new-traces wide-memory/new-dispatches.csv.gz \
+  --revision a1689589dc85e0a68adc84ab50aad5186766cc87 \
+  --output mi300x-wide-memory.json.gz
+```
 
 ### `strided_access` collection
 

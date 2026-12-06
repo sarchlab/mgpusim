@@ -13,7 +13,8 @@ class WarmedReferenceTest(unittest.TestCase):
         previous = reference_paths("v1.2-original")
         revised = reference_paths("v1.2")
         counts = Counter()
-        for old, new in zip(previous, revised, strict=True):
+        self.assertGreaterEqual(len(revised), len(previous))
+        for old, new in zip(previous, revised[:len(previous)], strict=True):
             if old == new:
                 continue
             with gzip.open(old, "rt") as f, gzip.open(new, "rt") as g:
