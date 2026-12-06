@@ -53,6 +53,8 @@ BASELINE_SOURCES = {
         "mi300x-vector-memory.json.gz",
         "mi300x-global-memory-concurrency.json.gz",
         "mi300x-cu-issue.json.gz",
+        "mi300x-loop-wait-layout.json.gz",
+        "mi300x-empty-kernel.json.gz",
     ),
     "v1.2": (
         "mi300x-v1.2.json.gz",
@@ -90,6 +92,7 @@ COMMON = [
     "-metric-file-name=timing",
 ]
 UNITS = {
+    "loop_head_offset": "B",
     "array_bytes": "B",
     "payload_bytes": "B",
     "instruction_stride_bytes": "B",
