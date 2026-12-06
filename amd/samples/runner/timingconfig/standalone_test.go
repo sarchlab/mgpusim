@@ -346,7 +346,6 @@ func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	if mi300x {
 		want := cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
-			AddressTagBanks: 4, StoreDataContexts: 2, StoreDataLatency: 30, StoreIssueQuarters: 7, StoreReplayQuarters: 2,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3}
 		if c.Spec.Texture != want || len(c.Ports.VectorBatch) != 1 || c.Ports.VectorBatch[0].Connection() == nil ||
 			c.Ports.VectorMem.Connection() != nil {

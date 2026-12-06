@@ -171,7 +171,6 @@ func MakeBuilder() Builder {
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		texture: cu.TextureSpec{TALatency: 25, TDLatency: 25, StoreAckLatency: 50, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
-			AddressTagBanks: 4, StoreDataContexts: 2, StoreDataLatency: 30, StoreIssueQuarters: 7, StoreReplayQuarters: 2,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
 		},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,

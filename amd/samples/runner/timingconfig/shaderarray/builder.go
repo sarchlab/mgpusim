@@ -753,9 +753,6 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.Freq, spec.DeviceID = b.freq, b.gpuID
 			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
 			spec.BatchWidth = b.texture.BatchWidth
-			if banks := b.texture.AddressTagBanks; banks > 0 {
-				spec.NumBanks = banks
-			}
 			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.TextureCaches[i].Ports.Top.AsRemote()}}
