@@ -253,8 +253,9 @@ func (m *pipeline) reset() {
 	for i := range c.State.Holds {
 		c.State.Holds[i].Canceled = true
 	}
-	c.State = State{Holds: c.State.Holds, NumFaults: c.State.NumFaults}
-	for _, port := range []messaging.Port{c.Ports.Top, c.Ports.Translation, c.Ports.Bottom} {
+	ingress := m.resetStoreData()
+	c.State = State{Holds: c.State.Holds, NumFaults: c.State.NumFaults, StoreIngress: ingress}
+	for _, port := range []messaging.Port{c.Ports.Translation, c.Ports.Bottom} {
 		for {
 			if _, ok := port.RetrieveIncoming(); !ok {
 				break

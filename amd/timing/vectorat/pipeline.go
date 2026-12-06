@@ -32,6 +32,7 @@ func (m *pipeline) Handle(timing.Event) bool {
 		progress = true
 	}
 	progress = m.sendStoreFlushes() || progress
+	progress = m.acceptStoreData() || progress
 	progress = m.issueMemory() || progress
 	// Backpressure at Translation retains the unsent part of the last
 	// arbitrated round. A held page does not block work for unrelated pages.
@@ -58,10 +59,23 @@ func (m *pipeline) hasBankWork() bool {
 
 func (m *pipeline) admit() bool {
 	c := m.c
-	env, ok := c.Ports.Top.RetrieveIncoming()
+	env, ok := c.Ports.Top.PeekIncoming()
 	if !ok {
 		return false
 	}
+	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok && w.PayloadID != 0 {
+		if c.Spec.StorePairEntries == 0 {
+			panic("vector AT: separate store data requires its data link")
+		}
+		if w.PayloadID <= c.State.StoreIngress.DiscardThrough {
+			c.Ports.Top.RetrieveIncoming()
+			return true
+		}
+		if !m.canAcceptStoreAddress(w.PayloadID) {
+			return false
+		}
+	}
+	c.Ports.Top.RetrieveIncoming()
 	if _, flush := env.Payload.(vectorbatch.FlushStoreMembers); flush {
 		m.releaseStoreMembers(nil)
 		return true
@@ -72,6 +86,7 @@ func (m *pipeline) admit() bool {
 		sl := &g.Slots[i]
 		sl.InTask = c.TaskTracker().StartReqIn(c, sl.Req)
 	}
+	m.pairEarlyData(&g)
 	c.State.Groups = append(c.State.Groups, g)
 	return true
 }
@@ -155,6 +170,11 @@ func (m *pipeline) issueMemory() bool {
 	n := 0
 	for i := range c.State.Groups {
 		g := &c.State.Groups[i]
+		if g.PayloadID != 0 {
+			// A translated but unpaired store still precedes later memory
+			// accesses. Their tag and translation work can continue.
+			break
+		}
 		for j := range g.Lookups {
 			q := &g.Lookups[j]
 			if q.Phase != translated {

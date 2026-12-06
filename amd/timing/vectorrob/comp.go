@@ -106,7 +106,7 @@ func (m *pipeline) issue() bool {
 	}
 	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok {
 		t.SectorWrite = true
-		sh = vectorbatch.WithStoreSectors(sh, w.Sectors)
+		sh = vectorbatch.WithStoreSectors(sh, w.Sectors, w.PayloadID)
 	}
 	if vectorbatch.IsNonTemporal(env) {
 		sh = vectorbatch.WithNonTemporal(sh)

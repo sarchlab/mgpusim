@@ -13,6 +13,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
@@ -20,9 +21,12 @@ import (
 // TextureSpec configures the grouped vector memory path. The zero value selects
 // the conventional vector memory unit. Both pipelines admit one batch per cycle.
 type TextureSpec struct {
-	TALatency          int `json:"ta_latency"`
-	L1ReadBanks        int `json:"l1_read_banks"`         // dword banks on the L1V return path; zero disables arbitration
-	L1ReadReplayCycles int `json:"l1_read_replay_cycles"` // cycles per additional word at one tag/data position in a batch
+	StorePairEntries    int `json:"store_pair_entries"`    // Completed payloads that can wait for matching addresses.
+	StoreAddressEntries int `json:"store_address_entries"` // Addresses that can wait for the later write data.
+	StoreDataEntries    int `json:"store_data_entries"`    // Payload assembly contexts sharing the dword input banks.
+	TALatency           int `json:"ta_latency"`
+	L1ReadBanks         int `json:"l1_read_banks"`         // dword banks on the L1V return path; zero disables arbitration
+	L1ReadReplayCycles  int `json:"l1_read_replay_cycles"` // cycles per extra word at a tag/data position
 	// Zero-count wait visibility delays, calibrated jointly with cache timing.
 	ReadNoticeAfterHandoff    int `json:"read_notice_after_handoff"`
 	ReadNoticeAfterFirstWrite int `json:"read_notice_after_first_write"`
@@ -45,6 +49,9 @@ func (s TextureSpec) enabled() bool { return s != (TextureSpec{}) }
 func (s TextureSpec) validate(limit int) {
 	if !s.enabled() {
 		return
+	}
+	if !storedata.ValidCapacities(s.StorePairEntries, s.StoreAddressEntries, s.StoreDataEntries) {
+		panic("cu: store data capacities must be all positive or all zero")
 	}
 	if s.L1ReadBanks < 0 || s.L1ReadReplayCycles < 0 || (s.L1ReadReplayCycles > 0 && s.L1ReadBanks == 0) {
 		panic("cu: invalid L1 read bank or replay timing")
@@ -99,6 +106,7 @@ func (m textureMember) readWords() []uint64 {
 }
 
 type textureBatch struct {
+	PayloadID      uint64
 	ID, Inst, Task uint64
 	Wave           waveHandle
 	Members        []textureMember
@@ -114,6 +122,10 @@ type textureBatch struct {
 func (b textureBatch) slots() int { return max(1, len(b.Members)) }
 
 type textureState struct {
+	StoreData           storeDataSource
+	AddressWaitStart    timing.VTimeInPicoSec
+	AddressStalled      bool
+	AddressStallTime    timing.VTimeInPicoSec
 	Wave                waveHandle     // decoded wave waiting to generate addresses
 	Pending             []textureBatch // unsent suffix of one wave
 	TA, TD              queueing.FastPipeline[textureBatch]
@@ -148,13 +160,15 @@ func (u *textureUnit) CanAcceptWave() bool     { return u.state().Wave == 0 && l
 func (u *textureUnit) AcceptWave(w *Wavefront) { u.state().Wave = u.cu.useWave(w) }
 func (u *textureUnit) IsIdle() bool {
 	s := u.state()
-	return u.CanAcceptWave() && s.TA.Size() == 0 && s.InFlight == 0
+	return u.CanAcceptWave() && s.TA.Size() == 0 && s.InFlight == 0 &&
+		len(s.StoreData.Pending) == 0 && len(s.StoreData.Sent) == 0
 }
 
 func (u *textureUnit) Run() bool {
 	progress := u.writeback()
 	progress = u.forwardStoreAck() || progress
 	progress = u.receive() || progress
+	progress = u.serviceStoreData() || progress
 	progress = u.issue() || progress
 	progress = u.prepare() || progress
 	progress = u.enterTA() || progress
@@ -211,6 +225,9 @@ func (u *textureUnit) enterTA() bool {
 		return false
 	}
 	b := s.Pending[0]
+	if !u.queueStoreData(&b) {
+		return false
+	}
 	b.Task = u.pipelineTask(b.Inst, "TA")
 	s.TA.Push(b)
 	s.Pending[0] = textureBatch{}
@@ -261,7 +278,7 @@ func (u *textureUnit) issue() bool {
 			for i, member := range b.Members {
 				sectors[i] = member.Sectors
 			}
-			envelope = vectorbatch.WithStoreSectors(envelope, sectors)
+			envelope = vectorbatch.WithStoreSectors(envelope, sectors, b.PayloadID)
 		}
 	}
 	if b.NonTemporal {
@@ -276,6 +293,7 @@ func (u *textureUnit) issue() bool {
 	if _, holdsHead := port.(*taOutputPort); holdsHead {
 		s.TAWait = tasks.MilestoneKindNetworkBusy
 		s.TAOfferedAt = c.CurrentTime()
+		u.setAddressWait(true)
 	} else {
 		// An ordinary buffered port takes ownership on Send.
 		u.releaseTA(envelope.ID)
@@ -295,6 +313,7 @@ func (u *textureUnit) releaseTA(id uint64) {
 	if b.Task != 0 && s.TAWait == tasks.MilestoneKindNetworkBusy && u.cu.comp.CurrentTime() > s.TAOfferedAt {
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: b.Task, Kind: s.TAWait, What: u.port().Name()})
 	}
+	u.setAddressWait(false)
 	s.TAWait = ""
 	s.TAOfferedAt = 0
 	u.cu.comp.TaskTracker().EndTask(b.Task)
@@ -317,6 +336,7 @@ func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 	case b.ZeroLanes == 0 && !u.port().CanSend():
 		wait = tasks.MilestoneKindNetworkBusy
 	}
+	u.setAddressWait(wait == tasks.MilestoneKindNetworkBusy)
 	if b.Task != 0 && (s.TAWait == "" || s.TAWait != wait) {
 		kind, what := s.TAWait, u.port().Name()
 		switch kind {

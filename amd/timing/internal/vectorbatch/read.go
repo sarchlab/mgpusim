@@ -17,17 +17,21 @@ type ReadReq struct {
 
 // SectorWriteReq carries one sector selection per original write member.
 type SectorWriteReq struct {
-	Members []batchmemprotocol.Member[memprotocol.WriteReq]
-	Sectors [][]vectorcacheprotocol.StoreSector
+	PayloadID uint64 // Matches a separately transported temporal store payload when nonzero.
+	Members   []batchmemprotocol.Member[memprotocol.WriteReq]
+	Sectors   [][]vectorcacheprotocol.StoreSector
 }
 
-// WithStoreSectors annotates each write member with its instruction sector membership.
-func WithStoreSectors(batch messaging.Msg, sectors [][]vectorcacheprotocol.StoreSector) messaging.Msg {
+// WithStoreSectors adds the sector membership of each write. A nonzero payloadID
+// identifies the bytes traveling on the separate store-data link.
+func WithStoreSectors(
+	batch messaging.Msg, sectors [][]vectorcacheprotocol.StoreSector, payloadID uint64,
+) messaging.Msg {
 	writes := batch.Payload.(batchmemprotocol.BatchWriteReq)
 	if len(sectors) != len(writes.Members) {
 		panic("vector store sector selections do not match its members")
 	}
-	batch.Payload = SectorWriteReq{Members: writes.Members, Sectors: sectors}
+	batch.Payload = SectorWriteReq{Members: writes.Members, Sectors: sectors, PayloadID: payloadID}
 	return batch
 }
 

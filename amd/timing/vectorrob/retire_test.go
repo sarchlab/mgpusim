@@ -116,7 +116,7 @@ func TestStoreSectorsSurviveShadowIDs(t *testing.T) {
 	m := messaging.Msg{ID: c.NewID(), Src: "CU.Vector", Dst: c.Ports.Top.AsRemote(),
 		Payload: memprotocol.WriteReq{Data: []byte{1}}}
 	sectors := [][]vectorcacheprotocol.StoreSector{{{ID: c.NewID(), Members: 2}}}
-	env := vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), []messaging.Msg{m}), sectors)
+	env := vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), []messaging.Msg{m}), sectors, 0)
 	c.Ports.Top.Deliver(env)
 	modelingtest.Tick(c)
 	sh, ok := c.Ports.Bottom.RetrieveOutgoing()
@@ -180,5 +180,5 @@ func fullStoreBatch(c *Comp) messaging.Msg {
 			Payload: memprotocol.WriteReq{Data: []byte{1}}})
 		selections = append(selections, []vectorcacheprotocol.StoreSector{{ID: c.NewID(), Members: 2}})
 	}
-	return vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), members), selections)
+	return vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), members), selections, 0)
 }

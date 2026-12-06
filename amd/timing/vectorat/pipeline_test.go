@@ -29,7 +29,11 @@ func testAT(t *testing.T, spec Spec, depth int) (*sim.Simulation, *Comp) {
 	spec.Translation.Destinations = []messaging.RemotePort{"TLB.Top"}
 	c := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).Build("AT")
 	link := direct.NewConnection("Link", s, spec.Freq)
-	for _, name := range []string{"Top", "Bottom", "Translation", "Control"} {
+	names := []string{"Top", "Bottom", "Translation", "Control"}
+	if spec.StorePairEntries > 0 {
+		names = append(names, "StoreData[0]")
+	}
+	for _, name := range names {
 		n := 8
 		if name == "Bottom" {
 			n = depth
@@ -257,7 +261,7 @@ func TestSectorSelectionSurvivesTranslation(t *testing.T) {
 	member := messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(), Payload: v}
 	sectors := []vectorcacheprotocol.StoreSector{{ID: c.NewID(), Offset: 64, Members: 2}}
 	env := vectorbatch.Request(c.NewID(), []messaging.Msg{member})
-	env = vectorbatch.WithStoreSectors(env, [][]vectorcacheprotocol.StoreSector{sectors})
+	env = vectorbatch.WithStoreSectors(env, [][]vectorcacheprotocol.StoreSector{sectors}, 0)
 	c.Ports.Top.Deliver(env)
 	modelingtest.Tick(c)
 	lookup := outgoing(t, c.Ports.Translation)
@@ -328,7 +332,7 @@ func twoMemberStore(c *Comp) messaging.Msg {
 			Payload: memprotocol.WriteReq{PID: 1, Address: 128, Data: []byte{3}, DirtyMask: []bool{true}}})
 		groups = append(groups, []vectorcacheprotocol.StoreSector{{ID: sid, Members: 2}})
 	}
-	return vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), members), groups)
+	return vectorbatch.WithStoreSectors(vectorbatch.Request(c.NewID(), members), groups, 0)
 }
 
 func TestPartialSectorPressureNamesIssuedAndFlagsUnsentMembers(t *testing.T) {

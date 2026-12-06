@@ -107,12 +107,32 @@ conventional CU binds and uses `VectorMem`. A grouped CU uses `VectorBatch[0]`
 for reads and writes and leaves the legacy `VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
 sends ordinary batched reads and the return path skips bank arbitration.
 
+For temporal stores, TA sends ordered address batches through the ROB and
+sends their bytes and dirty-byte masks on a separate link to the same vector
+AT. Both paths start at TA admission. The address can undergo tag arbitration
+and translation while its payload is still in transit. At the data input,
+two assembly entries share one bank per dword position in a cache block.
+Each bank accepts one distinct line/dword write per cycle. A younger batch
+can use the banks left free by an older batch. Assembly completes and delivers
+in FIFO order. Stores touching the same dword position in several lines
+therefore apply more pressure than stores touching distinct positions.
+
+The default allows 16 early address batches or one fully assembled early
+data batch per CU. A physical write requires a matching pair. A local payload
+acknowledgment frees the CU's data slot, while the wave waits for its memory
+write acknowledgment from the cache path. A migration Hold preserves the
+pending data and translates the address again after Release. During a drain,
+the address translator finishes admitted address batches and leaves unmatched
+input available for the next Enable.
+
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
-over the run. Each row names its CU or vector L1 TLB in `Location`.
+over the run. Each row names its CU, vector AT or vector L1 TLB in `Location`.
 
 | Metric | Unit | Measurement |
 | --- | --- | --- |
-| `ta_busy_cycles` | CU cycles | From batch admission to TA until the batch leaves TA, including stalls at its output. |
+| `ta_busy_cycles` | CU cycles | Union of batch intervals from TA admission to address handoff and, for a split store, local payload acknowledgment. |
+| `ta_address_stall_cycles` | CU cycles | Time spent presenting a ready address batch while the ROB link cannot accept it. |
+| `ta_write_data_stall_cycles` | vector AT cycles | Time a write payload is valid at the data input and cannot enter assembly. It can coincide with an address stall. |
 | `td_busy_cycles` | CU cycles | From the batch leaving TA through its final register write or store completion. Includes the wait for the ROB and memory, the TD pipeline, and writeback. |
 | `l1v_tlb_transactions` | requests | Lookups processed by the vector L1 TLB, summed from hits, misses, and MSHR hits. Multiple requests can translate the same page. |
 

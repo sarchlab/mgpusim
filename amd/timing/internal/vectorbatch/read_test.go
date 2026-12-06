@@ -32,7 +32,8 @@ func TestReadSelectionWireTypes(t *testing.T) {
 func TestStoreSectorWireTypes(t *testing.T) {
 	line := messaging.Msg{ID: 1, Src: "CU.Vector", Dst: "ROB.Top", TrafficBytes: 4,
 		Payload: memprotocol.WriteReq{Address: 128, Data: []byte{1, 2, 0, 0}, DirtyMask: []bool{true, true, false, false}}}
-	env := WithStoreSectors(Request(2, []messaging.Msg{line}), [][]vectorcacheprotocol.StoreSector{{{ID: 3, Members: 2}}})
+	sectors := [][]vectorcacheprotocol.StoreSector{{{ID: 3, Members: 2}}}
+	env := WithStoreSectors(Request(2, []messaging.Msg{line}), sectors, 0)
 	wire, err := json.Marshal(env)
 	if err != nil {
 		t.Fatal(err)
