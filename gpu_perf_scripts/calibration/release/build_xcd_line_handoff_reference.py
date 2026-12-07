@@ -5,9 +5,10 @@ import csv
 import gzip
 import hashlib
 import itertools
-import json
 from pathlib import Path
 from statistics import median
+
+from build_reference import write
 
 BENCHMARK = "xcd_line_handoff"
 PAYLOAD_KIB = (512, 1024, 4096, 16384, 32768, 65536, 131072, 196608,
@@ -72,7 +73,7 @@ def main():
         "raw_input": {"name": args.launches.name, "sha256": hashlib.sha256(data).hexdigest()},
         "series": build(csv.DictReader(content.decode().splitlines())),
     }
-    args.output.write_bytes(gzip.compress(json.dumps(reference, separators=(",", ":")).encode(), mtime=0))
+    write(args.output, reference)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ class TestLineHandoffReference(unittest.TestCase):
         self.assertIn(path, REFERENCES)
         with gzip.open(path, "rt") as f:
             ref = json.load(f)
+        obj = ROOT.parents[2] / "amd/benchmarks/microbench/xcdlinehandoff/xcd_line_handoff.hsaco"
+        self.assertEqual(hashlib.sha256(obj.read_bytes()).hexdigest(), ref["object_sha256"])
         raw = ROOT / ref["raw_input"]["name"]
         self.assertEqual(hashlib.sha256(raw.read_bytes()).hexdigest(), ref["raw_input"]["sha256"])
         with gzip.open(raw, "rt") as f:

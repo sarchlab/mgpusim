@@ -12,7 +12,7 @@ import (
 
 func main() {
 	var p xcdlinehandoff.Parameters
-	flag.IntVar(&p.PayloadKiB, "payload-kib", 512, "Payload size in KiB (whole 512 KiB tiles).")
+	flag.IntVar(&p.PayloadKiB, "payload-kib", 512, "Payload size in KiB from the hardware benchmark manifest (512 through 393216).")
 	flag.IntVar(&p.WritersPerLine, "writers-per-line", 1, "Producer work-groups per 128-byte line (1, 2, or 4).")
 	flag.StringVar(&p.ConsumerBuffer, "consumer-buffer", "same", "Read the producer buffer (same) or control (other).")
 	flag.Parse()
