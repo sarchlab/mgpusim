@@ -261,6 +261,37 @@ func TestARestoredBuddySpanSmallerThanAPageHasNoBlock(t *testing.T) {
 	}
 }
 
+// A state restores exactly in the executable that saved it, however large
+// its pages: with pages of 2^62 bytes and a span of three pages and a byte,
+// which ends within a page of the top of the address space, the three frames
+// come back.
+func TestFreePageRunsRestoreFramesNearTheTopOfTheAddressSpace(t *testing.T) {
+	const step = uint64(1) << 62
+
+	memory := &deviceMemoryStateImpl{log2PageSize: 62, storageSize: 3*step + 1}
+	memory.setInitialAddress(0)
+
+	saved := saveMemory(memory)
+	if !reflect.DeepEqual(saved.AvailableRuns, []PageRun{{0, 3}}) {
+		t.Fatalf("saved runs %v, want the three frames in one run", saved.AvailableRuns)
+	}
+
+	restored, err := loadMemory(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for want := uint64(0); want < 3*step; want += step {
+		if restored.noAvailablePAddrs() || restored.popNextAvailablePAddrs() != want {
+			t.Fatalf("the frame at %#x did not restore in order", want)
+		}
+	}
+
+	if !restored.noAvailablePAddrs() {
+		t.Fatal("a frame beyond the three restored")
+	}
+}
+
 // A span that is a multiple of the page size saves and restores every frame
 // in order, with the same head: no frame appears or disappears.
 func TestFreePageRunsRestoreAWholeSpanUnchanged(t *testing.T) {

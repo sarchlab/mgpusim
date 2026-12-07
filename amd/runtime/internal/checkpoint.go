@@ -268,9 +268,15 @@ func expandPageRuns(s MemoryState) ([]uint64, error) {
 		}
 		// The frames that start in the span from the run on: the whole ones,
 		// and the partial one at the end of a span that is not a multiple of
-		// the page size. A run of more frames than that is invalid.
-		starting := (s.StorageSize - offset + step - 1) / step
-		whole := (s.StorageSize - offset) / step
+		// the page size. A run of more frames than that is invalid. The count
+		// is taken without adding to the span, which can be within a page of
+		// the top of the address space.
+		rest := s.StorageSize - offset
+		whole := rest / step
+		starting := whole
+		if rest%step != 0 {
+			starting++
+		}
 		if run.Count > starting || min(run.Count, whole) > capacity-total {
 			return nil, fmt.Errorf("allocator: invalid free-page run")
 		}
