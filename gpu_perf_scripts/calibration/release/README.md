@@ -591,3 +591,23 @@ Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
 a database with the calibration-report migrations (`0001` to `0004`) applied.
+
+
+### Cross-XCD line handoff
+
+`xcd_line_handoff` runs 512 work-groups of 64 threads per dispatch. The
+producer distributes each 128-byte line across one, two, or four work-groups.
+The consumer reads either the producer allocation or a second allocation with
+identical contents. After both dispatches the sample verifies every producer
+word and all 32,768 lane sums. Hardware uses the suite's vector-add warmer
+after host initialization. The simulator follows the release workflow's
+ordinary host uploads and starts the producer immediately afterward. This
+difference can affect the initial cache contents.
+
+The reference contains seven counter-free kernel-trace repetitions per case
+across 13 payload sizes (512 KiB through 384 MiB), for 78 cases and 156
+median dispatch durations. The compressed launch CSV retains every individual
+timestamp pair. Regenerate the reference with
+`build_xcd_line_handoff_reference.py` using the collection metadata in the
+checked-in JSON. The ROCm 10.2.0 device binary is shared with the
+[hardware benchmark](https://github.com/sarchlab/gpu_benchmarks/tree/67c15af2c3a16125383d32a68fb895d4963088c8/tier1/xcd_line_handoff/hip).
