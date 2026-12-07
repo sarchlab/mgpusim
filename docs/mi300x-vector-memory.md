@@ -283,11 +283,15 @@ written line, so the data a later kernel reads are exact.
 The eviction counts follow MI300X counters. `TCC_PROBE` and
 `TCC_PROBE_EVICT` were collected for five dispatches of Altis CFD (update
 launches #4 and #8, flux #5, copy #9 and step factor #10) at 500, 30,000,
-50,000, 75,000 and 100,000 cells. In all 25 combinations they equal twice
-the number of (written line, holding XCD) pairs derived from the mesh, and
-the simulator counts the same evictions. No counters were collected for
-larger meshes. The `TCC_MISS` counts of the two update launches are
-consistent with the writer's copy being evicted as well.
+50,000, 75,000 and 100,000 cells. In all 25 combinations the raw value of
+either counter is twice the number of pairs of a written 128-byte line and an
+XCD that holds it, derived from the mesh: the update launches at 50,000 cells
+count 64,150, which is 32,075 such pairs. The model counts one eviction for
+each written 64-byte sector and holding XCD, two for such a pair, and its
+count equals the raw counter value in all 25 combinations. The sector counts
+below are in that unit. No counters were collected for larger meshes. The
+`TCC_MISS` counts of the two update launches are consistent with the writer's
+copy being evicted as well.
 
 The times come from kernel-trace durations at a 1680 MHz clock limit.
 
@@ -296,11 +300,13 @@ The times come from kernel-trace durations at a 1680 MHz clock limit.
   longer while each XCD evicts 8,381 more peer sectors and 1,750 more of its
   own. The differences are the same with both clock limits at 1200 MHz. At
   100,000 cells the mesh has fewer shared lines, and the kernel is 3 µs
-  faster than at 75,000; that size was held out of the fit.
+  faster than at 75,000; the update measurement at that size was held out
+  of the fit.
 - *Lines the writer held.* The copy kernel writes lines that only the
   writing XCD read before. From 50,000 to 100,000 cells it takes 0.80 to
-  0.92 µs longer for 1,950 more sectors per XCD. The update kernel's own
-  sectors give 0.42 to 0.45 ns independently.
+  0.92 µs longer for 1,950 more sectors per XCD. This fit uses the copy
+  measurement at 100,000 cells. The update kernel's own sectors give 0.42 to
+  0.45 ns independently.
 - *Lines the writer did not hold.* The write-only kernel takes 0.24 to
   4.2 µs longer than its control from 1.5 MB to 16 MiB, of which the
   simulated kernel already has a part; the rest is 0.10 to 0.14 ns per
@@ -326,10 +332,13 @@ line.
 
 The model is checked against the Altis CFD update kernel. From 15,000 to
 100,000 cells the median of its later launches is within 7 % of the measured
-median; 15,000, 20,000 and 100,000 cells were not used to fit the times, and
-the 100,000-cell value comes from a two-timestep run. Its first launch (#4)
-is within 12 % over that range: 12 % too slow at 20,000 cells and 7 % too
-fast at 100,000.
+median. The update measurements at 15,000, 20,000 and 100,000 cells were
+held out of the fit. No measurement at 15,000 or 20,000 cells was used. At
+100,000 cells the copy measurement was used for the writer time above, so
+that size is not independent of the calibration; its simulated value comes
+from a two-timestep run. The first launch (#4) of the update kernel is
+within 12 % over that range: 12 % too slow at 20,000 cells and 7 % too fast
+at 100,000.
 
 At 500 and 5,000 cells the later launches are 27 % and 19 % too fast. A
 relaunched kernel has almost no fixed time in the simulator, and a fixed
