@@ -17,14 +17,15 @@ import (
 // Runtime is the host API and the shared command resource. It never advances
 // simulation time and retains no component, engine, or host-result pointers.
 type Runtime struct {
-	name      string
-	config    RuntimeSpec
-	storage   *mem.Storage
-	codeIndex map[codeKey][]int
-	pageTable *vm.PageTable
-	allocator internal.MemoryAllocator
-	devices   []*internal.Device
-	state     runtimeState
+	name        string
+	config      RuntimeSpec
+	storage     *mem.Storage
+	codeIndex   map[codeKey][]int
+	objectIndex *objectIndex
+	pageTable   *vm.PageTable
+	allocator   internal.MemoryAllocator
+	devices     []*internal.Device
+	state       runtimeState
 }
 type codeAddress struct {
 	Queue   CommandQueue
@@ -50,6 +51,11 @@ type runtimeState struct {
 	// it is among the pages in use.
 	FreedFrames    map[uint64]bool
 	MappingChanges []MappingChange
+
+	// ObjectPages are the pages that the allocations smaller than a page
+	// share, with the objects in them and the regions whose lines the caches
+	// may hold.
+	ObjectPages []objectPage
 }
 type runtimeCheckpoint struct {
 	State     runtimeState
@@ -66,6 +72,9 @@ func NewRuntime(
 	}
 	if (spec.CPUPageTableBytes == 0) != (spec.GPUPageTableBytes == 0) {
 		panic("runtime: detailed translation requires CPU and GPU page table reservations")
+	}
+	if spec.CacheLineBytes&(spec.CacheLineBytes-1) != 0 {
+		panic(fmt.Sprintf("runtime: the cache line size %d is not a power of two", spec.CacheLineBytes))
 	}
 	r := &Runtime{name: name, config: spec, pageTable: pageTable, storage: storage,
 		allocator: internal.NewMemoryAllocator(pageTable, spec.Log2PageSize),
@@ -113,6 +122,7 @@ func (r *Runtime) LoadCheckpoint(reader io.Reader) error {
 	r.allocator = allocator
 	r.devices = devices
 	r.codeIndex = nil
+	r.objectIndex = nil
 	return nil
 }
 func (r *Runtime) context(h Context) *contextData {
@@ -140,6 +150,10 @@ func (r *Runtime) InitWithExistingPID(h Context) Context {
 	return Context(len(r.state.Contexts))
 }
 func (r *Runtime) GetNumGPUs() int { return len(r.config.Devices) }
+
+// CacheLineBytes is the largest cache line of the GPUs that the runtime was
+// configured with (RuntimeSpec.CacheLineBytes), or zero for the default slot.
+func (r *Runtime) CacheLineBytes() uint64 { return r.config.CacheLineBytes }
 func (r *Runtime) SelectGPU(h Context, gpu int) {
 	if gpu < 1 || gpu >= len(r.devices) {
 		panic(fmt.Sprintf("GPU %d is not available", gpu))
@@ -167,13 +181,42 @@ func (r *Runtime) CreateCommandQueue(h Context) CommandQueue {
 	r.state.Queues = append(r.state.Queues, queueData{Context: h, GPU: gpu})
 	return CommandQueue(len(r.state.Queues))
 }
+
+// AllocateMemory allocates size bytes on the GPU that the context has
+// selected and records the allocation as size bytes. An allocation smaller
+// than a page shares a page with the other small allocations of its address
+// space on that device, at an offset that is a multiple of the slot size: 256
+// bytes, or the largest cache line of the GPUs when that is larger. A larger
+// one has as many whole pages as its size needs, to itself: the slack of its
+// last page is lent to no other allocation and belongs to none. Those pages
+// are what Distribute spreads when it is given the whole allocation. With
+// pages no larger than a slot, or on a device whose frames do not start
+// cache lines, every allocation has whole pages of its own.
 func (r *Runtime) AllocateMemory(h Context, size uint64) Ptr {
 	c := r.context(h)
-	ptr := Ptr(r.allocator.Allocate(c.PID, size, c.GPU))
+	if r.shares(size, c.GPU) {
+		return r.allocateSmall(c, c.GPU, size)
+	}
+	return r.allocateWhole(c, c.GPU, size)
+}
+
+// allocateSmall gives a context an object in a shared page of a device.
+func (r *Runtime) allocateSmall(c *contextData, device int, size uint64) Ptr {
+	ptr, dirty := r.allocateObject(c.PID, device, size)
+	c.Buffers = append(c.Buffers, buffer{Address: ptr, Size: size, Dirty: dirty})
+	return ptr
+}
+
+// allocateWhole gives a context whole pages of a device for size bytes.
+func (r *Runtime) allocateWhole(c *contextData, device int, size uint64) Ptr {
+	ptr := Ptr(r.allocator.Allocate(c.PID, size, device))
 	r.recordMappingChanges(c.PID, uint64(ptr), size, nil, true)
 	c.Buffers = append(c.Buffers, buffer{Address: ptr, Size: size, Dirty: r.recycles(c.PID, ptr, size)})
 	return ptr
 }
+
+// AllocateUnifiedMemory allocates whole pages that migrate between GPUs,
+// starting on GPU 1. No other allocation shares them.
 func (r *Runtime) AllocateUnifiedMemory(h Context, size uint64) Ptr {
 	c := r.context(h)
 	ptr := Ptr(r.allocator.AllocateUnified(c.PID, size))
@@ -229,6 +272,8 @@ func (r *Runtime) recordFreedFrames(pid vm.PID, ptr Ptr, size uint64) {
 
 // FreeMemory releases storage immediately. Call only after the batch using it
 // has globally completed. Deferred benchmark frees belong to its continuation.
+// An allocation that shares a page leaves the other allocations of the page
+// in place; the page returns to its device with the last of them.
 func (r *Runtime) FreeMemory(h Context, ptr Ptr) error {
 	c := r.context(h)
 	for i := range c.Buffers {
@@ -236,31 +281,74 @@ func (r *Runtime) FreeMemory(h Context, ptr Ptr) error {
 		if b.Address != ptr {
 			continue
 		}
-		r.recordFreedFrames(c.PID, ptr, b.Size)
-		r.recordMappingChanges(c.PID, uint64(ptr), b.Size, r.mappingSnapshot(c.PID, uint64(ptr), b.Size), false)
-		r.allocator.Free(c.PID, uint64(ptr), b.Size)
+		if _, shared := r.objectPageAt(c.PID, uint64(ptr)); shared {
+			r.freeObject(c.PID, ptr, b.Size, b.Dirty)
+		} else {
+			r.recordFreedFrames(c.PID, ptr, b.Size)
+			r.recordMappingChanges(c.PID, uint64(ptr), b.Size, r.mappingSnapshot(c.PID, uint64(ptr), b.Size), false)
+			r.allocator.Free(c.PID, uint64(ptr), b.Size)
+		}
 		c.Buffers = append(c.Buffers[:i], c.Buffers[i+1:]...)
 		return nil
 	}
 	return fmt.Errorf("runtime: unknown allocation %d", ptr)
 }
+
+// Remap places whole pages of one allocation of the address space on a
+// device. It is a placement operation: every page of the range gets a new
+// frame of the device, and nothing is copied, so whatever the pages held is
+// not there afterwards. Place a buffer before uploading its contents, as the
+// benchmarks do. The range must start at a page, be a whole number of pages,
+// and lie within the recorded size of one allocation, so that it is never in
+// a page that small allocations share and never reaches into the slack of
+// the last page of an allocation: the slack is not part of the allocation,
+// even though no other allocation is in it. Remap panics before it changes
+// anything otherwise.
 func (r *Runtime) Remap(h Context, addr, size uint64, device int) {
 	c := r.context(h)
+	r.mustMovePages(c.PID, "Remap", addr, size)
 	before := r.mappingSnapshot(c.PID, addr, size)
 	r.allocator.Remap(c.PID, addr, size, device)
 	r.recordMappingChanges(c.PID, addr, size, before, true)
 	r.remapped(c.PID, addr, size)
 }
+
+// Distribute spreads the pages of one allocation over GPUs, in page order,
+// and returns the bytes that each GPU has afterwards, in whole pages. Like
+// Remap it is a placement operation: each page it places gets a new frame
+// and nothing is copied, so distribute a buffer before uploading its
+// contents, as the benchmarks do. Given a whole allocation, its address and
+// its recorded size, it places every page the allocation has, including a
+// last page that the size fills only in part: the pages are the allocation's
+// alone. An allocation whose recorded size is smaller than a page is left
+// where it is, whatever range is given for it and whether it shares its page
+// or, like a small unified allocation, has it to itself: nothing changes, for
+// it or for its neighbors, and the result names its bytes on the GPU that
+// has it and nothing on the others. Any other range must be page aligned, a
+// positive whole number of pages and within the recorded size of one
+// allocation, through any context of its address space, and is checked as
+// for Remap before anything changes. With one GPU nothing changes, and the
+// result is the size given.
 func (r *Runtime) Distribute(h Context, addr Ptr, size uint64, gpus []int) []uint64 {
+	c := r.context(h)
+	owner := r.allocationAt(c.PID, uint64(addr))
+	if owner != nil && owner.Size < r.pageSize() {
+		return r.bytesOn(c.PID, owner, gpus)
+	}
+	extent := size
+	if owner != nil && addr == owner.Address && size == owner.Size {
+		extent = r.pageExtent(size)
+	} else {
+		r.mustMovePages(c.PID, "Distribute", uint64(addr), size)
+	}
 	if len(gpus) == 1 {
 		return []uint64{size}
 	}
-	c := r.context(h)
 	d := distributorImpl{memAllocator: r.allocator, pageSizeAsPowerOf2: r.config.Log2PageSize}
-	before := r.mappingSnapshot(c.PID, uint64(addr), size)
+	before := r.mappingSnapshot(c.PID, uint64(addr), extent)
 	sizes := d.Distribute(c, uint64(addr), size, gpus)
-	r.recordMappingChanges(c.PID, uint64(addr), size, before, true)
-	r.remapped(c.PID, uint64(addr), size)
+	r.recordMappingChanges(c.PID, uint64(addr), extent, before, true)
+	r.remapped(c.PID, uint64(addr), extent)
 	return sizes
 }
 
@@ -274,6 +362,74 @@ func (r *Runtime) remapped(pid vm.PID, addr, size uint64) {
 	if r.recycles(pid, Ptr(addr), size) {
 		r.markRangeDirty(pid, addr, size)
 	}
+}
+
+// mustMovePages panics unless [addr, addr+size) is a whole number of pages,
+// starting at a page, within the recorded size of one allocation of the
+// address space. Such a range is in no page that small allocations share and
+// in no slack, so moving it moves no other allocation and nothing that the
+// allocation did not ask for.
+func (r *Runtime) mustMovePages(pid vm.PID, what string, addr, size uint64) {
+	pageSize := r.pageSize()
+	if size == 0 || size%pageSize != 0 || addr%pageSize != 0 || addr+size < addr {
+		panic(fmt.Sprintf("runtime: %s moves whole pages: [%#x, %#x) is not a page-aligned range of %d-byte pages",
+			what, addr, addr+size, pageSize))
+	}
+	if r.rangeOwner(pid, addr, size) != nil {
+		return
+	}
+	if _, shared := r.objectPageAt(pid, addr); shared {
+		panic(fmt.Sprintf("runtime: %s cannot move [%#x, %#x): the page is shared by small allocations",
+			what, addr, addr+size))
+	}
+	panic(fmt.Sprintf("runtime: %s cannot move [%#x, %#x): the range is not within the recorded size of one "+
+		"allocation of the address space", what, addr, addr+size))
+}
+
+// rangeOwner returns the allocation of the address space whose recorded
+// size contains the size bytes at addr, or nil. The slack of a last page
+// belongs to no allocation. The comparison does not add to addr or to the
+// address of an allocation, so a range at the top of the address space does
+// not wrap around into an allocation at the bottom.
+func (r *Runtime) rangeOwner(pid vm.PID, addr, size uint64) *buffer {
+	var owner *buffer
+	r.sharedBuffers(pid, func(_ *contextData, b *buffer) {
+		start := uint64(b.Address)
+		if addr >= start && size <= b.Size && addr-start <= b.Size-size {
+			owner = b
+		}
+	})
+	return owner
+}
+
+// allocationAt returns the live allocation of the address space that has an
+// address, whichever context made it, or nil.
+func (r *Runtime) allocationAt(pid vm.PID, addr uint64) *buffer {
+	return r.rangeOwner(pid, addr, 1)
+}
+
+// bytesOn reports, for each of the GPUs, the bytes of an allocation that
+// the GPU has: its size on the GPU whose frame holds it, and on a unified
+// GPU that has that GPU as a member; nothing on the others.
+func (r *Runtime) bytesOn(pid vm.PID, b *buffer, gpus []int) []uint64 {
+	sizes := make([]uint64, len(gpus))
+	page, ok := r.pageTable.Find(pid, uint64(b.Address))
+	if !ok {
+		return sizes
+	}
+	for i, gpu := range gpus {
+		if r.deviceHasFrame(gpu, int(page.DeviceID)) {
+			sizes[i] = b.Size
+		}
+	}
+	return sizes
+}
+
+func (r *Runtime) deviceHasFrame(device, frameDevice int) bool {
+	if device == frameDevice {
+		return true
+	}
+	return device >= 0 && device < len(r.devices) && slices.Contains(r.devices[device].UnifiedGPUIDs, frameDevice)
 }
 func (r *Runtime) enqueue(q CommandQueue, c Command) CommandID {
 	r.state.NextCommand++

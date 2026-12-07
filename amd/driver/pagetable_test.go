@@ -91,6 +91,57 @@ func TestAccessedByFollowsHostJournalOrder(t *testing.T) {
 	}
 }
 
+// Advice is page granular. On a page that two small allocations share, the
+// advice given for one of them covers the other, outlives the advised
+// allocation, covers the allocation that takes its slot next, and ends when
+// the last allocation in the page is freed and the page is unmapped.
+func TestAdviceOnASharedPageLastsUntilThePageIsReleased(t *testing.T) {
+	f := newTableFixture(t)
+	pid := f.r.QueuePID(f.q)
+	table := f.c.Middlewares.PageTable
+
+	a := f.r.AllocateMemory(f.ctx, 1)
+	b := f.r.AllocateMemory(f.ctx, 1)
+	page, _ := f.p.Find(pid, uint64(a))
+
+	if other, _ := f.p.Find(pid, uint64(b)); other.VAddr != page.VAddr {
+		t.Fatalf("the allocations at %#x and %#x do not share a page", a, b)
+	}
+
+	explicit := func() []int { return f.c.State.PageTables.Views[pid][page.VAddr].Explicit }
+
+	f.r.SetAccessedBy(f.ctx, a, 1, 2)
+	table.hostChanges()
+
+	if !slices.Equal(explicit(), []int{2}) {
+		t.Fatalf("after the advice GPU %v has explicit access, want GPU 2", explicit())
+	}
+
+	if err := f.r.FreeMemory(f.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+
+	c := f.r.AllocateMemory(f.ctx, 1)
+	table.hostChanges()
+
+	if c != a || !slices.Equal(explicit(), []int{2}) {
+		t.Fatalf("after the advised allocation was freed and its slot taken by %#x (want %#x), GPU %v has explicit access",
+			c, a, explicit())
+	}
+
+	for _, ptr := range []runtime.Ptr{b, c} {
+		if err := f.r.FreeMemory(f.ctx, ptr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	table.hostChanges()
+
+	if _, advised := f.c.State.PageTables.Views[pid][page.VAddr]; advised {
+		t.Fatal("the advice outlived the page")
+	}
+}
+
 func (f *fixture) requestDecision(t *testing.T, page vm.Page, gpu uint64) fault.Rsp {
 	t.Helper()
 	port := f.c.Ports.PageFault[0]

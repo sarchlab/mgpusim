@@ -14,8 +14,10 @@ type HostBuffer struct {
 	ByteSize int
 }
 
-// AllocateHostBuffer allocates CPU pages in the queue's address space without
-// changing its context's selected GPU.
+// AllocateHostBuffer allocates CPU storage in the queue's address space
+// without changing its context's selected GPU. A buffer smaller than a page
+// shares a CPU page with the other small host buffers of the address space,
+// as AllocateMemory packs small allocations; a larger one takes whole pages.
 func (r *Runtime) AllocateHostBuffer(q CommandQueue, size int) HostBuffer {
 	if size < 0 {
 		panic("runtime: host buffer cannot have negative size")
@@ -25,9 +27,12 @@ func (r *Runtime) AllocateHostBuffer(q CommandQueue, size int) HostBuffer {
 		return HostBuffer{Context: h}
 	}
 	ctx := r.context(h)
-	ptr := Ptr(r.allocator.Allocate(ctx.PID, uint64(size), 0))
-	r.recordMappingChanges(ctx.PID, uint64(ptr), uint64(size), nil, true)
-	ctx.Buffers = append(ctx.Buffers, buffer{Address: ptr, Size: uint64(size)})
+	var ptr Ptr
+	if r.shares(uint64(size), 0) {
+		ptr = r.allocateSmall(ctx, 0, uint64(size))
+	} else {
+		ptr = r.allocateWhole(ctx, 0, uint64(size))
+	}
 	return HostBuffer{Context: h, Address: ptr, ByteSize: size}
 }
 
@@ -84,7 +89,14 @@ func (r *Runtime) stageUpload(q CommandQueue, dst Ptr, data any) CommandID {
 	if err := r.WriteHost(b, data); err != nil {
 		panic(err)
 	}
-	cmd := Command{Kind: CopyH2D, Src: b.Address, Dst: dst, ByteSize: b.ByteSize}
+	return r.stageHostBuffer(q, dst, b)
+}
+
+// stageHostBuffer queues the copy of a host buffer that the runtime filled
+// into a Runtime-owned allocation. The copy owns the buffer and releases it
+// when it completes.
+func (r *Runtime) stageHostBuffer(q CommandQueue, dst Ptr, b HostBuffer) CommandID {
+	cmd := Command{Kind: CopyH2D, Src: b.Address, Dst: dst, ByteSize: b.ByteSize, Internal: true}
 	if b.Address != 0 {
 		cmd.Owned = []Ptr{b.Address}
 	}

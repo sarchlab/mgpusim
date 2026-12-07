@@ -246,11 +246,26 @@ func (s *system) padBuddy(gpu int, group uint64) {
 	base := s.page(s.ones[gpu-1]).PAddr
 
 	for {
-		frame := s.page(s.local(gpu, 1)).PAddr
+		frame := s.page(s.localPage(gpu)).PAddr
 		if ((frame-base)/s.pageSize+1)%group == 0 {
 			return
 		}
 	}
+}
+
+// localPage allocates one page of a GPU that no other allocation shares. A
+// small allocation of local would share a page and take no new frame.
+func (s *system) localPage(gpu int) gpuruntime.Ptr {
+	s.rt.SelectGPU(s.ctx, gpu)
+	return s.rt.AllocateMemory(s.ctx, s.pageSize)
+}
+
+// frame returns the physical address of an address of a buffer, which is in
+// its page at the offset of the address: a small buffer shares its page with
+// others and need not start it.
+func (s *system) frame(ptr gpuruntime.Ptr) uint64 {
+	page := s.page(ptr)
+	return page.PAddr + uint64(ptr) - page.VAddr
 }
 
 func (s *system) free(ptr gpuruntime.Ptr) {

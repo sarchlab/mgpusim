@@ -60,6 +60,14 @@ type GPU struct {
 	// AccessCounterPort is the RDMA engine's "AccessCounter" port, which
 	// sends the access-counter notifications to the driver.
 	AccessCounterPort messaging.Port
+
+	// CacheLineBytes is the largest cache line of the GPU as built, which the
+	// platform gives the runtime (RuntimeSpec.CacheLineBytes) so that no two
+	// allocations share a line. The stock builders set it; a builder that
+	// leaves it zero gets the runtime's default slot of 256 bytes, and a
+	// platform whose GPUs have larger lines must configure the runtime
+	// itself.
+	CacheLineBytes uint64
 }
 
 // ExternalPorts returns all the ports of the GPU that connect to the

@@ -37,6 +37,11 @@ type KernelCodeObjectMeta struct {
 	ComputePgmRsrc2        uint32
 	ComputePgmRsrc3        uint32 // V5 only, 0 for V2/V3
 	KernargSegmentByteSize uint64
+	// KernargSegmentAlign is the alignment, in bytes and a power of two, that
+	// the kernel requires of its kernarg segment: the largest alignment of
+	// its arguments. V2/V3 headers record it as a log2 byte and the V5
+	// metadata note as .kernarg_segment_align; it is 0 when neither does.
+	KernargSegmentAlign    uint64
 	GroupSegmentByteSize   uint32
 	PrivateSegmentByteSize uint32
 
@@ -262,9 +267,10 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 				overrideRegisterCountsFromSymbols(
 					v5Meta, kernelName, symbols,
 				)
-				// Linked gfx942 images may omit the assembler's resource
-				// symbols. Their HSA note still reports the register usage.
-				overrideRegisterCountsFromNotes(v5Meta, kernelName, executable, machID)
+				// The HSA metadata note records the alignment of the kernarg
+				// segment, and for linked gfx942 images, which may omit the
+				// assembler's resource symbols, the register usage too.
+				applyAMDGPUNotes(v5Meta, kernelName, executable, machID)
 
 				// The kernel_code_entry_byte_offset in the .kd descriptor
 				// is measured from the descriptor's own address to the
@@ -450,6 +456,11 @@ func parseV2V3Header(data []byte) *KernelCodeObjectMeta {
 	// WGFBarrierCount at 80:84 (skip)
 	meta.WFSgprCount = binary.LittleEndian.Uint16(data[84:86])
 	meta.WIVgprCount = binary.LittleEndian.Uint16(data[86:88])
+	// Reserved VGPR and SGPR ranges and debug SGPRs at 88:100 (skip)
+	// kernarg_segment_alignment at 100 is the log2 of the alignment in bytes.
+	if log2Align := data[100]; log2Align < 64 {
+		meta.KernargSegmentAlign = uint64(1) << log2Align
+	}
 
 	return meta
 }

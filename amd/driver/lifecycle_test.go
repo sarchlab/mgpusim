@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -79,6 +80,64 @@ func TestUnifiedLaunchSkipsEmptyGPUSelection(t *testing.T) {
 	f.reply(requests[0], protocol.LaunchKernelRsp{})
 	if f.r.Unfinished()[0] != 0 {
 		t.Fatal("single active partition did not complete")
+	}
+}
+
+// The driver releases the kernel arguments and the packet of a launch with
+// the launch's completion and keeps the code for the next launch of the
+// kernel.
+func TestLaunchMetadataIsReleasedWhenTheLaunchCompletes(t *testing.T) {
+	f := newFixture(t, false)
+	code := &insts.KernelCodeObject{
+		Data:                 []byte{1, 2, 3, 4},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 4},
+	}
+
+	for launch := uint32(1); launch <= 2; launch++ {
+		args := launch
+		f.r.EnqueueLaunchKernel(f.q, code, [3]uint32{64, 1, 1}, [3]uint16{64, 1, 1}, &args)
+		pending := f.snapshot().Queues[f.q-1].Pending
+		dispatch := pending[len(pending)-1]
+		if launch == 2 && len(pending) != 3 {
+			t.Fatalf("the second launch queued %d commands, want no code upload", len(pending))
+		}
+
+		for round := 0; f.r.Unfinished()[0] != 0; round++ {
+			if round > 1000 {
+				t.Fatal("the launch did not complete")
+			}
+
+			tickDriver(f.c)
+			f.answerFirstRequest()
+		}
+
+		buffers := f.snapshot().Contexts[f.ctx-1].Buffers
+		if len(buffers) != 1 || buffers[0].Address != gpuruntime.Ptr(dispatch.Packets[0].Packet.KernelObject) {
+			t.Fatalf("after launch %d the allocations are %+v, want the code only", launch, buffers)
+		}
+
+		for _, owned := range dispatch.Owned {
+			if owned == buffers[0].Address {
+				t.Fatalf("the launch owned the code at %#x", owned)
+			}
+		}
+	}
+}
+
+// answerFirstRequest answers the first request of the first executing
+// command, as the GPU would.
+func (f *fixture) answerFirstRequest() {
+	for _, e := range f.c.State.Executing {
+		for _, req := range e.Requests {
+			switch req.Payload.(type) {
+			case protocol.LaunchKernelReq:
+				f.reply(req, protocol.LaunchKernelRsp{})
+			default:
+				f.reply(req, protocol.GeneralRsp{})
+			}
+
+			return
+		}
 	}
 }
 

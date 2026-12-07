@@ -275,8 +275,8 @@ func TestADownloadOfWhatTheKernelOfAnotherContextWrote(t *testing.T) {
 				other.touch(1, output, source, floats)
 				other.run()
 
-				s.requirePostKernelStorage(s.page(output).PAddr, data)
-				data[0] = s.leavePendingStore(1, s.page(output).PAddr, data[0])
+				s.requirePostKernelStorage(s.frame(output), data)
+				data[0] = s.leavePendingStore(1, s.frame(output), data[0])
 
 				reader := s
 				if through == "kernel-context" {

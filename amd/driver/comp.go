@@ -33,6 +33,17 @@ type Spec struct {
 	// lines that it has (see docs/page-migration.md).
 	UseMagicMemoryCopy bool `json:"use_magic_memory_copy"`
 
+	// UncachedGPUs says that the GPUs keep no cache of device memory and
+	// read and write the global storage themselves, as the emulated GPUs do.
+	// Unless it is set, the GPUs are taken to have caches, as on every timing
+	// platform, and with UseMagicMemoryCopy the runtime's own copies of code,
+	// kernel arguments and packets into memory that a GPU may hold lines of
+	// go through the GPUs after a flush, like timed copies, so that a kernel
+	// reads the arguments of its own launch and not those of the launch that
+	// had the memory before it; the copies of the user keep the magic
+	// semantics. With it set, those copies are magic too.
+	UncachedGPUs bool `json:"uncached_gpus,omitempty"`
+
 	D2HCycles int                    `json:"d2h_cycles"`
 	H2DCycles int                    `json:"h2d_cycles"`
 	GPUs      []messaging.RemotePort `json:"gpus"`

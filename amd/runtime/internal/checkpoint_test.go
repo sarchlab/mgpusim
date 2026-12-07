@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -157,19 +158,159 @@ func TestFreePageRunsRejectOverlap(t *testing.T) {
 	}
 }
 
-func TestFreePageRunsPreservePartialLastPage(t *testing.T) {
+// A span of a page and a byte has one frame, at its start; the partial page
+// after it is not a frame. A state saved by this executable restores the one
+// frame. A state saved by an older executable, which listed the partial page
+// as a free frame, restores without it: alone in a run the partial page
+// drops out, at the end of a run it is cut off.
+func TestFreePageRunsDropThePartialLastPage(t *testing.T) {
 	memory := &deviceMemoryStateImpl{log2PageSize: 12, storageSize: 4097}
+	memory.setInitialAddress(17)
+	if memory.popNextAvailablePAddrs() != 17 || !memory.noAvailablePAddrs() {
+		t.Fatal("a span of a page and a byte does not have exactly the frame at its start")
+	}
+
 	memory.setInitialAddress(17)
 	restored, err := loadMemory(saveMemory(memory))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if restored.popNextAvailablePAddrs() != 17 || !restored.noAvailablePAddrs() {
+		t.Fatal("the saved frame did not restore alone")
+	}
+
+	older := MemoryState{Log2PageSize: 12, InitialAddress: 17, StorageSize: 4097}
+	for _, tc := range []struct {
+		name string
+		runs []PageRun
+		want []uint64
+	}{
+		{"the partial page after the frame", []PageRun{{17, 2}}, []uint64{17}},
+		{"the partial page alone", []PageRun{{17 + 4096, 1}}, nil},
+		{"the frame after the partial page", []PageRun{{17 + 4096, 1}, {17, 1}}, []uint64{17}},
+	} {
+		older.AvailableRuns = tc.runs
+		pages, err := expandPageRuns(older)
+		if err != nil || !slices.Equal(pages, tc.want) {
+			t.Fatalf("%s restored %v, %v; want %v", tc.name, pages, err, tc.want)
+		}
+	}
+
+	// Two frames in a span with room for one frame and a partial page are
+	// not a partial page: the run is invalid.
+	older.AvailableRuns = []PageRun{{17 + 4096, 2}}
+	if _, err := expandPageRuns(older); err == nil {
+		t.Fatal("a run past the partial page was accepted")
+	}
+}
+
+// A page that an older executable mapped at the partial frame ending a span
+// is restored as it was, outside the free frames. When it is freed, the frame
+// is not listed again: it would reach into the next device. Frames within the
+// span are listed again as always.
+func TestAFreedPartialFrameIsNotListedAgain(t *testing.T) {
+	restored, err := loadMemory(MemoryState{Log2PageSize: 12, InitialAddress: 0, StorageSize: 4097})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored.addSinglePAddr(4096)
+	if !restored.noAvailablePAddrs() {
+		t.Fatal("the freed partial frame was listed again")
+	}
+	restored.addSinglePAddr(0)
+	if restored.noAvailablePAddrs() || restored.popNextAvailablePAddrs() != 0 {
+		t.Fatal("a freed whole frame was not listed again")
+	}
+
+	memory := &deviceMemoryStateImpl{log2PageSize: 12, storageSize: 4097}
+	memory.setInitialAddress(17)
+	memory.popNextAvailablePAddrs()
+	memory.addSinglePAddr(17 + 4096)
+	memory.addSinglePAddr(17 + 8192)
+	memory.addSinglePAddr(1)
+	if !memory.noAvailablePAddrs() {
+		t.Fatal("a frame outside the whole frames of the span was listed")
+	}
+}
+
+// A buddy span smaller than a page has no block. The allocator of an older
+// executable gave it a root block and saved it as free: the restore drops the
+// block and keeps the size and the place of the span. A saved block in use
+// on such a span maps the next device's memory and is refused.
+func TestARestoredBuddySpanSmallerThanAPageHasNoBlock(t *testing.T) {
+	state := newDeviceBuddyMemoryState(12)
+	state.setStorageSize(256)
+	state.setInitialAddress(1 << 20)
+
+	saved := saveMemory(state)
+	saved.FreeLists = [][]uint64{{1 << 20}}
+
+	restored, err := loadMemory(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.noAvailablePAddrs() || restored.getInitialAddress() != 1<<20 || restored.getStorageSize() != 256 {
+		t.Fatal("a historical root of a 256-byte buddy span restored as a block, or the span moved")
+	}
+
+	saved.FreeLists = nil
+	saved.Trackers = map[uint64]BlockTrackerState{1 << 20: {NumPages: 1, InitialAddress: 1 << 20}}
+	saved.PageToBlock = map[uint64]uint64{1 << 20: 1 << 20}
+	if _, err := loadMemory(saved); err == nil {
+		t.Fatal("a block in use on a 256-byte buddy span was restored")
+	}
+}
+
+// A state restores exactly in the executable that saved it, however large
+// its pages: with pages of 2^62 bytes and a span of three pages and a byte,
+// which ends within a page of the top of the address space, the three frames
+// come back.
+func TestFreePageRunsRestoreFramesNearTheTopOfTheAddressSpace(t *testing.T) {
+	const step = uint64(1) << 62
+
+	memory := &deviceMemoryStateImpl{log2PageSize: 62, storageSize: 3*step + 1}
+	memory.setInitialAddress(0)
+
+	saved := saveMemory(memory)
+	if !reflect.DeepEqual(saved.AvailableRuns, []PageRun{{0, 3}}) {
+		t.Fatalf("saved runs %v, want the three frames in one run", saved.AvailableRuns)
+	}
+
+	restored, err := loadMemory(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for want := uint64(0); want < 3*step; want += step {
+		if restored.noAvailablePAddrs() || restored.popNextAvailablePAddrs() != want {
+			t.Fatalf("the frame at %#x did not restore in order", want)
+		}
+	}
+
+	if !restored.noAvailablePAddrs() {
+		t.Fatal("a frame beyond the three restored")
+	}
+}
+
+// A span that is a multiple of the page size saves and restores every frame
+// in order, with the same head: no frame appears or disappears.
+func TestFreePageRunsRestoreAWholeSpanUnchanged(t *testing.T) {
+	memory := &deviceMemoryStateImpl{log2PageSize: 12, storageSize: 1<<20 + 256}
+	memory.setInitialAddress(0)
+	memory.popNextAvailablePAddrs() // the null frame
+	restored, err := loadMemory(saveMemory(memory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := 0
 	for !memory.noAvailablePAddrs() {
 		if got, want := restored.popNextAvailablePAddrs(), memory.popNextAvailablePAddrs(); got != want {
 			t.Fatalf("page order: %d != %d", got, want)
 		}
+		frames++
 	}
-	if !restored.noAvailablePAddrs() {
-		t.Fatal("extra restored pages")
+	if frames != 255 || !restored.noAvailablePAddrs() {
+		t.Fatalf("%d frames restored and more left: %v; want the 255 whole frames after the null frame",
+			frames, !restored.noAvailablePAddrs())
 	}
 }
