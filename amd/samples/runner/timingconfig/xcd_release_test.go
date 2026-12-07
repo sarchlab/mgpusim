@@ -181,22 +181,72 @@ func TestKernelReleaseLastsUntilTheSlowestXCDHasEvictedItsCopies(t *testing.T) {
 	}
 }
 
+// An L2 replaces a line when one of its sets overflows: seventeen lines of one
+// set of one slice, with the XCD far below its 4 MiB. The memory side sees
+// neither the replacement of a clean line nor the difference between the
+// writeback of a dirty victim and a release writeback. The data stay right,
+// because every XCD invalidates every written line. The eviction time still
+// counts the replaced copy, for each written sector of the line: 0.105 ns or
+// 0.43 ns on its writer, 0.665 ns on a peer.
 func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 	r := newXCDReleaseRig(t)
-	const addr = deviceBytes
-	r.read(t, 1, addr)
-	r.write(t, 0, addr, 0xa1)
-	c := r.cache[0]
+	p, c := r.processor, r.cache[0]
 	stride := uint64(16*c.Spec.NumSets) << c.Spec.Log2BlockSize
-	for way := 1; way <= c.Spec.NumWays; way++ {
-		r.read(t, 0, addr+uint64(way)*stride)
+	line := func(set int) uint64 { return deviceBytes + uint64(set)*16*128 }
+	replace := func(die int, addr uint64) {
+		t.Helper()
+		for way := 1; way <= c.Spec.NumWays; way++ {
+			r.read(t, die, addr+uint64(way)*stride)
+		}
+		if r.resident(die, addr) {
+			t.Fatalf("XCD %d kept %#x in a full set", die, addr)
+		}
 	}
-	if r.resident(0, addr) || !r.resident(1, addr) {
+	release := func(what string, want timing.VTimeInPicoSec) {
+		t.Helper()
+		r.fence(t)
+		if got := p.State.EvictionEnd - p.State.FenceStart; got != want {
+			t.Fatalf("%s: eviction took %d ps, want %d", what, got, want)
+		}
+	}
+
+	// XCD 0 writes a line and replaces it; XCD 1 keeps a stale copy. XCD 1
+	// evicts one sector. XCD 0 is charged 0.105 ns for the line it no longer
+	// holds, which the 0.665 ns of XCD 1 covers.
+	r.read(t, 1, line(0))
+	r.write(t, 0, line(0), 0xa1)
+	replace(0, line(0))
+	if !r.resident(1, line(0)) {
 		t.Fatal("did not create a dirty victim with a stale peer")
 	}
-	r.fence(t)
-	if got := r.read(t, 1, addr); got[0] != 0xa1 {
+	release("dirty victim with a peer copy", 665)
+	if got := r.read(t, 1, line(0)); got[0] != 0xa1 {
 		t.Fatalf("victim remained stale: %x", got)
+	}
+
+	// Without a peer copy no L2 holds the written line at the release, and
+	// the 0.105 ns of the writer show: a line first held in this kernel.
+	r.write(t, 0, line(1), 0xb2)
+	replace(0, line(1))
+	release("dirty victim, line new to its writer", 105)
+
+	// The same for a line the writer held when the kernel started: 0.43 ns.
+	r.read(t, 0, line(2))
+	release("no write", 0)
+	r.write(t, 0, line(2), 0xc3)
+	replace(0, line(2))
+	release("dirty victim, line held by its writer", 430)
+
+	// XCD 1 reads a line and replaces it; XCD 0 then writes the line. Only
+	// XCD 0 holds it (0.105 ns), but XCD 1 is still charged 0.665 ns.
+	r.read(t, 1, line(3))
+	replace(1, line(3))
+	r.write(t, 0, line(3), 0xd4)
+	release("clean copy replaced on a peer", 665)
+	for die := range r.cache {
+		if got := r.read(t, die, line(3)); got[0] != 0xd4 {
+			t.Fatalf("XCD %d read %x after the release", die, got)
+		}
 	}
 }
 

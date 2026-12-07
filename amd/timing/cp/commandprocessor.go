@@ -91,7 +91,8 @@ type Spec struct {
 
 	// WriterEvictionSectorLimit is the most written sectors a die has left
 	// to evict from the lines it wrote; it wrote the others back while the
-	// kernel ran. Zero means no limit.
+	// kernel ran. Held-line and new-line sectors share the limit, and the
+	// held-line sectors count first. Zero means no limit.
 	WriterEvictionSectorLimit int `json:"writer_eviction_sector_limit"`
 }
 
@@ -156,7 +157,8 @@ type State struct {
 	// FenceStart is when the L2 fence in progress began, and EvictionEnd is
 	// when the slowest die has evicted its copies of the lines written before
 	// that fence. CtrlWaiting marks a control step that waits for a later
-	// cycle.
+	// time, for which it has asked for a tick; the sequence resumes on the
+	// first tick at or after that time.
 	FenceStart  timing.VTimeInPicoSec `json:"fence_start"`
 	EvictionEnd timing.VTimeInPicoSec `json:"eviction_end"`
 	CtrlWaiting bool                  `json:"ctrl_waiting"`

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/sim"
+	"github.com/sarchlab/akita/v5/sim/hooking"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -249,12 +250,18 @@ func (r fenceRig) finishOlderPageBeforeFence() {
 }
 
 // serveFence acknowledges every cache request at once until the predicate
-// holds. It returns when the first Enable left the CP, or zero.
+// holds. It returns when the first Enable left the CP, or zero. The engine's
+// time stands still while nothing is scheduled, so the steps are counted from
+// the time of the call.
 func (r fenceRig) serveFence(until func() bool) timing.VTimeInPicoSec {
 	r.t.Helper()
+	engine := r.s.Engine().(*timing.SerialEngine)
+	start := engine.CurrentTime()
 	var enable timing.VTimeInPicoSec
-	for range 200 {
-		r.tick()
+	for step := timing.VTimeInPicoSec(1); step <= 200; step++ {
+		if err := engine.RunUntil(start + step*1000); err != nil {
+			r.t.Fatal(err)
+		}
 		if req, ok := r.cp.Ports.ToCaches.RetrieveOutgoing(); ok {
 			if enable == 0 && req.Payload.(memcontrolprotocol.Req).Command == memcontrolprotocol.CmdEnable {
 				enable = r.cp.CurrentTime()
@@ -275,70 +282,116 @@ func (r fenceRig) finishFence() (enable, completion timing.VTimeInPicoSec) {
 	return enable, r.cp.CurrentTime()
 }
 
-// Die 0 wrote three lines for the first time. Die 1 held those three, wrote
-// four others for the first time, and wrote one that it already held when the
-// kernel started. Die 0 takes 3 x 4 ns. Die 1 has three written sectors of
-// its own left to evict, the one of the line it held (8 ns) and two others
-// (2 x 4 ns), and three of die 0's (3 x 8 ns): the private L2s run again
-// 40 ns after the fence began, although the caches acknowledge every command
-// at once. A checkpoint taken during that wait resumes at the same times.
-func TestKernelReleaseWaitsForTheSlowestDieToEvictItsCopies(t *testing.T) {
-	build := func(held, fresh, peer int) fenceRig {
-		s, c := checkpointCP(t, "per-die", func(spec *Spec) {
-			spec.WritebackL2OnKernelCompletion = true
-			spec.L2Caches = []messaging.RemotePort{"XCD0.Control", "XCD1.Control"}
-			spec.HeldLineEvictionPicoseconds = held
-			spec.NewLineEvictionPicoseconds = fresh
-			spec.PeerEvictionPicoseconds = peer
-			spec.WriterEvictionSectorLimit = 3
-		})
-		return fenceRig{t, s, c}
-	}
-	start := func(held, fresh, peer int) fenceRig {
-		r := build(held, fresh, peer)
-		d := r.cp.Resources.XCDDirectory
-		d.RecordFill("XCD1.Bottom", 9*128)
-		d.Take() // an earlier kernel ends
-		for line := range uint64(4) {
-			d.Record("XCD1.Bottom", (line+4)*128)
-		}
-		for line := range uint64(3) {
-			d.Record("XCD0.Bottom", line*128)
-			d.RecordFill("XCD1.Bottom", line*128)
-		}
-		d.Record("XCD1.Bottom", 9*128)
-		r.startWaitingFence(false)
-		return r
-	}
+// cpEvents records the times of the events the CP handles.
+type cpEvents struct {
+	handler string
+	at      []timing.VTimeInPicoSec
+}
 
-	r := start(0, 0, 0)
+func (e *cpEvents) Func(h hooking.HookCtx) {
+	if event := h.Item.(timing.Event); h.Pos == timing.HookPosBeforeEvent && event.HandlerID() == e.handler {
+		e.at = append(e.at, event.Time())
+	}
+}
+
+func (r fenceRig) watchEvents() *cpEvents {
+	events := &cpEvents{handler: r.cp.Name()}
+	r.s.Engine().(*timing.SerialEngine).AcceptHook(events)
+	return events
+}
+
+// finishOnTick finishes the fence and checks that the first event the CP
+// handles is the tick on the given clock edge.
+func (r fenceRig) finishOnTick(edge timing.VTimeInPicoSec) (enable, completion timing.VTimeInPicoSec) {
+	r.t.Helper()
+	events := r.watchEvents()
+	enable, completion = r.finishFence()
+	if len(events.at) == 0 || events.at[0] != edge {
+		r.t.Fatalf("the CP handled events at %v while it waited for the tick at %d", events.at, edge)
+	}
+	return enable, completion
+}
+
+func newEvictionRig(t *testing.T, held, fresh, peer int) fenceRig {
+	t.Helper()
+	s, c := checkpointCP(t, "per-die", func(spec *Spec) {
+		spec.WritebackL2OnKernelCompletion = true
+		spec.L2Caches = []messaging.RemotePort{"XCD0.Control", "XCD1.Control"}
+		spec.HeldLineEvictionPicoseconds = held
+		spec.NewLineEvictionPicoseconds = fresh
+		spec.PeerEvictionPicoseconds = peer
+		spec.WriterEvictionSectorLimit = 3
+	})
+	return fenceRig{t, s, c}
+}
+
+// startEviction starts the release of a kernel in which die 0 wrote three
+// lines for the first time, and die 1 held those three, wrote four others for
+// the first time, and wrote one that it already held when the kernel started.
+func startEviction(t *testing.T, held, fresh, peer int) fenceRig {
+	t.Helper()
+	r := newEvictionRig(t, held, fresh, peer)
+	d := r.cp.Resources.XCDDirectory
+	d.RecordFill("XCD1.Bottom", 9*128)
+	d.Take() // an earlier kernel ends
+	for line := range uint64(4) {
+		d.Record("XCD1.Bottom", (line+4)*128)
+	}
+	for line := range uint64(3) {
+		d.Record("XCD0.Bottom", line*128)
+		d.RecordFill("XCD1.Bottom", line*128)
+	}
+	d.Record("XCD1.Bottom", 9*128)
+	r.startWaitingFence(false)
+	return r
+}
+
+// Die 0 takes 3 x 4 ns. Die 1 has three written sectors of its own left to
+// evict, the one of the line it held (8 ns) and two others (2 x 4 ns), and
+// three of die 0's (3 x 8.1 ns): the eviction ends 40.3 ns after the fence
+// began, although the caches acknowledge every command at once. The CP asks
+// for one tick on its first clock edge from that time, 41 ns after the fence
+// began, handles no event before it, and enables the private L2s on it. A
+// checkpoint taken during the wait resumes with that tick, at the same times.
+func TestKernelReleaseWaitsForTheSlowestDieToEvictItsCopies(t *testing.T) {
+	r := startEviction(t, 0, 0, 0)
 	fence := r.cp.State.FenceStart
-	if enable, _ := r.finishFence(); enable < fence || enable-fence >= 40000 {
+	if enable, _ := r.finishFence(); enable < fence || enable-fence >= 30000 {
 		t.Fatalf("without an eviction time the L2s were enabled %d ps after the fence began", enable-fence)
 	}
 
-	r = start(8000, 4000, 8000)
+	r = startEviction(t, 8000, 4000, 8100)
 	fence = r.cp.State.FenceStart
+	end, edge := fence+40300, fence+41000
 	if enable := r.serveFence(func() bool { return r.cp.State.CtrlWaiting }); enable != 0 {
 		t.Fatal("the L2s were enabled before the copies were evicted")
 	}
-	if r.cp.State.EvictionEnd != fence+40000 || r.cp.CurrentTime() >= fence+30000 {
+	if r.cp.State.EvictionEnd != end || r.cp.CurrentTime() >= fence+30000 {
 		t.Fatalf("eviction ends %d ps after the fence began", r.cp.State.EvictionEnd-fence)
+	}
+	// Let the die's dispatch gate count down and the tick that follows the
+	// last acknowledgement pass, so that only the tick asked for the end of
+	// the eviction is left.
+	if err := r.s.Engine().(*timing.SerialEngine).RunUntil(fence + 30000); err != nil {
+		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "evicting.zip")
 	if err := r.s.SaveCheckpoint(path); err != nil {
 		t.Fatal(err)
 	}
-	enable, completion := r.finishFence()
-	if enable != fence+40000 {
+	enable, completion := r.finishOnTick(edge)
+	if enable != edge {
 		t.Fatalf("the L2s were enabled %d ps after the fence began", enable-fence)
 	}
 
-	replay := build(8000, 4000, 8000)
+	replay := newEvictionRig(t, 8000, 4000, 8100)
 	if err := replay.s.LoadCheckpoint(path); err != nil {
 		t.Fatal(err)
 	}
-	if gotEnable, gotCompletion := replay.finishFence(); gotEnable != enable || gotCompletion != completion {
+	if !replay.cp.State.CtrlWaiting || replay.cp.State.EvictionEnd != end {
+		t.Fatal("restore lost the wait for the end of the eviction")
+	}
+	if gotEnable, gotCompletion := replay.finishOnTick(edge); gotEnable != enable || gotCompletion != completion {
 		t.Fatalf("restored fence enabled at %d and completed at %d, want %d and %d",
 			gotEnable, gotCompletion, enable, completion)
 	}

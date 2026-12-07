@@ -110,9 +110,14 @@ func (d *Directory) ValidateControlPorts(ports []messaging.RemotePort) error {
 
 func (d *Directory) line(address uint64) uint64 { return address / d.lineBytes * d.lineBytes }
 
-// Record runs after the memory-side ACK of one written sector, including
-// ordinary dirty replacements. Writes entering from the device's RDMA port
-// have no private-L2 owner.
+// Record runs after the memory-side ACK of one written sector. Writes
+// entering from the device's RDMA port have no private-L2 owner.
+//
+// An L2 sends the same request when it replaces a dirty line during a kernel
+// as when it writes the line back at a fence, so the writer is recorded as a
+// holder in both cases. After a replacement, this overstates the writer's
+// evictions at the next fence by the written sectors of that line. The lines
+// to invalidate do not depend on it.
 func (d *Directory) Record(src messaging.RemotePort, address uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -148,6 +153,11 @@ func (d *Directory) HasExternalWrites() bool {
 // writer's included, so every XCD invalidates the line; an XCD that held it
 // also counts each written sector. Sorting preserves event order across
 // checkpoints.
+//
+// A line is classified once for each XCD: an XCD that wrote any sector of a
+// line counts all written sectors of the line as its own, including sectors
+// that another XCD or a peer GPU wrote. No measurement separates this from
+// counting those sectors as a peer's.
 func (d *Directory) Take() Release {
 	d.mu.Lock()
 	defer d.mu.Unlock()

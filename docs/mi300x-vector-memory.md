@@ -217,18 +217,37 @@ sector takes
 | written by this XCD, which first held the line in this kernel | 0.105 ns | `global_memory_concurrency` write kernel |
 
 The XCDs work in parallel, next to the writeback, and the L2s are enabled
-when the slowest XCD is done. The times do not follow the core clock. An XCD
-has at most 2 MiB of its own written sectors left to evict; it wrote the rest
-back while the kernel ran. A kernel that rewrites data that several XCDs have
+on the CP's first clock edge after the slowest XCD is done. The times do not
+follow the core clock. A kernel that rewrites data that several XCDs have
 read therefore ends later than one that writes the same bytes into lines that
 no XCD held.
 
-The memory side decides which XCDs hold a line. An XCD holds a line from the
-time it fills or writes it back until a release evicts it. An L2 replaces
-clean lines without telling the memory side, so each XCD is assumed to hold
-at most the 32,768 lines that its L2 has room for, and to have dropped the
-oldest fills beyond that. Kernel durations beyond that working set depend on
-this approximation.
+An XCD has at most 2 MiB of written sectors of its own lines left to evict;
+it wrote the rest back while the kernel ran. The measurement behind the limit
+covers only lines the writer did not hold before (the write-only kernel
+below). That lines the writer held share the same 2 MiB, and that they count
+before the others, are assumptions.
+
+The memory side decides which XCDs hold a line, from the fills and writebacks
+that pass it. An XCD holds a line from the time it fills or writes it back
+until a release evicts it. Two things an L2 does cannot be seen there. Both
+begin when one L2 set overflows, which takes seventeen lines of one set of
+one slice, however little data the XCD holds:
+
+- An L2 replaces a clean line without a message. The record keeps the line
+  until that XCD has filled 32,768 newer lines (4 MiB). A replaced copy of a
+  line that a peer then writes still costs that XCD 0.665 ns per written
+  sector.
+- An L2 that replaces a dirty line writes it back with the same request as
+  at a release. The record keeps the writer as a holder, and the line still
+  costs its writer 0.105 ns or 0.43 ns per written sector.
+
+Such a line adds at most its two sectors to the eviction of that one XCD
+(1.33 ns as a peer, 0.21 ns or 0.86 ns as the writer), and the release grows
+only if that XCD is the slowest. Where an L2 has replaced such a line, the
+simulated eviction count is an upper bound. The invalidation does not use
+the record: every XCD invalidates every written line, so the data a later
+kernel reads are exact.
 
 The eviction counts follow MI300X counters. For the four Altis CFD kernels
 at 500 to 100,000 cells, `TCC_PROBE` and `TCC_PROBE_EVICT` equal twice the
@@ -258,10 +277,17 @@ The times come from kernel-trace durations at a 1680 MHz clock limit.
   is 2.2 µs faster at n = 1024 than its later launches, which rewrite lines
   they held (0.325 ns for each of 8,192 sectors per XCD is 2.7 µs).
 
-Whether the two writer times follow the core clock was not measured. A
-line that two XCDs wrote counts as written by both. An XCD that reads and
-then writes a line in one kernel is charged the lower writer time, because no
-measurement covers that case.
+Whether the two writer times follow the core clock was not measured. An XCD
+that reads and then writes a line in one kernel is charged the lower writer
+time, because no measurement covers that case.
+
+A line is classified once for each XCD, not for each sector. On an XCD that
+wrote any sector of a line, every written sector of the line counts at that
+XCD's writer time, including the sectors that another XCD or a peer GPU
+wrote. Two XCDs that write the two halves of one line are each charged two
+writer sectors and no peer sector. This is an assumption: the CFD counters
+give pairs of a line and an XCD, and no measurement has two writers of one
+line.
 
 The model is checked where the data an XCD touches between two releases fit
 in its L2. From 15,000 to 100,000 CFD cells the simulated update kernel is

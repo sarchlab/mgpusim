@@ -280,7 +280,8 @@ func (m *ctrlMiddleware) startSeq(seq string) {
 	m.advanceSeq()
 }
 
-// stepNotReady is returned by a step that has to run again in a later cycle.
+// stepNotReady is returned by a step that has to run again at a later time.
+// The step has asked for a tick at that time.
 const stepNotReady = -1
 
 // advanceSeq runs the steps of the current sequence until a step expects
@@ -306,8 +307,9 @@ func (m *ctrlMiddleware) advanceSeq() {
 	}
 }
 
-// resumeWaitingSeq retries a step that was not ready. It reports progress
-// while the step waits, which keeps the Command Processor ticking.
+// resumeWaitingSeq retries a step that was not ready. A tick before the step's
+// time finds it not ready again and is no progress, so the Command Processor
+// does not tick while the step waits.
 func (m *ctrlMiddleware) resumeWaitingSeq() bool {
 	state := &m.comp.State
 	if !state.CtrlWaiting {
@@ -317,7 +319,7 @@ func (m *ctrlMiddleware) resumeWaitingSeq() bool {
 	state.CtrlWaiting = false
 	m.advanceSeq()
 
-	return true
+	return !state.CtrlWaiting
 }
 
 func (m *ctrlMiddleware) execStep() int {
@@ -454,6 +456,7 @@ func (m *ctrlMiddleware) execL2FenceStep(step int) int {
 		return count
 	case 3:
 		if m.comp.CurrentTime() < s.EvictionEnd {
+			m.comp.TickAt(s.EvictionEnd)
 			return stepNotReady
 		}
 		if s.CtrlSeq == ctrlSeqKernelRelease && s.ReleaseTaskID != 0 {

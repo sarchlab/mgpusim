@@ -954,6 +954,9 @@ func (b *Builder) buildDMAEngine() {
 //     write-only global_memory_concurrency kernel against its control
 //     (1.5 MB to 16 MiB). That cost stops growing from 2 MiB per XCD.
 //
+// The 2 MiB limit was measured for such new lines only. That the lines the
+// XCD already held share it, and count first, is an assumption.
+//
 // TCC_PROBE_EVICT equals the modelled number of evictions in all 25 measured
 // CFD kernel and size combinations.
 func (b *Builder) setKernelRelease(spec *cp.Spec) {
