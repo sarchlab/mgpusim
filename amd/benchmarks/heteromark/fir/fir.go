@@ -170,14 +170,8 @@ func (b *Benchmark) initMem() {
 		b.GFilterData = make([]gpuruntime.Ptr, len(b.Gpus))
 		b.GHistoryData = b.rt.AllocateMemory(
 			b.Context, uint64(b.NumTaps*4))
-		b.GInputData = b.rt.AllocateMemory(
-			b.Context, uint64(b.Length*4))
-		b.rt.Distribute(b.Context,
-			b.GInputData, uint64(b.Length*4), b.Gpus)
-		b.GOutputData = b.rt.AllocateMemory(
-			b.Context, uint64(b.Length*4))
-		b.rt.Distribute(b.Context,
-			b.GOutputData, uint64(b.Length*4), b.Gpus)
+		b.GInputData = benchmarks.Distributed(b.rt, b.Context, uint64(b.Length*4), b.Gpus)
+		b.GOutputData = benchmarks.Distributed(b.rt, b.Context, uint64(b.Length*4), b.Gpus)
 	}
 
 	b.Upload(b.rt, b.Queue, b.GInputData, b.InputData)

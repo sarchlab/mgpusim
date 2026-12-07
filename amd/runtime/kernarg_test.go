@@ -1,0 +1,118 @@
+package runtime
+
+import (
+	"bytes"
+	"encoding/binary"
+	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+)
+
+// copyArgs are the explicit arguments of the runtime's copy kernel, whose
+// code object declares a kernarg segment of 80 bytes: the 24 bytes of the
+// explicit arguments and 56 bytes of hidden arguments that the kernel expects
+// to be zero.
+type copyArgs struct {
+	Src, Dst Ptr
+	N        int64
+}
+
+// stagedKernarg queues a launch and returns the address of its kernel
+// arguments and the staged upload into them: the queued copy, and the bytes
+// it will write. The commands stay queued.
+func (f *pageFixture) stagedKernarg(kernel *insts.KernelCodeObject, args any) (Ptr, Command, []byte) {
+	f.t.Helper()
+
+	f.r.EnqueueLaunchKernel(f.q, kernel, [3]uint32{64, 1, 1}, [3]uint16{64, 1, 1}, args)
+
+	pending := f.r.queue(f.q).Pending
+	launch := pending[len(pending)-1]
+	kernarg := Ptr(launch.Packets[0].Packet.KernargAddress)
+
+	for _, cmd := range pending {
+		if cmd.Kind == CopyH2D && cmd.Dst == kernarg {
+			return kernarg, cmd, f.r.readBytes(f.ctx, cmd.Src, uint64(cmd.ByteSize))
+		}
+	}
+
+	f.t.Fatalf("no upload into the kernel arguments at %#x", kernarg)
+
+	return 0, Command{}, nil
+}
+
+// The kernel arguments of a launch are the whole declared kernarg segment,
+// not only the Go value of the explicit arguments: the hidden arguments after
+// them are written as zeros. The arguments take a slot that a freed
+// allocation left in a shared page, full of its bytes, and the upload covers
+// every byte of the slot that the kernel reads.
+func TestKernelArgumentsFillTheDeclaredSegment(t *testing.T) {
+	f := newPageFixture(t, 12, keepSpec)
+	kernel := &insts.KernelCodeObject{
+		Data:                 []byte{0, 0, 0x81, 0xbf},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 80},
+	}
+
+	// The first launch stages the code, so that the arguments of the second
+	// take the first free slot. A freed allocation leaves its bytes in that
+	// slot.
+	f.stagedKernarg(kernel, &copyArgs{})
+	slot := f.r.AllocateMemory(f.ctx, 80)
+	f.r.storage.Write(f.frame(slot), bytes.Repeat([]byte{0xee}, 80))
+	f.free(slot)
+
+	args := copyArgs{Src: 0x1000, Dst: 0x2000, N: 1024}
+	kernarg, upload, staged := f.stagedKernarg(kernel, &args)
+
+	if kernarg != slot {
+		t.Fatalf("the arguments are at %#x, want the freed slot at %#x", kernarg, slot)
+	}
+
+	if upload.ByteSize != 80 || len(staged) != 80 {
+		t.Fatalf("the upload writes %d bytes of a segment of %d, want the declared 80", upload.ByteSize, len(staged))
+	}
+
+	var explicit bytes.Buffer
+	if err := binary.Write(&explicit, binary.LittleEndian, args); err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(staged[:24], explicit.Bytes()) || !bytes.Equal(staged[24:], make([]byte, 56)) {
+		t.Fatalf("staged segment %x, want the arguments and 56 zero bytes", staged)
+	}
+
+	// Once the upload lands, no byte of the freed allocation remains where the
+	// kernel reads its hidden arguments.
+	f.r.storage.Write(f.frame(kernarg), staged)
+
+	if got := f.r.storage.Read(f.frame(kernarg), 80); !bytes.Equal(got, staged) {
+		t.Fatalf("the segment holds %x after the upload", got)
+	}
+}
+
+// A Go value that is longer than the declared kernarg segment is staged
+// whole, and its allocation holds all of it: the next allocation in the page
+// starts after the value, not after the declared segment.
+func TestKernelArgumentsLongerThanTheDeclaredSegmentStayInTheirAllocation(t *testing.T) {
+	f := newPageFixture(t, 12, keepSpec)
+	kernel := &insts.KernelCodeObject{
+		Data:                 []byte{0, 0, 0x81, 0xbf},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 8},
+	}
+
+	args := [75]uint32{1, 2, 3}
+	kernarg, upload, staged := f.stagedKernarg(kernel, &args)
+
+	var want bytes.Buffer
+	if err := binary.Write(&want, binary.LittleEndian, args); err != nil {
+		t.Fatal(err)
+	}
+
+	if upload.ByteSize != 300 || !bytes.Equal(staged, want.Bytes()) {
+		t.Fatalf("the upload writes %d bytes, want the whole 300-byte value", upload.ByteSize)
+	}
+
+	next := f.r.AllocateMemory(f.ctx, 8)
+	if next < kernarg+Ptr(roundUpObject(300)) {
+		t.Fatalf("the next allocation at %#x overlaps the arguments at %#x", next, kernarg)
+	}
+}

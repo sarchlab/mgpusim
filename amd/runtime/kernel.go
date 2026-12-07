@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"reflect"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -50,19 +52,45 @@ func (r *Runtime) EnqueueLaunchKernel(
 		}
 		if co.KernargSegmentByteSize > 0 {
 			captured := prepareLocalMemory(co, args, &packet)
-			packet.KernargAddress = uint64(r.stageLaunchMetadata(q, co.KernargSegmentByteSize, captured))
+			kernarg := r.stageLaunchMetadata(q, kernargSegment(co.KernargSegmentByteSize, captured))
+			packet.KernargAddress = uint64(kernarg)
+			cmd.Owned = append(cmd.Owned, kernarg)
 		}
-		packetAddress := r.stageLaunchMetadata(q, uint64(binary.Size(packet)), packet)
+		packetAddress := r.stageLaunchMetadata(q, packet)
 		cmd.Packets = append(cmd.Packets, kernels.PacketSnapshot(&packet))
 		cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
+		cmd.Owned = append(cmd.Owned, packetAddress)
 	}
 	return r.enqueue(q, cmd)
 }
 
-// stageLaunchMetadata queues the first write of a private kernarg or packet
-// allocation ahead of its dispatch in the same stream.
-func (r *Runtime) stageLaunchMetadata(q CommandQueue, size uint64, data any) Ptr {
-	dst := r.AllocateMemory(r.QueueContext(q), size)
+// kernargSegment encodes the arguments of a launch as the kernel reads them.
+// The code object declares the size of its kernarg segment, which has the
+// explicit arguments of the kernel and, after them, the hidden arguments that
+// the compiler appends and the kernel expects to be zero, such as the global
+// offsets of the grid. A Go value for the explicit arguments alone is
+// followed by zeros up to the declared size, so that the whole segment is
+// written: the kernarg allocation shares a page with earlier allocations and
+// can hold their bytes where nothing is written. A Go value that is longer
+// than the declared segment is staged whole, so that no byte of it lands
+// outside the allocation.
+func kernargSegment(declared uint64, args any) []byte {
+	var segment bytes.Buffer
+	if err := binary.Write(&segment, binary.LittleEndian, args); err != nil {
+		panic(fmt.Sprintf("runtime: kernel arguments cannot be encoded: %v", err))
+	}
+	if n := uint64(segment.Len()); n < declared {
+		segment.Write(make([]byte, declared-n))
+	}
+	return segment.Bytes()
+}
+
+// stageLaunchMetadata allocates a private kernarg or packet allocation for
+// the encoded size of data and queues the first write of all of it ahead of
+// its dispatch in the same stream. The launch owns the allocation and releases
+// it when it completes; the code of a kernel stays cached for the next launch.
+func (r *Runtime) stageLaunchMetadata(q CommandQueue, data any) Ptr {
+	dst := r.AllocateMemory(r.QueueContext(q), uint64(binary.Size(data)))
 	r.stageFirstUpload(q, dst, data)
 	return dst
 }

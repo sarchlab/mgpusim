@@ -520,6 +520,22 @@ buffers of all, and a timed host copy through any of them is flushed for a
 dirty buffer of any other. Only the context that allocated a buffer frees it.
 Address spaces with different process IDs do not affect each other.
 
+Allocations smaller than a page share pages, at offsets that are multiples of
+256 bytes, so that no cache line holds bytes of two of them. The same rule
+holds inside such a page: the region of a freed allocation that was dirty
+stays dirty, and an allocation that gets it is born dirty, like one that gets
+a recycled frame. A page whose frame was recycled is dirty throughout. A new
+small allocation takes a hole in the pages it may share before another page
+is taken: a clean one if there is one, else a dirty one, so that small
+allocations never take a frame each, not even when every frame of the GPU
+was freed before. The page returns to its device, and its frame to the record
+of the freed frames, with the last allocation in it. Unified memory and
+`AllocatePages` give whole pages that nothing shares. `Remap` and `Distribute`
+move whole pages within the recorded size of one allocation, so they refuse a
+range in a shared page and a range that reaches into the slack of a last
+page, and `Distribute` leaves an allocation smaller than a page where it is,
+whether it shares its page or not: a migration never moves a neighbor.
+
 A timed host copy of a page that has migrated goes through the GPU that has
 the page now, which reads or writes the memory below its L2, where the data
 mover put the page. The migration itself does not make the buffer dirty.

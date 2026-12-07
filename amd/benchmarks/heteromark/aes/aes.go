@@ -238,8 +238,7 @@ func (b *Benchmark) initMem() {
 	if b.UseUnifiedMemory {
 		b.GInput = b.rt.AllocateUnifiedMemory(b.Context, uint64(b.Length))
 	} else {
-		b.GInput = b.rt.AllocateMemory(b.Context, uint64(b.Length))
-		b.rt.Distribute(b.Context, b.GInput, uint64(b.Length), b.Gpus)
+		b.GInput = benchmarks.Distributed(b.rt, b.Context, uint64(b.Length), b.Gpus)
 	}
 
 	for i, gpu := range b.Gpus {

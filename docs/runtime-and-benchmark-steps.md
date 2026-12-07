@@ -56,6 +56,41 @@ runtime.EnqueueMemCopyH2D(queue, ptr, host.Address, host.ByteSize)
 runtime.EnqueueLaunchKernel(queue, code, grid, group, &args)
 ```
 
+An allocation smaller than a page, from `AllocateMemory` or `AllocateHostBuffer`,
+shares a page with the other small allocations of its address space on that
+device, at an offset that is a multiple of 256 bytes; the kernel arguments,
+packets and code of the launches share those pages too. The arguments of a
+launch are staged as the whole kernarg segment that the code object declares:
+the Go value of the explicit arguments, then zeros for the hidden arguments
+that the compiler appends, or the whole Go value when it is longer than the
+declared segment. Each allocation has its own lifetime: freeing one leaves the
+others in place, and the page returns to its device with the last of them.
+Pages are still mapped and migrated whole: 2 MiB on MI300X, 4 KiB on R9 Nano.
+An allocation of at least a page takes whole pages that nothing else shares,
+as many as its size needs; so do a unified allocation and an allocation of
+`AllocatePages`. Every allocation is recorded with the size it asked for,
+except that `AllocatePages` records its extent, the size rounded up to whole
+pages; the slack of a last page beyond the recorded size belongs to no
+allocation. `Remap` and `Distribute` move whole pages within the recorded size
+of one allocation: they take a page-aligned range of whole pages that the
+recorded size contains and panic, before anything moves, for any other range,
+so that they never move a neighbor in a shared page and never the slack that
+an allocation did not ask for. `Distribute` leaves an allocation whose
+recorded size is smaller than a page where it is, whatever range it is given
+and whether it shares its page or, like a small unified allocation, has one to
+itself, and reports the bytes of the allocation on the GPU that has it; a
+small buffer therefore needs no special treatment to be "distributed". Allocate
+a buffer that will really be spread over GPUs with `AllocatePages` and pass
+the extent it returns to `Distribute`. `benchmarks.Distributed` makes a buffer
+smaller than a page with `AllocateMemory` and a larger one this way. Kernels
+and copies keep using the bytes they need:
+
+```go
+ptr, extent := runtime.AllocatePages(ctx, uint64(len(input)*4))
+runtime.Distribute(ctx, ptr, extent, gpus)
+runtime.EnqueueMemCopyH2D(queue, ptr, host.Address, len(input)*4)
+```
+
 H2D reads CPU storage when it executes. **Keep its source allocated and unchanged
 until completion.** Keep a D2H destination allocated, and do not read, overwrite,
 reuse, or free it until completion. Runtime does not enforce occupancy or detect
@@ -85,7 +120,10 @@ decodes and frees it after completion. Raw Runtime copy APIs always take
 addresses. Kernel code/arguments retain enqueue-time snapshot semantics through
 Runtime-owned CPU staging, released after its upload completes. The runtime
 enqueues the private GPU code, argument and packet uploads ahead of their
-launch. Earlier kernels can mark user allocations dirty while these
+launch. The launch owns its kernel arguments and its packet and releases them
+when it completes; the code of a kernel stays cached for its next launch on
+the same queue. A long run of launches, or thousands queued before the first
+completes, therefore takes a few shared pages, not a page per argument block. Earlier kernels can mark user allocations dirty while these
 destinations are unpublished; they do not mark the destinations, which only
 the initializing upload publishes. On fresh frames the first launch of a
 program's later kernels therefore does not flush the GPU caches. A
