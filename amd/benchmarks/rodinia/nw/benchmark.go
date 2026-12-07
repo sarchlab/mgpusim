@@ -230,12 +230,13 @@ func (b *Benchmark) initData() {
 	}
 }
 
-// allocateGPUMem allocates the buffers on the one GPU of the benchmark: nw
-// runs on a single GPU, so nothing is distributed.
 func (b *Benchmark) allocateGPUMem() {
 	b.DInputItemSets = b.allocate(uint64(b.Col * b.Row * 4))
 	b.DOutputItemSets = b.allocate(uint64(b.Col * b.Row * 4))
 	b.DReference = b.allocate(uint64(b.Col * b.Row * 4))
+	b.rt.Distribute(b.Context, b.DInputItemSets, uint64(b.Col*b.Row*4), b.GpuIDs)
+	b.rt.Distribute(b.Context, b.DOutputItemSets, uint64(b.Col*b.Row*4), b.GpuIDs)
+	b.rt.Distribute(b.Context, b.DReference, uint64(b.Col*b.Row*4), b.GpuIDs)
 }
 
 func (b *Benchmark) allocate(byteSize uint64) gpuruntime.Ptr {

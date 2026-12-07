@@ -27,14 +27,17 @@ const (
 // hugePageRuntime builds a runtime alone, with the pages and the devices of
 // MI300X and no GPU behind it. A test queues the work of a benchmark and takes
 // it off the queue as the driver would, without running kernels.
-func hugePageRuntime(t *testing.T) (*gpuruntime.Runtime, *vm.PageTable) {
+func hugePageRuntime(t *testing.T, gpus int) (*gpuruntime.Runtime, *vm.PageTable) {
 	t.Helper()
 
 	s := sim.MakeBuilder().Build()
-	storage := mem.MakeStorageBuilder().WithSimulation(s).WithCapacity(8 * mem.GB).Build("GlobalStorage")
+	storage := mem.MakeStorageBuilder().WithSimulation(s).
+		WithCapacity(uint64(4*gpus+4) * mem.GB).Build("GlobalStorage")
 	spec := gpuruntime.DefaultRuntimeSpec()
 	spec.Log2PageSize = hugeLog2PageSize
-	spec.Devices = []gpuruntime.DeviceProperties{{CUCount: 240, DRAMSize: 4 * mem.GB}}
+	for range gpus {
+		spec.Devices = append(spec.Devices, gpuruntime.DeviceProperties{CUCount: 240, DRAMSize: 4 * mem.GB})
+	}
 	table := vm.NewPageTable(hugeLog2PageSize)
 
 	return gpuruntime.NewRuntime(s, "Runtime", spec, table, storage), table
@@ -118,7 +121,7 @@ func mustMapPages(t *testing.T, what string, gpu, host, want int) {
 // the launches in one host page beside the staging of the buffers: five
 // pages on each side.
 func TestGaussian768QueuesItsLaunchesInAFewPages(t *testing.T) {
-	rt, table := hugePageRuntime(t)
+	rt, table := hugePageRuntime(t, 1)
 	b := gaussian.NewBenchmark(rt)
 	b.N = 768
 	b.Arch = arch.CDNA3
@@ -155,7 +158,7 @@ func TestGaussian768QueuesItsLaunchesInAFewPages(t *testing.T) {
 // on the host; the two row buffers, the code, and the arguments and packets
 // of all the launches take three more on each side.
 func TestTallPathfinderQueuesItsLaunchesInAFewPages(t *testing.T) {
-	rt, table := hugePageRuntime(t)
+	rt, table := hugePageRuntime(t, 1)
 	b := pathfinder.NewBenchmark(rt)
 	b.Rows, b.Cols, b.PyramidHeight = 10000, 1000, 1
 	b.Arch = arch.CDNA3

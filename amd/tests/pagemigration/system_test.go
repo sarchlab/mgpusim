@@ -257,9 +257,7 @@ func (s *system) padBuddy(gpu int, group uint64) {
 // small allocation of local would share a page and take no new frame.
 func (s *system) localPage(gpu int) gpuruntime.Ptr {
 	s.rt.SelectGPU(s.ctx, gpu)
-	ptr, _ := s.rt.AllocatePages(s.ctx, 1)
-
-	return ptr
+	return s.rt.AllocateMemory(s.ctx, s.pageSize)
 }
 
 // frame returns the physical address of an address of a buffer, which is in

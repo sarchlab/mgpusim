@@ -6,7 +6,6 @@ import (
 	"log"
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -195,9 +194,14 @@ func (m *Benchmark) initMemory(
 
 		return gA, gB, gC
 	}
-	gA := benchmarks.Distributed(m.rt, m.Context, uint64(mA.Width*mA.Height*4), m.Gpus)
-	gB := benchmarks.Distributed(m.rt, m.Context, uint64(mB.Width*mB.Height*4), m.Gpus)
-	gC := benchmarks.Distributed(m.rt, m.Context, uint64(mC.Width*mC.Height*4), m.Gpus)
+	gA := m.rt.AllocateMemory(m.Context, uint64(mA.Width*mA.Height*4))
+	m.rt.Distribute(m.Context, gA, uint64(mA.Width*mA.Height*4), m.Gpus)
+
+	gB := m.rt.AllocateMemory(m.Context, uint64(mB.Width*mB.Height*4))
+	m.rt.Distribute(m.Context, gB, uint64(mB.Width*mB.Height*4), m.Gpus)
+
+	gC := m.rt.AllocateMemory(m.Context, uint64(mC.Width*mC.Height*4))
+	m.rt.Distribute(m.Context, gC, uint64(mC.Width*mC.Height*4), m.Gpus)
 	m.Upload(m.rt, m.Queue, gA, mA.Data)
 	m.Upload(m.rt, m.Queue, gB, mB.Data)
 

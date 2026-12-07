@@ -530,11 +530,13 @@ is taken: a clean one if there is one, else a dirty one, so that small
 allocations never take a frame each, not even when every frame of the GPU
 was freed before. The page returns to its device, and its frame to the record
 of the freed frames, with the last allocation in it. Unified memory and
-`AllocatePages` give whole pages that nothing shares. `Remap` and `Distribute`
-move whole pages within the recorded size of one allocation, so they refuse a
-range in a shared page and a range that reaches into the slack of a last
-page, and `Distribute` leaves an allocation smaller than a page where it is,
-whether it shares its page or not: a migration never moves a neighbor.
+allocations of at least a page have whole pages that nothing shares.
+`Distribute` of a whole allocation, by its address and recorded size, moves
+every page it has; any other range of `Remap` or `Distribute` is whole pages
+within the recorded size of one allocation, so they refuse a range in a shared
+page and a range that reaches into the slack of a last page, and `Distribute`
+leaves an allocation smaller than a page where it is, whether it shares its
+page or not: a migration never moves a neighbor.
 
 A timed host copy of a page that has migrated goes through the GPU that has
 the page now, which reads or writes the memory below its L2, where the data

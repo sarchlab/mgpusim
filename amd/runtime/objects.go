@@ -66,14 +66,14 @@ func (r *Runtime) objects() *objectIndex {
 	return r.objectIndex
 }
 
-// PageSize is the size of the pages that the runtime maps and migrates: the
+// pageSize is the size of the pages that the runtime maps and migrates: the
 // size below which an allocation shares a page, and the granule of Remap and
 // Distribute.
-func (r *Runtime) PageSize() uint64 { return uint64(1) << r.config.Log2PageSize }
+func (r *Runtime) pageSize() uint64 { return uint64(1) << r.config.Log2PageSize }
 
 // pageExtent is the number of bytes that whole pages for size bytes take.
 func (r *Runtime) pageExtent(size uint64) uint64 {
-	pageSize := r.PageSize()
+	pageSize := r.pageSize()
 	return (size + pageSize - 1) &^ (pageSize - 1)
 }
 
@@ -82,7 +82,7 @@ func roundUpObject(size uint64) uint64 { return (size + objectAlign - 1) &^ (obj
 // objectPageAt returns the index of the object page that has an address of
 // an address space, if the address is in one.
 func (r *Runtime) objectPageAt(pid vm.PID, addr uint64) (int, bool) {
-	i, ok := r.objects().byPage[objectPageKey{pid, addr &^ (r.PageSize() - 1)}]
+	i, ok := r.objects().byPage[objectPageKey{pid, addr &^ (r.pageSize() - 1)}]
 	return i, ok
 }
 
@@ -106,7 +106,7 @@ func (r *Runtime) allocateObject(pid vm.PID, device int, size uint64) (Ptr, bool
 	}
 
 	n := roundUpObject(size)
-	pageSize := r.PageSize()
+	pageSize := r.pageSize()
 	idx := r.objects()
 	pool := objectPool{pid, device}
 
@@ -161,7 +161,7 @@ func (r *Runtime) freeObject(pid vm.PID, ptr Ptr, size uint64, dirty bool) {
 // FreeMemory returns the pages of an allocation.
 func (r *Runtime) releaseObjectPage(i int) {
 	p := r.state.ObjectPages[i]
-	pageSize := r.PageSize()
+	pageSize := r.pageSize()
 
 	r.recordFreedFrames(p.PID, Ptr(p.VAddr), pageSize)
 	r.recordMappingChanges(p.PID, p.VAddr, pageSize, r.mappingSnapshot(p.PID, p.VAddr, pageSize), false)

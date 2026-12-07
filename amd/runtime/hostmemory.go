@@ -28,7 +28,7 @@ func (r *Runtime) AllocateHostBuffer(q CommandQueue, size int) HostBuffer {
 	}
 	ctx := r.context(h)
 	var ptr Ptr
-	if uint64(size) < r.PageSize() {
+	if uint64(size) < r.pageSize() {
 		ptr = r.allocateSmall(ctx, 0, uint64(size))
 	} else {
 		ptr = r.allocateWhole(ctx, 0, uint64(size))

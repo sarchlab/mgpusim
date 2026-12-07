@@ -135,7 +135,11 @@ func (b *Benchmark) initMem() {
 	if b.UseUnifiedMemory {
 		b.GInputData = b.rt.AllocateUnifiedMemory(b.Context, uint64(b.Length*4))
 	} else {
-		b.GInputData = benchmarks.Distributed(b.rt, b.Context, uint64(b.Length*4), b.GpusToUse)
+		b.GInputData = b.rt.AllocateMemory(b.Context, uint64(b.Length*4))
+		b.rt.Distribute(
+			b.Context,
+			b.GInputData, uint64(b.Length*4),
+			b.GpusToUse)
 	}
 
 	b.Upload(b.rt, b.Queues[0], b.GInputData, b.InputData)

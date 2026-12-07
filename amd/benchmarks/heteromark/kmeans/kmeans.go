@@ -170,9 +170,21 @@ func (b *Benchmark) initMem() {
 		b.DMembership = b.rt.AllocateUnifiedMemory(
 			b.Context, uint64(b.NumPoints*4))
 	} else {
-		b.DFeatures = benchmarks.Distributed(b.rt, b.Context, uint64(b.NumPoints*b.NumFeatures*4), b.Gpus)
-		b.DFeaturesSwap = benchmarks.Distributed(b.rt, b.Context, uint64(b.NumPoints*b.NumFeatures*4), b.Gpus)
-		b.DMembership = benchmarks.Distributed(b.rt, b.Context, uint64(b.NumPoints*4), b.Gpus)
+		b.DFeatures = b.rt.AllocateMemory(
+			b.Context,
+			uint64(b.NumPoints*b.NumFeatures*4))
+		b.rt.Distribute(b.Context, b.DFeatures,
+			uint64(b.NumPoints*b.NumFeatures*4), b.Gpus)
+
+		b.DFeaturesSwap = b.rt.AllocateMemory(
+			b.Context, uint64(b.NumPoints*b.NumFeatures*4))
+		b.rt.Distribute(b.Context, b.DFeaturesSwap,
+			uint64(b.NumPoints*b.NumFeatures*4), b.Gpus)
+
+		b.DMembership = b.rt.AllocateMemory(
+			b.Context, uint64(b.NumPoints*4))
+		b.rt.Distribute(b.Context, b.DMembership,
+			uint64(b.NumPoints*4), b.Gpus)
 	}
 
 	b.DClusters = make([]gpuruntime.Ptr, len(b.Gpus))

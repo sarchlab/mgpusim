@@ -66,30 +66,29 @@ that the compiler appends, or the whole Go value when it is longer than the
 declared segment. Each allocation has its own lifetime: freeing one leaves the
 others in place, and the page returns to its device with the last of them.
 Pages are still mapped and migrated whole: 2 MiB on MI300X, 4 KiB on R9 Nano.
-An allocation of at least a page takes whole pages that nothing else shares,
-as many as its size needs; so do a unified allocation and an allocation of
-`AllocatePages`. Every allocation is recorded with the size it asked for,
-except that `AllocatePages` records its extent, the size rounded up to whole
-pages; the slack of a last page beyond the recorded size belongs to no
-allocation. `Remap` and `Distribute` move whole pages within the recorded size
-of one allocation: they take a page-aligned range of whole pages that the
-recorded size contains and panic, before anything moves, for any other range,
-so that they never move a neighbor in a shared page and never the slack that
-an allocation did not ask for. `Distribute` leaves an allocation whose
-recorded size is smaller than a page where it is, whatever range it is given
-and whether it shares its page or, like a small unified allocation, has one to
-itself, and reports the bytes of the allocation on the GPU that has it; a
-small buffer therefore needs no special treatment to be "distributed". Allocate
-a buffer that will really be spread over GPUs with `AllocatePages` and pass
-the extent it returns to `Distribute`. `benchmarks.Distributed` makes a buffer
-smaller than a page with `AllocateMemory` and a larger one this way. Kernels
-and copies keep using the bytes they need:
+An allocation of at least a page has as many whole pages as its size needs,
+to itself; so does a unified allocation. Every allocation is recorded with the
+size it asked for; the slack of a last page beyond the recorded size is lent
+to no other allocation and belongs to none. `Distribute` of a whole
+allocation, by its address and its recorded size, spreads every page the
+allocation has, the partly used last page included, and reports whole pages
+per GPU, as it always has:
 
 ```go
-ptr, extent := runtime.AllocatePages(ctx, uint64(len(input)*4))
-runtime.Distribute(ctx, ptr, extent, gpus)
+ptr := runtime.AllocateMemory(ctx, uint64(len(input)*4))
+runtime.Distribute(ctx, ptr, uint64(len(input)*4), gpus)
 runtime.EnqueueMemCopyH2D(queue, ptr, host.Address, len(input)*4)
 ```
+
+`Distribute` leaves an allocation whose recorded size is smaller than a page
+where it is, whatever range it is given and whether it shares its page or,
+like a small unified allocation, has one to itself, and reports the bytes of
+the allocation on the GPU that has it; a small buffer therefore needs no
+special treatment to be "distributed". Any other range of `Remap` or
+`Distribute` must be a page-aligned range of whole pages within the recorded
+size of one allocation, and they panic, before anything moves, for a range
+that is not, so that they never move a neighbor in a shared page and never
+the slack that an allocation did not ask for.
 
 H2D reads CPU storage when it executes. **Keep its source allocated and unchanged
 until completion.** Keep a D2H destination allocated, and do not read, overwrite,

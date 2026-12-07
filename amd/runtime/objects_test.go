@@ -120,61 +120,69 @@ func mustPanic(t *testing.T, want string, run func()) {
 // bytes. They have independent lifetimes: freeing one leaves the data of the
 // others in place, a freed clean region is reused, and the page returns to
 // the GPU with its last allocation.
-//
-//nolint:funlen // Keep the whole lifetime of the shared page in one test.
 func TestSmallAllocationsShareAPageWithIndependentLifetimes(t *testing.T) {
 	for _, log2PageSize := range []uint64{12, 21} {
 		t.Run(fmt.Sprintf("2^%d-byte pages", log2PageSize), func(t *testing.T) {
-			f := newPageFixture(t, log2PageSize, keepSpec)
-
-			a := f.r.AllocateMemory(f.ctx, 100)
-			b := f.r.AllocateMemory(f.ctx, 300)
-			c := f.r.AllocateMemory(f.ctx, 1)
-
-			if b != a+objectAlign || c != b+2*objectAlign {
-				t.Fatalf("objects at %#x, %#x, %#x; want them packed at multiples of %d bytes", a, b, c, objectAlign)
-			}
-
-			if f.page(a).VAddr != f.page(c).VAddr || f.page(a).DeviceID != 1 || f.mappedPages(1) != 1 {
-				t.Fatalf("the objects do not share one page of GPU 1: %d pages", f.mappedPages(1))
-			}
-
-			for i, ptr := range []Ptr{a, b, c} {
-				f.r.storage.Write(f.frame(ptr), bytes.Repeat([]byte{byte(i + 1)}, 100))
-			}
-
-			f.free(b)
-
-			if !f.mapped(a) || !f.mapped(c) {
-				t.Fatal("freeing one object unmapped the page of the others")
-			}
-
-			for i, ptr := range []Ptr{a, c} {
-				want := bytes.Repeat([]byte{byte(2*i + 1)}, 100)
-				if got := f.r.storage.Read(f.frame(ptr), 100); !bytes.Equal(got, want) {
-					t.Fatalf("object %d lost its data: %v", i, got[:4])
-				}
-			}
-
-			// The clean region of b is reused, clean.
-			d := f.r.AllocateMemory(f.ctx, 200)
-			if d != b || f.r.NeedsFlush(f.ctx, d, 200) {
-				t.Fatalf("the freed region at %#x was not reused clean: got %#x", b, d)
-			}
-
-			frame := f.page(a).PAddr
-			f.free(a)
-			f.free(c)
-			f.free(d)
-
-			if f.mapped(a) || len(f.r.state.ObjectPages) != 0 || !f.r.state.FreedFrames[frame] {
-				t.Fatal("the last object did not return the page to the GPU")
-			}
-
-			if len(f.r.context(f.ctx).Buffers) != 0 {
-				t.Fatalf("allocation metadata remains: %+v", f.r.context(f.ctx).Buffers)
-			}
+			checkSharedPageLifetimes(newPageFixture(t, log2PageSize, keepSpec))
 		})
+	}
+}
+
+// checkSharedPageLifetimes follows three small objects of a page through
+// the free of the middle one, the reuse of its region and the free of the
+// rest.
+//
+//nolint:funlen // Keep the whole lifetime of the shared page in one check.
+func checkSharedPageLifetimes(f *pageFixture) {
+	t := f.t
+	t.Helper()
+
+	a := f.r.AllocateMemory(f.ctx, 100)
+	b := f.r.AllocateMemory(f.ctx, 300)
+	c := f.r.AllocateMemory(f.ctx, 1)
+
+	if b != a+objectAlign || c != b+2*objectAlign {
+		t.Fatalf("objects at %#x, %#x, %#x; want them packed at multiples of %d bytes", a, b, c, objectAlign)
+	}
+
+	if f.page(a).VAddr != f.page(c).VAddr || f.page(a).DeviceID != 1 || f.mappedPages(1) != 1 {
+		t.Fatalf("the objects do not share one page of GPU 1: %d pages", f.mappedPages(1))
+	}
+
+	for i, ptr := range []Ptr{a, b, c} {
+		f.r.storage.Write(f.frame(ptr), bytes.Repeat([]byte{byte(i + 1)}, 100))
+	}
+
+	f.free(b)
+
+	if !f.mapped(a) || !f.mapped(c) {
+		t.Fatal("freeing one object unmapped the page of the others")
+	}
+
+	for i, ptr := range []Ptr{a, c} {
+		want := bytes.Repeat([]byte{byte(2*i + 1)}, 100)
+		if got := f.r.storage.Read(f.frame(ptr), 100); !bytes.Equal(got, want) {
+			t.Fatalf("object %d lost its data: %v", i, got[:4])
+		}
+	}
+
+	// The clean region of b is reused, clean.
+	d := f.r.AllocateMemory(f.ctx, 200)
+	if d != b || f.r.NeedsFlush(f.ctx, d, 200) {
+		t.Fatalf("the freed region at %#x was not reused clean: got %#x", b, d)
+	}
+
+	frame := f.page(a).PAddr
+	f.free(a)
+	f.free(c)
+	f.free(d)
+
+	if f.mapped(a) || len(f.r.state.ObjectPages) != 0 || !f.r.state.FreedFrames[frame] {
+		t.Fatal("the last object did not return the page to the GPU")
+	}
+
+	if len(f.r.context(f.ctx).Buffers) != 0 {
+		t.Fatalf("allocation metadata remains: %+v", f.r.context(f.ctx).Buffers)
 	}
 }
 
@@ -334,49 +342,57 @@ func TestRecycledFramesDoNotStarveSmallAllocations(t *testing.T) {
 func TestAPageAndAByteKeepsItsSecondPageFromANeighbor(t *testing.T) {
 	for _, order := range []string{"large first", "small first"} {
 		t.Run(order, func(t *testing.T) {
-			f := newPageFixture(t, 12, keepSpec)
-			large := f.r.AllocateMemory(f.ctx, f.pageSize+1)
-			small := f.r.AllocateMemory(f.ctx, 8)
-			secondPage := large + Ptr(f.pageSize)
-
-			if f.page(small).VAddr == f.page(large).VAddr || f.page(small).VAddr == f.page(secondPage).VAddr {
-				t.Fatal("the small allocation took the slack of the large one")
-			}
-
-			if b := f.r.context(f.ctx).Buffers[0]; b.Address != large || b.Size != f.pageSize+1 {
-				t.Fatalf("the large allocation is recorded as %+v, want its requested size", b)
-			}
-
-			frames := []uint64{f.page(large).PAddr, f.page(secondPage).PAddr}
-			first, second := large, small
-			if order == "small first" {
-				first, second = small, large
-			}
-
-			f.free(first)
-
-			if f.mapped(first) || !f.mapped(second) || (first == large && f.mapped(secondPage)) {
-				t.Fatalf("after freeing %#x, %#x is mapped: %v, and %#x: %v",
-					first, first, f.mapped(first), second, f.mapped(second))
-			}
-
-			f.free(second)
-
-			if f.mapped(large) || f.mapped(secondPage) || f.mapped(small) || len(f.r.state.ObjectPages) != 0 {
-				t.Fatal("a page remains after both allocations were freed")
-			}
-
-			for _, frame := range frames {
-				if !f.r.state.FreedFrames[frame] {
-					t.Fatalf("frame %#x of the large allocation was not returned", frame)
-				}
-			}
-
-			if len(f.r.state.FreedFrames) != 3 {
-				t.Fatalf("%d frames returned, want the two of the large and the one of the small allocation",
-					len(f.r.state.FreedFrames))
-			}
+			checkPageAndAByteWithANeighbor(newPageFixture(t, 12, keepSpec), order == "small first")
 		})
+	}
+}
+
+// checkPageAndAByteWithANeighbor allocates a page and a byte and then a
+// small allocation, and frees them in the given order.
+func checkPageAndAByteWithANeighbor(f *pageFixture, smallFirst bool) {
+	t := f.t
+	t.Helper()
+
+	large := f.r.AllocateMemory(f.ctx, f.pageSize+1)
+	small := f.r.AllocateMemory(f.ctx, 8)
+	secondPage := large + Ptr(f.pageSize)
+
+	if f.page(small).VAddr == f.page(large).VAddr || f.page(small).VAddr == f.page(secondPage).VAddr {
+		t.Fatal("the small allocation took the slack of the large one")
+	}
+
+	if b := f.r.context(f.ctx).Buffers[0]; b.Address != large || b.Size != f.pageSize+1 {
+		t.Fatalf("the large allocation is recorded as %+v, want its requested size", b)
+	}
+
+	frames := []uint64{f.page(large).PAddr, f.page(secondPage).PAddr}
+	first, second := large, small
+	if smallFirst {
+		first, second = small, large
+	}
+
+	f.free(first)
+
+	if f.mapped(first) || !f.mapped(second) || (first == large && f.mapped(secondPage)) {
+		t.Fatalf("after freeing %#x, %#x is mapped: %v, and %#x: %v",
+			first, first, f.mapped(first), second, f.mapped(second))
+	}
+
+	f.free(second)
+
+	if f.mapped(large) || f.mapped(secondPage) || f.mapped(small) || len(f.r.state.ObjectPages) != 0 {
+		t.Fatal("a page remains after both allocations were freed")
+	}
+
+	for _, frame := range frames {
+		if !f.r.state.FreedFrames[frame] {
+			t.Fatalf("frame %#x of the large allocation was not returned", frame)
+		}
+	}
+
+	if len(f.r.state.FreedFrames) != 3 {
+		t.Fatalf("%d frames returned, want the two of the large and the one of the small allocation",
+			len(f.r.state.FreedFrames))
 	}
 }
 
@@ -387,8 +403,6 @@ func TestAPageAndAByteKeepsItsSecondPageFromANeighbor(t *testing.T) {
 // allocation that has a page to itself. Nothing changes, for the allocation
 // or for its neighbors in the page, no mapping change is journaled, and the
 // result names what each GPU has of the allocation.
-//
-//nolint:funlen // Keep the ranges, the contexts and the unchanged state together.
 func TestDistributeLeavesASmallAllocationAndItsNeighborsWhereTheyAre(t *testing.T) {
 	for _, log2PageSize := range []uint64{12, 21} {
 		t.Run(fmt.Sprintf("2^%d-byte pages", log2PageSize), func(t *testing.T) {
@@ -396,90 +410,157 @@ func TestDistributeLeavesASmallAllocationAndItsNeighborsWhereTheyAre(t *testing.
 			f := newPageFixture(t, log2PageSize, func(s *RuntimeSpec) {
 				s.CPUPageTableBytes, s.GPUPageTableBytes = 4<<log2PageSize, 4<<log2PageSize
 			})
-			sibling := f.r.InitWithExistingPID(f.ctx)
-			first := f.r.AllocateMemory(f.ctx, 64)
-			second := f.r.AllocateMemory(f.ctx, 100)
-			third := f.r.AllocateMemory(sibling, 64)
-			host := f.r.AllocateHostBuffer(f.q, 64)
-			alone := f.r.AllocateUnifiedMemory(f.ctx, 64)
-			unified := f.r.CreateUnifiedGPU(f.ctx, []int{2, 1})
-
-			if first%Ptr(f.pageSize) != 0 || f.page(third).VAddr != f.page(first).VAddr || alone%Ptr(f.pageSize) != 0 {
-				t.Fatalf("fixture: objects at %#x, %#x and %#x; want one page that the first starts, and %#x a page",
-					first, second, third, alone)
-			}
-
-			objects := []Ptr{first, second, third, alone}
-			for i, ptr := range objects {
-				f.r.storage.Write(f.frame(ptr), bytes.Repeat([]byte{byte(i + 1)}, 64))
-			}
-
-			before := map[Ptr]vm.Page{}
-			for _, ptr := range []Ptr{first, second, third, host.Address, alone} {
-				before[ptr] = f.page(ptr)
-			}
-
-			f.r.TakeMappingChanges()
-			freed := len(f.r.state.FreedFrames)
-
-			moves := []struct {
-				name string
-				ctx  Context
-				ptr  Ptr
-				size uint64
-				gpus []int
-				want []uint64
-			}{
-				{"a whole page from the first object", f.ctx, first, f.pageSize, []int{1, 2}, []uint64{64, 0}},
-				{"two pages from the second", f.ctx, second, 2 * f.pageSize, []int{2, 1}, []uint64{0, 100}},
-				{"no bytes, through the sibling", sibling, third, 0, []int{1}, []uint64{64}},
-				{"seven bytes", f.ctx, third, 7, []int{2}, []uint64{0}},
-				{"an address inside the second", f.ctx, second + 8, f.pageSize, []int{1}, []uint64{100}},
-				{"a host buffer", f.ctx, host.Address, f.pageSize, []int{1, 2}, []uint64{0, 0}},
-				{"a unified GPU that has GPU 1", f.ctx, first, f.pageSize, []int{unified, 2}, []uint64{64, 0}},
-				{"a small unified allocation with its own page", f.ctx, alone, 64, []int{2, 1}, []uint64{0, 64}},
-				{"the whole page of the small unified allocation", sibling, alone, f.pageSize, []int{2, 1}, []uint64{0, 64}},
-			}
-
-			for _, m := range moves {
-				if got := f.r.Distribute(m.ctx, m.ptr, m.size, m.gpus); !slices.Equal(got, m.want) {
-					t.Fatalf("%s: Distribute reports %v bytes on the GPUs, want %v", m.name, got, m.want)
-				}
-			}
-
-			for ptr, page := range before {
-				if got := f.page(ptr); got != page {
-					t.Fatalf("Distribute changed the page of %#x: %+v", ptr, got)
-				}
-			}
-
-			if changes := f.r.TakeMappingChanges(); len(changes) != 0 || len(f.r.state.FreedFrames) != freed {
-				t.Fatalf("Distribute journaled %d mapping changes or freed frames", len(changes))
-			}
-
-			for i, ptr := range objects {
-				if f.r.NeedsFlush(f.ctx, ptr, 64) || f.r.NeedsFlush(sibling, ptr, 64) {
-					t.Fatalf("Distribute dirtied the object at %#x", ptr)
-				}
-
-				if got := f.r.storage.Read(f.frame(ptr), 64); !bytes.Equal(got, bytes.Repeat([]byte{byte(i + 1)}, 64)) {
-					t.Fatalf("the object at %#x lost its data", ptr)
-				}
-			}
-
-			// Remap stays page granular: the page of the small unified allocation
-			// is not within its recorded size.
-			mustPanic(t, "recorded size", func() { f.r.Remap(f.ctx, uint64(alone), f.pageSize, 2) })
-
-			// An address that no live allocation has is not a small allocation,
-			// in a shared page or elsewhere: the range is checked like any other.
-			f.free(first)
-			mustPanic(t, "shared by small allocations", func() { f.r.Distribute(f.ctx, first, f.pageSize, []int{1, 2}) })
-			mustPanic(t, "recorded size", func() {
-				f.r.Distribute(f.ctx, Ptr(1000*f.pageSize), f.pageSize, []int{1, 2})
-			})
-			mustPanic(t, "whole pages", func() { f.r.Distribute(f.ctx, first+8, 8, []int{1, 2}) })
+			checkDistributeLeavesSmallAllocations(f)
 		})
+	}
+}
+
+// checkDistributeLeavesSmallAllocations lays out small allocations of two
+// contexts in a shared page, beside a host buffer and a small unified
+// allocation, and checks that every Distribute of them changes nothing.
+//
+//nolint:funlen // Keep the ranges, the contexts and the unchanged state together.
+func checkDistributeLeavesSmallAllocations(f *pageFixture) {
+	t := f.t
+	t.Helper()
+
+	sibling := f.r.InitWithExistingPID(f.ctx)
+	first := f.r.AllocateMemory(f.ctx, 64)
+	second := f.r.AllocateMemory(f.ctx, 100)
+	third := f.r.AllocateMemory(sibling, 64)
+	host := f.r.AllocateHostBuffer(f.q, 64)
+	alone := f.r.AllocateUnifiedMemory(f.ctx, 64)
+	unified := f.r.CreateUnifiedGPU(f.ctx, []int{2, 1})
+
+	if first%Ptr(f.pageSize) != 0 || f.page(third).VAddr != f.page(first).VAddr || alone%Ptr(f.pageSize) != 0 {
+		t.Fatalf("fixture: objects at %#x, %#x and %#x; want one page that the first starts, and %#x a page",
+			first, second, third, alone)
+	}
+
+	objects := []Ptr{first, second, third, alone}
+	for i, ptr := range objects {
+		f.r.storage.Write(f.frame(ptr), bytes.Repeat([]byte{byte(i + 1)}, 64))
+	}
+
+	before := map[Ptr]vm.Page{}
+	for _, ptr := range []Ptr{first, second, third, host.Address, alone} {
+		before[ptr] = f.page(ptr)
+	}
+
+	f.r.TakeMappingChanges()
+	freed := len(f.r.state.FreedFrames)
+
+	moves := []struct {
+		name string
+		ctx  Context
+		ptr  Ptr
+		size uint64
+		gpus []int
+		want []uint64
+	}{
+		{"a whole page from the first object", f.ctx, first, f.pageSize, []int{1, 2}, []uint64{64, 0}},
+		{"two pages from the second", f.ctx, second, 2 * f.pageSize, []int{2, 1}, []uint64{0, 100}},
+		{"no bytes, through the sibling", sibling, third, 0, []int{1}, []uint64{64}},
+		{"seven bytes", f.ctx, third, 7, []int{2}, []uint64{0}},
+		{"an address inside the second", f.ctx, second + 8, f.pageSize, []int{1}, []uint64{100}},
+		{"a host buffer", f.ctx, host.Address, f.pageSize, []int{1, 2}, []uint64{0, 0}},
+		{"a unified GPU that has GPU 1", f.ctx, first, f.pageSize, []int{unified, 2}, []uint64{64, 0}},
+		{"a small unified allocation with its own page", f.ctx, alone, 64, []int{2, 1}, []uint64{0, 64}},
+		{"the whole page of the small unified allocation", sibling, alone, f.pageSize, []int{2, 1}, []uint64{0, 64}},
+	}
+
+	for _, m := range moves {
+		if got := f.r.Distribute(m.ctx, m.ptr, m.size, m.gpus); !slices.Equal(got, m.want) {
+			t.Fatalf("%s: Distribute reports %v bytes on the GPUs, want %v", m.name, got, m.want)
+		}
+	}
+
+	for ptr, page := range before {
+		if got := f.page(ptr); got != page {
+			t.Fatalf("Distribute changed the page of %#x: %+v", ptr, got)
+		}
+	}
+
+	if changes := f.r.TakeMappingChanges(); len(changes) != 0 || len(f.r.state.FreedFrames) != freed {
+		t.Fatalf("Distribute journaled %d mapping changes or freed frames", len(changes))
+	}
+
+	for i, ptr := range objects {
+		if f.r.NeedsFlush(f.ctx, ptr, 64) || f.r.NeedsFlush(sibling, ptr, 64) {
+			t.Fatalf("Distribute dirtied the object at %#x", ptr)
+		}
+
+		if got := f.r.storage.Read(f.frame(ptr), 64); !bytes.Equal(got, bytes.Repeat([]byte{byte(i + 1)}, 64)) {
+			t.Fatalf("the object at %#x lost its data", ptr)
+		}
+	}
+
+	// Remap stays page granular: the page of the small unified allocation
+	// is not within its recorded size.
+	mustPanic(t, "recorded size", func() { f.r.Remap(f.ctx, uint64(alone), f.pageSize, 2) })
+
+	// A dirty small allocation is left alone too, dirty, and a clean one
+	// beside it stays clean.
+	f.r.MarkBuffersDirty(f.ctx)
+	clean := f.r.AllocateMemory(f.ctx, 64)
+
+	if got := f.r.Distribute(f.ctx, second, f.pageSize, []int{1, 2}); !slices.Equal(got, []uint64{100, 0}) ||
+		!f.r.NeedsFlush(f.ctx, second, 100) || f.r.NeedsFlush(f.ctx, clean, 64) || f.page(second) != before[second] {
+		t.Fatalf("Distribute of a dirty small allocation reports %v, or changed it or its clean neighbor", got)
+	}
+
+	// An address that no live allocation has is not a small allocation,
+	// in a shared page or elsewhere: the range is checked like any other.
+	f.free(first)
+	mustPanic(t, "shared by small allocations", func() { f.r.Distribute(f.ctx, first, f.pageSize, []int{1, 2}) })
+	mustPanic(t, "recorded size", func() {
+		f.r.Distribute(f.ctx, Ptr(1000*f.pageSize), f.pageSize, []int{1, 2})
+	})
+	mustPanic(t, "whole pages", func() { f.r.Distribute(f.ctx, first+8, 8, []int{1, 2}) })
+}
+
+// A pointer that no allocation has is not an allocation, wherever it points:
+// one at the top of the address space does not wrap around into a live tiny
+// allocation at the bottom, so Distribute does not take it for a small
+// allocation to leave alone and Remap does not take it for a range to move.
+// The recorded size of an allocation contains exactly its bytes.
+func TestATopOfAddressSpacePointerIsNotATinyAllocation(t *testing.T) {
+	f := newPageFixture(t, 12, keepSpec)
+	tiny := f.r.AllocateMemory(f.ctx, 64)
+	before := f.page(tiny)
+	top := ^uint64(0)
+
+	mustPanic(t, "whole pages", func() { f.r.Distribute(f.ctx, Ptr(top), 64, []int{1, 2}) })
+	mustPanic(t, "whole pages", func() { f.r.Distribute(f.ctx, Ptr(top), 1, []int{1}) })
+	mustPanic(t, "whole pages", func() { f.r.Remap(f.ctx, top, 1, 2) })
+	mustPanic(t, "whole pages", func() { f.r.Distribute(f.ctx, Ptr(top&^(f.pageSize-1)), f.pageSize, []int{1, 2}) })
+
+	if f.page(tiny) != before {
+		t.Fatalf("the tiny allocation moved: %+v", f.page(tiny))
+	}
+
+	ranges := []struct {
+		name  string
+		addr  uint64
+		size  uint64
+		owned bool
+	}{
+		{"the top of the address space", top, 1, false},
+		{"two bytes at the top", top, 2, false},
+		{"the whole address space", 0, top, false},
+		{"the tiny allocation", uint64(tiny), 64, true},
+		{"its last byte", uint64(tiny) + 63, 1, true},
+		{"its first byte", uint64(tiny), 1, true},
+		{"the byte after it", uint64(tiny) + 64, 1, false},
+		{"a byte more than it", uint64(tiny), 65, false},
+		{"a byte before it", uint64(tiny) - 1, 1, false},
+		{"its bytes shifted by one", uint64(tiny) + 1, 64, false},
+	}
+
+	for _, tc := range ranges {
+		if owner := f.r.rangeOwner(f.pid(), tc.addr, tc.size); (owner != nil) != tc.owned {
+			t.Errorf("%s: owned by %+v, want owned %v", tc.name, owner, tc.owned)
+		}
 	}
 }
 
@@ -498,15 +579,14 @@ func TestRemapAndDistributeRefuseRangesThatWouldMoveNeighbors(t *testing.T) {
 
 	small := f.r.AllocateMemory(f.ctx, 64)
 	neighbor := f.r.AllocateMemory(f.ctx, 64)
-	first, extent := f.r.AllocatePages(f.ctx, 1)
-	second, _ := f.r.AllocatePages(f.ctx, pageSize)
+	first := f.r.AllocateMemory(f.ctx, pageSize)
+	second := f.r.AllocateMemory(f.ctx, pageSize)
 	unified := f.r.AllocateUnifiedMemory(f.ctx, pageSize)
 	andAByte := f.r.AllocateMemory(f.ctx, pageSize+1)
 	slack := andAByte + Ptr(pageSize) + objectAlign
 
-	if extent != pageSize || second != first+Ptr(pageSize) || f.page(small).VAddr != f.page(neighbor).VAddr {
-		t.Fatalf("fixture: extent %d, pages at %#x and %#x, small objects at %#x and %#x",
-			extent, first, second, small, neighbor)
+	if second != first+Ptr(pageSize) || f.page(small).VAddr != f.page(neighbor).VAddr {
+		t.Fatalf("fixture: pages at %#x and %#x, small objects at %#x and %#x", first, second, small, neighbor)
 	}
 
 	before := map[Ptr]vm.Page{}
@@ -584,47 +664,115 @@ func TestRemapAndDistributeRefuseRangesThatWouldMoveNeighbors(t *testing.T) {
 		f.page(first) != before[first] || f.page(small) != before[small] {
 		t.Fatal("Remap and Distribute moved the wrong pages")
 	}
+
+	// The whole allocation, by its address and its recorded size, moves both
+	// of its pages, the half-used second one included.
+	if got := f.r.Distribute(f.ctx, andAByte, pageSize+1, []int{1, 2}); !slices.Equal(got, []uint64{pageSize, pageSize}) {
+		t.Fatalf("Distribute of the whole page and a byte gave the GPUs %v bytes", got)
+	}
+
+	if f.page(andAByte).DeviceID != 1 || f.page(andAByte+Ptr(pageSize)).DeviceID != 2 || f.page(small) != before[small] {
+		t.Fatal("Distribute of the whole allocation did not move exactly its two pages")
+	}
 }
 
-// AllocatePages gives whole pages to an allocation of any size and returns
-// the extent that Distribute takes. Distribute spreads exactly those pages
-// and leaves the small allocations around them where they are.
-func TestAllocatePagesIsolatesABufferForDistribute(t *testing.T) {
-	f := newPageFixture(t, 12, keepSpec)
+// Distribute of a whole allocation, by its address and its recorded size,
+// moves every page the allocation has, the last page included when the size
+// fills it only in part, and reports the whole pages that each GPU gets. The
+// neighbors of the allocation stay where they are, and the mapping journal
+// has exactly the pages that moved. Any other range is checked against the
+// recorded size, so that a range that runs into the slack of the last page
+// or past the allocation panics before anything moves, and with one GPU
+// nothing moves at all.
+//
+//nolint:funlen // Keep the whole move, the refused ranges and the neighbors together.
+func TestDistributeOfAWholeAllocationMovesEveryPageItHas(t *testing.T) {
+	const mib = 1 << 20
+
+	// The page-table reservations turn the mapping journal on.
+	f := newPageFixture(t, 21, func(s *RuntimeSpec) { s.CPUPageTableBytes, s.GPUPageTableBytes = 8*mib, 8*mib })
 	pageSize := f.pageSize
 
 	left := f.r.AllocateMemory(f.ctx, 16)
-	buffer, extent := f.r.AllocatePages(f.ctx, 2*pageSize+1)
+	buffer := f.r.AllocateMemory(f.ctx, 3*mib)
+	next := f.r.AllocateMemory(f.ctx, pageSize)
 	right := f.r.AllocateMemory(f.ctx, 16)
+	pages := []Ptr{buffer, buffer + Ptr(pageSize)}
 
-	if extent != 3*pageSize || buffer%Ptr(pageSize) != 0 || f.page(left).VAddr != f.page(right).VAddr {
-		t.Fatalf("extent %d at %#x; small objects at %#x and %#x", extent, buffer, left, right)
+	if buffer%Ptr(pageSize) != 0 || next != buffer+2*Ptr(pageSize) || f.page(left).VAddr != f.page(right).VAddr {
+		t.Fatalf("fixture: buffer at %#x, the next allocation at %#x, small objects at %#x and %#x",
+			buffer, next, left, right)
 	}
 
-	if got := f.r.Distribute(f.ctx, buffer, extent, []int{1, 2}); !slices.Equal(got, []uint64{pageSize, 2 * pageSize}) {
-		t.Fatalf("Distribute gave the GPUs %v bytes", got)
+	before := map[Ptr]vm.Page{}
+	for _, ptr := range []Ptr{left, pages[0], pages[1], next, right} {
+		before[ptr] = f.page(ptr)
 	}
 
-	owners := make([]uint64, 3)
-	for i := range owners {
-		owners[i] = f.page(buffer + Ptr(uint64(i)*pageSize)).DeviceID
+	f.r.TakeMappingChanges()
+
+	// A range other than the whole allocation is checked against its
+	// recorded size: 4 MiB is more than it has, and its second page is half
+	// slack.
+	refused := []struct {
+		name string
+		ptr  Ptr
+		size uint64
+	}{
+		{"four MiB of a 3 MiB allocation", buffer, 4 * mib},
+		{"the second page, half of it slack", pages[1], pageSize},
+		{"an address no allocation has", Ptr(1000 * pageSize), pageSize},
 	}
 
-	if !slices.Equal(owners, []uint64{1, 2, 2}) || f.page(left).DeviceID != 1 {
-		t.Fatalf("pages on GPUs %v, small objects on GPU %d", owners, f.page(left).DeviceID)
+	for _, tc := range refused {
+		mustPanic(t, "recorded size", func() { f.r.Distribute(f.ctx, tc.ptr, tc.size, []int{2, 1}) })
 	}
 
-	// A tiny buffer still gets a page of its own, which one GPU keeps.
-	tiny, tinyExtent := f.r.AllocatePages(f.ctx, 4)
-	if got := f.r.Distribute(f.ctx, tiny, tinyExtent, []int{1, 2}); !slices.Equal(got, []uint64{pageSize, 0}) {
-		t.Fatalf("Distribute of one page gave the GPUs %v bytes", got)
+	// With one GPU nothing moves, and the result is the size given.
+	if got := f.r.Distribute(f.ctx, buffer, 3*mib, []int{2}); !slices.Equal(got, []uint64{3 * mib}) {
+		t.Fatalf("Distribute to one GPU reports %v, want the 3 MiB given", got)
 	}
 
-	f.free(buffer)
-	f.free(tiny)
+	for ptr, page := range before {
+		if got := f.page(ptr); got != page {
+			t.Fatalf("a refused or one-GPU Distribute changed the page of %#x: %+v", ptr, got)
+		}
+	}
 
-	if f.mapped(buffer) || f.mapped(tiny) || !f.mapped(left) || !f.mapped(right) {
-		t.Fatal("freeing the page allocations did not unmap exactly their pages")
+	if changes := f.r.TakeMappingChanges(); len(changes) != 0 || f.r.NeedsFlush(f.ctx, buffer, 3*mib) {
+		t.Fatalf("a refused or one-GPU Distribute journaled %d mapping changes or dirtied the buffer", len(changes))
+	}
+
+	// The whole allocation: its first page goes to GPU 2 and its second,
+	// half used, to GPU 1, and the result is a page per GPU.
+	if got := f.r.Distribute(f.ctx, buffer, 3*mib, []int{2, 1}); !slices.Equal(got, []uint64{pageSize, pageSize}) {
+		t.Fatalf("Distribute over two GPUs reports %v, want a page each", got)
+	}
+
+	if f.page(pages[0]).DeviceID != 2 || f.page(pages[1]).DeviceID != 1 {
+		t.Fatalf("the pages are on GPUs %d and %d, want 2 and 1", f.page(pages[0]).DeviceID, f.page(pages[1]).DeviceID)
+	}
+
+	for _, ptr := range []Ptr{left, next, right} {
+		if f.page(ptr) != before[ptr] {
+			t.Fatalf("Distribute moved the neighbor at %#x", ptr)
+		}
+	}
+
+	changes := f.r.TakeMappingChanges()
+	if len(changes) != 2 || changes[0].Before != before[pages[0]] || changes[1].Before != before[pages[1]] ||
+		changes[0].After != f.page(pages[0]) || changes[1].After != f.page(pages[1]) {
+		t.Fatalf("the journal has %+v, want the two pages of the allocation", changes)
+	}
+
+	// A page-aligned range within the recorded size still moves on its own:
+	// the first page back to GPU 1, the second staying where it is.
+	if got := f.r.Distribute(f.ctx, buffer, pageSize, []int{1, 2}); !slices.Equal(got, []uint64{pageSize, 0}) {
+		t.Fatalf("Distribute of the first page reports %v, want the page on GPU 1", got)
+	}
+
+	if f.page(pages[0]).DeviceID != 1 || f.page(pages[1]).DeviceID != 1 || len(f.r.TakeMappingChanges()) != 1 {
+		t.Fatal("the range of one page moved the wrong pages")
 	}
 }
 

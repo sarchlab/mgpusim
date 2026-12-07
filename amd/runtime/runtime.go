@@ -178,30 +178,16 @@ func (r *Runtime) CreateCommandQueue(h Context) CommandQueue {
 // AllocateMemory allocates size bytes on the GPU that the context has
 // selected and records the allocation as size bytes. An allocation smaller
 // than a page shares a page with the other small allocations of its address
-// space on that device, at an offset that is a multiple of 256 bytes; a
-// larger one takes whole pages of its own, and the slack of its last page
-// belongs to no allocation. Remap and Distribute move whole pages within the
-// recorded size of an allocation: see AllocatePages for a buffer whose every
-// page is to move.
+// space on that device, at an offset that is a multiple of 256 bytes. A
+// larger one has as many whole pages as its size needs, to itself: the slack
+// of its last page is lent to no other allocation and belongs to none. Those
+// pages are what Distribute spreads when it is given the whole allocation.
 func (r *Runtime) AllocateMemory(h Context, size uint64) Ptr {
 	c := r.context(h)
-	if size < r.PageSize() {
+	if size < r.pageSize() {
 		return r.allocateSmall(c, c.GPU, size)
 	}
 	return r.allocateWhole(c, c.GPU, size)
-}
-
-// AllocatePages allocates whole pages of the selected GPU that no other
-// allocation shares, for a buffer whose pages Remap or Distribute will move,
-// and returns its address and its extent: size rounded up to whole pages,
-// which is also the recorded size of the allocation, so that every page of
-// it can move. Pass the extent to Remap and Distribute; kernels and copies
-// use the bytes they need. A request smaller than a page gets a page of its
-// own this way, where AllocateMemory would share one.
-func (r *Runtime) AllocatePages(h Context, size uint64) (Ptr, uint64) {
-	c := r.context(h)
-	extent := r.pageExtent(size)
-	return r.allocateWhole(c, c.GPU, extent), extent
 }
 
 // allocateSmall gives a context an object in a shared page of a device.
@@ -303,8 +289,7 @@ func (r *Runtime) FreeMemory(h Context, ptr Ptr) error {
 // lie within the recorded size of one allocation, so that it is never in a
 // page that small allocations share and never reaches into the slack of the
 // last page of an allocation: the slack is not part of the allocation, even
-// though no other allocation is in it. The whole extent of an allocation of
-// AllocatePages is its recorded size. Remap panics before it moves anything
+// though no other allocation is in it. Remap panics before it moves anything
 // otherwise.
 func (r *Runtime) Remap(h Context, addr, size uint64, device int) {
 	c := r.context(h)
@@ -315,32 +300,39 @@ func (r *Runtime) Remap(h Context, addr, size uint64, device int) {
 	r.remapped(c.PID, addr, size)
 }
 
-// Distribute spreads the whole pages of one allocation over GPUs, in page
-// order, and returns the bytes of the allocation that each GPU has
-// afterwards. An allocation whose recorded size is smaller than a page is
-// left where it is, whatever range is given for it and whether it shares its
-// page or, like a small unified allocation, has it to itself: nothing
-// changes, for it or for its neighbors, and the result names its bytes on
-// the GPU that has it and nothing on the others. A larger allocation moves
-// when the range is page aligned, a positive whole number of pages, and
-// within its recorded size, through any context of its address space; the
-// range is checked as for Remap before anything moves. Pass the extent that
-// AllocatePages returned, not the bytes that the kernels use. With one GPU
-// nothing moves.
+// Distribute spreads the pages of one allocation over GPUs, in page order,
+// and returns the bytes that each GPU has afterwards, in whole pages. Given
+// a whole allocation, its address and its recorded size, it moves every page
+// the allocation has, including a last page that the size fills only in
+// part: the pages are the allocation's alone. An allocation whose recorded
+// size is smaller than a page is left where it is, whatever range is given
+// for it and whether it shares its page or, like a small unified allocation,
+// has it to itself: nothing changes, for it or for its neighbors, and the
+// result names its bytes on the GPU that has it and nothing on the others.
+// Any other range must be page aligned, a positive whole number of pages and
+// within the recorded size of one allocation, through any context of its
+// address space, and is checked as for Remap before anything moves. With one
+// GPU nothing moves, and the result is the size given.
 func (r *Runtime) Distribute(h Context, addr Ptr, size uint64, gpus []int) []uint64 {
 	c := r.context(h)
-	if owner := r.allocationAt(c.PID, uint64(addr)); owner != nil && owner.Size < r.PageSize() {
+	owner := r.allocationAt(c.PID, uint64(addr))
+	if owner != nil && owner.Size < r.pageSize() {
 		return r.bytesOn(c.PID, owner, gpus)
 	}
-	r.mustMovePages(c.PID, "Distribute", uint64(addr), size)
+	extent := size
+	if owner != nil && addr == owner.Address && size == owner.Size {
+		extent = r.pageExtent(size)
+	} else {
+		r.mustMovePages(c.PID, "Distribute", uint64(addr), size)
+	}
 	if len(gpus) == 1 {
 		return []uint64{size}
 	}
 	d := distributorImpl{memAllocator: r.allocator, pageSizeAsPowerOf2: r.config.Log2PageSize}
-	before := r.mappingSnapshot(c.PID, uint64(addr), size)
+	before := r.mappingSnapshot(c.PID, uint64(addr), extent)
 	sizes := d.Distribute(c, uint64(addr), size, gpus)
-	r.recordMappingChanges(c.PID, uint64(addr), size, before, true)
-	r.remapped(c.PID, uint64(addr), size)
+	r.recordMappingChanges(c.PID, uint64(addr), extent, before, true)
+	r.remapped(c.PID, uint64(addr), extent)
 	return sizes
 }
 
@@ -362,7 +354,7 @@ func (r *Runtime) remapped(pid vm.PID, addr, size uint64) {
 // in no slack, so moving it moves no other allocation and nothing that the
 // allocation did not ask for.
 func (r *Runtime) mustMovePages(pid vm.PID, what string, addr, size uint64) {
-	pageSize := r.PageSize()
+	pageSize := r.pageSize()
 	if size == 0 || size%pageSize != 0 || addr%pageSize != 0 || addr+size < addr {
 		panic(fmt.Sprintf("runtime: %s moves whole pages: [%#x, %#x) is not a page-aligned range of %d-byte pages",
 			what, addr, addr+size, pageSize))
@@ -371,20 +363,23 @@ func (r *Runtime) mustMovePages(pid vm.PID, what string, addr, size uint64) {
 		return
 	}
 	if _, shared := r.objectPageAt(pid, addr); shared {
-		panic(fmt.Sprintf("runtime: %s cannot move [%#x, %#x): the page is shared by small allocations; "+
-			"allocate a buffer to move with AllocatePages", what, addr, addr+size))
+		panic(fmt.Sprintf("runtime: %s cannot move [%#x, %#x): the page is shared by small allocations",
+			what, addr, addr+size))
 	}
 	panic(fmt.Sprintf("runtime: %s cannot move [%#x, %#x): the range is not within the recorded size of one "+
 		"allocation of the address space", what, addr, addr+size))
 }
 
 // rangeOwner returns the allocation of the address space whose recorded
-// size contains a range, or nil. The slack of a last page belongs to no
-// allocation.
+// size contains the size bytes at addr, or nil. The slack of a last page
+// belongs to no allocation. The comparison does not add to addr or to the
+// address of an allocation, so a range at the top of the address space does
+// not wrap around into an allocation at the bottom.
 func (r *Runtime) rangeOwner(pid vm.PID, addr, size uint64) *buffer {
 	var owner *buffer
 	r.sharedBuffers(pid, func(_ *contextData, b *buffer) {
-		if uint64(b.Address) <= addr && addr+size <= uint64(b.Address)+b.Size {
+		start := uint64(b.Address)
+		if addr >= start && size <= b.Size && addr-start <= b.Size-size {
 			owner = b
 		}
 	})
