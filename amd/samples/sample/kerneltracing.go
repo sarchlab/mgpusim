@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
 const (
@@ -41,6 +42,10 @@ func kernelTimingTask(owner tasks.Owner, info tasks.StartInfo) bool {
 		_, driverOwner := owner.(*driver.Comp)
 		return driverOwner && info.What == launchKernelCommand
 	case tasks.KindReqIn:
+		if *reportWorkgroupPlacement && info.What == "MapWGReq" {
+			_, computeUnit := owner.(*cu.Comp)
+			return computeUnit
+		}
 		_, processor := owner.(*cp.Comp)
 		return processor && info.What == launchKernelRequest
 	case tasks.KindIncomingBuffer:
