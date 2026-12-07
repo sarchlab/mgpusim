@@ -181,6 +181,135 @@ func TestADeviceWhoseFramesStraddleLinesKeepsWholePages(t *testing.T) {
 	}
 }
 
+// exhausted runs an allocation and reports whether it failed for want of
+// memory. Any other panic is passed on.
+func exhausted(allocate func()) (out bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if fmt.Sprint(r) != "out of memory" {
+				panic(r)
+			}
+
+			out = true
+		}
+	}()
+
+	allocate()
+
+	return false
+}
+
+// A device whose span is not a multiple of the page size, as a custom host
+// memory of 1 MiB and 256 bytes is, has no frame for its last partial page:
+// a 4 KiB page over the 256 trailing bytes would reach 3840 bytes into the
+// span of GPU 1. Under pressure the host gives out every whole frame, each
+// written in full without touching the first frame of GPU 1, and then
+// nothing: not a page for a small buffer either.
+func TestTheHostLendsNoPartialFrame(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.HostMemoryBytes = mem.MB + 256
+		s.CacheLineBytes = 512
+		s.Devices = s.Devices[:1]
+		s.Devices[0].DRAMSize = mem.MB
+	})
+
+	sentinel := f.r.AllocateMemory(f.ctx, 512)
+	pattern := bytes.Repeat([]byte{0xa5}, 512)
+	f.r.storage.Write(f.frame(sentinel), pattern)
+
+	if f.frame(sentinel) != mem.MB+256 {
+		t.Fatalf("the first frame of GPU 1 is at %#x, want right after the host's 1 MiB and 256 bytes", f.frame(sentinel))
+	}
+
+	frames := 0
+	for {
+		var b HostBuffer
+		if exhausted(func() { b = f.r.AllocateHostBuffer(f.q, int(f.pageSize)) }) {
+			break
+		}
+
+		if frame := f.frame(b.Address); frame+f.pageSize > mem.MB+256 {
+			t.Fatalf("the host lent the frame at %#x, which reaches into GPU 1", frame)
+		}
+
+		if err := f.r.WriteHost(b, bytes.Repeat([]byte{0xff}, int(f.pageSize))); err != nil {
+			t.Fatal(err)
+		}
+
+		frames++
+	}
+
+	// 256 whole frames in 1 MiB, less the null frame at address 0.
+	if frames != 255 {
+		t.Fatalf("the host lent %d frames, want its 255 whole ones", frames)
+	}
+
+	if got := f.r.storage.Read(f.frame(sentinel), 512); !bytes.Equal(got, pattern) {
+		t.Fatalf("a host write reached the first frame of GPU 1: %x", got[:8])
+	}
+
+	if !exhausted(func() { f.r.AllocateHostBuffer(f.q, 64) }) {
+		t.Fatal("a small host buffer got a page of a host that has no frame left")
+	}
+}
+
+// A host smaller than a page, 256 bytes say, has no frame at all, not even
+// the null frame at address 0: the runtime still comes up, the GPU allocates,
+// and a host allocation fails for want of memory. The GPU starts 256 bytes
+// into the physical space, so its frames do not start cache lines and its
+// allocations have whole pages.
+func TestAHostSmallerThanAPageHasNoFrame(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.HostMemoryBytes = 256
+		s.CacheLineBytes = 512
+		s.Devices = s.Devices[:1]
+		s.Devices[0].DRAMSize = mem.MB
+	})
+
+	x := f.r.AllocateMemory(f.ctx, 512)
+	y := f.r.AllocateMemory(f.ctx, 512)
+
+	if f.frame(x) != 256 || f.page(x).VAddr == f.page(y).VAddr || (f.frame(x)+511)/512 == f.frame(y)/512 {
+		t.Fatalf("GPU objects at physical %#x and %#x; want the first at 256 and the two in separate pages and lines",
+			f.frame(x), f.frame(y))
+	}
+
+	for _, size := range []int{64, 4096} {
+		if !exhausted(func() { f.r.AllocateHostBuffer(f.q, size) }) {
+			t.Fatalf("a host of 256 bytes gave out a buffer of %d bytes", size)
+		}
+	}
+}
+
+// The buddy allocator divides a span in halves down to a page, so a span
+// that is not a power of two gives it blocks smaller than a page at the
+// lowest level, a limitation that predates the shared pages. The runtime
+// packs nothing on such a device: two small host buffers of a buddy host of
+// 1 MiB and 256 bytes have a page each, while the GPU of 1 MiB packs.
+func TestABuddyDeviceWithAnOddSpanKeepsWholePages(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.Allocator = AllocatorBuddy
+		s.HostMemoryBytes = mem.MB + 256
+		s.Devices = s.Devices[:1]
+		s.Devices[0].DRAMSize = mem.MB
+	})
+
+	a := f.r.AllocateHostBuffer(f.q, 8)
+	b := f.r.AllocateHostBuffer(f.q, 8)
+
+	if f.page(a.Address).VAddr == f.page(b.Address).VAddr || a.Address%Ptr(f.pageSize) != 0 {
+		t.Fatalf("host buffers at %#x and %#x share a page of a buddy host whose span is not a power of two",
+			a.Address, b.Address)
+	}
+
+	x := f.r.AllocateMemory(f.ctx, 8)
+	y := f.r.AllocateMemory(f.ctx, 8)
+
+	if f.page(x).VAddr != f.page(y).VAddr || y != x+objectAlign {
+		t.Fatalf("GPU objects at %#x and %#x, want them packed in one page of the 1 MiB GPU", x, y)
+	}
+}
+
 // The code of a kernel has a page of its own, however small it is and however
 // full the page that small allocations share, as it had before pages were
 // shared: the emulator reads eight bytes at every instruction, the final

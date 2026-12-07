@@ -25,15 +25,17 @@ func (r *Runtime) shares(size uint64, device int) bool {
 }
 
 // packs reports whether the small allocations of a device share pages. They
-// do when a page holds more than one slot and every frame of the device
-// starts a cache line, so that the slots of a page, which start cache lines
-// of the page, start cache lines of the frame too: the physical base of the
-// device, and of every GPU behind a unified GPU, must be a multiple of the
-// slot size. A platform whose devices do not start at such a base, as a
-// custom host memory size can make them, keeps whole pages for every
-// allocation on them. Whole pages of such a device can still straddle a line
-// at their ends, as they always could: that is the geometry of the platform,
-// not of the shared pages.
+// do when a page holds more than one slot and every frame of the device is
+// a whole page that starts a cache line, so that the slots of a page, which
+// start cache lines of the page, start cache lines of the frame too: the
+// physical base of the device, and of every GPU behind a unified GPU, must be
+// a multiple of the slot size, and a device of the buddy allocator must have
+// a span that is a power of two, the only spans the buddy allocator divides
+// into whole pages (see devicebuddymemstate.go). A platform whose devices do
+// not meet that, as a custom host memory size can make them, keeps whole
+// pages for every allocation on them. Whole pages of such a device can still
+// straddle a line at their ends, as they always could: that is the geometry
+// of the platform, not of the shared pages.
 func (r *Runtime) packs(device int) bool {
 	slot := r.slotSize()
 	if slot >= r.pageSize() {
@@ -43,12 +45,22 @@ func (r *Runtime) packs(device int) bool {
 	d := r.devices[device]
 	if d.Type == internal.DeviceTypeUnifiedGPU {
 		for _, member := range d.ActualGPUs {
-			if member.PhysicalBase()%slot != 0 {
+			if !r.framesAreWholeLines(member, slot) {
 				return false
 			}
 		}
 
 		return true
+	}
+
+	return r.framesAreWholeLines(d, slot)
+}
+
+// framesAreWholeLines reports whether every frame of a device is a whole
+// page that starts a cache line of the given size.
+func (r *Runtime) framesAreWholeLines(d *internal.Device, slot uint64) bool {
+	if span := d.Properties.DRAMSize; r.config.Allocator == AllocatorBuddy && span&(span-1) != 0 {
+		return false
 	}
 
 	return d.PhysicalBase()%slot == 0

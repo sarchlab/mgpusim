@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/internal/testelf"
 )
 
 // copyArgs are the explicit arguments of the runtime's copy kernel, whose
@@ -136,6 +137,35 @@ func TestKernelArgumentsKeepTheirDeclaredAlignment(t *testing.T) {
 
 	if f.mapped(kernarg) {
 		t.Fatal("the page of the aligned arguments did not return with the launch")
+	}
+}
+
+// A linked kernel whose metadata note names its descriptor symbol and a
+// different source name declares a 512-byte kernarg alignment through the
+// loader, and its launch honors it with the first slot of the shared page
+// taken: the dispatched kernarg address is page aligned.
+func TestALinkedKernelsArgumentsStayAlignedWithTheFirstSlotTaken(t *testing.T) {
+	f := newPageFixture(t, 12, keepSpec)
+	taken := f.r.AllocateMemory(f.ctx, 8)
+
+	k := testelf.Kernel{Symbol: "k", Name: "source_k", NoteSymbol: "k.kd", KernargSize: 512, KernargAlign: 512}
+	kernel := insts.LoadKernelCodeObjectFromBytes(
+		testelf.V5CodeObject(k, 0x4c, testelf.HSAMetadataNote("amdgcn-amd-amdhsa--gfx942", k)), "k")
+
+	if kernel.KernargSegmentAlign != 512 {
+		t.Fatalf("the loader decoded a kernarg alignment of %d, want 512", kernel.KernargSegmentAlign)
+	}
+
+	args := [128]uint32{1, 2, 3}
+	kernarg, upload, _ := f.stagedKernarg(kernel, &args)
+
+	pending := f.r.queue(f.q).Pending
+	dispatched := pending[len(pending)-1].Packets[0].Packet.KernargAddress
+
+	if dispatched != uint64(kernarg) || dispatched%512 != 0 || kernarg%Ptr(f.pageSize) != 0 ||
+		upload.ByteSize != 512 || f.page(kernarg).VAddr == f.page(taken).VAddr {
+		t.Fatalf("the dispatch reads its arguments at %#x (upload of %d bytes) beside the slot at %#x; want a page",
+			dispatched, upload.ByteSize, taken)
 	}
 }
 

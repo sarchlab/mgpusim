@@ -294,13 +294,16 @@ func (r *Runtime) FreeMemory(h Context, ptr Ptr) error {
 	return fmt.Errorf("runtime: unknown allocation %d", ptr)
 }
 
-// Remap moves whole pages of one allocation of the address space to a
-// device. The range must start at a page, be a whole number of pages, and
-// lie within the recorded size of one allocation, so that it is never in a
-// page that small allocations share and never reaches into the slack of the
-// last page of an allocation: the slack is not part of the allocation, even
-// though no other allocation is in it. Remap panics before it moves anything
-// otherwise.
+// Remap places whole pages of one allocation of the address space on a
+// device. It is a placement operation: every page of the range gets a new
+// frame of the device, and nothing is copied, so whatever the pages held is
+// not there afterwards. Place a buffer before uploading its contents, as the
+// benchmarks do. The range must start at a page, be a whole number of pages,
+// and lie within the recorded size of one allocation, so that it is never in
+// a page that small allocations share and never reaches into the slack of
+// the last page of an allocation: the slack is not part of the allocation,
+// even though no other allocation is in it. Remap panics before it changes
+// anything otherwise.
 func (r *Runtime) Remap(h Context, addr, size uint64, device int) {
 	c := r.context(h)
 	r.mustMovePages(c.PID, "Remap", addr, size)
@@ -311,18 +314,21 @@ func (r *Runtime) Remap(h Context, addr, size uint64, device int) {
 }
 
 // Distribute spreads the pages of one allocation over GPUs, in page order,
-// and returns the bytes that each GPU has afterwards, in whole pages. Given
-// a whole allocation, its address and its recorded size, it moves every page
-// the allocation has, including a last page that the size fills only in
-// part: the pages are the allocation's alone. An allocation whose recorded
-// size is smaller than a page is left where it is, whatever range is given
-// for it and whether it shares its page or, like a small unified allocation,
-// has it to itself: nothing changes, for it or for its neighbors, and the
-// result names its bytes on the GPU that has it and nothing on the others.
-// Any other range must be page aligned, a positive whole number of pages and
-// within the recorded size of one allocation, through any context of its
-// address space, and is checked as for Remap before anything moves. With one
-// GPU nothing moves, and the result is the size given.
+// and returns the bytes that each GPU has afterwards, in whole pages. Like
+// Remap it is a placement operation: each page it places gets a new frame
+// and nothing is copied, so distribute a buffer before uploading its
+// contents, as the benchmarks do. Given a whole allocation, its address and
+// its recorded size, it places every page the allocation has, including a
+// last page that the size fills only in part: the pages are the allocation's
+// alone. An allocation whose recorded size is smaller than a page is left
+// where it is, whatever range is given for it and whether it shares its page
+// or, like a small unified allocation, has it to itself: nothing changes, for
+// it or for its neighbors, and the result names its bytes on the GPU that
+// has it and nothing on the others. Any other range must be page aligned, a
+// positive whole number of pages and within the recorded size of one
+// allocation, through any context of its address space, and is checked as
+// for Remap before anything changes. With one GPU nothing changes, and the
+// result is the size given.
 func (r *Runtime) Distribute(h Context, addr Ptr, size uint64, gpus []int) []uint64 {
 	c := r.context(h)
 	owner := r.allocationAt(c.PID, uint64(addr))

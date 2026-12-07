@@ -38,13 +38,18 @@ type deviceMemoryStateImpl struct {
 	availablePAddrs []uint64
 }
 
+// setInitialAddress places the device at addr and lists its frames: the
+// pages that lie whole within its span. A span that is not a multiple of the
+// page size ends with a partial frame, which is not listed: a page there
+// would reach into the span of the next device, and a write to it would
+// reach the memory of that device. A span smaller than a page has no frame.
 func (dms *deviceMemoryStateImpl) setInitialAddress(addr uint64) {
 	dms.initialAddress = addr
 
 	pageSize := uint64(1 << dms.log2PageSize)
-	endAddr := dms.initialAddress + dms.storageSize
-	for addr := dms.initialAddress; addr < endAddr; addr += pageSize {
-		dms.addSinglePAddr(addr)
+	count := dms.storageSize / pageSize
+	for i := uint64(0); i < count; i++ {
+		dms.addSinglePAddr(dms.initialAddress + i*pageSize)
 	}
 }
 

@@ -528,7 +528,13 @@ Allocations smaller than a page share pages, at offsets that are multiples of
 256 bytes, or of the largest cache line of the GPUs when that is larger
 (`RuntimeSpec.CacheLineBytes`, which the timing platform builder sets from
 its GPUs), so that no cache line holds bytes of two of them; with pages no
-larger than that, every allocation has whole pages of its own. The code of a
+larger than that, every allocation has whole pages of its own, and so does
+every allocation on a device whose frames do not start cache lines, because
+its physical base is not a multiple of the slot, or whose span the buddy
+allocator cannot divide into whole pages, because it is not a power of two.
+A device lists as frames only the pages that lie whole within its span, so a
+span that is not a multiple of the page size, or smaller than a page, lends
+no page that would reach into the next device. The code of a
 kernel has whole pages too, whatever its size, as it always had: the emulator
 reads eight bytes at every instruction and the timing fetch of a V2 or V3
 kernel reads up to 256 bytes past the code, which must not reach another

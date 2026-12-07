@@ -10,7 +10,14 @@ func newDeviceBuddyMemoryState(log2pagesize uint64) DeviceMemoryState {
 	}
 }
 
-// A deviceBuddyMemoryState implements DeviceMemoryState as a buddy allocator
+// A deviceBuddyMemoryState implements DeviceMemoryState as a buddy allocator.
+//
+// It divides the span of the device in halves down to blocks of a page, so
+// it supports spans that are a power of two. For another span the blocks of
+// the lowest level are smaller than a page, and the pages it hands out
+// overlap one another and can reach past the span: a limitation that
+// predates the shared pages, which the runtime does not pack on such a
+// device (see Runtime.packs).
 type deviceBuddyMemoryState struct {
 	initFlag bool
 

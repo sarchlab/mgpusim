@@ -12,12 +12,27 @@ import (
 const amdGPUMetadataNote = 32
 
 type amdGPUKernelMetadata struct {
-	Name string `msgpack:".name"`
-	SGPR uint16 `msgpack:".sgpr_count"`
-	VGPR uint16 `msgpack:".vgpr_count"`
+	// Name is .name, the source name of the kernel, and Symbol is .symbol,
+	// the ELF symbol of its kernel descriptor: "<kernel>.kd". The two can
+	// differ.
+	Name   string `msgpack:".name"`
+	Symbol string `msgpack:".symbol"`
+	SGPR   uint16 `msgpack:".sgpr_count"`
+	VGPR   uint16 `msgpack:".vgpr_count"`
 	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
 	// segment in bytes, a power of two.
 	KernargAlign uint64 `msgpack:".kernarg_segment_align"`
+}
+
+// describes reports whether a kernel's metadata is that of the kernel whose
+// entry symbol is name: its .symbol is the kernel's descriptor symbol, or,
+// in a note that omits .symbol, its .name is the kernel's name.
+func (k amdGPUKernelMetadata) describes(name string) bool {
+	if k.Symbol != "" {
+		return k.Symbol == name+".kd"
+	}
+
+	return k.Name == name
 }
 
 type amdGPUCodeObjectMetadata struct {
@@ -26,9 +41,10 @@ type amdGPUCodeObjectMetadata struct {
 }
 
 // applyAMDGPUNotes takes what the HSA metadata note of a code object records
-// about a kernel: the alignment of its kernarg segment, for every machine,
-// and for gfx942, whose linked images may omit the assembler's resource
-// symbols, the register usage too.
+// about the kernel whose entry symbol is name, found by its descriptor
+// symbol: the alignment of its kernarg segment, for every machine, and for
+// gfx942, whose linked images may omit the assembler's resource symbols, the
+// register usage too.
 func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, machID uint32) {
 	const efAMDGPUMachGFX942 = 0x4c
 	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN {
@@ -54,7 +70,7 @@ func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, m
 		target, _, _ := strings.Cut(note.Target, ":")
 		gfx942 := machID == efAMDGPUMachGFX942 || machID == 0 && strings.HasSuffix(target, "-gfx942")
 		for _, kernel := range note.Kernels {
-			if kernel.Name != name {
+			if !kernel.describes(name) {
 				continue
 			}
 			if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
