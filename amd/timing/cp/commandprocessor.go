@@ -76,6 +76,23 @@ type Spec struct {
 	// dispatches on the same die, even if the wavefront cost is lower. Zero
 	// disables this minimum.
 	MinWorkGroupDispatchCycles int `json:"min_work_group_dispatch_cycles"`
+
+	// The eviction times are what one die takes at an L2 fence to write back
+	// and evict one written sector from its private L2. HeldLine is for a
+	// line that the die wrote and already held when the kernel started,
+	// NewLine for a line that it wrote and first held in this kernel, and
+	// Peer for a line that it held and only other dies wrote. Each die
+	// evicts its copies one after another, starting when the fence starts,
+	// and the fence ends after the slowest die. The times do not follow Freq.
+	// Zero skips a time.
+	HeldLineEvictionPicoseconds int `json:"held_line_eviction_picoseconds"`
+	NewLineEvictionPicoseconds  int `json:"new_line_eviction_picoseconds"`
+	PeerEvictionPicoseconds     int `json:"peer_eviction_picoseconds"`
+
+	// WriterEvictionSectorLimit is the most written sectors a die has left
+	// to evict from the lines it wrote; it wrote the others back while the
+	// kernel ran. Zero means no limit.
+	WriterEvictionSectorLimit int `json:"writer_eviction_sector_limit"`
 }
 
 // Control sequences that the Command Processor can be running. The Command
@@ -135,6 +152,14 @@ type State struct {
 	ReleaseReady        bool   `json:"release_ready"`
 	WaitingForL2Acquire bool   `json:"waiting_for_l2_acquire"`
 	AcquireRemoteWrites bool   `json:"acquire_remote_writes"`
+
+	// FenceStart is when the L2 fence in progress began, and EvictionEnd is
+	// when the slowest die has evicted its copies of the lines written before
+	// that fence. CtrlWaiting marks a control step that waits for a later
+	// cycle.
+	FenceStart  timing.VTimeInPicoSec `json:"fence_start"`
+	EvictionEnd timing.VTimeInPicoSec `json:"eviction_end"`
+	CtrlWaiting bool                  `json:"ctrl_waiting"`
 
 	// Outbound message queues, drained by the control middleware as the
 	// corresponding ports become available.

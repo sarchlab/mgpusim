@@ -248,6 +248,102 @@ func (r fenceRig) finishOlderPageBeforeFence() {
 	r.t.Fatal("older page, fence and queued pages did not all make progress")
 }
 
+// serveFence acknowledges every cache request at once until the predicate
+// holds. It returns when the first Enable left the CP, or zero.
+func (r fenceRig) serveFence(until func() bool) timing.VTimeInPicoSec {
+	r.t.Helper()
+	var enable timing.VTimeInPicoSec
+	for range 200 {
+		r.tick()
+		if req, ok := r.cp.Ports.ToCaches.RetrieveOutgoing(); ok {
+			if enable == 0 && req.Payload.(memcontrolprotocol.Req).Command == memcontrolprotocol.CmdEnable {
+				enable = r.cp.CurrentTime()
+			}
+			r.ack(req)
+		}
+		if until() {
+			return enable
+		}
+	}
+	r.t.Fatal("the fence did not reach the expected state")
+	return 0
+}
+
+func (r fenceRig) finishFence() (enable, completion timing.VTimeInPicoSec) {
+	r.t.Helper()
+	enable = r.serveFence(func() bool { _, ok := r.cp.Ports.ToDriver.PeekOutgoing(); return ok })
+	return enable, r.cp.CurrentTime()
+}
+
+// Die 0 wrote three lines for the first time. Die 1 held those three, wrote
+// four others for the first time, and wrote one that it already held when the
+// kernel started. Die 0 takes 3 x 4 ns. Die 1 has three written sectors of
+// its own left to evict, the one of the line it held (8 ns) and two others
+// (2 x 4 ns), and three of die 0's (3 x 8 ns): the private L2s run again
+// 40 ns after the fence began, although the caches acknowledge every command
+// at once. A checkpoint taken during that wait resumes at the same times.
+func TestKernelReleaseWaitsForTheSlowestDieToEvictItsCopies(t *testing.T) {
+	build := func(held, fresh, peer int) fenceRig {
+		s, c := checkpointCP(t, "per-die", func(spec *Spec) {
+			spec.WritebackL2OnKernelCompletion = true
+			spec.L2Caches = []messaging.RemotePort{"XCD0.Control", "XCD1.Control"}
+			spec.HeldLineEvictionPicoseconds = held
+			spec.NewLineEvictionPicoseconds = fresh
+			spec.PeerEvictionPicoseconds = peer
+			spec.WriterEvictionSectorLimit = 3
+		})
+		return fenceRig{t, s, c}
+	}
+	start := func(held, fresh, peer int) fenceRig {
+		r := build(held, fresh, peer)
+		d := r.cp.Resources.XCDDirectory
+		d.RecordFill("XCD1.Bottom", 9*128)
+		d.Take() // an earlier kernel ends
+		for line := range uint64(4) {
+			d.Record("XCD1.Bottom", (line+4)*128)
+		}
+		for line := range uint64(3) {
+			d.Record("XCD0.Bottom", line*128)
+			d.RecordFill("XCD1.Bottom", line*128)
+		}
+		d.Record("XCD1.Bottom", 9*128)
+		r.startWaitingFence(false)
+		return r
+	}
+
+	r := start(0, 0, 0)
+	fence := r.cp.State.FenceStart
+	if enable, _ := r.finishFence(); enable < fence || enable-fence >= 40000 {
+		t.Fatalf("without an eviction time the L2s were enabled %d ps after the fence began", enable-fence)
+	}
+
+	r = start(8000, 4000, 8000)
+	fence = r.cp.State.FenceStart
+	if enable := r.serveFence(func() bool { return r.cp.State.CtrlWaiting }); enable != 0 {
+		t.Fatal("the L2s were enabled before the copies were evicted")
+	}
+	if r.cp.State.EvictionEnd != fence+40000 || r.cp.CurrentTime() >= fence+30000 {
+		t.Fatalf("eviction ends %d ps after the fence began", r.cp.State.EvictionEnd-fence)
+	}
+	path := filepath.Join(t.TempDir(), "evicting.zip")
+	if err := r.s.SaveCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	enable, completion := r.finishFence()
+	if enable != fence+40000 {
+		t.Fatalf("the L2s were enabled %d ps after the fence began", enable-fence)
+	}
+
+	replay := build(8000, 4000, 8000)
+	if err := replay.s.LoadCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	if gotEnable, gotCompletion := replay.finishFence(); gotEnable != enable || gotCompletion != completion {
+		t.Fatalf("restored fence enabled at %d and completed at %d, want %d and %d",
+			gotEnable, gotCompletion, enable, completion)
+	}
+}
+
 func TestKernelReleaseRejectsMissingPrivateL2ControlPort(t *testing.T) {
 	s := sim.MakeBuilder().Build()
 	d := xcd.NewDirectory(s, "Directory", 2, 128, 128)

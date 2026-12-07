@@ -11,6 +11,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/hooking"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
@@ -98,7 +99,7 @@ func (r xcdReleaseRig) resident(die int, addr uint64) bool {
 	return hit
 }
 
-func TestKernelReleasePreservesHotLinesAndMergesIndependentXCDWrites(t *testing.T) {
+func TestKernelReleaseEvictsWrittenLinesKeepsHotLinesAndMergesIndependentXCDWrites(t *testing.T) {
 	r := newXCDReleaseRig(t)
 	const addr, hot = deviceBytes, deviceBytes + 16*128
 	for die := range r.cache {
@@ -107,11 +108,16 @@ func TestKernelReleasePreservesHotLinesAndMergesIndependentXCDWrites(t *testing.
 	}
 	r.write(t, 0, addr, 0xa1)
 	r.fence(t)
-	if !r.resident(0, addr) || r.resident(1, addr) || !r.resident(0, hot) || !r.resident(1, hot) {
-		t.Fatal("release did not retain the writer's clean copy and unrelated hot lines")
+	if r.resident(0, addr) || r.resident(1, addr) {
+		t.Fatal("release kept a private copy of the written line")
 	}
-	if got := r.read(t, 1, addr); !bytes.Equal(got, []byte{0xa1, 0}) {
-		t.Fatalf("peer read %x", got)
+	if !r.resident(0, hot) || !r.resident(1, hot) {
+		t.Fatal("release did not retain unrelated hot lines")
+	}
+	for die := range r.cache {
+		if got := r.read(t, die, addr); !bytes.Equal(got, []byte{0xa1, 0}) {
+			t.Fatalf("XCD %d read %x after the release", die, got)
+		}
 	}
 	r.write(t, 0, addr, 0xb2)
 	r.write(t, 1, addr+1, 0xc3)
@@ -131,6 +137,47 @@ func TestKernelReleasePreservesHotLinesAndMergesIndependentXCDWrites(t *testing.
 	}
 	if got := r.read(t, 0, addr); !bytes.Equal(got, []byte{0xb2, 0xc3}) {
 		t.Fatalf("post-release read %x", got)
+	}
+}
+
+// Both XCDs read 64 lines in one kernel, and XCD 0 writes one sector of each
+// in the next. At that release XCD 0 evicts lines it already held (0.43 ns
+// each) and XCD 1 evicts its copies (0.665 ns each), so the L2s are enabled
+// no earlier than 64 x 0.665 ns after the release began. (The writeback of 64
+// lines of one L2 slice takes longer here.) Lines that XCD 0 writes without
+// having held them take 0.105 ns each.
+func TestKernelReleaseLastsUntilTheSlowestXCDHasEvictedItsCopies(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	p := r.processor
+	line := func(i int) uint64 { return deviceBytes + uint64(i)*16*128 }
+	var enabled timing.VTimeInPicoSec
+	p.Ports.ToCaches.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		req, ok := h.Item.(messaging.Msg).Payload.(memcontrolprotocol.Req)
+		if h.Pos == messaging.HookPosPortMsgSend && ok && req.Command == memcontrolprotocol.CmdEnable &&
+			p.State.CtrlSeq == "kernelRelease" {
+			enabled = p.CurrentTime()
+		}
+	}})
+	for i := range 64 {
+		r.read(t, 0, line(i))
+		r.read(t, 1, line(i))
+	}
+	r.fence(t)
+	for i := range 64 {
+		r.write(t, 0, line(i), 1)
+	}
+	r.fence(t)
+	end := p.State.EvictionEnd
+	if wait := end - p.State.FenceStart; wait != 64*665 || enabled < end {
+		t.Fatalf("eviction took %d ps; L2s enabled %d ps after it ended", wait, int64(enabled)-int64(end))
+	}
+
+	for i := range 64 {
+		r.write(t, 0, line(64+i), 1)
+	}
+	r.fence(t)
+	if wait := p.State.EvictionEnd - p.State.FenceStart; wait != 64*105 {
+		t.Fatalf("eviction of lines first held in the kernel took %d ps", wait)
 	}
 }
 

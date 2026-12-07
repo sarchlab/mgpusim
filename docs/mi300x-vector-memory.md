@@ -195,19 +195,86 @@ counts follow the [AMD CDNA 3 white paper, pp. 10–11](https://www.amd.com/cont
 
 At a simulated kernel's completion, the CP drains admissions to all private
 L2s and orders dirty data written through the MALL. It waits for memory-side
-acknowledgements before invalidating peer copies of the modified physical
-lines. A write by just one XCD preserves its clean copy. If different XCDs
+acknowledgements before invalidating every private copy of the modified
+physical lines, including the copy of the XCD that wrote the line: the next
+kernel reads a written line from the MALL on every XCD. If different XCDs
 wrote different bytes of a line, the lower cache receives each dirty-byte
-mask, and all private copies of that line are invalidated. Unmodified lines
-remain warm. Dirty replacements during the kernel participate in the same
-procedure. Completion is reported to Driver after the L2s are enabled again.
-A kernel's recorded duration includes this release. The CP issues a given
-control phase to all private L2 slices and collects ready acknowledgements
-in parallel. The last slice to acknowledge determines when it can proceed.
+mask. Unmodified lines remain warm. Dirty replacements during the kernel
+participate in the same procedure. Completion is reported to Driver after the
+L2s are enabled again. A kernel's recorded duration includes this release.
+The CP issues a given control phase to all private L2 slices and collects
+ready acknowledgements in parallel. The last slice to acknowledge determines
+when it can proceed.
+
+Evicting the copies takes time. From the start of the release, each XCD
+writes back and evicts its copies one 64-byte sector after another. A written
+sector takes
+
+| the XCD's copy of the line | time | measured on |
+|---|---|---|
+| held, and only other XCDs wrote the line | 0.665 ns | Altis CFD update kernel |
+| written by this XCD, which already held the line when the kernel started | 0.43 ns | Altis CFD copy and update kernels |
+| written by this XCD, which first held the line in this kernel | 0.105 ns | `global_memory_concurrency` write kernel |
+
+The XCDs work in parallel, next to the writeback, and the L2s are enabled
+when the slowest XCD is done. The times do not follow the core clock. An XCD
+has at most 2 MiB of its own written sectors left to evict; it wrote the rest
+back while the kernel ran. A kernel that rewrites data that several XCDs have
+read therefore ends later than one that writes the same bytes into lines that
+no XCD held.
+
+The memory side decides which XCDs hold a line. An XCD holds a line from the
+time it fills or writes it back until a release evicts it. An L2 replaces
+clean lines without telling the memory side, so each XCD is assumed to hold
+at most the 32,768 lines that its L2 has room for, and to have dropped the
+oldest fills beyond that. Kernel durations beyond that working set depend on
+this approximation.
+
+The eviction counts follow MI300X counters. For the four Altis CFD kernels
+at 500 to 100,000 cells, `TCC_PROBE` and `TCC_PROBE_EVICT` equal twice the
+number of (written line, holding XCD) pairs in all 25 measured combinations,
+and the simulator counts the same evictions at every size checked. A written
+line also misses in every L2 in the next kernel (`TCC_MISS`), the writer's
+included.
+
+The times come from kernel-trace durations at a 1680 MHz clock limit.
+
+- *Peers.* The update kernel rewrites lines that up to five other XCDs
+  read in the flux kernel. From 30,000 to 75,000 cells it takes 6.3 to 6.5 µs
+  longer while each XCD evicts 8,381 more peer sectors and 1,750 more of its
+  own. The differences are the same with both clock limits at 1200 MHz. At
+  100,000 cells the mesh has fewer shared lines, and the kernel is 3 µs
+  faster than at 75,000; that size was held out of the fit.
+- *Lines the writer held.* The copy kernel writes lines that only the
+  writing XCD read before. From 50,000 to 100,000 cells it takes 0.80 to
+  0.92 µs longer for 1,950 more sectors per XCD. The update kernel's own
+  sectors give 0.42 to 0.45 ns independently.
+- *Lines the writer did not hold.* The write-only kernel takes 0.24 to
+  4.2 µs longer than its control from 1.5 MB to 16 MiB, of which the
+  simulated kernel already has a part; the rest is 0.10 to 0.14 ns per
+  sector. From 16 to 32 MiB (2 to 4 MiB per XCD) that cost does not grow.
+  PolyBench Jacobi2D shows the same difference between the two kinds of
+  written lines: its first launch writes its output for the first time and
+  is 2.2 µs faster at n = 1024 than its later launches, which rewrite lines
+  they held (0.325 ns for each of 8,192 sectors per XCD is 2.7 µs).
+
+Whether the two writer times follow the core clock was not measured. A
+line that two XCDs wrote counts as written by both. An XCD that reads and
+then writes a line in one kernel is charged the lower writer time, because no
+measurement covers that case.
+
+The model is checked where the data an XCD touches between two releases fit
+in its L2: up to 100,000 CFD cells the simulated update kernel is within a
+few percent of the measured one. With larger meshes the real L2s keep fewer
+copies than the fill-order record assumes, and the simulated update kernel is
+too slow: by 25 % at 150,000 cells and by 64 % at 200,000 (its measured time
+no longer follows the mesh there: 15.2 µs and 13.4 µs, then 15 to 21 µs up
+to a million cells).
 
 This policy models visibility between ordered kernels. The simulator does
-not snoop private L2s while work-groups execute, and the per-kernel release is
-a modeling assumption, not a measured MI300X firmware sequence. Host DMA
+not snoop private L2s while work-groups execute. The order of the steps inside
+the release is a modeling assumption, not a measured MI300X firmware
+sequence. Host DMA
 uses the existing Driver flush for kernel-touched allocations. Page migration
 uses its per-page drain, writeback and invalidate protocol. Ordinary peer
 RDMA requests use the shared MALL, and peer writes cause stale private copies
