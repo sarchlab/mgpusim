@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"fmt"
 	"log"
+	"slices"
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
@@ -30,8 +31,9 @@ type Parameters struct {
 }
 
 func (p Parameters) Validate() error {
-	if p.PayloadKiB < tileKiB || p.PayloadKiB > 393216 || p.PayloadKiB%tileKiB != 0 {
-		return fmt.Errorf("payload-kib must be a multiple of 512 between 512 and 393216")
+	sizes := []int{512, 1024, 4096, 16384, 32768, 65536, 131072, 196608, 229376, 262144, 294912, 327680, 393216}
+	if !slices.Contains(sizes, p.PayloadKiB) {
+		return fmt.Errorf("unsupported payload-kib %d", p.PayloadKiB)
 	}
 	if p.WritersPerLine != 1 && p.WritersPerLine != 2 && p.WritersPerLine != 4 {
 		return fmt.Errorf("writers-per-line must be 1, 2, or 4")
@@ -179,7 +181,7 @@ func (b *Benchmark) Step() error {
 		b.Phase++
 	case 2:
 		if err := b.verify(); err != nil {
-			return err
+			return fmt.Errorf("verification failed: %w", err)
 		}
 		b.Ended = true
 	}
