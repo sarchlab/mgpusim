@@ -61,30 +61,33 @@ func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, m
 			continue
 		}
 
-		note := amdGPUCodeObjectMetadataInNotes(data, file.ByteOrder)
-		if note == nil {
-			continue
-		}
-		// The opened ELF API cannot recover e_flags. The metadata target
-		// identifies gfx942 even if the original ELF header is unavailable.
-		target, _, _ := strings.Cut(note.Target, ":")
-		gfx942 := machID == efAMDGPUMachGFX942 || machID == 0 && strings.HasSuffix(target, "-gfx942")
-		for _, kernel := range note.Kernels {
-			if !kernel.describes(name) {
-				continue
+		// A section can hold several metadata records, as a linked image
+		// does; the kernel may be described in any of them.
+		for _, note := range amdGPUCodeObjectMetadataInNotes(data, file.ByteOrder) {
+			// The opened ELF API cannot recover e_flags. The metadata target
+			// identifies gfx942 even if the original ELF header is unavailable.
+			target, _, _ := strings.Cut(note.Target, ":")
+			gfx942 := machID == efAMDGPUMachGFX942 || machID == 0 && strings.HasSuffix(target, "-gfx942")
+			for _, kernel := range note.Kernels {
+				if !kernel.describes(name) {
+					continue
+				}
+				if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
+					meta.KernargSegmentAlign = align
+				}
+				if gfx942 {
+					applyAMDGPUMetadataCounts(meta, kernel)
+				}
+				return
 			}
-			if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
-				meta.KernargSegmentAlign = align
-			}
-			if gfx942 {
-				applyAMDGPUMetadataCounts(meta, kernel)
-			}
-			return
 		}
 	}
 }
 
-func amdGPUCodeObjectMetadataInNotes(data []byte, order binary.ByteOrder) *amdGPUCodeObjectMetadata {
+// amdGPUCodeObjectMetadataInNotes decodes every AMDGPU metadata record of a
+// note section, in order.
+func amdGPUCodeObjectMetadataInNotes(data []byte, order binary.ByteOrder) []amdGPUCodeObjectMetadata {
+	var records []amdGPUCodeObjectMetadata
 	for len(data) >= 12 {
 		// An ELF note is three uint32 fields followed by the name and
 		// descriptor, each padded to a four-byte boundary.
@@ -102,13 +105,13 @@ func amdGPUCodeObjectMetadataInNotes(data []byte, order binary.ByteOrder) *amdGP
 			descriptor := data[descStart : descStart+descSize]
 			var metadata amdGPUCodeObjectMetadata
 			if err := msgpack.Unmarshal(descriptor, &metadata); err == nil {
-				return &metadata
+				records = append(records, metadata)
 			}
 		}
 		data = data[nextNote:]
 	}
 
-	return nil
+	return records
 }
 
 func applyAMDGPUMetadataCounts(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata) {

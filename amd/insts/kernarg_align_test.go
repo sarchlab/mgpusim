@@ -85,6 +85,20 @@ func TestKernelMetadataIsFoundByItsDescriptorSymbol(t *testing.T) {
 	}
 }
 
+// A note section of a linked image can hold several metadata records; the
+// kernel is found in whichever of them describes it, the second here.
+func TestKernelMetadataIsFoundInALaterRecord(t *testing.T) {
+	other := testelf.Kernel{Symbol: "other", NoteSymbol: "other.kd", KernargAlign: 8}
+	k := testelf.Kernel{Symbol: "k", NoteSymbol: "k.kd", KernargSize: 528, KernargAlign: 512}
+	notes := append(testelf.HSAMetadataNote(gfx942Target, other), testelf.HSAMetadataNote(gfx942Target, k)...)
+
+	co := LoadKernelCodeObjectFromBytes(testelf.V5CodeObject(k, gfx942Mach, notes), "k")
+	if co.KernargSegmentAlign != 512 || co.WFSgprCount != 16 {
+		t.Fatalf("kernarg alignment %d and SGPR count %d from the second record, want 512 and 16",
+			co.KernargSegmentAlign, co.WFSgprCount)
+	}
+}
+
 // A V2/V3 header records the alignment of the kernarg segment as its log2,
 // at byte 100 of the amd_kernel_code_t.
 func TestKernargAlignmentComesFromTheLegacyHeader(t *testing.T) {

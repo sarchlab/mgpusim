@@ -13,11 +13,13 @@ func newDeviceBuddyMemoryState(log2pagesize uint64) DeviceMemoryState {
 // A deviceBuddyMemoryState implements DeviceMemoryState as a buddy allocator.
 //
 // It divides the span of the device in halves down to blocks of a page, so
-// it supports spans that are a power of two. For another span the blocks of
-// the lowest level are smaller than a page, and the pages it hands out
-// overlap one another and can reach past the span: a limitation that
-// predates the shared pages, which the runtime does not pack on such a
-// device (see Runtime.packs).
+// it supports spans that are a power of two of at least a page. A span
+// smaller than a page keeps its place in the physical layout but has no
+// block to hand out: a page over it would reach into the next device. For a
+// span that is not a power of two the blocks of the lowest level are smaller
+// than a page, and the pages it hands out overlap one another and can reach
+// past the span: a limitation that predates the shared pages, which the
+// runtime does not pack on such a device (see Runtime.packs).
 type deviceBuddyMemoryState struct {
 	initFlag bool
 
@@ -35,11 +37,22 @@ func (bms *deviceBuddyMemoryState) setInitialAddress(addr uint64) {
 	bms.blockTracking = make(map[uint64]*blockTracker)
 
 	if len(bms.freeList) != 0 {
-		bms.freeList[0].PushBack(addr)
+		bms.seedRoot()
 		bms.initFlag = false
 		return
 	}
 	bms.initFlag = true
+}
+
+// seedRoot puts the whole span on the free list as one block, once the
+// span and its address are both known. A span smaller than a page has no
+// block: the block would be handed out as a page and reach past the span.
+func (bms *deviceBuddyMemoryState) seedRoot() {
+	if bms.storageSize < uint64(1)<<bms.log2PageSize {
+		return
+	}
+
+	bms.freeList[0].PushBack(bms.initialAddress)
 }
 
 func (bms *deviceBuddyMemoryState) getInitialAddress() uint64 {
@@ -61,7 +74,7 @@ func (bms *deviceBuddyMemoryState) setStorageSize(size uint64) {
 	bms.bfMergeList = newBitField(1 << order)
 
 	if bms.initFlag {
-		bms.freeList[0].PushBack(bms.initialAddress)
+		bms.seedRoot()
 	}
 }
 

@@ -534,7 +534,12 @@ its physical base is not a multiple of the slot, or whose span the buddy
 allocator cannot divide into whole pages, because it is not a power of two.
 A device lists as frames only the pages that lie whole within its span, so a
 span that is not a multiple of the page size, or smaller than a page, lends
-no page that would reach into the next device. The code of a
+no page that would reach into the next device; a buddy device smaller than a
+page has no block at all. A checkpoint of an older executable that lists the
+partial frame at the end of such a span, or the block of such a buddy device,
+as free loads without it, and a page that the older executable mapped at the
+partial frame is not listed again when it is freed; a checkpoint with a buddy
+block in use on a device smaller than a page is refused. The code of a
 kernel has whole pages too, whatever its size, as it always had: the emulator
 reads eight bytes at every instruction and the timing fetch of a V2 or V3
 kernel reads up to 256 bytes past the code, which must not reach another

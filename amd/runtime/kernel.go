@@ -1,11 +1,11 @@
 package runtime
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -52,12 +52,12 @@ func (r *Runtime) EnqueueLaunchKernel(
 		}
 		if co.KernargSegmentByteSize > 0 {
 			captured := prepareLocalMemory(co, args, &packet)
-			segment := kernargSegment(co.KernargSegmentByteSize, captured)
-			kernarg := r.stageLaunchMetadata(q, segment, co.KernargSegmentAlign)
+			kernarg := r.stageKernargs(q, co, captured)
 			packet.KernargAddress = uint64(kernarg)
 			cmd.Owned = append(cmd.Owned, kernarg)
 		}
-		packetAddress := r.stageLaunchMetadata(q, packet, 0)
+		packetAddress := r.allocateLaunchMetadata(q, uint64(binary.Size(packet)), 0)
+		r.stageFirstUpload(q, packetAddress, packet)
 		cmd.Packets = append(cmd.Packets, kernels.PacketSnapshot(&packet))
 		cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
 		cmd.Owned = append(cmd.Owned, packetAddress)
@@ -65,8 +65,8 @@ func (r *Runtime) EnqueueLaunchKernel(
 	return r.enqueue(q, cmd)
 }
 
-// kernargSegment encodes the arguments of a launch as the kernel reads them.
-// The code object declares the size of its kernarg segment, which has the
+// stageKernargs stages the kernarg segment of a launch as the kernel reads
+// it. The code object declares the size of its kernarg segment, which has the
 // explicit arguments of the kernel and, after them, the hidden arguments that
 // the compiler appends and the kernel expects to be zero, such as the global
 // offsets of the grid. A Go value for the explicit arguments alone is
@@ -75,51 +75,67 @@ func (r *Runtime) EnqueueLaunchKernel(
 // can hold their bytes where nothing is written. A Go value that is longer
 // than the declared segment is staged whole, so that no byte of it lands
 // outside the allocation.
-func kernargSegment(declared uint64, args any) []byte {
-	var segment bytes.Buffer
-	if err := binary.Write(&segment, binary.LittleEndian, args); err != nil {
+//
+// The segment's storage on the GPU and its staging on the host are allocated
+// before the segment is built, so that a declared size beyond the simulated
+// memory fails as an allocation of the simulation, as it did before, and not
+// as an allocation of the host process. The segment is built once, in a
+// zeroed buffer of its size. The size is an int from the host buffer on, as
+// the sizes of copies are, so a declared size beyond int is refused outright.
+func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args any) Ptr {
+	n := binary.Size(args)
+	if n < 0 {
+		panic("runtime: kernel arguments cannot be encoded")
+	}
+	size := max(uint64(n), co.KernargSegmentByteSize)
+	if size > math.MaxInt {
+		panic(fmt.Sprintf("runtime: a kernarg segment of %d bytes cannot be staged", size))
+	}
+	dst := r.allocateLaunchMetadata(q, size, co.KernargSegmentAlign)
+	staging := r.AllocateHostBuffer(q, int(size))
+	segment := make([]byte, size)
+	if _, err := binary.Encode(segment, binary.LittleEndian, args); err != nil {
 		panic(fmt.Sprintf("runtime: kernel arguments cannot be encoded: %v", err))
 	}
-	if n := uint64(segment.Len()); n < declared {
-		segment.Write(make([]byte, declared-n))
-	}
-	return segment.Bytes()
+	r.writeBytes(staging.Context, staging.Address, segment)
+	r.recordFirstUpload(q, dst, r.stageHostBuffer(q, dst, staging))
+	return dst
 }
 
-// stageLaunchMetadata allocates a private kernarg or packet allocation for
-// the encoded size of data, aligned as the kernel requires, and queues the
-// first write of all of it ahead of its dispatch in the same stream. The
-// launch owns the allocation and releases it when it completes; the code of a
-// kernel stays cached for the next launch.
+// allocateLaunchMetadata allocates a private kernarg or packet allocation of
+// size bytes, aligned as the kernel requires. The launch owns the allocation
+// and releases it when it completes; the code of a kernel stays cached for
+// the next launch.
 //
 // A slot gives the alignment that kernels ordinarily require, 256 bytes or
 // the cache line. A code object that requires more of its kernarg segment,
 // which it may, up to a page, gets whole pages of its own for it: page
 // aligned, as every allocation was before pages were shared. An alignment
 // beyond a page was never guaranteed and is not now.
-func (r *Runtime) stageLaunchMetadata(q CommandQueue, data any, align uint64) Ptr {
+func (r *Runtime) allocateLaunchMetadata(q CommandQueue, size, align uint64) Ptr {
 	h := r.QueueContext(q)
-	size := uint64(binary.Size(data))
-	var dst Ptr
 	if align > r.slotSize() {
 		c := r.context(h)
-		dst = r.allocateWhole(c, c.GPU, size)
-	} else {
-		dst = r.AllocateMemory(h, size)
+		return r.allocateWhole(c, c.GPU, size)
 	}
-	r.stageFirstUpload(q, dst, data)
-	return dst
+	return r.AllocateMemory(h, size)
 }
 
 // stageFirstUpload queues the write that initializes a new Runtime-owned
 // allocation. The kernels that run before that write cannot have accessed the
 // allocation, so they do not make it dirty.
 func (r *Runtime) stageFirstUpload(q CommandQueue, dst Ptr, data any) {
+	r.recordFirstUpload(q, dst, r.stageUpload(q, dst, data))
+}
+
+// recordFirstUpload notes the queued write that initializes a Runtime-owned
+// allocation, so that it is not taken for dirty before the write.
+func (r *Runtime) recordFirstUpload(q CommandQueue, dst Ptr, upload CommandID) {
 	ctx := r.context(r.QueueContext(q))
 	if ctx.PendingMetadata == nil {
 		ctx.PendingMetadata = make(map[Ptr]CommandID)
 	}
-	ctx.PendingMetadata[dst] = r.stageUpload(q, dst, data)
+	ctx.PendingMetadata[dst] = upload
 }
 
 func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue, data []byte, ctx Context) Ptr {

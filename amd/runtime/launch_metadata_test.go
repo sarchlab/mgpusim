@@ -123,7 +123,8 @@ func TestRecycledLaunchMetadataStillNeedsFlush(t *testing.T) {
 	used := f.allocate(1, 1)
 	frame := f.page(used).PAddr
 	f.free(used)
-	dst := f.r.stageLaunchMetadata(q, uint32(17), 0)
+	dst := f.r.allocateLaunchMetadata(q, 4, 0)
+	f.r.stageFirstUpload(q, dst, uint32(17))
 	if f.page(dst).PAddr != frame {
 		t.Fatal("fixture did not recycle the launch metadata frame")
 	}

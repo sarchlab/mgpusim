@@ -25,11 +25,11 @@ func TestAMDGPUKernelRegisterNote(t *testing.T) {
 	copy(note[12:], owner)
 	copy(note[20:], descriptor)
 
-	metadata := amdGPUCodeObjectMetadataInNotes(note, binary.LittleEndian)
-	if metadata == nil {
-		t.Fatal("valid AMDGPU metadata note was not decoded")
+	records := amdGPUCodeObjectMetadataInNotes(note, binary.LittleEndian)
+	if len(records) != 1 {
+		t.Fatalf("valid AMDGPU metadata note decoded as %d records", len(records))
 	}
-	kernels := metadata.Kernels
+	kernels := records[0].Kernels
 	if len(kernels) != 2 || kernels[0].Name != "first" || kernels[1].Name != "second" {
 		t.Fatalf("unexpected kernels: %+v", kernels)
 	}
@@ -41,5 +41,11 @@ func TestAMDGPUKernelRegisterNote(t *testing.T) {
 	}
 	if got := amdGPUCodeObjectMetadataInNotes(note[:len(note)-4], binary.LittleEndian); got != nil {
 		t.Fatalf("truncated note decoded: %+v", got)
+	}
+
+	// Two records in one section are both decoded, in order.
+	two := amdGPUCodeObjectMetadataInNotes(append(append([]byte{}, note...), note...), binary.LittleEndian)
+	if len(two) != 2 || len(two[1].Kernels) != 2 {
+		t.Fatalf("two concatenated notes decoded as %d records", len(two))
 	}
 }

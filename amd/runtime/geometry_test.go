@@ -310,6 +310,75 @@ func TestABuddyDeviceWithAnOddSpanKeepsWholePages(t *testing.T) {
 	}
 }
 
+// A buddy GPU of 256 bytes, a power of two but less than a page, keeps its
+// place in the physical layout and has no frame: it hands out nothing, so no
+// page over it reaches the GPU after it, whose first frame starts 256 bytes
+// further on and keeps what it holds. A checkpoint of the runtime restores
+// the same layout and the same want of frames.
+func TestABuddyGPUSmallerThanAPageHasNoFrame(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.Allocator = AllocatorBuddy
+		s.Devices[0].DRAMSize = 256
+	})
+
+	const hostBytes = 4 << 30 // the default host, so GPU 1 starts at 4 GiB
+
+	f.r.SelectGPU(f.ctx, 2)
+	sentinel := f.r.AllocateMemory(f.ctx, 512)
+	pattern := bytes.Repeat([]byte{0x5a}, 512)
+	f.r.storage.Write(f.frame(sentinel), pattern)
+
+	if f.r.devices[1].PhysicalBase() != hostBytes || f.frame(sentinel) != hostBytes+256 {
+		t.Fatalf("GPU 1 at %#x and the first frame of GPU 2 at %#x; want %#x and 256 bytes further",
+			f.r.devices[1].PhysicalBase(), f.frame(sentinel), hostBytes)
+	}
+
+	f.r.SelectGPU(f.ctx, 1)
+
+	for _, size := range []uint64{8, f.pageSize} {
+		if !exhausted(func() { f.r.AllocateMemory(f.ctx, size) }) {
+			t.Fatalf("a 256-byte buddy GPU gave out %d bytes", size)
+		}
+	}
+
+	var saved bytes.Buffer
+	if err := f.r.SaveCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.r.LoadCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+
+	if !exhausted(func() { f.r.AllocateMemory(f.ctx, 8) }) || f.r.devices[1].PhysicalBase() != hostBytes {
+		t.Fatal("after the restore the 256-byte buddy GPU gave out a frame or moved")
+	}
+
+	if got := f.r.storage.Read(f.frame(sentinel), 512); !bytes.Equal(got, pattern) {
+		t.Fatalf("the first frame of GPU 2 holds %x", got[:8])
+	}
+}
+
+// A buddy host of 256 bytes has no frame either, not even the null frame at
+// address 0: the runtime comes up and a host allocation fails for want of
+// memory, while the GPU allocates.
+func TestABuddyHostSmallerThanAPageHasNoFrame(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.Allocator = AllocatorBuddy
+		s.HostMemoryBytes = 256
+		s.Devices = s.Devices[:1]
+		s.Devices[0].DRAMSize = mem.MB
+	})
+
+	if x := f.r.AllocateMemory(f.ctx, 512); f.frame(x) != 256 {
+		t.Fatalf("the first frame of the GPU is at %#x, want 256, right after the host", f.frame(x))
+	}
+
+	if !exhausted(func() { f.r.AllocateHostBuffer(f.q, 64) }) {
+		t.Fatal("a buddy host of 256 bytes gave out a buffer")
+	}
+}
+
 // The code of a kernel has a page of its own, however small it is and however
 // full the page that small allocations share, as it had before pages were
 // shared: the emulator reads eight bytes at every instruction, the final

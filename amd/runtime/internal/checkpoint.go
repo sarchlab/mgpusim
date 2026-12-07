@@ -121,6 +121,22 @@ func loadMemory(s MemoryState) (DeviceMemoryState, error) {
 		freeList:       make([]list.List, len(s.FreeLists)),
 		blockTracking:  make(map[uint64]*blockTracker),
 	}
+	// A buddy span smaller than a page has no block (see seedRoot). The
+	// allocator of an older executable gave such a span a root block, which a
+	// page over it would overlap the next device; a saved free root is
+	// dropped, and the span keeps its size and place. A block of such a span
+	// in use means a page maps the next device's memory, which cannot be put
+	// right here: the state is refused.
+	if s.Log2PageSize >= 64 {
+		return nil, fmt.Errorf("allocator: invalid page size")
+	}
+	if s.StorageSize < uint64(1)<<s.Log2PageSize {
+		if len(s.Trackers) != 0 || len(s.PageToBlock) != 0 {
+			return nil, fmt.Errorf("allocator: a buddy span of %d bytes, less than a page, has blocks in use",
+				s.StorageSize)
+		}
+		return m, nil
+	}
 	for i, values := range s.FreeLists {
 		for _, v := range values {
 			m.freeList[i].PushBack(v)
@@ -225,26 +241,48 @@ func pageRuns(pages []uint64, log2PageSize uint64) []PageRun {
 	return runs
 }
 
+// expandPageRuns lists the free frames that a saved regular memory state
+// names, in its order. A frame is a page that lies whole within the span of
+// the device, as at initialization. A saved run may name the partial frame
+// at the end of a span that is not a multiple of the page size, which the
+// allocator of an older executable listed: that frame is dropped, as it is
+// free and nothing maps it, and the rest of the run is kept. A page that such
+// an executable had already mapped there is not in the free runs and is not
+// detected here; it stays as that executable left it. Runs outside the span,
+// misaligned, or overlapping are errors, as before.
 func expandPageRuns(s MemoryState) ([]uint64, error) {
 	if s.Log2PageSize >= 64 {
 		return nil, fmt.Errorf("allocator: invalid page size")
 	}
 	step := uint64(1) << s.Log2PageSize
-	capacity := s.StorageSize / step
-	if s.StorageSize%step != 0 {
-		capacity++
-	}
+	capacity := s.StorageSize / step // whole frames
+	runs := make([]PageRun, 0, len(s.AvailableRuns))
 	var total uint64
 	for _, run := range s.AvailableRuns {
-		if run.Count == 0 || run.Count > capacity-total || run.Start < s.InitialAddress ||
-			run.Start-s.InitialAddress >= s.StorageSize || (run.Start-s.InitialAddress)%step != 0 ||
-			run.Count-1 > (s.StorageSize-1-(run.Start-s.InitialAddress))/step {
+		if run.Count == 0 || run.Start < s.InitialAddress {
 			return nil, fmt.Errorf("allocator: invalid free-page run")
 		}
+		offset := run.Start - s.InitialAddress
+		if offset%step != 0 || offset >= s.StorageSize {
+			return nil, fmt.Errorf("allocator: invalid free-page run")
+		}
+		// The frames that start in the span from the run on: the whole ones,
+		// and the partial one at the end of a span that is not a multiple of
+		// the page size. A run of more frames than that is invalid.
+		starting := (s.StorageSize - offset + step - 1) / step
+		whole := (s.StorageSize - offset) / step
+		if run.Count > starting || min(run.Count, whole) > capacity-total {
+			return nil, fmt.Errorf("allocator: invalid free-page run")
+		}
+		if whole == 0 {
+			continue // the run is the partial frame alone
+		}
+		run.Count = min(run.Count, whole)
 		total += run.Count
+		runs = append(runs, run)
 	}
 	// Check intervals without a per-page map or changing allocation order.
-	sorted := slices.Clone(s.AvailableRuns)
+	sorted := slices.Clone(runs)
 	slices.SortFunc(sorted, func(a, b PageRun) int {
 		if a.Start < b.Start {
 			return -1
@@ -260,7 +298,7 @@ func expandPageRuns(s MemoryState) ([]uint64, error) {
 		}
 	}
 	pages := make([]uint64, 0, total)
-	for _, run := range s.AvailableRuns {
+	for _, run := range runs {
 		for i := uint64(0); i < run.Count; i++ {
 			pages = append(pages, run.Start+i*step)
 		}

@@ -89,6 +89,13 @@ func (r *Runtime) stageUpload(q CommandQueue, dst Ptr, data any) CommandID {
 	if err := r.WriteHost(b, data); err != nil {
 		panic(err)
 	}
+	return r.stageHostBuffer(q, dst, b)
+}
+
+// stageHostBuffer queues the copy of a host buffer that the runtime filled
+// into a Runtime-owned allocation. The copy owns the buffer and releases it
+// when it completes.
+func (r *Runtime) stageHostBuffer(q CommandQueue, dst Ptr, b HostBuffer) CommandID {
 	cmd := Command{Kind: CopyH2D, Src: b.Address, Dst: dst, ByteSize: b.ByteSize, Internal: true}
 	if b.Address != 0 {
 		cmd.Owned = []Ptr{b.Address}

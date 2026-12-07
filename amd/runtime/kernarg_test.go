@@ -3,8 +3,10 @@ package runtime
 import (
 	"bytes"
 	"encoding/binary"
+	goruntime "runtime"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/internal/testelf"
 )
@@ -141,16 +143,20 @@ func TestKernelArgumentsKeepTheirDeclaredAlignment(t *testing.T) {
 }
 
 // A linked kernel whose metadata note names its descriptor symbol and a
-// different source name declares a 512-byte kernarg alignment through the
-// loader, and its launch honors it with the first slot of the shared page
-// taken: the dispatched kernarg address is page aligned.
+// different source name, in the second of two metadata records of the note
+// section, declares a 512-byte kernarg alignment through the loader, and its
+// launch honors it with the first slot of the shared page taken: the
+// dispatched kernarg address is page aligned.
 func TestALinkedKernelsArgumentsStayAlignedWithTheFirstSlotTaken(t *testing.T) {
+	const target = "amdgcn-amd-amdhsa--gfx942"
+
 	f := newPageFixture(t, 12, keepSpec)
 	taken := f.r.AllocateMemory(f.ctx, 8)
 
+	other := testelf.Kernel{Symbol: "other", NoteSymbol: "other.kd", KernargAlign: 8}
 	k := testelf.Kernel{Symbol: "k", Name: "source_k", NoteSymbol: "k.kd", KernargSize: 512, KernargAlign: 512}
-	kernel := insts.LoadKernelCodeObjectFromBytes(
-		testelf.V5CodeObject(k, 0x4c, testelf.HSAMetadataNote("amdgcn-amd-amdhsa--gfx942", k)), "k")
+	notes := append(testelf.HSAMetadataNote(target, other), testelf.HSAMetadataNote(target, k)...)
+	kernel := insts.LoadKernelCodeObjectFromBytes(testelf.V5CodeObject(k, 0x4c, notes), "k")
 
 	if kernel.KernargSegmentAlign != 512 {
 		t.Fatalf("the loader decoded a kernarg alignment of %d, want 512", kernel.KernargSegmentAlign)
@@ -166,6 +172,48 @@ func TestALinkedKernelsArgumentsStayAlignedWithTheFirstSlotTaken(t *testing.T) {
 		upload.ByteSize != 512 || f.page(kernarg).VAddr == f.page(taken).VAddr {
 		t.Fatalf("the dispatch reads its arguments at %#x (upload of %d bytes) beside the slot at %#x; want a page",
 			dispatched, upload.ByteSize, taken)
+	}
+}
+
+// A code object may declare a kernarg segment larger than the simulated
+// memory. The launch then fails as an allocation of the simulation, on the
+// GPU or in the host staging, as it did before pages were shared, and not as
+// an allocation of the host process: the segment is built only once both
+// have room for it.
+func TestAKernargSegmentBeyondTheSimulatedMemoryFailsThere(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		declared uint64
+		gpu      uint64
+		host     uint64
+	}{
+		{"on the GPU", 1 << 30, mem.MB, 4 * mem.GB},
+		{"in the host staging", 64 * mem.MB, 4 * mem.GB, mem.MB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+				s.HostMemoryBytes = tc.host
+				s.Devices = s.Devices[:1]
+				s.Devices[0].DRAMSize = tc.gpu
+			})
+			kernel := &insts.KernelCodeObject{
+				Data:                 []byte{0, 0, 0x81, 0xbf},
+				KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: tc.declared},
+			}
+			args := uint32(7)
+
+			var before, after goruntime.MemStats
+			goruntime.ReadMemStats(&before)
+			mustPanic(t, "out of memory", func() {
+				f.r.EnqueueLaunchKernel(f.q, kernel, [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}, &args)
+			})
+			goruntime.ReadMemStats(&after)
+
+			if grown := after.TotalAlloc - before.TotalAlloc; grown >= tc.declared/2 {
+				t.Fatalf("the launch allocated %d bytes of the host process for a %d-byte segment the simulation refused",
+					grown, tc.declared)
+			}
+		})
 	}
 }
 
