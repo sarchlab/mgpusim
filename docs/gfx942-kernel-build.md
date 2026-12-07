@@ -137,3 +137,14 @@ make -C "$GPU_BENCHMARKS/tier1/wide_memory/hip" PLATFORM=rocm
 make -C "$GPU_BENCHMARKS/tier1/sustained_memory/hip" PLATFORM=rocm
 cp "$GPU_BENCHMARKS"/tier1/{wide_memory,sustained_memory}/hip/*.hsaco amd/benchmarks/microbench/widememory/
 ```
+
+### Cross-XCD line handoff
+
+The two symbols used by the release benchmark share one code object from
+[GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/67c15af2c3a16125383d32a68fb895d4963088c8/tier1/xcd_line_handoff/hip).
+With ROCm 10.2.0, rebuild and copy the timed object from that checkout:
+
+```sh
+make -C "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip" PLATFORM=rocm xcd_line_handoff.hsaco
+cp "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip/xcd_line_handoff.hsaco" amd/benchmarks/microbench/xcdlinehandoff/
+```

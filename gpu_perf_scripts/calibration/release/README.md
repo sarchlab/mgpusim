@@ -192,10 +192,10 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. In the default v1.2 plan, the micro group contains 23
-benchmarks, 11,147 series and 47,043 dispatch points. The full group contains
+benchmarks by default. In the default v1.2 plan, the micro group contains 24
+benchmarks, 11,153 series and 47,199 dispatch points. The full group contains
 34 benchmarks, 110 series and 454,469 dispatch points from 2,039 configurations.
-The unfiltered release schedules 533 jobs in three matrices. The main tiered collection and the original loop-kernel
+The unfiltered release schedules 539 jobs in three matrices. The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
 loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
@@ -237,6 +237,31 @@ python3 build_wide_memory_reference.py \
   --new-traces wide-memory/new-dispatches.csv.gz \
   --revision a1689589dc85e0a68adc84ab50aad5186766cc87 \
   --output mi300x-wide-memory.json.gz
+```
+
+### Cross-XCD line handoff
+
+`xcd_line_handoff` runs 512 work-groups of 64 threads per dispatch. The
+producer distributes each 128-byte line across one, two, or four work-groups.
+The consumer reads either the producer allocation or a second allocation with
+identical contents. After both dispatches the sample verifies every producer
+word and all 32,768 lane sums. Hardware uses the suite's vector-add warmer
+after host initialization. The simulator follows the release workflow's
+ordinary host uploads and starts the producer immediately afterward. This
+difference can affect the initial cache contents.
+
+The reference contains seven counter-free kernel-trace repetitions per case
+across 13 payload sizes (512 KiB through 384 MiB), for 78 cases and 156
+median dispatch durations. The compressed launch CSV retains every individual
+timestamp pair. From this directory, reproduce the reference with:
+
+```sh
+python3 build_xcd_line_handoff_reference.py \
+  mi300x-xcd-line-handoff-dispatches.csv.gz mi300x-xcd-line-handoff.json.gz \
+  --benchmark-revision 67c15af2c3a16125383d32a68fb895d4963088c8 \
+  --object-sha256 e9972511218f473773edb13bc61fff5925d68eccc07da0388e9d1191127c586a \
+  --rocm-version 10.2.0 --machine 'AMD Developer Cloud MI300X, 8 XCDs' \
+  --collected-at 2026-12-07
 ```
 
 ### `strided_access` collection
