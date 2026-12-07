@@ -217,16 +217,19 @@ sector takes
 | written by this XCD, which first held the line in this kernel | 0.105 ns | `global_memory_concurrency` write kernel |
 
 The XCDs work in parallel, next to the writeback, and the L2s are enabled
-on the CP's first clock edge after the slowest XCD is done. The times do not
-follow the core clock. A kernel that rewrites data that several XCDs have
-read therefore ends later than one that writes the same bytes into lines that
-no XCD held.
+on the CP's first clock edge after the slowest XCD is done. The times are
+fixed and do not follow the core clock; only the peer time was measured at a
+second clock limit. A kernel that rewrites data that several XCDs have read
+therefore ends later than one that writes the same bytes into lines that no
+XCD held.
 
-An XCD has at most 2 MiB of written sectors of its own lines left to evict;
-it wrote the rest back while the kernel ran. The measurement behind the limit
-covers only lines the writer did not hold before (the write-only kernel
-below). That lines the writer held share the same 2 MiB, and that they count
-before the others, are assumptions.
+The model charges an XCD for at most 2 MiB of written sectors of its own
+lines. The measurement behind the limit is that the cost of the write-only
+kernel below stops growing at that size, and it covers only lines the writer
+did not hold before. Why the cost stops growing was not measured; an L2 that
+writes older lines back while the kernel runs would explain it. That lines
+the writer held share the same 2 MiB, and that they count before the others,
+are assumptions.
 
 The memory side decides which XCDs hold a line, from the fills and writebacks
 that pass it. An XCD holds a line from the time it fills or writes it back
@@ -277,12 +280,14 @@ record misses are not measured against the L2s.
 The invalidation does not use the record: every XCD invalidates every
 written line, so the data a later kernel reads are exact.
 
-The eviction counts follow MI300X counters. For the four Altis CFD kernels
-at 500 to 100,000 cells, `TCC_PROBE` and `TCC_PROBE_EVICT` equal twice the
-number of (written line, holding XCD) pairs in all 25 measured combinations,
-and the simulator counts the same evictions at every size checked. A written
-line also misses in every L2 in the next kernel (`TCC_MISS`), the writer's
-included.
+The eviction counts follow MI300X counters. `TCC_PROBE` and
+`TCC_PROBE_EVICT` were collected for five dispatches of Altis CFD (update
+launches #4 and #8, flux #5, copy #9 and step factor #10) at 500, 30,000,
+50,000, 75,000 and 100,000 cells. In all 25 combinations they equal twice
+the number of (written line, holding XCD) pairs derived from the mesh, and
+the simulator counts the same evictions. No counters were collected for
+larger meshes. The `TCC_MISS` counts of the two update launches are
+consistent with the writer's copy being evicted as well.
 
 The times come from kernel-trace durations at a 1680 MHz clock limit.
 
@@ -300,10 +305,12 @@ The times come from kernel-trace durations at a 1680 MHz clock limit.
   4.2 µs longer than its control from 1.5 MB to 16 MiB, of which the
   simulated kernel already has a part; the rest is 0.10 to 0.14 ns per
   sector. From 16 to 32 MiB (2 to 4 MiB per XCD) that cost does not grow.
-  PolyBench Jacobi2D shows the same difference between the two kinds of
-  written lines: its first launch writes its output for the first time and
-  is 2.2 µs faster at n = 1024 than its later launches, which rewrite lines
-  they held (0.325 ns for each of 8,192 sectors per XCD is 2.7 µs).
+  PolyBench Jacobi2D is consistent with a difference between the two kinds
+  of written lines: its first launch writes its output for the first time
+  and is 2.2 µs faster at n = 1024 than its later launches, which rewrite
+  lines they held. The model's difference there is 2.7 µs (0.325 ns for each
+  of 8,192 sectors per XCD). Nothing else was done to attribute the Jacobi2D
+  difference to the written lines.
 
 Whether the two writer times follow the core clock was not measured. An XCD
 that reads and then writes a line in one kernel is charged the lower writer
@@ -317,21 +324,30 @@ writer sectors and no peer sector. This is an assumption: the CFD counters
 give pairs of a line and an XCD, and no measurement has two writers of one
 line.
 
-The model is checked where the data an XCD touches between two releases fit
-in its L2. From 15,000 to 100,000 CFD cells the simulated update kernel is
-within 7 % of the measured one; 15,000, 20,000 and 100,000 cells were not
-used to fit the times. With smaller meshes the release is short, and a fixed
-time per dispatch that the simulator does not have dominates the difference
-(19 to 27 % too fast). With larger meshes the real L2s keep fewer copies than the
-fill-order record assumes, and the simulated update kernel is too slow: by
-25 % at 150,000 cells and by 64 % at 200,000 (its measured time no longer
-follows the mesh there: 15.2 µs and 13.4 µs, then 15 to 21 µs up to a
-million cells).
+The model is checked against the Altis CFD update kernel. From 15,000 to
+100,000 cells the median of its later launches is within 7 % of the measured
+median; 15,000, 20,000 and 100,000 cells were not used to fit the times, and
+the 100,000-cell value comes from a two-timestep run. Its first launch (#4)
+is within 12 % over that range: 12 % too slow at 20,000 cells and 7 % too
+fast at 100,000.
+
+At 500 and 5,000 cells the later launches are 27 % and 19 % too fast. A
+relaunched kernel has almost no fixed time in the simulator, and a fixed
+time per dispatch would explain a difference of this size. That was not
+tested.
+
+With larger meshes the later launches are too slow, by 25 % at 150,000
+cells and by 64 % at 200,000 in a two-timestep run. The measured update
+time is 15.2 µs and 13.4 µs at those sizes, and 15 to 21 µs up to a million
+cells. The cause of the difference was not measured: the counters above
+stop at 100,000 cells. That the real L2s keep fewer peer copies than the
+record assumes once an XCD touches more data is an untested hypothesis.
 
 This policy models visibility between ordered kernels. The simulator does
-not snoop private L2s while work-groups execute. The order of the steps inside
-the release is a modeling assumption, not a measured MI300X firmware
-sequence. Host DMA
+not snoop private L2s while work-groups execute. The order of the steps
+inside the release, and that each XCD evicts its copies one after another
+while the XCDs work in parallel, are modeling assumptions fitted to kernel
+durations, not a measured MI300X firmware sequence. Host DMA
 uses the existing Driver flush for kernel-touched allocations. Page migration
 uses its per-page drain, writeback and invalidate protocol. Ordinary peer
 RDMA requests use the shared MALL, and peer writes cause stale private copies
