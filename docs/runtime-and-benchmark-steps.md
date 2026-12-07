@@ -84,10 +84,12 @@ storage before enqueuing. Download returns a saved CPU-buffer descriptor; Read
 decodes and frees it after completion. Raw Runtime copy APIs always take
 addresses. Kernel code/arguments retain enqueue-time snapshot semantics through
 Runtime-owned CPU staging, released after its upload completes. The runtime
-enqueues the private GPU argument and packet uploads ahead of their launch.
-Earlier kernels can mark user allocations dirty while these fresh destinations
-are unpublished. Only the initializing upload publishes each destination.
-Recycled frames still require cache maintenance before that write. Kernel
+enqueues the private GPU code, argument and packet uploads ahead of their
+launch. Earlier kernels can mark user allocations dirty while these fresh
+destinations are unpublished. Only the initializing upload publishes each
+destination, so the first launch of a program's later kernels does not flush
+the GPU caches. Recycled frames still require cache maintenance before that
+write. Kernel
 arguments are passed by pointer, including a pointer to raw argument bytes.
 
 `EnqueueRecordEvent(queue)` returns a zero-duration marker handle. EventTime is

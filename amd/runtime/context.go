@@ -30,8 +30,9 @@ type contextData struct {
 	GPU     int
 	Buffers []buffer
 
-	// PendingMetadata holds private launch allocations until their initializing
-	// DMA completes. Kernels cannot have accessed those new virtual addresses.
+	// PendingMetadata holds private launch allocations (code, kernargs and
+	// packets) until their initializing DMA completes. Kernels cannot have
+	// accessed those new virtual addresses.
 	PendingMetadata map[Ptr]CommandID
 }
 type queueData struct {

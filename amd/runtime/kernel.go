@@ -62,14 +62,20 @@ func (r *Runtime) EnqueueLaunchKernel(
 // stageLaunchMetadata queues the first write of a private kernarg or packet
 // allocation ahead of its dispatch in the same stream.
 func (r *Runtime) stageLaunchMetadata(q CommandQueue, size uint64, data any) Ptr {
-	h := r.QueueContext(q)
-	dst := r.AllocateMemory(h, size)
-	ctx := r.context(h)
+	dst := r.AllocateMemory(r.QueueContext(q), size)
+	r.stageFirstUpload(q, dst, data)
+	return dst
+}
+
+// stageFirstUpload queues the write that initializes a new Runtime-owned
+// allocation. The kernels that run before that write cannot have accessed the
+// allocation, so they do not make it dirty.
+func (r *Runtime) stageFirstUpload(q CommandQueue, dst Ptr, data any) {
+	ctx := r.context(r.QueueContext(q))
 	if ctx.PendingMetadata == nil {
 		ctx.PendingMetadata = make(map[Ptr]CommandID)
 	}
 	ctx.PendingMetadata[dst] = r.stageUpload(q, dst, data)
-	return dst
 }
 
 func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue, data []byte, ctx Context) Ptr {
@@ -85,7 +91,7 @@ func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue,
 	address := r.AllocateMemory(ctx, uint64(len(data)))
 	r.codeIndex[key] = append(r.codeIndex[key], len(r.state.Codes))
 	r.state.Codes = append(r.state.Codes, codeAddress{key.Queue, key.PID, key.GPU, snapshot, address})
-	r.stageUpload(key.Queue, address, data)
+	r.stageFirstUpload(key.Queue, address, data)
 	return address
 }
 
