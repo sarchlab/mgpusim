@@ -89,6 +89,56 @@ func TestKernelArgumentsFillTheDeclaredSegment(t *testing.T) {
 	}
 }
 
+// A code object may require its kernarg segment aligned beyond a slot, 512
+// bytes say, and the slots of a shared page with its first slot taken cannot
+// give that. The arguments of such a launch get a page of their own, page
+// aligned as every allocation was before pages were shared, and the page
+// returns when the launch completes; the arguments of an ordinary kernel keep
+// their slot. The runtime's own copy kernel, decoded from its ELF, is such an
+// ordinary kernel.
+func TestKernelArgumentsKeepTheirDeclaredAlignment(t *testing.T) {
+	f := newPageFixture(t, 12, keepSpec)
+	taken := f.r.AllocateMemory(f.ctx, 8)
+
+	aligned := &insts.KernelCodeObject{
+		Data:                 []byte{0, 0, 0x81, 0xbf},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 512, KernargSegmentAlign: 512},
+	}
+	args := [128]uint32{1, 2, 3}
+	kernarg, upload, _ := f.stagedKernarg(aligned, &args)
+
+	if kernarg%Ptr(f.pageSize) != 0 || upload.ByteSize != 512 || f.page(kernarg).VAddr == f.page(taken).VAddr {
+		t.Fatalf("arguments aligned to 512 at %#x with a %d-byte upload; want a page of their own", kernarg, upload.ByteSize)
+	}
+
+	if next := f.r.AllocateMemory(f.ctx, 8); f.page(next).VAddr == f.page(kernarg).VAddr {
+		t.Fatalf("the allocation at %#x joined the page of the aligned arguments", next)
+	}
+
+	copyKernel := insts.LoadKernelCodeObjectFromBytes(kernelBytes, "copyKernel")
+	if copyKernel.KernargSegmentAlign == 0 || copyKernel.KernargSegmentAlign > objectAlign {
+		t.Fatalf("the copy kernel declares a kernarg alignment of %d", copyKernel.KernargSegmentAlign)
+	}
+
+	ordinary, _, _ := f.stagedKernarg(copyKernel, &copyArgs{})
+	if f.page(ordinary).VAddr != f.page(taken).VAddr || ordinary%objectAlign != 0 {
+		t.Fatalf("the arguments of the copy kernel at %#x do not share the page at %#x", ordinary, taken)
+	}
+
+	for {
+		cmd, ok := f.r.TakeCommand(f.q)
+		if !ok {
+			break
+		}
+
+		f.r.CompleteCommand(f.q, cmd, 0)
+	}
+
+	if f.mapped(kernarg) {
+		t.Fatal("the page of the aligned arguments did not return with the launch")
+	}
+}
+
 // A Go value that is longer than the declared kernarg segment is staged
 // whole, and its allocation holds all of it: the next allocation in the page
 // starts after the value, not after the declared segment.

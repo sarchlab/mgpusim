@@ -576,10 +576,12 @@ emulation and on the timing platforms alike, whatever the buffer has been
 used for: a magic copy never flushes a cache and never goes through a GPU.
 The one exception is the runtime's own copy of the code, the arguments or
 the packet of a launch into memory that a GPU may hold lines of, such as the
-argument slot of an earlier launch that its kernel read: on a timing platform
-(`driver.Spec.CachingGPUs`) that copy flushes the caches and goes through the
+argument slot of an earlier launch that its kernel read: unless the driver is
+told that its GPUs have no caches (`driver.Spec.UncachedGPUs`, which the
+emulation platform sets), that copy flushes the caches and goes through the
 GPU like a timed copy, so that the kernel reads the arguments of its own
-launch. In emulation it stays direct.
+launch. A timing platform built with the public driver and magic copies gets
+that behavior without any new setting; in emulation the copy stays direct.
 
 In emulation that is exact: the GPUs have no caches and read and write the
 global storage themselves. On a timing platform it is **not coherent with

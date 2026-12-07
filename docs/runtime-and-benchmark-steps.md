@@ -63,7 +63,11 @@ line of the GPUs when that is larger (`RuntimeSpec.CacheLineBytes`); with
 pages no larger than that, every allocation has whole pages of its own. The
 kernel arguments and packets of the launches share those pages too, while the
 code of a kernel keeps whole pages of its own, as it always had, because the
-GPUs read past its last instruction. The arguments of a
+GPUs read past its last instruction. A kernel whose code object declares a
+kernarg segment alignment beyond a slot, which a V2/V3 header records as a
+log2 byte and the V5 metadata note as `.kernarg_segment_align`, gets whole
+pages for its arguments too, page aligned as before; an alignment beyond a
+page was never guaranteed. The arguments of a
 launch are staged as the whole kernarg segment that the code object declares:
 the Go value of the explicit arguments, then zeros for the hidden arguments
 that the compiler appends, or the whole Go value when it is longer than the

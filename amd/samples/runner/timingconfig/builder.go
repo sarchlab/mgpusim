@@ -181,7 +181,6 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
-	spec.CachingGPUs = true
 	spec.D2HCycles = b.d2hCycles
 	spec.H2DCycles = b.h2dCycles
 	spec.PageMigration = b.pageMigration

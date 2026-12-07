@@ -54,8 +54,11 @@ func (m *executionMW) startWaitingCopies() bool {
 // write the memory below their caches, after a flush of the caches if they
 // may hold lines of the memory. The runtime's own copy into the code, the
 // arguments or the packet of a launch is such a copy even with magic copies,
-// when the GPUs have caches and may hold lines of the memory: the kernel of
-// the launch must read what the copy wrote, not what the memory held before.
+// unless the GPUs are known to have no caches, when a GPU may hold lines of
+// the memory: the kernel of the launch must read what the copy wrote, not
+// what the memory held before. Whether a GPU may hold lines is asked only
+// when the answer can change the copy: a copy that is magic whatever the
+// answer does not walk the allocations of the address space.
 func (m *executionMW) copy(i int) {
 	c := m.comp
 	e := &c.State.Executing[i]
@@ -67,9 +70,9 @@ func (m *executionMW) copy(i int) {
 	if cmd.Kind == gpuruntime.CopyD2H {
 		addr = uint64(cmd.Src)
 	}
-	needsFlush := r.NeedsFlush(ctx, gpuruntime.Ptr(addr), uint64(size))
-	direct := c.Spec.UseMagicMemoryCopy && !(cmd.Internal && c.Spec.CachingGPUs && needsFlush)
-	if !direct && needsFlush {
+	direct := c.Spec.UseMagicMemoryCopy
+	if (!direct || cmd.Internal && !c.Spec.UncachedGPUs) && r.NeedsFlush(ctx, gpuruntime.Ptr(addr), uint64(size)) {
+		direct = false
 		for gpu := range c.Spec.GPUs {
 			m.request(e, gpu+1, protocol.FlushReq{}, false)
 		}

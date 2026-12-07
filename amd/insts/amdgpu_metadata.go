@@ -15,6 +15,9 @@ type amdGPUKernelMetadata struct {
 	Name string `msgpack:".name"`
 	SGPR uint16 `msgpack:".sgpr_count"`
 	VGPR uint16 `msgpack:".vgpr_count"`
+	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
+	// segment in bytes, a power of two.
+	KernargAlign uint64 `msgpack:".kernarg_segment_align"`
 }
 
 type amdGPUCodeObjectMetadata struct {
@@ -22,9 +25,13 @@ type amdGPUCodeObjectMetadata struct {
 	Kernels []amdGPUKernelMetadata `msgpack:"amdhsa.kernels"`
 }
 
-func overrideRegisterCountsFromNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, machID uint32) {
+// applyAMDGPUNotes takes what the HSA metadata note of a code object records
+// about a kernel: the alignment of its kernarg segment, for every machine,
+// and for gfx942, whose linked images may omit the assembler's resource
+// symbols, the register usage too.
+func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, machID uint32) {
 	const efAMDGPUMachGFX942 = 0x4c
-	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN || (machID != 0 && machID != efAMDGPUMachGFX942) {
+	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN {
 		return
 	}
 
@@ -45,14 +52,18 @@ func overrideRegisterCountsFromNotes(meta *KernelCodeObjectMeta, name string, fi
 		// The opened ELF API cannot recover e_flags. The metadata target
 		// identifies gfx942 even if the original ELF header is unavailable.
 		target, _, _ := strings.Cut(note.Target, ":")
-		if machID == 0 && !strings.HasSuffix(target, "-gfx942") {
-			continue
-		}
+		gfx942 := machID == efAMDGPUMachGFX942 || machID == 0 && strings.HasSuffix(target, "-gfx942")
 		for _, kernel := range note.Kernels {
-			if kernel.Name == name {
-				applyAMDGPUMetadataCounts(meta, kernel)
-				return
+			if kernel.Name != name {
+				continue
 			}
+			if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
+				meta.KernargSegmentAlign = align
+			}
+			if gfx942 {
+				applyAMDGPUMetadataCounts(meta, kernel)
+			}
+			return
 		}
 	}
 }

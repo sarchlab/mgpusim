@@ -142,6 +142,45 @@ func TestSlotsAreAtLeastACacheLine(t *testing.T) {
 	mustPanic(t, "power of two", func() { newPageFixture(t, 12, func(s *RuntimeSpec) { s.CacheLineBytes = 100 }) })
 }
 
+// A device whose frames do not start a cache line, because a custom host
+// memory size puts its physical base 256 bytes into a 512-byte line, keeps
+// whole pages for every allocation, and so does a unified GPU over it: slots
+// of its pages would start lines of the page but not of the frame, and two
+// objects would share a physical line. The host, whose base is 0, still packs.
+func TestADeviceWhoseFramesStraddleLinesKeepsWholePages(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.HostMemoryBytes = mem.MB + 256
+		s.CacheLineBytes = 512
+		s.Devices = s.Devices[:1]
+		s.Devices[0].DRAMSize = mem.MB
+	})
+
+	x := f.r.AllocateMemory(f.ctx, 512)
+	y := f.r.AllocateMemory(f.ctx, 512)
+
+	if x%Ptr(f.pageSize) != 0 || f.page(x).VAddr == f.page(y).VAddr {
+		t.Fatalf("objects at %#x and %#x share a page of a device whose frames straddle cache lines", x, y)
+	}
+
+	if lastOfX, firstOfY := (f.frame(x)+511)/512, f.frame(y)/512; lastOfX == firstOfY {
+		t.Fatalf("objects at physical %#x and %#x share a cache line", f.frame(x), f.frame(y))
+	}
+
+	unified := f.r.CreateUnifiedGPU(f.ctx, []int{1})
+	f.r.SelectGPU(f.ctx, unified)
+
+	if z := f.r.AllocateMemory(f.ctx, 512); z%Ptr(f.pageSize) != 0 || len(f.r.state.ObjectPages) != 0 {
+		t.Fatalf("an object at %#x of a unified GPU over that device shares a page", z)
+	}
+
+	a := f.r.AllocateHostBuffer(f.q, 8)
+	b := f.r.AllocateHostBuffer(f.q, 8)
+
+	if b.Address != a.Address+512 || f.frame(b.Address)%512 != 0 {
+		t.Fatalf("host buffers at %#x and %#x, want them a line apart in one page", a.Address, b.Address)
+	}
+}
+
 // The code of a kernel has a page of its own, however small it is and however
 // full the page that small allocations share, as it had before pages were
 // shared: the emulator reads eight bytes at every instruction, the final

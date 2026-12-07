@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
+	"github.com/sarchlab/mgpusim/v5/amd/runtime/internal"
 )
 
 // objectAlign is the least granule of the objects that share a page: an
@@ -17,11 +18,40 @@ const objectAlign = 256
 // slotSize is the granule of the objects that share a page.
 func (r *Runtime) slotSize() uint64 { return max(objectAlign, r.config.CacheLineBytes) }
 
-// shares reports whether an allocation of size bytes shares a page: it is
-// smaller than a page, and a page holds more than one slot. With pages of a
-// slot or less, every allocation has whole pages of its own.
-func (r *Runtime) shares(size uint64) bool {
-	return size < r.pageSize() && r.slotSize() < r.pageSize()
+// shares reports whether an allocation of size bytes on a device shares a
+// page: it is smaller than a page, and the device packs small allocations.
+func (r *Runtime) shares(size uint64, device int) bool {
+	return size < r.pageSize() && r.packs(device)
+}
+
+// packs reports whether the small allocations of a device share pages. They
+// do when a page holds more than one slot and every frame of the device
+// starts a cache line, so that the slots of a page, which start cache lines
+// of the page, start cache lines of the frame too: the physical base of the
+// device, and of every GPU behind a unified GPU, must be a multiple of the
+// slot size. A platform whose devices do not start at such a base, as a
+// custom host memory size can make them, keeps whole pages for every
+// allocation on them. Whole pages of such a device can still straddle a line
+// at their ends, as they always could: that is the geometry of the platform,
+// not of the shared pages.
+func (r *Runtime) packs(device int) bool {
+	slot := r.slotSize()
+	if slot >= r.pageSize() {
+		return false
+	}
+
+	d := r.devices[device]
+	if d.Type == internal.DeviceTypeUnifiedGPU {
+		for _, member := range d.ActualGPUs {
+			if member.PhysicalBase()%slot != 0 {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	return d.PhysicalBase()%slot == 0
 }
 
 func (r *Runtime) roundUpSlot(size uint64) uint64 {

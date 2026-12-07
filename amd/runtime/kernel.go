@@ -52,11 +52,12 @@ func (r *Runtime) EnqueueLaunchKernel(
 		}
 		if co.KernargSegmentByteSize > 0 {
 			captured := prepareLocalMemory(co, args, &packet)
-			kernarg := r.stageLaunchMetadata(q, kernargSegment(co.KernargSegmentByteSize, captured))
+			segment := kernargSegment(co.KernargSegmentByteSize, captured)
+			kernarg := r.stageLaunchMetadata(q, segment, co.KernargSegmentAlign)
 			packet.KernargAddress = uint64(kernarg)
 			cmd.Owned = append(cmd.Owned, kernarg)
 		}
-		packetAddress := r.stageLaunchMetadata(q, packet)
+		packetAddress := r.stageLaunchMetadata(q, packet, 0)
 		cmd.Packets = append(cmd.Packets, kernels.PacketSnapshot(&packet))
 		cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
 		cmd.Owned = append(cmd.Owned, packetAddress)
@@ -86,11 +87,26 @@ func kernargSegment(declared uint64, args any) []byte {
 }
 
 // stageLaunchMetadata allocates a private kernarg or packet allocation for
-// the encoded size of data and queues the first write of all of it ahead of
-// its dispatch in the same stream. The launch owns the allocation and releases
-// it when it completes; the code of a kernel stays cached for the next launch.
-func (r *Runtime) stageLaunchMetadata(q CommandQueue, data any) Ptr {
-	dst := r.AllocateMemory(r.QueueContext(q), uint64(binary.Size(data)))
+// the encoded size of data, aligned as the kernel requires, and queues the
+// first write of all of it ahead of its dispatch in the same stream. The
+// launch owns the allocation and releases it when it completes; the code of a
+// kernel stays cached for the next launch.
+//
+// A slot gives the alignment that kernels ordinarily require, 256 bytes or
+// the cache line. A code object that requires more of its kernarg segment,
+// which it may, up to a page, gets whole pages of its own for it: page
+// aligned, as every allocation was before pages were shared. An alignment
+// beyond a page was never guaranteed and is not now.
+func (r *Runtime) stageLaunchMetadata(q CommandQueue, data any, align uint64) Ptr {
+	h := r.QueueContext(q)
+	size := uint64(binary.Size(data))
+	var dst Ptr
+	if align > r.slotSize() {
+		c := r.context(h)
+		dst = r.allocateWhole(c, c.GPU, size)
+	} else {
+		dst = r.AllocateMemory(h, size)
+	}
 	r.stageFirstUpload(q, dst, data)
 	return dst
 }

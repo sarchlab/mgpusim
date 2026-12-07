@@ -40,26 +40,28 @@ func (s *system) leaveRoomForOneLaunch(gpu int) {
 // R9 Nano keeps kernel output in its L2, which a magic download does not
 // see, so its path is checked in the driver tests instead.
 func TestReusedLaunchArgumentsReachTheKernelWithMagicCopies(t *testing.T) {
-	s := newSystem(t, "mi300x", magicCopies)
+	t.Run("mi300x", func(t *testing.T) {
+		s := newSystem(t, "mi300x", magicCopies)
 
-	const floats = groupFloats
+		const floats = groupFloats
 
-	first := ramp(1, floats)
-	second := ramp(5000, floats)
+		first := ramp(1, floats)
+		second := ramp(5000, floats)
 
-	// The data has pages of its own, so that only the launches use the
-	// shared page of GPU 1.
-	in1, out1 := s.local(1, s.pageSize), s.local(1, s.pageSize)
-	in2, out2 := s.local(1, s.pageSize), s.local(1, s.pageSize)
-	s.upload(in1, first)
-	s.upload(in2, second)
-	s.leaveRoomForOneLaunch(1)
+		// The data has pages of its own, so that only the launches use the
+		// shared page of GPU 1.
+		in1, out1 := s.local(1, s.pageSize), s.local(1, s.pageSize)
+		in2, out2 := s.local(1, s.pageSize), s.local(1, s.pageSize)
+		s.upload(in1, first)
+		s.upload(in2, second)
+		s.leaveRoomForOneLaunch(1)
 
-	s.touch(1, out1, in1, floats)
-	s.run()
-	s.touch(1, out2, in2, floats)
-	s.run()
+		s.touch(1, out1, in1, floats)
+		s.run()
+		s.touch(1, out2, in2, floats)
+		s.run()
 
-	mustEqualFloats(t, "the first copy", s.download(out1, floats), first)
-	mustEqualFloats(t, "the second copy, through reused arguments", s.download(out2, floats), second)
+		mustEqualFloats(t, "the first copy", s.download(out1, floats), first)
+		mustEqualFloats(t, "the second copy, through reused arguments", s.download(out2, floats), second)
+	})
 }

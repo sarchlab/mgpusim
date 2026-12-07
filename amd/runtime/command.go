@@ -29,7 +29,7 @@ type Command struct {
 	// Internal marks a copy that initializes an allocation of the runtime
 	// itself: the code of a kernel, or the arguments or the packet of a
 	// launch. The driver keeps such a copy coherent with the caches of a GPU
-	// that may hold lines of its destination (see driver.Spec.CachingGPUs).
+	// that may hold lines of its destination (see driver.Spec.UncachedGPUs).
 	Internal        bool
 	ByteSize        int
 	Code            insts.CodeObjectValue

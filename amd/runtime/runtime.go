@@ -190,10 +190,11 @@ func (r *Runtime) CreateCommandQueue(h Context) CommandQueue {
 // one has as many whole pages as its size needs, to itself: the slack of its
 // last page is lent to no other allocation and belongs to none. Those pages
 // are what Distribute spreads when it is given the whole allocation. With
-// pages no larger than a slot, every allocation has whole pages of its own.
+// pages no larger than a slot, or on a device whose frames do not start
+// cache lines, every allocation has whole pages of its own.
 func (r *Runtime) AllocateMemory(h Context, size uint64) Ptr {
 	c := r.context(h)
-	if r.shares(size) {
+	if r.shares(size, c.GPU) {
 		return r.allocateSmall(c, c.GPU, size)
 	}
 	return r.allocateWhole(c, c.GPU, size)

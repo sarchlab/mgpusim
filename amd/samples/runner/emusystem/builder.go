@@ -82,9 +82,11 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	// The emulated GPUs have no address translation and no caches: they read
-	// and write the storage that the driver copies to and from, there are no
-	// page faults, and nothing migrates.
+	// and write the storage that the driver copies to and from, so every copy
+	// of the driver is magic, the runtime's own included, there are no page
+	// faults, and nothing migrates.
 	spec.UseMagicMemoryCopy = true
+	spec.UncachedGPUs = true
 	spec.PageMigration.Policy = driver.PageMigrationNone
 	externalConn := directconnection.NewConnection("ExternalConn", b.simulation, timing.GHz)
 	gpuBuilder := b.createGPUBuilder(pageTable, storage)

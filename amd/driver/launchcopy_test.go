@@ -69,17 +69,15 @@ func (f *fixture) launchIntoAReusedSlot(t *testing.T) (gpuruntime.Ptr, uint64) {
 	return kernarg, page.PAddr + uint64(kernarg) - page.VAddr
 }
 
-// With magic copies on a platform whose GPUs cache device memory, the
-// runtime's upload of the arguments of a launch into the slot that an earlier
-// launch's kernel read flushes the caches and goes through the GPU, like a
-// timed copy, so that the kernel reads its own arguments and not the lines
-// of the earlier ones that a cache still holds. The copies of the user stay
-// magic, dirty memory or not.
+// With magic copies, the runtime's upload of the arguments of a launch into
+// the slot that an earlier launch's kernel read flushes the caches and goes
+// through the GPU, like a timed copy, so that the kernel reads its own
+// arguments and not the lines of the earlier ones that a cache still holds.
+// That is what a driver built from the default specification with magic
+// copies does, with no further setting, as the GPUs of every timing platform
+// have caches. The copies of the user stay magic, dirty memory or not.
 func TestDirtyLaunchArgumentsGoThroughTheGPUsDespiteMagicCopies(t *testing.T) {
-	f := newConfiguredFixture(t, false, func(s *Spec) {
-		s.UseMagicMemoryCopy = true
-		s.CachingGPUs = true
-	})
+	f := newConfiguredFixture(t, false, func(s *Spec) { s.UseMagicMemoryCopy = true })
 	storage := f.c.Resources.GlobalStorage
 	_, frame := f.launchIntoAReusedSlot(t)
 
@@ -123,11 +121,14 @@ func TestDirtyLaunchArgumentsGoThroughTheGPUsDespiteMagicCopies(t *testing.T) {
 	}
 }
 
-// Where the GPUs have no caches, as in emulation, the upload of the arguments
-// of a launch into a reused slot is a magic copy like any other: direct, in
-// no time.
+// Where the driver is told that the GPUs have no caches, as the emulation
+// platform tells it, the upload of the arguments of a launch into a reused
+// slot is a magic copy like any other: direct, in no time.
 func TestDirtyLaunchArgumentsStayMagicWithoutGPUCaches(t *testing.T) {
-	f := newConfiguredFixture(t, false, func(s *Spec) { s.UseMagicMemoryCopy = true })
+	f := newConfiguredFixture(t, false, func(s *Spec) {
+		s.UseMagicMemoryCopy = true
+		s.UncachedGPUs = true
+	})
 	storage := f.c.Resources.GlobalStorage
 	_, frame := f.launchIntoAReusedSlot(t)
 
