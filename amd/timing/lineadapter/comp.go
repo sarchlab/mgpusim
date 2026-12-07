@@ -207,8 +207,12 @@ func (m *forwarder) respond() bool {
 	default:
 		panic("unexpected lower-cache response")
 	}
-	if f.Written && c.Resources.XCDDirectory != nil {
-		c.Resources.XCDDirectory.Record(p.Src, f.Address)
+	if directory := c.Resources.XCDDirectory; directory != nil {
+		if f.Written {
+			directory.Record(p.Src, f.Address)
+		} else if p.Data != nil {
+			directory.RecordFill(p.Src, f.Address)
+		}
 	}
 	c.Ports.Bottom.RetrieveIncoming()
 	c.TaskTracker().EndReqOut(f.SendTaskID)

@@ -373,8 +373,10 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	}
 	b.walkerL2 = router
 	b.sharedMemory = router
+	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
 	b.writeDirectory = xcd.NewDirectory(b.simulation, name+".L2ReleaseDirectory", NumXCD,
-		1<<b.log2DataCacheLineSize, router.InterleavingSize)
+		1<<b.log2DataCacheLineSize, router.InterleavingSize).
+		WithPresence(1<<b.log2CacheLineSize, int(b.l2CacheSize>>b.log2DataCacheLineSize))
 
 	b.l1TLBAddressMapper = &mem.AddressMapper{}
 
@@ -937,6 +939,34 @@ func (b *Builder) buildDMAEngine() {
 	b.buildPort(b.dmaEngine, "ToMem", dmaToMemBufSize)
 }
 
+// setKernelRelease makes a kernel end with the release of the private L2s.
+// Kernel-trace durations give the time an XCD takes per written 64-byte
+// sector at a release (docs/mi300x-vector-memory.md has the data):
+//   - 0.665 ns for a line a peer wrote. The Altis CFD update kernel takes
+//     6.3 to 6.5 us longer at 75,000 cells than at 30,000 while each XCD
+//     evicts 8,381 more peer sectors, and the same with the clock limits at
+//     1200 MHz instead of 1680 MHz: a time, not cycles.
+//   - 0.43 ns for a line it wrote and already held. The CFD copy kernel
+//     takes 0.80 to 0.92 us longer at 100,000 cells than at 50,000 while
+//     each XCD evicts 1,950 more such sectors; the update kernel's own
+//     sectors give 0.42 to 0.45 ns.
+//   - 0.105 ns for a line it wrote without holding it before, from the
+//     write-only global_memory_concurrency kernel against its control
+//     (1.5 MB to 16 MiB). That cost stops growing from 2 MiB per XCD.
+//
+// The 2 MiB limit was measured for such new lines only. That the lines the
+// XCD already held share it, and count first, is an assumption.
+//
+// TCC_PROBE_EVICT equals the modelled number of evictions in all 25 measured
+// CFD kernel and size combinations.
+func (b *Builder) setKernelRelease(spec *cp.Spec) {
+	spec.WritebackL2OnKernelCompletion = true
+	spec.PeerEvictionPicoseconds = 665
+	spec.HeldLineEvictionPicoseconds = 430
+	spec.NewLineEvictionPicoseconds = 105
+	spec.WriterEvictionSectorLimit = int(2 * mem.MB >> b.log2CacheLineSize)
+}
+
 func (b *Builder) buildCP() {
 	spec := cp.DefaultSpec()
 	spec.Freq = b.freq
@@ -951,7 +981,7 @@ func (b *Builder) buildCP() {
 	// correspond to about 0.74 and 1.56 ns, respectively, per work-group
 	// for one- and sixteen-wave work-groups.
 	spec.Alg = "per-die"
-	spec.WritebackL2OnKernelCompletion = true
+	b.setKernelRelease(&spec)
 	spec.NumDies = NumXCD
 	spec.WavefrontDispatchCycles = 21
 	spec.WavefrontsPerDispatchPeriod = 16

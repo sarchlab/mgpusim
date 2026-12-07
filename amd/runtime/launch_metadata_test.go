@@ -82,6 +82,39 @@ func checkMetadataLaunch(t *testing.T, f *runtimeFixture, want uint32) {
 	f.r.CompleteCommand(f.q, launch, 0)
 }
 
+// A program's second kernel uploads its code after the first kernel has run.
+// The upload initializes an allocation that no kernel has accessed, so it
+// must not flush the caches that the first kernel filled.
+func TestCodeUploadAfterAnotherKernelDoesNotFlush(t *testing.T) {
+	f := newRuntimeFixture(t)
+	for _, code := range [][]byte{{0, 0, 0x81, 0xbf}, {0, 0, 0x80, 0xbf, 0, 0, 0x81, 0xbf}} {
+		kernel := &insts.KernelCodeObject{Data: code, KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{}}
+		f.r.EnqueueLaunchKernel(f.q, kernel, [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}, nil)
+	}
+	for _, kind := range []CommandKind{CopyH2D, CopyH2D, LaunchKernel} {
+		cmd, _ := f.r.TakeCommand(f.q)
+		if cmd.Kind != kind {
+			t.Fatalf("first launch: expected command kind %v, got %+v", kind, cmd)
+		}
+		if kind == LaunchKernel {
+			f.r.MarkBuffersDirty(f.ctx)
+		}
+		f.r.CompleteCommand(f.q, cmd, 0)
+	}
+	code, _ := f.r.TakeCommand(f.q)
+	if code.Kind != CopyH2D || code.ByteSize != 8 {
+		t.Fatalf("expected the second kernel's code upload, got %+v", code)
+	}
+	if f.r.NeedsFlush(f.ctx, code.Dst, uint64(code.ByteSize)) {
+		t.Fatal("the first upload of new code would flush the GPU caches")
+	}
+	f.r.CompleteCommand(f.q, code, 0)
+	f.r.MarkBuffersDirty(f.ctx)
+	if !f.r.NeedsFlush(f.ctx, code.Dst, uint64(code.ByteSize)) {
+		t.Fatal("an overwrite of published code could reuse stale GPU cache lines")
+	}
+}
+
 // A private destination can be backed by a previously used physical page.
 // Its first timed upload must still order against cache lines from that page.
 func TestRecycledLaunchMetadataStillNeedsFlush(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 // ctrlMiddleware runs cache flush, kernel-start L1 invalidation, RDMA
@@ -37,6 +38,7 @@ func (m *ctrlMiddleware) toRDMA() messaging.Port {
 func (m *ctrlMiddleware) Tick() bool {
 	madeProgress := false
 
+	madeProgress = m.resumeWaitingSeq() || madeProgress
 	madeProgress = m.sendPendingReqs() || madeProgress
 	madeProgress = m.sendMigrationMsgs() || madeProgress
 	madeProgress = m.sendPendingDriverRsps() || madeProgress
@@ -278,8 +280,12 @@ func (m *ctrlMiddleware) startSeq(seq string) {
 	m.advanceSeq()
 }
 
+// stepNotReady is returned by a step that has to run again at a later time.
+// The step has asked for a tick at that time.
+const stepNotReady = -1
+
 // advanceSeq runs the steps of the current sequence until a step expects
-// responses, or until the sequence finishes.
+// responses or is not ready, or until the sequence finishes.
 func (m *ctrlMiddleware) advanceSeq() {
 	state := &m.comp.State
 
@@ -287,11 +293,33 @@ func (m *ctrlMiddleware) advanceSeq() {
 		state.CtrlStep++
 
 		expectedAcks := m.execStep()
+		if expectedAcks == stepNotReady {
+			state.CtrlStep--
+			state.CtrlWaiting = true
+
+			return
+		}
+
 		if expectedAcks > 0 {
 			state.PendingAcks = uint64(expectedAcks)
 			return
 		}
 	}
+}
+
+// resumeWaitingSeq retries a step that was not ready. A tick before the step's
+// time finds it not ready again and is no progress, so the Command Processor
+// does not tick while the step waits.
+func (m *ctrlMiddleware) resumeWaitingSeq() bool {
+	state := &m.comp.State
+	if !state.CtrlWaiting {
+		return false
+	}
+
+	state.CtrlWaiting = false
+	m.advanceSeq()
+
+	return !state.CtrlWaiting
 }
 
 func (m *ctrlMiddleware) execStep() int {
@@ -395,14 +423,19 @@ func (m *ctrlMiddleware) execReleaseStep(step int) int {
 	return 0
 }
 
-// Stop admissions, publish all dirty bytes, then invalidate only stale copies.
-// The L2 writeback ACK includes its lower-memory write ACK. At step 2, all
-// writers (including demand evictions) have reached the memory-side directory.
+// Stop admissions, publish all dirty bytes, then evict every private copy of
+// the written lines, the writer's included: a later kernel on any die reads
+// them from the memory side. The L2 writeback ACK includes its lower-memory
+// write ACK. At step 2, all writers (including demand evictions) have reached
+// the memory-side directory. Each die evicts its copies one written sector at
+// a time from the start of the fence, while the writebacks proceed; step 3
+// waits for the slowest die before the L2s run again.
 func (m *ctrlMiddleware) execL2FenceStep(step int) int {
 	s := &m.comp.State
 	caches := m.comp.Spec.L2Caches
 	switch step {
 	case 0:
+		s.FenceStart = m.comp.CurrentTime()
 		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdDrain, nil, 0)
 	case 1:
 		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdFlush, nil, 0)
@@ -411,20 +444,48 @@ func (m *ctrlMiddleware) execL2FenceStep(step int) int {
 			m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.ReleaseTaskID, Kind: tasks.MilestoneKindDependency,
 				What: "L2 writebacks acknowledged"})
 		}
-		stale := m.comp.Resources.XCDDirectory.Take()
+		release := m.comp.Resources.XCDDirectory.Take()
+		s.EvictionEnd = s.FenceStart + m.evictionTime(release)
 		count := 0
 		for _, dst := range caches {
-			if lines := stale[dst]; len(lines) > 0 {
+			if lines := release.Stale[dst]; len(lines) > 0 {
 				count += m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), []messaging.RemotePort{dst},
 					memcontrolprotocol.CmdInvalidate, lines, 0)
 			}
 		}
 		return count
 	case 3:
+		if m.comp.CurrentTime() < s.EvictionEnd {
+			m.comp.TickAt(s.EvictionEnd)
+			return stepNotReady
+		}
+		if s.CtrlSeq == ctrlSeqKernelRelease && s.ReleaseTaskID != 0 {
+			m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.ReleaseTaskID, Kind: tasks.MilestoneKindDependency,
+				What: "private L2 copies evicted"})
+		}
 		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdEnable, nil, 0)
 	default:
 		panic("invalid L2 fence step")
 	}
+}
+
+// evictionTime is how long the slowest die takes to evict its copies.
+func (m *ctrlMiddleware) evictionTime(release xcd.Release) timing.VTimeInPicoSec {
+	spec := &m.comp.Spec
+	slowest := 0
+
+	for die := range release.Peer {
+		held, fresh := release.Held[die], release.New[die]
+		if limit := spec.WriterEvictionSectorLimit; limit > 0 {
+			held = min(held, limit)
+			fresh = min(fresh, limit-held)
+		}
+
+		slowest = max(slowest, held*spec.HeldLineEvictionPicoseconds+
+			fresh*spec.NewLineEvictionPicoseconds+release.Peer[die]*spec.PeerEvictionPicoseconds)
+	}
+
+	return timing.VTimeInPicoSec(slowest)
 }
 
 func (m *ctrlMiddleware) execFlushStep(step int) int {
