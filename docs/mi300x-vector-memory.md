@@ -264,12 +264,14 @@ then writes a line in one kernel is charged the lower writer time, because no
 measurement covers that case.
 
 The model is checked where the data an XCD touches between two releases fit
-in its L2: up to 100,000 CFD cells the simulated update kernel is within a
-few percent of the measured one. With larger meshes the real L2s keep fewer
-copies than the fill-order record assumes, and the simulated update kernel is
-too slow: by 25 % at 150,000 cells and by 64 % at 200,000 (its measured time
-no longer follows the mesh there: 15.2 µs and 13.4 µs, then 15 to 21 µs up
-to a million cells).
+in its L2. From 30,000 to 100,000 CFD cells the simulated update kernel is
+within 5 % of the measured one. With smaller meshes the release is short, and
+a fixed time per dispatch that the simulator does not have dominates the
+difference. With larger meshes the real L2s keep fewer copies than the
+fill-order record assumes, and the simulated update kernel is too slow: by
+25 % at 150,000 cells and by 64 % at 200,000 (its measured time no longer
+follows the mesh there: 15.2 µs and 13.4 µs, then 15 to 21 µs up to a
+million cells).
 
 This policy models visibility between ordered kernels. The simulator does
 not snoop private L2s while work-groups execute. The order of the steps inside
