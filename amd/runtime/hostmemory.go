@@ -28,7 +28,7 @@ func (r *Runtime) AllocateHostBuffer(q CommandQueue, size int) HostBuffer {
 	}
 	ctx := r.context(h)
 	var ptr Ptr
-	if uint64(size) < r.pageSize() {
+	if r.shares(uint64(size)) {
 		ptr = r.allocateSmall(ctx, 0, uint64(size))
 	} else {
 		ptr = r.allocateWhole(ctx, 0, uint64(size))
@@ -89,7 +89,7 @@ func (r *Runtime) stageUpload(q CommandQueue, dst Ptr, data any) CommandID {
 	if err := r.WriteHost(b, data); err != nil {
 		panic(err)
 	}
-	cmd := Command{Kind: CopyH2D, Src: b.Address, Dst: dst, ByteSize: b.ByteSize}
+	cmd := Command{Kind: CopyH2D, Src: b.Address, Dst: dst, ByteSize: b.ByteSize, Internal: true}
 	if b.Address != 0 {
 		cmd.Owned = []Ptr{b.Address}
 	}

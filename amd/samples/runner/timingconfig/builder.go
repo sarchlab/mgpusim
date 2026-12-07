@@ -181,11 +181,15 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
+	spec.CachingGPUs = true
 	spec.D2HCycles = b.d2hCycles
 	spec.H2DCycles = b.h2dCycles
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
 		gpu := b.createGPU(i, b.createGPUBuilder(legacy, i), network)
+		// The allocations that share a page may not share a cache line of
+		// any GPU.
+		runtimeSpec.CacheLineBytes = max(runtimeSpec.CacheLineBytes, gpu.CacheLineBytes)
 		if c := gpu.PageTableMMU; c != nil {
 			spec.PageTables = append(spec.PageTables, pageTableTarget(c))
 		}

@@ -112,7 +112,7 @@ func TestKernelArgumentsLongerThanTheDeclaredSegmentStayInTheirAllocation(t *tes
 	}
 
 	next := f.r.AllocateMemory(f.ctx, 8)
-	if next < kernarg+Ptr(roundUpObject(300)) {
+	if next < kernarg+Ptr(f.r.roundUpSlot(300)) {
 		t.Fatalf("the next allocation at %#x overlaps the arguments at %#x", next, kernarg)
 	}
 }

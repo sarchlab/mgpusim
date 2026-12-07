@@ -88,8 +88,10 @@ func (f *pageFixture) mustBeReleased(kernarg, packet Ptr, codes int) {
 
 // A long sequence of launches on an MI300X-sized page, each completed before
 // the next is queued, releases the kernel arguments and the packet of every
-// launch and keeps the code: the GPU holds one shared page the whole time,
-// and the host staging page is gone whenever nothing is queued.
+// launch and keeps the code: the GPU holds the page of the code the whole
+// time and the shared page of the arguments and the packet only while a
+// launch is queued, and the host staging page is gone whenever nothing is
+// queued.
 func TestLongSequentialLaunchesReleaseTheirMetadata(t *testing.T) {
 	f := newPageFixture(t, 21, keepSpec)
 	kernel := pressureKernel()
@@ -101,8 +103,8 @@ func TestLongSequentialLaunchesReleaseTheirMetadata(t *testing.T) {
 		args := launchArgs{Launch: i}
 		f.r.EnqueueLaunchKernel(f.q, kernel, [3]uint32{64, 1, 1}, [3]uint16{64, 1, 1}, &args)
 
-		if f.mappedPages(1) != 1 || f.mappedPages(0) != 1 {
-			t.Fatalf("launch %d queued: %d GPU pages and %d host pages, want one each",
+		if f.mappedPages(1) != 2 || f.mappedPages(0) != 1 {
+			t.Fatalf("launch %d queued: %d GPU pages and %d host pages, want the code and the shared page, and one",
 				i, f.mappedPages(1), f.mappedPages(0))
 		}
 
@@ -110,7 +112,7 @@ func TestLongSequentialLaunchesReleaseTheirMetadata(t *testing.T) {
 		f.mustBeReleased(kernarg, packet, 1)
 
 		if f.mappedPages(1) != 1 || f.mappedPages(0) != 0 {
-			t.Fatalf("launch %d done: %d GPU pages and %d host pages, want one and none",
+			t.Fatalf("launch %d done: %d GPU pages and %d host pages, want the code page and none",
 				i, f.mappedPages(1), f.mappedPages(0))
 		}
 
@@ -137,10 +139,11 @@ func TestQueuedLaunchesPackTheirMetadata(t *testing.T) {
 		f.r.EnqueueLaunchKernel(f.q, kernel, [3]uint32{64, 1, 1}, [3]uint16{64, 1, 1}, &args)
 	}
 
-	// Code, 3000 kernargs and 3000 packets of 256 bytes each fit in a page
-	// of 2 MiB; so does the host staging of both.
-	if gpu, host := f.mappedPages(1), f.mappedPages(0); gpu != 1 || host != 1 {
-		t.Fatalf("%d launches queued take %d GPU pages and %d host pages, want one each", launches, gpu, host)
+	// 3000 kernargs and 3000 packets of 256 bytes each fit in a page of
+	// 2 MiB beside the page of the code; so does the host staging of all.
+	if gpu, host := f.mappedPages(1), f.mappedPages(0); gpu != 2 || host != 1 {
+		t.Fatalf("%d launches queued take %d GPU pages and %d host pages, want the code and the shared page, and one",
+			launches, gpu, host)
 	}
 
 	if unfinished := f.r.Unfinished()[0]; unfinished != 3*launches+1 {

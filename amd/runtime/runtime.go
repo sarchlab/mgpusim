@@ -73,6 +73,9 @@ func NewRuntime(
 	if (spec.CPUPageTableBytes == 0) != (spec.GPUPageTableBytes == 0) {
 		panic("runtime: detailed translation requires CPU and GPU page table reservations")
 	}
+	if spec.CacheLineBytes&(spec.CacheLineBytes-1) != 0 {
+		panic(fmt.Sprintf("runtime: the cache line size %d is not a power of two", spec.CacheLineBytes))
+	}
 	r := &Runtime{name: name, config: spec, pageTable: pageTable, storage: storage,
 		allocator: internal.NewMemoryAllocator(pageTable, spec.Log2PageSize),
 		state:     runtimeState{Events: make(map[Event]eventState)}}
@@ -147,6 +150,10 @@ func (r *Runtime) InitWithExistingPID(h Context) Context {
 	return Context(len(r.state.Contexts))
 }
 func (r *Runtime) GetNumGPUs() int { return len(r.config.Devices) }
+
+// CacheLineBytes is the largest cache line of the GPUs that the runtime was
+// configured with (RuntimeSpec.CacheLineBytes), or zero for the default slot.
+func (r *Runtime) CacheLineBytes() uint64 { return r.config.CacheLineBytes }
 func (r *Runtime) SelectGPU(h Context, gpu int) {
 	if gpu < 1 || gpu >= len(r.devices) {
 		panic(fmt.Sprintf("GPU %d is not available", gpu))
@@ -178,13 +185,15 @@ func (r *Runtime) CreateCommandQueue(h Context) CommandQueue {
 // AllocateMemory allocates size bytes on the GPU that the context has
 // selected and records the allocation as size bytes. An allocation smaller
 // than a page shares a page with the other small allocations of its address
-// space on that device, at an offset that is a multiple of 256 bytes. A
-// larger one has as many whole pages as its size needs, to itself: the slack
-// of its last page is lent to no other allocation and belongs to none. Those
-// pages are what Distribute spreads when it is given the whole allocation.
+// space on that device, at an offset that is a multiple of the slot size: 256
+// bytes, or the largest cache line of the GPUs when that is larger. A larger
+// one has as many whole pages as its size needs, to itself: the slack of its
+// last page is lent to no other allocation and belongs to none. Those pages
+// are what Distribute spreads when it is given the whole allocation. With
+// pages no larger than a slot, every allocation has whole pages of its own.
 func (r *Runtime) AllocateMemory(h Context, size uint64) Ptr {
 	c := r.context(h)
-	if size < r.pageSize() {
+	if r.shares(size) {
 		return r.allocateSmall(c, c.GPU, size)
 	}
 	return r.allocateWhole(c, c.GPU, size)

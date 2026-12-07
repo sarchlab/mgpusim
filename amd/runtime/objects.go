@@ -6,11 +6,28 @@ import (
 	"github.com/sarchlab/akita/v5/mem/vm"
 )
 
-// objectAlign is the granule of the objects that share a page: an object
-// starts at a multiple of it and takes a whole number of them. It is at least
-// a cache line of every platform, so that no line holds bytes of two objects,
-// and it is the alignment that hipMalloc gives.
+// objectAlign is the least granule of the objects that share a page: an
+// object starts at a multiple of the slot size and takes a whole number of
+// slots. A slot is objectAlign bytes, the alignment that hipMalloc gives and
+// a cache line of every stock platform, or the largest cache line of the GPUs
+// when that is larger (RuntimeSpec.CacheLineBytes), so that no line holds
+// bytes of two objects.
 const objectAlign = 256
+
+// slotSize is the granule of the objects that share a page.
+func (r *Runtime) slotSize() uint64 { return max(objectAlign, r.config.CacheLineBytes) }
+
+// shares reports whether an allocation of size bytes shares a page: it is
+// smaller than a page, and a page holds more than one slot. With pages of a
+// slot or less, every allocation has whole pages of its own.
+func (r *Runtime) shares(size uint64) bool {
+	return size < r.pageSize() && r.slotSize() < r.pageSize()
+}
+
+func (r *Runtime) roundUpSlot(size uint64) uint64 {
+	slot := r.slotSize()
+	return (size + slot - 1) &^ (slot - 1)
+}
 
 // span is a half-open range of offsets, [Start, End), in a page.
 type span struct {
@@ -77,8 +94,6 @@ func (r *Runtime) pageExtent(size uint64) uint64 {
 	return (size + pageSize - 1) &^ (pageSize - 1)
 }
 
-func roundUpObject(size uint64) uint64 { return (size + objectAlign - 1) &^ (objectAlign - 1) }
-
 // objectPageAt returns the index of the object page that has an address of
 // an address space, if the address is in one.
 func (r *Runtime) objectPageAt(pid vm.PID, addr uint64) (int, bool) {
@@ -105,7 +120,7 @@ func (r *Runtime) allocateObject(pid vm.PID, device int, size uint64) (Ptr, bool
 		panic("runtime: cannot allocate 0 bytes")
 	}
 
-	n := roundUpObject(size)
+	n := r.roundUpSlot(size)
 	pageSize := r.pageSize()
 	idx := r.objects()
 	pool := objectPool{pid, device}
@@ -145,7 +160,7 @@ func (r *Runtime) freeObject(pid vm.PID, ptr Ptr, size uint64, dirty bool) {
 
 	p := &r.state.ObjectPages[i]
 	offset := uint64(ptr) - p.VAddr
-	s := span{offset, offset + roundUpObject(size)}
+	s := span{offset, offset + r.roundUpSlot(size)}
 	p.Used = removeSpan(p.Used, s)
 
 	if dirty {

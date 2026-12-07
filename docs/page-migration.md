@@ -112,9 +112,13 @@ their physical memory ports.
 A host calls `runtime.SetAccessedBy(ctx, addr, size, gpu)` to preinstall
 direct access to each page intersecting the byte range. Advice belongs to
 the context's PID and names a physical GPU. These timing platforms can reach
-both peer VRAM and CPU memory. Advice follows a live allocation when it moves
-and ends when it is freed. Fixed-latency and emulation models share a page
-table and require no extra publication.
+both peer VRAM and CPU memory. Advice is page granular: it follows the pages
+of a live allocation when they move and ends when they are unmapped. On a
+page that small allocations share, it therefore covers every allocation in
+the page, those made in it later included, and outlives the advised
+allocation until the last allocation in the page is freed and the page
+returns to its device. Fixed-latency and emulation models share a page table
+and require no extra publication.
 
 When the Driver permits direct access on a fault, it sends the current
 mapping in a `Resolved` response before waiting for a local Map ACK. The
@@ -521,7 +525,16 @@ dirty buffer of any other. Only the context that allocated a buffer frees it.
 Address spaces with different process IDs do not affect each other.
 
 Allocations smaller than a page share pages, at offsets that are multiples of
-256 bytes, so that no cache line holds bytes of two of them. The same rule
+256 bytes, or of the largest cache line of the GPUs when that is larger
+(`RuntimeSpec.CacheLineBytes`, which the timing platform builder sets from
+its GPUs), so that no cache line holds bytes of two of them; with pages no
+larger than that, every allocation has whole pages of its own. The code of a
+kernel has whole pages too, whatever its size, as it always had: the emulator
+reads eight bytes at every instruction and the timing fetch of a V2 or V3
+kernel reads up to 256 bytes past the code, which must not reach another
+allocation; in its own pages those reads fall in the slack of the last page,
+except for code that fills its last page to within the read-ahead, as before
+pages were shared. The same rule
 holds inside such a page: the region of a freed allocation that was dirty
 stays dirty, and an allocation that gets it is born dirty, like one that gets
 a recycled frame. A page whose frame was recycled is dirty throughout. A new
@@ -561,6 +574,12 @@ With `-magic-memory-copy`, the driver copies between the host and the global
 storage itself, in no time and around the GPUs. Every host copy does, in
 emulation and on the timing platforms alike, whatever the buffer has been
 used for: a magic copy never flushes a cache and never goes through a GPU.
+The one exception is the runtime's own copy of the code, the arguments or
+the packet of a launch into memory that a GPU may hold lines of, such as the
+argument slot of an earlier launch that its kernel read: on a timing platform
+(`driver.Spec.CachingGPUs`) that copy flushes the caches and goes through the
+GPU like a timed copy, so that the kernel reads the arguments of its own
+launch. In emulation it stays direct.
 
 In emulation that is exact: the GPUs have no caches and read and write the
 global storage themselves. On a timing platform it is **not coherent with

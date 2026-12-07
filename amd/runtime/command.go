@@ -19,10 +19,18 @@ const (
 // captured; copies refer to storage addresses. Ownership transfers from Runtime
 // to component State when execution starts.
 type Command struct {
-	ID              CommandID
-	Kind            CommandKind
-	Src, Dst        Ptr
-	Owned           []Ptr // Internal CPU staging allocations released at completion.
+	ID       CommandID
+	Kind     CommandKind
+	Src, Dst Ptr
+	// Owned lists the allocations of the runtime itself that the command
+	// releases when it completes: the host staging of an upload, and the
+	// kernel arguments and packets of a launch, on every GPU it ran on.
+	Owned []Ptr
+	// Internal marks a copy that initializes an allocation of the runtime
+	// itself: the code of a kernel, or the arguments or the packet of a
+	// launch. The driver keeps such a copy coherent with the caches of a GPU
+	// that may hold lines of its destination (see driver.Spec.CachingGPUs).
+	Internal        bool
 	ByteSize        int
 	Code            insts.CodeObjectValue
 	Packets         []kernels.PacketValue

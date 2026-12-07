@@ -58,8 +58,12 @@ runtime.EnqueueLaunchKernel(queue, code, grid, group, &args)
 
 An allocation smaller than a page, from `AllocateMemory` or `AllocateHostBuffer`,
 shares a page with the other small allocations of its address space on that
-device, at an offset that is a multiple of 256 bytes; the kernel arguments,
-packets and code of the launches share those pages too. The arguments of a
+device, at an offset that is a multiple of 256 bytes, or of the largest cache
+line of the GPUs when that is larger (`RuntimeSpec.CacheLineBytes`); with
+pages no larger than that, every allocation has whole pages of its own. The
+kernel arguments and packets of the launches share those pages too, while the
+code of a kernel keeps whole pages of its own, as it always had, because the
+GPUs read past its last instruction. The arguments of a
 launch are staged as the whole kernarg segment that the code object declares:
 the Go value of the explicit arguments, then zeros for the hidden arguments
 that the compiler appends, or the whole Go value when it is longer than the

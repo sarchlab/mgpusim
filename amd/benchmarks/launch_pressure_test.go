@@ -107,19 +107,20 @@ func drain(rt *gpuruntime.Runtime, q gpuruntime.CommandQueue) int {
 	}
 }
 
-func mustMapPages(t *testing.T, what string, gpu, host, want int) {
+func mustMapPages(t *testing.T, what string, gpu, host, wantGPU, wantHost int) {
 	t.Helper()
 
-	if gpu != want || host != want {
-		t.Fatalf("%s: %d GPU pages and %d host pages of 2 MiB are mapped, want %d each", what, gpu, host, want)
+	if gpu != wantGPU || host != wantHost {
+		t.Fatalf("%s: %d GPU pages and %d host pages of 2 MiB are mapped, want %d and %d",
+			what, gpu, host, wantGPU, wantHost)
 	}
 }
 
 // Gaussian elimination of a 768x768 system queues 1534 launches in one Step.
-// Its three buffers take four pages and a shared one; the arguments, packets
-// and code of all the launches fit in that shared page, and the staging of
-// the launches in one host page beside the staging of the buffers: five
-// pages on each side.
+// Its three buffers take four pages and a shared one; the arguments and
+// packets of all the launches fit in that shared page, the code of its two
+// kernels has a page each, and the staging of the launches fits in one host
+// page beside the staging of the buffers: seven GPU pages and five host pages.
 func TestGaussian768QueuesItsLaunchesInAFewPages(t *testing.T) {
 	rt, table := hugePageRuntime(t, 1)
 	b := gaussian.NewBenchmark(rt)
@@ -141,7 +142,7 @@ func TestGaussian768QueuesItsLaunchesInAFewPages(t *testing.T) {
 	}
 
 	mustMapPages(t, "with every launch queued",
-		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 5)
+		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 7, 5)
 
 	if got := drain(rt, b.Queue); got != launches {
 		t.Fatalf("%d launches drained, want %d", got, launches)
@@ -150,13 +151,13 @@ func TestGaussian768QueuesItsLaunchesInAFewPages(t *testing.T) {
 	// The buffers, the code and the staging of the three uploads, which the
 	// next Step releases, remain.
 	mustMapPages(t, "after the drain",
-		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 5)
+		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 7, 5)
 }
 
 // A Pathfinder wall of 10000 rows and 1000 columns, swept one row per launch,
 // queues 9999 launches in one Step. The wall takes 20 pages on the GPU and 20
-// on the host; the two row buffers, the code, and the arguments and packets
-// of all the launches take three more on each side.
+// on the host; the two row buffers and the arguments and packets of all the
+// launches take three more on each side, and the code one more on the GPU.
 func TestTallPathfinderQueuesItsLaunchesInAFewPages(t *testing.T) {
 	rt, table := hugePageRuntime(t, 1)
 	b := pathfinder.NewBenchmark(rt)
@@ -176,7 +177,7 @@ func TestTallPathfinderQueuesItsLaunchesInAFewPages(t *testing.T) {
 	}
 
 	mustMapPages(t, "with every launch queued",
-		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 23)
+		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 24, 23)
 
 	if got := drain(rt, b.Queue); got != launches {
 		t.Fatalf("%d launches drained, want %d", got, launches)
@@ -185,5 +186,5 @@ func TestTallPathfinderQueuesItsLaunchesInAFewPages(t *testing.T) {
 	// The wall, the row buffers, the code and the staging of the two uploads
 	// remain: the pages of the arguments and packets are gone.
 	mustMapPages(t, "after the drain",
-		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 21)
+		mappedPages(t, rt, table, b.Queue, 1), mappedPages(t, rt, table, b.Queue, 0), 22, 21)
 }

@@ -24,6 +24,12 @@ type RuntimeSpec struct {
 	GPUPageTableBytes uint64             `json:"gpu_page_table_bytes"`
 	Allocator         AllocatorType      `json:"allocator"`
 	Devices           []DeviceProperties `json:"devices"`
+	// CacheLineBytes is the largest cache line of the GPUs, a power of two.
+	// The allocations that share a page start at multiples of it, and of 256
+	// bytes at least, so that no line holds bytes of two allocations. Zero
+	// means 256 bytes, which covers the stock platforms. With lines of a page
+	// or more, every allocation has whole pages of its own.
+	CacheLineBytes uint64 `json:"cache_line_bytes,omitempty"`
 }
 
 func DefaultRuntimeSpec() RuntimeSpec { return RuntimeSpec{Log2PageSize: 12} }

@@ -87,7 +87,7 @@ func (f *pageFixture) mustBeConsistent(live []liveObject) {
 		f.mustHold(object)
 
 		page := f.page(object.ptr)
-		used[page.VAddr] += roundUpObject(object.size)
+		used[page.VAddr] += f.r.roundUpSlot(object.size)
 	}
 
 	recorded := map[uint64]uint64{}

@@ -297,6 +297,7 @@ func (b *Builder) populateGPU() {
 		PageMigrationPort:    b.cp.Ports.PageMigration,
 		AccessCounterPort:    b.rdmaEngine.Ports.AccessCounter,
 		MigrationDataPort:    b.rdmaEngine.Ports.MigrationOutside,
+		CacheLineBytes:       uint64(1) << b.log2CacheLineSize,
 	}
 
 	if b.dataMover != nil {

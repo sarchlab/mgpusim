@@ -116,7 +116,16 @@ func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue,
 			return entry.Address
 		}
 	}
-	address := r.AllocateMemory(ctx, uint64(len(data)))
+	// The code has whole pages of its own, whatever its size, as it always
+	// had: the emulator reads eight bytes at every instruction, the last one
+	// included, and the timing fetch of a V2 or V3 kernel reads up to 256
+	// bytes past the code, so code packed before another allocation or in
+	// the last slot of a shared page would be read past. In its own pages the
+	// code starts the first page, and those reads stay in the slack of its
+	// last page unless the code fills it to within the read-ahead, a limit of
+	// the fetch paths that predates the shared pages.
+	c := r.context(ctx)
+	address := r.allocateWhole(c, c.GPU, uint64(len(data)))
 	r.codeIndex[key] = append(r.codeIndex[key], len(r.state.Codes))
 	r.state.Codes = append(r.state.Codes, codeAddress{key.Queue, key.PID, key.GPU, snapshot, address})
 	r.stageFirstUpload(key.Queue, address, data)

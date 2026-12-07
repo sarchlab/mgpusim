@@ -438,6 +438,9 @@ func (b *Builder) populateGPU() {
 		PageMigrationPort:    b.cp.Ports.PageMigration,
 		AccessCounterPort:    b.rdmaEngine.Ports.AccessCounter,
 		MigrationDataPort:    b.rdmaEngine.Ports.MigrationOutside,
+		// The vector L1 and L2 line, or the instruction, scalar and MALL line
+		// when that is larger.
+		CacheLineBytes: uint64(1) << max(b.log2CacheLineSize, b.log2DataCacheLineSize),
 	}
 
 	if b.dataMover != nil {
