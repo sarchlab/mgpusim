@@ -232,29 +232,49 @@ The memory side decides which XCDs hold a line, from the fills and writebacks
 that pass it. An XCD holds a line from the time it fills or writes it back
 until a release evicts it, or until a page migration has dropped the frame of
 the line from every L2 slice. The migration leaves the writes to the frame
-recorded, so the next release still invalidates those lines. Two things an L2
-does cannot be seen at the memory side. Both begin when one L2 set overflows,
-which takes seventeen lines of one set of one slice, however little data the
-XCD holds:
+recorded, so the next release still invalidates those lines. The record of an
+XCD keeps at most 32,768 lines (4 MiB, the size of its L2): a line that takes
+it beyond that drops the line that was recorded longest ago.
+
+The record is an estimate of what the L2s hold, and it errs in both
+directions. The simulated eviction counts and times are not a bound on either
+side.
+
+It can keep a line that the L2 has replaced. This begins when one L2 set
+overflows, which takes seventeen lines of one set of one slice, however
+little data the XCD holds:
 
 - An L2 replaces a clean line without a message. The record keeps the line
-  until that XCD has filled 32,768 newer lines (4 MiB). A replaced copy of a
-  line that a peer then writes still costs that XCD 0.665 ns per written
-  sector.
+  until that XCD has recorded 32,768 newer lines. A peer's write to the line
+  still costs that XCD 0.665 ns per written sector.
 - An L2 that replaces a dirty line writes it back with the same request as
   at a release. The record keeps the writer as a holder, and the line still
   costs its writer 0.105 ns or 0.43 ns per written sector.
 
 Such a line adds at most its two sectors to the eviction of that one XCD
 (1.33 ns as a peer, 0.21 ns or 0.86 ns as the writer), and the release grows
-only if that XCD is the slowest. While the record of an XCD has not reached
-its 32,768 lines, these stale entries are its only error, and the simulated
-eviction count of that XCD is an upper bound. The tests cover this case, with
-one overflowing set. Once the record is full, it is no bound in either
-direction: for every new line it drops the line that the XCD filled longest
-ago, whichever set that line is in, and the L2 may still hold it. A peer's
-write to such a line then adds nothing for an XCD that does have a copy to
-evict. The invalidation does not use the record: every XCD invalidates every
+only if that XCD is the slowest.
+
+It can also miss a line that the L2 still holds. The record drops its oldest
+line whichever L2 set that line is in, while the L2 replaces lines set by
+set, so the L2 may keep the dropped line. A peer's write to it then costs the
+XCD nothing, although the XCD has a copy to evict. The line stays missing
+when the record shrinks again: a release or a page migration removes other
+lines from the record and does not bring this one back. The XCD is recorded
+as a holder of the line again only when it fills the line or writes it back,
+which a hit in its L2 does not do, or after the Driver's flush has emptied
+the L2s and the record together.
+
+Either error can also move a written line between the two writer times.
+
+The two errors have separate tests. The platform test of replaced lines runs
+the MI300X L2s and overflows one L2 set, far below the size of the record, so
+it measures only lines that the record keeps too long. Dropping the oldest
+line is tested in the directory by itself, with a record of two lines and no
+L2. No test fills the record of an XCD on the platform, so the lines the
+record misses are not measured against the L2s.
+
+The invalidation does not use the record: every XCD invalidates every
 written line, so the data a later kernel reads are exact.
 
 The eviction counts follow MI300X counters. For the four Altis CFD kernels

@@ -85,11 +85,13 @@ decodes and frees it after completion. Raw Runtime copy APIs always take
 addresses. Kernel code/arguments retain enqueue-time snapshot semantics through
 Runtime-owned CPU staging, released after its upload completes. The runtime
 enqueues the private GPU code, argument and packet uploads ahead of their
-launch. Earlier kernels can mark user allocations dirty while these fresh
-destinations are unpublished. Only the initializing upload publishes each
-destination, so the first launch of a program's later kernels does not flush
-the GPU caches. Recycled frames still require cache maintenance before that
-write. Kernel
+launch. Earlier kernels can mark user allocations dirty while these
+destinations are unpublished; they do not mark the destinations, which only
+the initializing upload publishes. On fresh frames the first launch of a
+program's later kernels therefore does not flush the GPU caches. A
+destination that got a recycled frame is dirty from its allocation
+(`NeedsFlush`), and the Driver still flushes the caches before the write
+into it. Kernel
 arguments are passed by pointer, including a pointer to raw argument bytes.
 
 `EnqueueRecordEvent(queue)` returns a zero-duration marker handle. EventTime is
