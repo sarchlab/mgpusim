@@ -517,6 +517,15 @@ the handling interval. Ordinary timing runs retain full task tracking. With
 the full task stream. An enabled AkitaRTM monitor sees the selected tasks; the
 batch commands already pass `-disable-rtm`. Emulation ignores the timing option.
 
+For placement experiments, add `-report-workgroup-placement` to a timing
+sample. SQLite table `mgpusim_workgroup_placement` records each work-group's
+grid coordinates and the CU component that accepted it, with its process ID,
+dispatch packet address, kernel name, work-group ID and simulated acceptance
+time in picoseconds. The flag also works with `-kernel-only-tracing`.
+On the default MI300X platform, CU names include a shader-array index and a
+CU index within that array. Each XCD owns 19 consecutive arrays with two CUs
+each. These component names identify simulated CUs.
+
 A comparison requires matching kernel names, launch order and grid and
 workgroup dimensions. The report shows
 verification failures with a warning and includes their timing when it is

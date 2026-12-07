@@ -54,6 +54,8 @@ var useUnifiedMemoryFlag = flag.Bool("use-unified-memory", false,
 	"Run benchmark with Unified Memory or not")
 var reportKernelDispatches = flag.Bool("report-kernel-dispatches", false,
 	"Record per-dispatch command-processor times and launch metadata in SQLite.")
+var reportWorkgroupPlacement = flag.Bool("report-workgroup-placement", false,
+	"Record work-group coordinates and the receiving timing CU in SQLite.")
 var reportAll = flag.Bool("report-all", false, "Report all metrics to .csv file.")
 var filenameFlag = flag.String("metric-file-name", "metrics",
 	"Modify the name of the output csv file.")

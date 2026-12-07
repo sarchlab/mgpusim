@@ -125,6 +125,9 @@ func (r *reporter) injectTracers(s *simulation.Simulation) {
 	if *reportKernelDispatches {
 		r.injectKernelDispatchRecorder(s)
 	}
+	if *reportWorkgroupPlacement {
+		r.injectWorkgroupPlacementRecorder(s)
+	}
 	r.injectInstCountTracer(s)
 	r.injectCUCPIHook(s)
 	r.injectCacheLatencyTracer(s)

@@ -16,6 +16,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
 // The test drives the arrival and admission boundaries independently of CP ticks.
@@ -120,5 +121,24 @@ func TestDetailedReportingRestoresFullTracing(t *testing.T) {
 			g.Expect(selection.Start).To(gomega.BeNil())
 			g.Expect(selection.PortBuffer).To(gomega.BeNil())
 		})
+	}
+}
+
+func TestWorkgroupReportSelectsOnlyReceivingCURequests(t *testing.T) {
+	old := *reportWorkgroupPlacement
+	t.Cleanup(func() { *reportWorkgroupPlacement = old })
+	request := tasks.StartInfo{Kind: tasks.KindReqIn, What: "MapWGReq"}
+	computeUnit := new(cu.Comp)
+	*reportWorkgroupPlacement = false
+	if kernelTimingTask(computeUnit, request) {
+		t.Fatal("work-group tracking enabled by default")
+	}
+	*reportWorkgroupPlacement = true
+	if !kernelTimingTask(computeUnit, request) || kernelTimingTask(new(cp.Comp), request) {
+		t.Fatal("expected only CU admissions to be selected")
+	}
+	request.Kind = tasks.KindReqOut
+	if kernelTimingTask(computeUnit, request) {
+		t.Fatal("an outgoing request was selected")
 	}
 }
