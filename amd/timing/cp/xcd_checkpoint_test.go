@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -394,6 +395,61 @@ func TestKernelReleaseWaitsForTheSlowestDieToEvictItsCopies(t *testing.T) {
 	if gotEnable, gotCompletion := replay.finishOnTick(edge); gotEnable != enable || gotCompletion != completion {
 		t.Fatalf("restored fence enabled at %d and completed at %d, want %d and %d",
 			gotEnable, gotCompletion, enable, completion)
+	}
+}
+
+// cacheReq waits for the next cache control request of the CP and checks its
+// command and its bank.
+func (r fenceRig) cacheReq(cmd memcontrolprotocol.Command, bank messaging.RemotePort) messaging.Msg {
+	r.t.Helper()
+	var msg messaging.Msg
+	r.await(func() (ok bool) { msg, ok = r.cp.Ports.ToCaches.RetrieveOutgoing(); return ok })
+	if got := msg.Payload.(memcontrolprotocol.Req); got.Command != cmd || msg.Dst != bank || !got.HasRange {
+		r.t.Fatalf("the CP sent %+v to %s, want command %d to %s", got, msg.Dst, cmd, bank)
+	}
+	return msg
+}
+
+// A page leaves the GPU. Both dies hold a line of its frame and a line of
+// another page, and die 1's line of the frame is dirty. Die 0 has flushed and
+// dropped the frame before die 1's writeback reaches the memory side, which
+// records die 1 as a holder of the line again. The copies of the frame are
+// forgotten with the Invalidate acknowledgement of the last bank, so no die
+// evicts them at the next release. That release still invalidates the written
+// line of the frame everywhere, and die 1 still evicts its copy of the other
+// line, which die 0 wrote.
+func TestPageInvalidationForgetsPrivateCopiesAfterTheLastBank(t *testing.T) {
+	r := newFenceRig(t)
+	d := r.cp.Resources.XCDDirectory
+	const moved, kept = 0x1000, 0x2000
+	for _, die := range []messaging.RemotePort{"XCD0.Bottom", "XCD1.Bottom"} {
+		d.RecordFill(die, moved)
+		d.RecordFill(die, kept)
+	}
+	p := r.cp.Ports.PageMigration
+	p.Deliver(messaging.Msg{ID: r.cp.NewID(), Src: "Driver.Page", Dst: p.AsRemote(),
+		Payload: protocol.PageFlushReq{PAddr: moved, PageSize: 4096}})
+	flush0 := r.cacheReq(memcontrolprotocol.CmdFlush, "XCD0.Control")
+	flush1 := r.cacheReq(memcontrolprotocol.CmdFlush, "XCD1.Control")
+	r.ack(flush0)
+	r.ack(r.cacheReq(memcontrolprotocol.CmdInvalidate, "XCD0.Control"))
+	// Only die 1's Flush is outstanding: the CP has taken die 0's answer.
+	r.await(func() bool { return len(r.cp.State.CtrlWaits) == 1 })
+	d.Record("XCD1.Bottom", moved)
+	r.ack(flush1)
+	r.ack(r.cacheReq(memcontrolprotocol.CmdInvalidate, "XCD1.Control"))
+	r.await(func() bool { return len(r.cp.State.L2Ops) == 0 })
+
+	d.Record("XCD0.Bottom", kept)
+	release := d.Take()
+	for _, bank := range r.cp.Spec.L2Caches {
+		if !slices.Equal(release.Stale[bank], []uint64{moved, kept}) {
+			t.Fatalf("the release invalidates %v", release.Stale)
+		}
+	}
+	if !slices.Equal(release.Held, []int{0, 0}) || !slices.Equal(release.New, []int{1, 0}) ||
+		!slices.Equal(release.Peer, []int{0, 1}) {
+		t.Fatalf("evictions after the page left: %+v", release)
 	}
 }
 

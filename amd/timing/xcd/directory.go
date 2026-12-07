@@ -192,6 +192,20 @@ func (d *Directory) Take() Release {
 	return release
 }
 
+// Invalidated is called once every private L2 has acknowledged the
+// invalidation of the lines that intersect [start, end), the frame of a
+// migrating page: no XCD holds them anymore. The writes recorded since the
+// last fence stay, so that fence still invalidates the lines everywhere.
+func (d *Directory) Invalidated(start, end uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for line := d.line(start); line < end; line += d.lineBytes {
+		for die := range d.holders {
+			d.holders[die].remove(line)
+		}
+	}
+}
+
 // Cleared is called once every private L2 has acknowledged a full invalidation.
 func (d *Directory) Cleared() {
 	d.mu.Lock()

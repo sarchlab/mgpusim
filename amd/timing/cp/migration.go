@@ -304,6 +304,14 @@ func (m *ctrlMiddleware) enqueueL2Ctrl(
 // gets the Invalidate of a frame only after it has acknowledged the Flush of
 // the job: the lower level has then acknowledged the writebacks. The
 // operation ends with the Invalidate acknowledgement of the last bank.
+//
+// The XCD directory then forgets the private copies of the frame. It cannot
+// forget them earlier: a bank that still flushes writes lines of the frame
+// back after other banks have dropped theirs, and each writeback records its
+// XCD as a holder. No bank fills a line of the frame before the last
+// acknowledgement: the page that leaves the frame is held, and no page maps a
+// frame that a page is about to get. The directory keeps the writes to the
+// frame for the next fence.
 func (m *ctrlMiddleware) l2Acked(wait ctrlWait) {
 	state := &m.comp.State
 	i := slices.IndexFunc(state.L2Ops,
@@ -314,9 +322,15 @@ func (m *ctrlMiddleware) l2Acked(wait ctrlWait) {
 		return
 	}
 
-	if m.pageJobAcked(wait.Job) {
-		state.L2Ops = slices.Delete(state.L2Ops, i, i+1)
+	if !m.pageJobAcked(wait.Job) {
+		return
 	}
+
+	if directory := m.comp.Resources.XCDDirectory; directory != nil {
+		directory.Invalidated(state.L2Ops[i].Start, state.L2Ops[i].End)
+	}
+
+	state.L2Ops = slices.Delete(state.L2Ops, i, i+1)
 }
 
 // advanceShootdown starts a round for the Shootdown jobs that wait when no

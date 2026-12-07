@@ -97,6 +97,35 @@ func TestEvictionsCountWrittenSectorsOfHeldLines(t *testing.T) {
 	expect("after a full invalidation", []int{0, 0}, []int{1, 0}, []int{0, 0})
 }
 
+// The private L2s drop the lines that a range intersects: the line of its
+// first byte, and not the line that starts at its end. No die holds them
+// afterwards, a die that reads or writes one again holds it again, and the
+// lines next to the range stay held. The lines written before stay written:
+// the next fence invalidates them everywhere.
+func TestInvalidatedRangeForgetsItsHoldersAndKeepsItsWrites(t *testing.T) {
+	d := twoDies()
+	for _, line := range []uint64{0, 128, 256, 384} {
+		d.RecordFill("X1.Bottom", line)
+	}
+	d.Record("X0.Bottom", 128)
+	d.Record("X0.Bottom", 384)
+	d.Invalidated(130, 384)
+	d.Record("X0.Bottom", 0)
+	d.Record("X0.Bottom", 256)
+	release := d.Take()
+	for _, port := range []messaging.RemotePort{"X0.Control", "X1.Control"} {
+		if !slices.Equal(release.Stale[port], []uint64{0, 128, 256, 384}) {
+			t.Fatalf("stale lines: %v", release.Stale)
+		}
+	}
+	// Die 0 holds the lines it wrote, except line 128. Die 1 still holds the
+	// lines 0 and 384.
+	if !slices.Equal(release.New, []int{3, 0}) || !slices.Equal(release.Peer, []int{0, 2}) ||
+		!slices.Equal(release.Held, []int{0, 0}) {
+		t.Fatalf("evictions: %+v", release)
+	}
+}
+
 // A private L2 replaces clean lines without telling the memory side, so each
 // die is assumed to hold only its most recent fills.
 func TestPresenceKeepsTheNewestLinesOfOneL2(t *testing.T) {

@@ -3,6 +3,7 @@ package timingconfig
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/cache/writeback"
@@ -19,10 +20,10 @@ import (
 )
 
 type xcdReleaseRig struct {
-	p                                standaloneGPU
-	cache                            [2]*writeback.Comp
-	data, dispatch, peer, memorySide messaging.Port
-	processor                        *cp.Comp
+	p                                      standaloneGPU
+	cache                                  [2]*writeback.Comp
+	data, dispatch, peer, page, memorySide messaging.Port
+	processor                              *cp.Comp
 }
 
 func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
@@ -52,6 +53,7 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 	r.data = bind("Data", r.cache[0].Ports.Top)
 	r.dispatch = bind("Dispatch", r.p.gpu.CommandProcessorPort)
 	r.peer = bind("Peer", r.memorySide)
+	r.page = bind("Page", r.p.gpu.PageMigrationPort)
 	if err := r.p.sim.Initialize(); err != nil {
 		t.Fatal(err)
 	}
@@ -248,6 +250,55 @@ func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 			t.Fatalf("XCD %d read %x after the release", die, got)
 		}
 	}
+}
+
+// A page leaves the GPU in the middle of a kernel: the CP writes the dirty
+// lines of its frame back and drops the frame from every private L2. XCD 0
+// held a dirty line of the frame, and XCD 1 a clean line of it and a line of
+// another page. No XCD holds a line of the frame afterwards, so the release
+// of the kernel evicts nothing, although it still invalidates the written
+// line everywhere. When XCD 0 then writes the line that XCD 1 held, only
+// XCD 0 evicts it (0.105 ns). XCD 1 still evicts its copy of the line of the
+// other page when XCD 0 writes that (0.665 ns).
+func TestPageInvalidationForgetsThePrivateCopiesOfTheFrame(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	p := r.processor
+	const frame, dirty, kept = deviceBytes, deviceBytes + 16*128, deviceBytes + 4096
+	release := func(what string, want timing.VTimeInPicoSec) {
+		t.Helper()
+		r.fence(t)
+		if got := p.State.EvictionEnd - p.State.FenceStart; got != want {
+			t.Fatalf("%s: eviction took %d ps, want %d", what, got, want)
+		}
+	}
+	invalidated := false
+	r.cache[1].Ports.Control.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		req, ok := h.Item.(messaging.Msg).Payload.(memcontrolprotocol.Req)
+		if h.Pos == messaging.HookPosPortMsgRecvd && ok && req.Command == memcontrolprotocol.CmdInvalidate &&
+			p.State.CtrlSeq == "kernelRelease" {
+			invalidated = invalidated || slices.Contains(req.Addresses, dirty)
+		}
+	}})
+
+	r.read(t, 1, frame)
+	r.read(t, 1, kept)
+	r.write(t, 0, dirty, 0xa1)
+	r.request(t, r.page, r.p.gpu.PageMigrationPort, protocol.PageFlushReq{PAddr: frame, PageSize: 4096})
+	if r.resident(0, dirty) || r.resident(1, frame) || !r.resident(1, kept) {
+		t.Fatal("the L2s did not drop exactly the frame")
+	}
+	if got := r.p.driver.Resources.GlobalStorage.Read(dirty, 1); got[0] != 0xa1 {
+		t.Fatalf("the dirty line of the frame was not written back: %x", got)
+	}
+	release("the kernel in which the page left", 0)
+	if !invalidated {
+		t.Fatal("the release did not invalidate the line written before the page left")
+	}
+
+	r.write(t, 0, frame, 0xb2)
+	release("write of a line of the frame", 105)
+	r.write(t, 0, kept, 0xc3)
+	release("write of a line of another page", 665)
 }
 
 type fenceProbe struct{ visit func(hooking.HookCtx) }

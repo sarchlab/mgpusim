@@ -230,9 +230,12 @@ before the others, are assumptions.
 
 The memory side decides which XCDs hold a line, from the fills and writebacks
 that pass it. An XCD holds a line from the time it fills or writes it back
-until a release evicts it. Two things an L2 does cannot be seen there. Both
-begin when one L2 set overflows, which takes seventeen lines of one set of
-one slice, however little data the XCD holds:
+until a release evicts it, or until a page migration has dropped the frame of
+the line from every L2 slice. The migration leaves the writes to the frame
+recorded, so the next release still invalidates those lines. Two things an L2
+does cannot be seen at the memory side. Both begin when one L2 set overflows,
+which takes seventeen lines of one set of one slice, however little data the
+XCD holds:
 
 - An L2 replaces a clean line without a message. The record keeps the line
   until that XCD has filled 32,768 newer lines (4 MiB). A replaced copy of a
@@ -244,10 +247,15 @@ one slice, however little data the XCD holds:
 
 Such a line adds at most its two sectors to the eviction of that one XCD
 (1.33 ns as a peer, 0.21 ns or 0.86 ns as the writer), and the release grows
-only if that XCD is the slowest. Where an L2 has replaced such a line, the
-simulated eviction count is an upper bound. The invalidation does not use
-the record: every XCD invalidates every written line, so the data a later
-kernel reads are exact.
+only if that XCD is the slowest. While the record of an XCD has not reached
+its 32,768 lines, these stale entries are its only error, and the simulated
+eviction count of that XCD is an upper bound. The tests cover this case, with
+one overflowing set. Once the record is full, it is no bound in either
+direction: for every new line it drops the line that the XCD filled longest
+ago, whichever set that line is in, and the L2 may still hold it. A peer's
+write to such a line then adds nothing for an XCD that does have a copy to
+evict. The invalidation does not use the record: every XCD invalidates every
+written line, so the data a later kernel reads are exact.
 
 The eviction counts follow MI300X counters. For the four Altis CFD kernels
 at 500 to 100,000 cells, `TCC_PROBE` and `TCC_PROBE_EVICT` equal twice the
