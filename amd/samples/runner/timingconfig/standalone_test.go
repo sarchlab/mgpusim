@@ -478,6 +478,9 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			if c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 128 {
 				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
 			}
+			if !c.Spec.CombineWrites {
+				t.Errorf("%s: several XCDs' writes to one MALL line are not combined", c.Name())
+			}
 		case *writeback.Comp:
 			banks++
 			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 1 {

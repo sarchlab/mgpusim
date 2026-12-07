@@ -198,13 +198,27 @@ L2s and orders dirty data written through the MALL. It waits for memory-side
 acknowledgements before invalidating every private copy of the modified
 physical lines, including the copy of the XCD that wrote the line: the next
 kernel reads a written line from the MALL on every XCD. If different XCDs
-wrote different bytes of a line, the lower cache receives each dirty-byte
-mask. Unmodified lines remain warm. Dirty replacements during the kernel
-participate in the same procedure. Completion is reported to Driver after the
-L2s are enabled again. A kernel's recorded duration includes this release.
-The CP issues a given control phase to all private L2 slices and collects
-ready acknowledgements in parallel. The last slice to acknowledge determines
-when it can proceed.
+wrote different bytes of a line, each of them writes the line back with its
+own dirty-byte mask. Unmodified lines remain warm. Dirty replacements during
+the kernel participate in the same procedure. Completion is reported to
+Driver after the L2s are enabled again. A kernel's recorded duration includes
+this release. The CP issues a given control phase to all private L2 slices
+and collects ready acknowledgements in parallel. The last slice to
+acknowledge determines when it can proceed.
+
+Each MALL channel has an interface between the private L2s and the MALL,
+which splits a 128-byte L2 line into its two 64-byte MALL lines. The
+interface has one write in flight to a MALL line at a time. A write that
+arrives while an earlier write to its MALL line is unanswered waits at the
+interface, and the writes that wait for one line leave as a single write when
+that answer arrives: later bytes replace earlier ones and the dirty-byte
+masks are joined, so no byte is written that no XCD wrote. The interface
+acknowledges a writeback to its L2 only after the MALL has acknowledged every
+write that carries the bytes of that writeback. The release therefore still
+waits for all dirty data, and the record of the XCDs that wrote and hold a
+line is the same as without combining. A fill waits behind a write to its
+MALL line that has not left the interface. A line that a single XCD writes
+back passes as before.
 
 Evicting the copies takes time. From the start of the release, each XCD
 writes back and evicts its copies one 64-byte sector after another. A written

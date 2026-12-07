@@ -783,6 +783,10 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	spec.Freq = b.freq
 	spec.LowerLineBytes = 1 << b.log2CacheLineSize
 	spec.LowerMemory = *b.dmaLocalDataSource
+	// Several XCDs write back the same line at a kernel release. The MALL
+	// takes the writes to one of its lines one after another, so the later
+	// ones leave the interface as a single write.
+	spec.CombineWrites = true
 	adapter := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).
 		WithResources(lineadapter.Resources{XCDDirectory: b.writeDirectory}).Build(name + ".MALLInterface")
 	b.buildPort(adapter, "Top", l2CachePortBufSize)
