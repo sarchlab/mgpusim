@@ -360,7 +360,8 @@ func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	t.Helper()
 	if mi300x {
 		want := cu.TextureSpec{
-			StorePairEntries: 1, StoreAddressEntries: 16, StoreDataEntries: 6,
+			WideQuads:        true,
+			StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
 			TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,

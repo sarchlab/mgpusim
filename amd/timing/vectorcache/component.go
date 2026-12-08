@@ -27,7 +27,7 @@ type Spec struct {
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
 	StoreBufferEntries  int // members of whole store instructions buffered before they drain
 	SectorIssueInterval int // cycles between sector writes on the lower port
-	StoreAcksPerCycle   int // sectors of store members acknowledged upward per cycle
+	StoreAcksPerCycle   int // acknowledgements per cycle for sectors that follow another store's write
 	// Each set has one port for the lines it does not serve from a resident
 	// copy. It takes them in arrival order while the lower cache works on them:
 	// SetPortStoreCycles for a line of a store instruction and SetPortReadCycles
@@ -70,7 +70,8 @@ type transaction struct {
 	Write, NT, Deferred, LookupDone bool
 	PendingSectors                  int
 	PortDoneAt                      uint64 // cycle its set's port has finished this line
-	AckedSectors                    int    // sectors already acknowledged upward at the store rate
+	FollowAcks                      int    // acknowledgements at the store rate for its sectors that follow another store
+	AckedSectors                    int    // of those, already acknowledged upward
 	UnsentSectors                   int    // gathered sectors of this store member still in the store buffer
 	FlushSectors                    bool
 	WorkTask                        uint64

@@ -450,13 +450,14 @@ func (m *pipeline) respond(now uint64) bool {
 			m.blocked(t, tasks.MilestoneKindNetworkBusy, ".Top")
 			break
 		}
-		// Store members are acknowledged oldest first at the sector rate.
-		if w, ok := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq); ok && c.Spec.StoreAcksPerCycle > 0 {
-			take := min(acks, len(w.Sectors)-t.AckedSectors)
+		// Store members whose sectors follow another store's write are
+		// acknowledged oldest first at the store rate.
+		if c.Spec.StoreAcksPerCycle > 0 && t.AckedSectors < t.FollowAcks {
+			take := min(acks, t.FollowAcks-t.AckedSectors)
 			acks -= take
 			t.AckedSectors += take
 			acked = acked || take > 0
-			if t.AckedSectors < len(w.Sectors) {
+			if t.AckedSectors < t.FollowAcks {
 				acks = 0
 				i++
 				continue

@@ -8,14 +8,19 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
 1. The TA divides a wave into four 16-lane slices. Uniform or naturally
    contiguous addresses within a slice coalesce together. Other addresses
    coalesce within the four lane groups `i, i+4, i+8, i+12` of that slice.
+   A load or store of two to four dwords per lane does neither. It issues its
+   lanes four at a time, lanes `4i` to `4i+3`, also when they are contiguous:
+   16 batches for a full wave (see [Wide accesses](#wide-accesses)).
    One member covers one configured cache block. Each batch fits the ROB
    entrance width. All entries and any active fallback in the CU address mapper
    must route to the same batching ROB, which preserves issue order.
 2. One batch enters TA each cycle. The next wave can start once the previous
-   wave has supplied its last batch. The last TA stage presents one batch directly to
-   the ROB. The batch occupies that stage until the ROB input port accepts it.
-   On that edge TA releases the stage, reserves the return slots and starts TD
-   accounting. Insufficient return slots also hold the batch at the TA exit.
+   wave has supplied its last batch. The batch leaving the last TA stage is
+   offered to the ROB from an exit latch, so the stages behind it advance on
+   that edge and a full TA admits a batch every cycle. TA offers nothing else
+   until the ROB input port has accepted the batch. On that edge TA reserves
+   the return slots and starts TD accounting. Insufficient return slots hold
+   the batch in the last stage.
 3. The vector ROB forwards the complete batch to the vector address translator
    (AT). The ROB input and output each buffer two request batches. In each cycle the AT selects one line per bank from one batch, using
    the virtual line number modulo four. Within that round, members with the
@@ -30,7 +35,10 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    batch share that access. After shared-bank service, a read batch needs
    five more cycles per additional word at its busiest (physical tag bank,
    dword address modulo 16) position. This models batch assembly latency
-   without reserving the shared bank ports for that extra time. The ROB retires completed batches in CU issue order.
+   without reserving the shared bank ports for that extra time. A quad of a
+   wide load does not use the dword banks or the replay; it returns as
+   described under [Wide accesses](#wide-accesses). The ROB retires completed
+   batches in CU issue order.
 4. One complete reply batch enters TD each cycle. A ready read remains at the
    exit until all its lane/register destinations have consumed writeback slots.
    Unaligned values are assembled from the returned blocks. TD retires at most
@@ -96,8 +104,12 @@ cycle. A member leaves the buffer when its last sector has been sent, and
 holds no entry after that. It then
 waits for all its sector ACKs, for the port of its set (see
 [The port of an L1 set](#the-port-of-an-l1-set)) and for its own local bank
-work. L1 acknowledges two member sectors per cycle, the oldest first of the
-members that have finished waiting.
+work. A sector that follows another store's write of the same bytes, one L2
+has not acknowledged yet, is acknowledged at two per cycle, the oldest first
+of the members that have finished waiting: once for each member that writes
+the sector and once more for each further lane, up to four lanes (see
+[Wide accesses](#wide-accesses)). Other members are acknowledged as soon as
+they have finished waiting.
 
 An actual credit stall at the CU or ROB, a page hold or drain, or a conflicting
 access can require some members to complete before the rest can arrive.
@@ -128,10 +140,14 @@ sends ordinary batched reads and the return path skips bank arbitration.
 For stores, TA sends ordered address batches through the ROB and
 sends their bytes and dirty-byte masks on a separate link to the same vector
 AT. Both paths start at TA admission. The payload leaves TA eight cycles after
-its address stage, and the address exit runs at most those eight batches ahead
-of the data exit. The address undergoes tag arbitration and translation while
+its address stage. The address undergoes tag arbitration and translation while
 its payload is in transit. The data input is a six-entry queue; entering it
 acknowledges the payload to TA, and a full queue holds TA's data exit. The
+address exit does not wait for the data exit: 16 payloads can wait behind a
+held data exit before TA stops admitting store batches, and their addresses
+go on to the AT. The first payload of a stream waits about nine cycles for
+its address to reach the data banks; the payloads behind it then leave one
+per cycle. The
 queue serves one payload at a time, in order, when its address reaches the L1
 data banks: after translation, the link, the directory and the 13-cycle bank.
 A payload takes one cycle per line at its busiest dword position and at least
@@ -140,8 +156,8 @@ they coalesce. Stores touching the same dword position in several lines apply
 more pressure than stores touching distinct positions. The next payload starts
 once L1 has taken the members of the previous one.
 
-The default allows 16 address batches to wait for their data per CU. A
-physical write requires a matching pair. The wave waits for its memory write
+The default allows 16 address batches to wait for their data per CU, and
+MI300X 32. A physical write requires a matching pair. The wave waits for its memory write
 acknowledgment from the cache path. A migration Hold preserves the
 pending data and translates the address again after Release. During a drain,
 the address translator finishes admitted address batches and leaves unmatched
@@ -152,8 +168,8 @@ layout, strides of 0 to 256 B and 1 to 16 waves. TA busy and the TA data stall
 give the eight payload stages, the six-entry queue and its service; TD busy,
 the TD cache stall and the round time give the single reply, the start of the
 TD wait and the 24-cycle notice; the 16-wave throughput gives one sector per
-cycle on the write port, two member sectors acknowledged per cycle and
-16 payload cycles per wave. The per-member stream beat, the whole-instruction
+cycle on the write port, two acknowledgements per cycle for the sectors that
+follow another wave's write and 16 payload cycles per wave. The per-member stream beat, the whole-instruction
 release and the buffer size are the structures that best reproduce the round
 time; hardware has not confirmed them directly. L2 keeps its 100-cycle bank.
 
@@ -163,6 +179,80 @@ of 8 B and more and the line strides below, the two policies differ by 2 % on
 average and their medians by less than 1 %. At 0 and 4 B a non-temporal store
 takes up to 50 cycles longer (305 against 265 for one wave), which the model
 does not reproduce.
+
+### Wide accesses
+
+`global_load_dwordx2` to `dwordx4` and the matching stores move two to four
+dwords per lane. MI300X does not coalesce them by slice. Its counters report
+no coalescable wavefront for them (`TD_COALESCABLE_WAVEFRONT`), a packed wave
+of loads keeps TA busy for 41 cycles where a contiguous dword wave takes 29,
+and it makes 16 cache accesses (`TCP_TOTAL_CACHE_ACCESSES`) where the dword
+wave makes four. A wave makes 16 accesses with the four lanes `4i` to `4i+3`
+in one line, 32 with two of them per line and 64 with a line per lane. The
+model issues those four lanes together, a quad, at every stride (`WideQuads`):
+16 batches and at least 16 cycles of the texture path per wave, 64 B per cycle
+for dwordx4. The simulated L1 accesses, L2 sector writes and TA busy cycles
+match the counters at 8, 16, 32, 64 and 128 B (TA busy within four cycles).
+
+**Loads.** The lines of a quad return through one port: one quad at a time,
+in the order their data arrive, with one cycle for each of its lines that
+needs the same 8-byte position of the 128-byte line. Lanes at different
+positions and lanes of one line return together. The quad does not use the
+dword banks or the replay of one-dword loads; tag arbitration at the AT is
+unchanged. Sixteen waves therefore take 16 cycles per wave while the four
+lanes share a line or fall at four positions (strides up to 32 B, 96 B and
+160 B, and 136 B for dwordx2), 32 with two lanes per position (64 B, 192 B),
+64 with a line per lane at the same position (128 B, 256 B) and 48 for
+dwordx2 at 132 B, where three lanes touch bytes 8 to 15. MI300X measures
+16.0, 32.0, 64.0 and 48.0. Positions of four bytes would give 32 at 132 B.
+
+**Stores.** A quad takes the payload path of any batch: one beat per line at
+its busiest dword position. A stream of packed dwordx4 stores keeps one batch
+per cycle after the first wait of its payloads (16 cycles per wave, measured
+16.0 to 16.6 for 1 to 16 waves that store to their own bytes).
+
+A store whose sectors another store has just written is slower. Sixteen
+waves that store to the same bytes complete two lanes per cycle, counting at
+most four lanes of a 64-byte sector: 32 cycles per wave for dword to dwordx4
+at 16 to 28 B, packed dwordx4 included, and 24 for the twelve sectors of a
+wave at 12 B. From 32 B the cycle per sector of the write port is the longer
+time. Waves that store the same pattern to their own bytes take that cycle
+per sector or their unloaded round time: 22.5, 24.6 and 28.0 cycles per wave
+for dword at 20, 24 and 28 B, and 22.8 for packed dwordx4. The model applies
+the acknowledgement rate of two per cycle only to a sector that follows
+another store's write of the same bytes, one that L2 has not acknowledged
+yet. Such a sector counts once for each line member that writes it and once
+more for each further lane, up to four lanes. A store that follows nothing
+is acknowledged as soon as its other waits end.
+
+The quad, its accesses and the contrast between shared and own bytes are
+measured. The return port, its 8-byte positions and the follow rule are the
+simplest structures that reproduce the round times of the stride sweep of
+December 8 (dwordx2 to dwordx4, 8 to 1024 B, mostly 16 waves) and the
+`wide_memory` and `sustained_memory` release curves; hardware has not
+confirmed them directly. For the follow rule the counters show only where
+the time goes: TD waits for the cache (`TD_TC_STALL`), with no tag-conflict
+stall and no additional L2 write.
+
+Not modeled:
+
+- One to eight waves of wide stores, packed or at 32 B, take 272 to 312
+  cycles a round where MI300X measures 283 to 386 (packed dwordx4: 280
+  against 344 for one wave). The measured single-wave rounds differ by up to
+  16 % between December 6 and 8 (dwordx2 at 32 B: 360 and 300 cycles).
+- A lane whose bytes cross a line adds a member to its quad. A quad of more
+  than four lines is split, which costs a cycle that the hardware does not
+  spend: with 16 waves dwordx4 at 136 B takes 36 cycles per wave against
+  32.0 and dwordx2 at 132 B 50 against 48.0, and several dwordx4 strides
+  between 140 and 252 B are 14 to 19 % slow.
+- Two dwordx4 loads per round take 144 cycles for one or two waves against
+  166 and 159.
+- Sixteen waves of stores at 128 B take 64 cycles per wave against 68 to 78,
+  and at 256 B 128 against 145 to 148.
+- A contiguous stream of one-dword accesses without waits runs at 4.0 cycles
+  per wave for loads and 4.4 for stores on MI300X; the model needs 8 and 16.
+- Streams of stores that wait after every instruction reach 46 B per cycle
+  with 16 waves on MI300X and 62 in the model.
 
 ### The port of an L1 set
 

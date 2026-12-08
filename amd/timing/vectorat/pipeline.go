@@ -264,7 +264,9 @@ func (m *pipeline) receiveMemory() bool {
 					panic("data response to vector write")
 				}
 				size += len(p.Data)
-				g.DataReadyAt = max(g.DataReadyAt, m.reserveReadBanks(s))
+				if !g.Quad {
+					g.DataReadyAt = max(g.DataReadyAt, m.reserveReadBanks(s))
+				}
 				c.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.InTask, Kind: tasks.MilestoneKindData, What: "data"})
 			case memprotocol.WriteDoneRsp:
 				if read {
@@ -279,7 +281,11 @@ func (m *pipeline) receiveMemory() bool {
 			c.TaskTracker().EndReqOut(s.MemTask)
 			s.MemID, s.MemTask = 0, 0
 			g.Completed++
-			if read && g.Completed == len(g.Slots) && c.Spec.ReadReplayCycles > 0 {
+			switch {
+			case !read || g.Completed != len(g.Slots):
+			case g.Quad:
+				g.DataReadyAt = max(g.DataReadyAt, m.reserveQuadRead(g))
+			case c.Spec.ReadReplayCycles > 0:
 				cycles := batchReadReplays(c.Spec, g) * c.Spec.ReadReplayCycles
 				g.DataReadyAt += timing.VTimeInPicoSec(cycles) * c.Spec.Freq.Period()
 			}

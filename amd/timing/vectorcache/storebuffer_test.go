@@ -61,7 +61,8 @@ func TestStoreBufferReleasesWholeStoreAndStreamsByFragment(t *testing.T) {
 	if ack1.RspTo != m1 || ack2.RspTo != m2 || ack3.RspTo != m3 {
 		t.Fatalf("ACK order %d %d %d", ack1.RspTo, ack2.RspTo, ack3.RspTo)
 	}
-	// Two member sectors are acknowledged per cycle.
+	// The store follows no other, so its members are acknowledged as fast
+	// as the L1 responds: two requests per cycle in this rig.
 	if c1 != c2 || c3 != c2+1 {
 		t.Fatalf("ACK cycles %d %d %d", c1, c2, c3)
 	}
@@ -158,6 +159,70 @@ func TestStoreBufferOrdersOverlappingWritesAcrossStores(t *testing.T) {
 		if got := msg.Payload.(memprotocol.WriteReq).Data[0]; got != want {
 			t.Fatalf("write byte %d, want %d", got, want)
 		}
+	}
+}
+
+// A sector opened while the L1 still holds another store's write of it is
+// acknowledged at the store rate: once for each member and, with the first
+// member, once more for each further lane up to four. A store that follows
+// nothing is not held to that rate.
+func TestSectorFollowingAnotherStoreAcknowledgesItsLanes(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		line                  uint64
+		lanes, members, first int
+	}{
+		{"another sector", 128, 4, 1, 0},
+		{"one lane", 0, 1, 1, 1},
+		{"two lanes", 0, 2, 1, 2},
+		{"four lanes", 0, 4, 1, 4},
+		{"sixteen lanes", 0, 16, 1, 4},
+		{"four lanes in two members", 0, 4, 2, 3},
+		{"four lanes in four members", 0, 4, 4, 1},
+		{"eight lanes in eight members", 0, 8, 8, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStoreBufferRig(t)
+			r.c.Spec.NumReqPerCycle = 16
+			top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+			earlier := []vectorcacheprotocol.StoreSector{{ID: r.c.NewID(), Members: 1, Store: r.c.NewID(),
+				StoreMembers: 1, Lanes: 16}}
+			first := r.sectorMember(0, earlier, map[int]byte{0: 1})
+			later := []vectorcacheprotocol.StoreSector{{ID: r.c.NewID(), Members: tc.members, Store: r.c.NewID(),
+				StoreMembers: tc.members, Lanes: tc.lanes}}
+			var members []uint64
+			for i := range tc.members {
+				members = append(members, r.sectorMember(tc.line, later, map[int]byte{4 * i: 2}))
+			}
+			a, _ := r.leaves(bottom)
+			b, _ := r.leaves(bottom)
+			acks, total := map[uint64]int{}, 0
+			for _, x := range r.c.State.Active {
+				acks[x.Request.ID] = x.FollowAcks
+				total += x.FollowAcks
+			}
+			rest := min(tc.first, 1)
+			if acks[first] != 0 || acks[members[0]] != tc.first || total != tc.first+rest*(tc.members-1) {
+				t.Fatalf("acknowledgements at the store rate: %v, want %d for the first member and %d for each other",
+					acks, tc.first, rest)
+			}
+			r.send(bottom, memprotocol.WriteDoneRsp{}, a.ID)
+			r.send(bottom, memprotocol.WriteDoneRsp{}, b.ID)
+			ack, start := r.leaves(top)
+			if ack.RspTo != first {
+				t.Fatalf("first acknowledgement for %d, want %d", ack.RspTo, first)
+			}
+			// Two acknowledgements per cycle, the oldest member first.
+			end := start
+			for _, id := range members {
+				if ack, end = r.leaves(top); ack.RspTo != id {
+					t.Fatalf("acknowledgement for %d, want %d", ack.RspTo, id)
+				}
+			}
+			if cycles := int(end - start); cycles != max(0, (total+1)/2-1) {
+				t.Fatalf("the later store was acknowledged %d cycles after the earlier one", cycles)
+			}
+		})
 	}
 }
 

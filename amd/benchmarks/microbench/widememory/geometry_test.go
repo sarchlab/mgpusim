@@ -36,6 +36,24 @@ func TestWideVariants(t *testing.T) {
 	}
 }
 
+// The kernels take any stride of whole dwords from the packed one, where the
+// lanes are contiguous, to eight lines.
+func TestWideStrides(t *testing.T) {
+	for stride, valid := range map[int]bool{16: true, 20: true, 132: true, 1024: true, 12: false, 18: false, 1028: false} {
+		p := Parameters{Operation: "write", NumWaves: 16, Width: 4, Stride: stride, Count: 8}
+		if err := p.Validate(); (err == nil) != valid {
+			t.Fatalf("dwordx4 at %d B: %v", stride, err)
+		}
+		if !valid {
+			continue
+		}
+		data, _ := p.expectedBuffers()
+		if got := data[63*stride/4+3]; got != 63<<16+3 {
+			t.Fatalf("dwordx4 at %d B: last lane payload = %#x", stride, got)
+		}
+	}
+}
+
 func TestWideReadChecksum(t *testing.T) {
 	p := Parameters{Operation: "read", NumWaves: 2, Width: 3, Stride: 32, Count: 8}
 	data, out := p.expectedBuffers()

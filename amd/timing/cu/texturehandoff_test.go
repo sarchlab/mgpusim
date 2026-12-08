@@ -63,8 +63,10 @@ func TestTAHoldsBatchUntilROBPortAccepts(t *testing.T) {
 		f.u.Run()
 		link.Handle(nil)
 	}
-	if st.TA.Size() != 15 || len(st.Outstanding) != 1 || st.InFlight != 4 {
-		t.Fatalf("ROB full: TA=%d outstanding=%d slots=%d", st.TA.Size(), len(st.Outstanding), st.InFlight)
+	// The second batch is on the link, out of TA's last stage, and not handed off.
+	if st.TA.Size() != 14 || !st.OfferHeld || len(st.Outstanding) != 1 || st.InFlight != 4 {
+		t.Fatalf("ROB full: TA=%d offered=%t outstanding=%d slots=%d",
+			st.TA.Size(), st.OfferHeld, len(st.Outstanding), st.InFlight)
 	}
 	archive := filepath.Join(t.TempDir(), "held-batch")
 	if err := s.SaveCheckpoint(archive); err != nil {
@@ -75,8 +77,8 @@ func TestTAHoldsBatchUntilROBPortAccepts(t *testing.T) {
 		first, _ := rob.Ports.Top.RetrieveIncoming()
 		link.Handle(nil)
 		second, ok := rob.Ports.Top.PeekIncoming()
-		if !ok || st.TA.Size() != 14 || len(st.Outstanding) != 2 || st.InFlight != 8 {
-			t.Fatal("releasing a ROB slot must transfer exactly one TA batch")
+		if !ok || st.TA.Size() != 14 || st.OfferHeld || len(st.Outstanding) != 2 || st.InFlight != 8 {
+			t.Fatal("releasing a ROB slot must transfer exactly the offered batch")
 		}
 		if first.ID != st.Outstanding[0].ID || second.ID != st.Outstanding[1].ID || first.ID == second.ID {
 			t.Fatal("handoff changed batch identity or order")
@@ -113,9 +115,9 @@ func TestTAOnlyTracesActualLinkWait(t *testing.T) {
 	if err := s.Engine().(*timing.SerialEngine).RunUntil(36 * c.Spec.Freq.Period()); err != nil {
 		t.Fatal(err)
 	}
-	head, ok := f.u.state().TA.Peek()
+	head, ok := f.u.state().Offered, f.u.state().OfferHeld
 	if !ok || first == 0 || head.Task == first || len(f.u.state().Outstanding) != 1 {
-		t.Fatal("expected the second batch to be held at TA")
+		t.Fatal("expected the second batch to be held on the link")
 	}
 	rob.Ports.Top.RetrieveIncoming()
 	link.Handle(nil)

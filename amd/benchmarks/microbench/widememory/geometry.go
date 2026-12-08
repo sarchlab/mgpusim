@@ -12,6 +12,9 @@ type Parameters struct {
 	NumWaves, Width, Stride, Burst, Count int
 }
 
+// maxStride is the largest lane stride in bytes: eight 128-byte lines.
+const maxStride = 1024
+
 func (p Parameters) Validate() error {
 	if p.Operation != "read" && p.Operation != "write" {
 		return fmt.Errorf("unsupported operation %q", p.Operation)
@@ -28,7 +31,9 @@ func (p Parameters) Validate() error {
 		}
 		return nil
 	}
-	if !slices.Contains([]int{1, 2, 3, 4, 8}, p.Width) || !slices.Contains([]int{4 * p.Width, 32, 128}, p.Stride) {
+	// Lanes do not overlap: the stride is at least the packed one.
+	if !slices.Contains([]int{1, 2, 3, 4, 8}, p.Width) || p.Stride%4 != 0 || p.Stride < 4*p.Width ||
+		p.Stride > maxStride {
 		return fmt.Errorf("unsupported width %d dwords with stride %d B", p.Width, p.Stride)
 	}
 	if !slices.Contains([]int{1, 8, 64, 512}, p.Count) {

@@ -103,6 +103,9 @@ func (m *pipeline) issue() bool {
 	sh := vectorbatch.Request(t.Shadow, reqs)
 	if masked, ok := env.Payload.(vectorbatch.ReadReq); ok && masked.Words != nil {
 		sh = vectorbatch.WithReadWords(sh, masked.Words)
+		if masked.Quad {
+			sh = vectorbatch.WithQuad(sh)
+		}
 	}
 	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok {
 		t.SectorWrite = true

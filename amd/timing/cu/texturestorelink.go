@@ -17,10 +17,6 @@ type sentStoreData struct{ ID, Task uint64 }
 type storeDataSource struct {
 	Pending []storeDataOffer
 	Sent    []sentStoreData
-	// Ahead counts batches whose address left TA while their payload is still
-	// in its data stages. TA is one pipeline, so the address exit cannot run
-	// further ahead than those stages.
-	Ahead int
 	// A ready payload held at the TA data exit because the link is occupied.
 	Stalled               bool
 	StallStart, StallTime timing.VTimeInPicoSec
@@ -55,6 +51,10 @@ func (u *textureUnit) setAddressWait(blocked bool) {
 // Fork the batch into ordered address and payload streams at TA admission.
 // The payload shares the address's TA traversal and then StoreDataLatency
 // further data stages; its latches are those stages plus the pair entries.
+// The address exit does not wait for the data exit: while the first payload
+// of a stream waits for its address at the L1 data banks, StoreDataWaitEntries
+// later payloads queue behind it and their addresses go on, so a stream of
+// one-beat payloads keeps one batch per cycle after that first wait.
 func (u *textureUnit) queueStoreData(b *textureBatch) bool {
 	c := u.cu.comp
 	if c.Spec.Texture.StorePairEntries == 0 || len(b.Members) == 0 || len(b.Members[0].Sectors) == 0 {
@@ -62,7 +62,7 @@ func (u *textureUnit) queueStoreData(b *textureBatch) bool {
 	}
 	s := &u.state().StoreData
 	stages := c.Spec.Texture.TALatency + c.Spec.Texture.StoreDataLatency
-	if len(s.Pending)+len(s.Sent) >= stages+c.Spec.Texture.StorePairEntries {
+	if len(s.Pending)+len(s.Sent) >= stages+c.Spec.Texture.StorePairEntries+c.Spec.Texture.StoreDataWaitEntries {
 		return false
 	}
 	b.PayloadID = c.NewID()
@@ -121,7 +121,6 @@ func (u *textureUnit) serviceStoreData() bool {
 		return progress
 	}
 	port.Send(h.Msg)
-	s.Ahead--
 	s.Sent = append(s.Sent, sentStoreData{h.Msg.ID, h.Task})
 	s.Pending[0] = storeDataOffer{}
 	s.Pending = s.Pending[1:]
