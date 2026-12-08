@@ -3,6 +3,7 @@ package cdna3
 import (
 	"log"
 	"math"
+	"math/bits"
 	"sort"
 	"strings"
 
@@ -208,6 +209,10 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runMixedF16(state)
 	case 520:
 		u.runVLSHLADDU64(state)
+	case 652: // v_mbcnt_lo_u32_b32
+		u.runVMBCNT(state, 0)
+	case 653: // v_mbcnt_hi_u32_b32
+		u.runVMBCNT(state, 32)
 	case 655:
 		u.runVLSHLREVB64(state)
 	case 657:
@@ -216,6 +221,23 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		log.Panicf("Opcode %d for VOP3a format is not implemented", inst.Opcode)
 	}
 	u.vop3aPostprocess(state)
+}
+
+// runVMBCNT counts source bits below the lane in the selected half of the wave.
+func (u *ALU) runVMBCNT(state emu.InstEmuState, halfShift uint) {
+	inst := state.Inst()
+	exec := state.EXEC()
+	for lane := 0; lane < 64; lane++ {
+		laneBit := uint64(1) << lane
+		if exec&laneBit == 0 {
+			continue
+		}
+		prefix := uint32((laneBit - 1) >> halfShift)
+		src := uint32(state.ReadOperand(inst.Src0, lane))
+		add := uint32(state.ReadOperand(inst.Src1, lane))
+		result := add + uint32(bits.OnesCount32(src&prefix))
+		state.WriteOperand(inst.Dst, lane, uint64(result))
+	}
 }
 
 // runVBFEU32 implements v_bfe_u32 (Vector Bit Field Extract unsigned 32-bit)
