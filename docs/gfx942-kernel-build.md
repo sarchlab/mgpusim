@@ -154,7 +154,7 @@ echo 'a51546d177ba573b952c443de80571e3f3499b641c48df30094d4677b69d336f  xcd_line
 cp xcd_line_handoff.hsaco measured.hsaco
 ```
 
-Rebuild the same source using ROCm 10.2.0 AMD Clang and AMD LLD, revision
+The simulator embeds the ROCm 10.2.0 build. Rebuild it using AMD Clang and AMD LLD, revision
 `bdc35841c97ff51400273b91d7bc05c96e19c2d9`:
 
 ```sh

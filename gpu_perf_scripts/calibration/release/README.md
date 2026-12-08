@@ -258,7 +258,11 @@ The default release reference pairs both consumer modes at all 13 payload
 sizes (512 KiB through 384 MiB). Its 12 series cover 156 cases and 312
 median dispatch durations. Each median uses seven counter-free kernel-trace
 repetitions. The launch CSV retains every timestamp pair and actual kernel
-symbol. Rebuild the reference from this directory with:
+symbol. The six read series retain their case IDs and use the read measurements
+from this paired collection. The measured and embedded files differ in the
+non-loadable linker comment. Both hashes and the section comparison are documented
+in [the handoff build instructions](../../../docs/gfx942-kernel-build.md#cross-xcd-line-handoff).
+Rebuild the reference from this directory with:
 
 ```sh
 python3 build_xcd_line_handoff_reference.py \
@@ -266,6 +270,7 @@ python3 build_xcd_line_handoff_reference.py \
   mi300x-xcd-line-handoff-consumers.json.gz \
   --benchmark-revision 45ebaa0ba2392703559961e993eb8e74a5ee1686 \
   --object-sha256 a51546d177ba573b952c443de80571e3f3499b641c48df30094d4677b69d336f \
+  --simulator-object ../../../amd/benchmarks/microbench/xcdlinehandoff/xcd_line_handoff.hsaco \
   --rocm-version 10.2.0 --machine 'AMD Developer Cloud MI300X, 8 XCDs' \
   --collected-at 2026-12-07
 ```

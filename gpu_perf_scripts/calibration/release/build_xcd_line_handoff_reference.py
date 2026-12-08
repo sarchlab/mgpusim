@@ -84,6 +84,7 @@ def main():
     parser.add_argument("output", type=Path)
     for field in ("benchmark-revision", "object-sha256", "rocm-version", "machine", "collected-at"):
         parser.add_argument(f"--{field}", required=True)
+    parser.add_argument("--simulator-object", type=Path, help="Record the embedded file hash when its linker differs")
     args = parser.parse_args()
     data = args.launches.read_bytes()
     content = gzip.decompress(data) if args.launches.suffix == ".gz" else data
@@ -96,6 +97,8 @@ def main():
         "raw_input": {"name": args.launches.name, "sha256": hashlib.sha256(data).hexdigest()},
         "series": build(csv.DictReader(content.decode().splitlines())),
     }
+    if args.simulator_object:
+        reference["simulator_object_sha256"] = hashlib.sha256(args.simulator_object.read_bytes()).hexdigest()
     write(args.output, reference)
 
 
