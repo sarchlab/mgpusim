@@ -1,6 +1,6 @@
 # Building gfx942 kernels with ROCm 10.2.0
 
-Unless noted below, checked-in gfx942 kernel binaries are built with AMD ROCm 10.2.0.
+Use AMD ROCm 10.2.0 for checked-in gfx942 kernel binaries.
 The native benchmark Makefiles share `amd/benchmarks/gfx942.mk`, and the
 seven tensor kernels use the same builder through `Makefile.hip`. The validated AMD Clang 24.0.0git
 revision is `bdc35841c97ff51400273b91d7bc05c96e19c2d9`, also used for the MI300X
@@ -142,11 +142,35 @@ cp "$GPU_BENCHMARKS"/tier1/{wide_memory,sustained_memory}/hip/*.hsaco amd/benchm
 
 The producer, read consumer, and in-place read/write consumer share one code object from
 [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/45ebaa0ba2392703559961e993eb8e74a5ee1686/tier1/xcd_line_handoff/hip).
-The benchmark ships a hand-written gfx942 assembly kernel. The read/write collection
-uses the same timed object as the simulator, assembled with LLVM 20 and linked
-with LLD. The Makefile also supports rebuilding it with the ROCm toolchain:
+The MI300X run used a preassembled timed object. ROCm 10.2.0 hipcc linked
+the host executable with that object embedded. Reproduce the measured file
+with upstream Clang and LLD 20.1.8 from the pinned source checkout:
 
 ```sh
-make -C "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip" PLATFORM=rocm xcd_line_handoff.hsaco
-cp "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip/xcd_line_handoff.hsaco" amd/benchmarks/microbench/xcdlinehandoff/
+cd "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip"
+make -B PLATFORM=rocm AMDGPU_CC=/path/to/llvm-20.1.8/bin/clang \
+  AMDGPU_LD=/path/to/llvm-20.1.8/bin/ld.lld xcd_line_handoff.hsaco
+echo 'a51546d177ba573b952c443de80571e3f3499b641c48df30094d4677b69d336f  xcd_line_handoff.hsaco' | sha256sum -c -
+cp xcd_line_handoff.hsaco measured.hsaco
+```
+
+Rebuild the same source using ROCm 10.2.0 AMD Clang and AMD LLD, revision
+`bdc35841c97ff51400273b91d7bc05c96e19c2d9`:
+
+```sh
+make -B PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 xcd_line_handoff.hsaco
+echo '962ca26e1b9621c825c65252994e65a0444cb693076188b2c5188ee61f25f584  xcd_line_handoff.hsaco' | sha256sum -c -
+```
+
+The linker writes its version in the non-loadable ELF `.comment` section.
+Removing that section from both objects produces byte-identical files,
+including the executable instructions, kernel descriptors and metadata.
+Verify with LLVM 20.1.8:
+
+```sh
+for f in measured.hsaco xcd_line_handoff.hsaco; do
+  /path/to/llvm-20.1.8/bin/llvm-objcopy --remove-section=.comment "$f" "$f.normalized"
+done
+cmp measured.hsaco.normalized xcd_line_handoff.hsaco.normalized
+echo '38bc6f9dffe22196199ade669f50ea0c295def4148fdfc8618131ec369ae89fb  measured.hsaco.normalized' | sha256sum -c -
 ```
