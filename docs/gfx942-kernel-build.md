@@ -140,9 +140,9 @@ cp "$GPU_BENCHMARKS"/tier1/{wide_memory,sustained_memory}/hip/*.hsaco amd/benchm
 
 ### Cross-XCD line handoff
 
-The two symbols used by the release benchmark share one code object from
-[GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/67c15af2c3a16125383d32a68fb895d4963088c8/tier1/xcd_line_handoff/hip).
-With ROCm 10.2.0, rebuild and copy the timed object from that checkout:
+The producer, read consumer, and in-place read/write consumer share one code object from
+[GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/45ebaa0ba2392703559961e993eb8e74a5ee1686/tier1/xcd_line_handoff/hip).
+Use the timed object used for the hardware collection. To rebuild it from a ROCm toolchain:
 
 ```sh
 make -C "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip" PLATFORM=rocm xcd_line_handoff.hsaco

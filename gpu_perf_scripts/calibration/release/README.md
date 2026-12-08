@@ -243,9 +243,12 @@ python3 build_wide_memory_reference.py \
 
 `xcd_line_handoff` runs 512 work-groups of 64 threads per dispatch. The
 producer distributes each 128-byte line across one, two, or four work-groups.
-The consumer reads either the producer allocation or a second allocation with
-identical contents. After both dispatches the sample verifies every producer
-word and all 32,768 lane sums. Hardware uses the suite's vector-add warmer
+The consumer selects either the producer allocation or a second allocation with
+identical contents. With `-consumer-op=read` (the default) it reads the selected
+data. With `-consumer-op=read_write` it reads and increments each selected dword
+in place. Both kernels accumulate the original values into 32,768 per-lane sums.
+After both dispatches, verification checks every producer word and lane sum;
+read/write verification additionally reads back and checks the control allocation. Hardware uses the suite's vector-add warmer
 after host initialization. The simulator follows the release workflow's
 ordinary host uploads and starts the producer immediately afterward. This
 difference can affect the initial cache contents.
