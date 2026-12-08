@@ -95,7 +95,8 @@ stream independently, and the L1's write port to L2 takes one sector per
 cycle. A member leaves the buffer when its last sector has been sent. It then
 waits for all its sector ACKs, for the port of its set (see
 [The port of an L1 set](#the-port-of-an-l1-set)) and for its own local bank
-work, and L1 acknowledges two member sectors per cycle, oldest member first.
+work. L1 acknowledges two member sectors per cycle, the oldest first of the
+members that have finished waiting.
 
 An actual credit stall at the CU or ROB, a page hold or drain, or a conflicting
 access can require some members to complete before the rest can arrive.

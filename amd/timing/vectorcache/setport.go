@@ -17,7 +17,8 @@ func (m *pipeline) takeSetPort(t *transaction, now uint64) {
 	}
 	if w, ok := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq); ok && w.Sectors[0].Store != 0 {
 		// Several members of one store instruction can carry bytes of one
-		// line. The port takes that line once.
+		// line. The port takes that line once, unless an early release has
+		// already answered the member that took it.
 		t.Store = w.Sectors[0].Store
 		for i := range m.c.State.Active {
 			o := &m.c.State.Active[i]

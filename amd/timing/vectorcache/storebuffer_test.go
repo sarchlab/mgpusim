@@ -140,7 +140,7 @@ func TestStoreBufferKeepsOrdinaryAdmissionLimit(t *testing.T) {
 	read := messaging.Msg{Payload: memprotocol.ReadReq{}}
 	store := messaging.Msg{Payload: vectorcacheprotocol.SectorWriteReq{}}
 	r.c.State.Active = []transaction{{Request: read}}
-	if !m.full(read) || m.full(store) {
+	if !m.full(read, 0) || m.full(store, 0) {
 		t.Fatal("ordinary requests and store members must use their own capacities")
 	}
 }

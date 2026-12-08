@@ -2,9 +2,12 @@ package vectorcache
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
@@ -139,22 +142,100 @@ func TestNonTemporalSectorStoreEvictsAndGathers(t *testing.T) {
 	}
 }
 
-// A pause stops the port too: its remaining work resumes afterwards.
+// wakesAt reports whether the L1 has asked the engine for a tick in a cycle.
+// The rig steps the pipeline by hand, so a request shows only in the engine's
+// saved events.
+func (r *rig) wakesAt(cycle uint64) bool {
+	r.t.Helper()
+	var saved struct {
+		Primary []struct {
+			Payload struct {
+				Time    uint64 `json:"time"`
+				Handler string `json:"handler_id"`
+			} `json:"payload"`
+		} `json:"primary"`
+	}
+	var b bytes.Buffer
+	if err := r.s.Engine().(*timing.SerialEngine).SaveCheckpoint(&b); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := json.Unmarshal(b.Bytes(), &saved); err != nil || len(saved.Primary) == 0 {
+		r.t.Fatalf("engine events: %v in %s", err, b.String())
+	}
+	for _, e := range saved.Primary {
+		if e.Payload.Handler == r.c.Name() && e.Payload.Time == cycle*uint64(r.c.Spec.Freq.Period()) {
+			return true
+		}
+	}
+	return false
+}
+
+// Nothing else ticks the L1 when the port finishes after the lower answer, so
+// it asks for that tick itself: for a store and for a bypass read.
+func TestSetPortWakesTheL1WhenItIsDone(t *testing.T) {
+	r := newRig(t)
+	r.c.Spec.SetPortStoreCycles, r.c.Spec.SetPortReadCycles = 40, 30
+	r.storeLine(0)
+	r.take(r.c.Ports.Bottom)
+	r.read(true, 128)
+	r.take(r.c.Ports.Bottom)
+	for i, a := range r.c.State.Active {
+		if a.PortDoneAt <= r.cycle || !r.wakesAt(a.PortDoneAt) {
+			t.Fatalf("access %d: port done at %d, now %d, no tick requested", i, a.PortDoneAt, r.cycle)
+		}
+	}
+}
+
+// A pause stops the port too. Its remaining work resumes afterwards, and the
+// L1 asks for a tick at the new time.
 func TestSetPortResumesAfterPause(t *testing.T) {
 	r := newRig(t)
-	r.c.Spec.SetPortStoreCycles = 4
-	r.storeLine(0)
+	r.c.Spec.SetPortStoreCycles = 40
+	id := r.storeLine(0)
 	r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, r.take(r.c.Ports.Bottom).ID)
+	r.step(3)
 	done := r.c.State.Active[0].PortDoneAt
-	if done <= r.cycle {
-		t.Fatalf("port done at %d, now %d: nothing left to pause", done, r.cycle)
+	r.command(memcontrolprotocol.CmdPause)
+	paused := r.c.State.PausedAt
+	r.step(100)
+	r.empty(r.c.Ports.Top)
+	r.command(memcontrolprotocol.CmdEnable)
+	resumed := r.c.State.Active[0].PortDoneAt
+	if resumed < done+100 || r.c.State.SetPortFreeAt[0] != resumed || !r.wakesAt(resumed) {
+		t.Fatalf("port done at %d before a pause at %d and at %d after it, free at %d, tick requested: %v",
+			done, paused, resumed, r.c.State.SetPortFreeAt[0], r.wakesAt(resumed))
 	}
-	left := done - r.cycle
-	m := r.c.Middlewares.Pipeline
-	r.c.State.Paused, r.c.State.PausedAt = true, r.cycle
-	r.cycle += 30
-	m.resume(r.cycle)
-	if got := r.c.State.Active[0].PortDoneAt; got != r.cycle+left || r.c.State.SetPortFreeAt[0] != got {
-		t.Fatalf("port done at %d after the pause, want %d", got, r.cycle+left)
+	msg, at := r.leaves(r.c.Ports.Top)
+	if msg.RspTo != id || at != resumed {
+		t.Fatalf("answered %d in cycle %d, want %d in cycle %d", msg.RspTo, at, id, resumed)
+	}
+}
+
+// A member that has sent its sectors and waits only for the port of its set
+// holds no store buffer entry: a store to another set enters as without the
+// port, and nothing is released early.
+func TestStoreBufferEntryIsFreeWhileItsMemberWaitsForTheSetPort(t *testing.T) {
+	var left [2]uint64
+	for i, cycles := range []int{0, 40} {
+		r := newStoreBufferRig(t)
+		r.c.Spec.StoreBufferEntries, r.c.Spec.SetPortStoreCycles = 2, cycles
+		bottom := r.c.Ports.Bottom
+		store := func(line uint64) {
+			s := vectorcacheprotocol.StoreSector{ID: r.c.NewID(), Members: 1, Store: r.c.NewID(), StoreMembers: 1}
+			r.sectorMember(line, []vectorcacheprotocol.StoreSector{s}, map[int]byte{0: 1})
+		}
+		store(0)
+		store(4 * 128)
+		for range 2 {
+			r.send(bottom, memprotocol.WriteDoneRsp{}, r.take(bottom).ID)
+		}
+		r.step(3)
+		sent := r.cycle
+		store(128)
+		_, at := r.leaves(bottom)
+		left[i] = at - sent
+	}
+	if left[0] != left[1] {
+		t.Fatalf("the lower write left %d cycles after its store with the port and %d without", left[1], left[0])
 	}
 }
