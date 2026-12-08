@@ -14,7 +14,8 @@ func main() {
 	var p xcdlinehandoff.Parameters
 	flag.IntVar(&p.PayloadKiB, "payload-kib", 512, "One of the 13 hardware manifest sizes in KiB (512 through 393216).")
 	flag.IntVar(&p.WritersPerLine, "writers-per-line", 1, "Producer work-groups per 128-byte line (1, 2, or 4).")
-	flag.StringVar(&p.ConsumerBuffer, "consumer-buffer", "same", "Read the producer buffer (same) or control (other).")
+	flag.StringVar(&p.ConsumerBuffer, "consumer-buffer", "same", "Target: producer (same) or control (other).")
+	flag.StringVar(&p.ConsumerOp, "consumer-op", "read", "Consumer operation: read or read_write (add one in place).")
 	flag.Parse()
 	if err := p.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
