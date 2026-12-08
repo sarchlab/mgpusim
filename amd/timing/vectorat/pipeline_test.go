@@ -254,23 +254,31 @@ func TestNonTemporalPolicyOnPhysicalRequest(t *testing.T) {
 	}
 }
 
+// The sector selection reaches L1V with the physical write, and so does the
+// non-temporal hint of a store: both kinds take the same store path.
 func TestSectorSelectionSurvivesTranslation(t *testing.T) {
-	_, c := testAT(t, DefaultSpec(), 1)
-	v := memprotocol.WriteReq{PID: 7, Address: 0x200080, Data: make([]byte, 128), DirtyMask: make([]bool, 128)}
-	v.DirtyMask[64] = true
-	member := messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(), Payload: v}
-	sectors := []vectorcacheprotocol.StoreSector{{ID: c.NewID(), Offset: 64, Members: 2}}
-	env := vectorbatch.Request(c.NewID(), []messaging.Msg{member})
-	env = vectorbatch.WithStoreSectors(env, [][]vectorcacheprotocol.StoreSector{sectors}, 0)
-	c.Ports.Top.Deliver(env)
-	modelingtest.Tick(c)
-	lookup := outgoing(t, c.Ports.Translation)
-	translatedReply(c, lookup, 0x800000)
-	modelingtest.Tick(c)
-	req := outgoing(t, c.Ports.Bottom)
-	v.Address, v.PID = 0x800080, 0
-	if !reflect.DeepEqual(req.Payload, vectorcacheprotocol.SectorWriteReq{Write: v, Sectors: sectors}) {
-		t.Fatalf("physical write: %+v", req.Payload)
+	for _, nt := range []bool{false, true} {
+		_, c := testAT(t, DefaultSpec(), 1)
+		v := memprotocol.WriteReq{PID: 7, Address: 0x200080, Data: make([]byte, 128), DirtyMask: make([]bool, 128)}
+		v.DirtyMask[64] = true
+		member := messaging.Msg{ID: c.NewID(), Src: "ROB.Bottom", Dst: c.Ports.Top.AsRemote(), Payload: v}
+		sectors := []vectorcacheprotocol.StoreSector{{ID: c.NewID(), Offset: 64, Members: 2}}
+		env := vectorbatch.Request(c.NewID(), []messaging.Msg{member})
+		env = vectorbatch.WithStoreSectors(env, [][]vectorcacheprotocol.StoreSector{sectors}, 0)
+		if nt {
+			env = vectorbatch.WithNonTemporal(env)
+		}
+		c.Ports.Top.Deliver(env)
+		modelingtest.Tick(c)
+		lookup := outgoing(t, c.Ports.Translation)
+		translatedReply(c, lookup, 0x800000)
+		modelingtest.Tick(c)
+		req := outgoing(t, c.Ports.Bottom)
+		v.Address, v.PID = 0x800080, 0
+		want := vectorcacheprotocol.SectorWriteReq{Write: v, Sectors: sectors, NonTemporal: nt}
+		if !reflect.DeepEqual(req.Payload, want) {
+			t.Fatalf("physical write: %+v", req.Payload)
+		}
 	}
 }
 

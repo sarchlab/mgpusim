@@ -39,7 +39,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			}
 		}
 	}
-	if !u.addresses.isLoadInst(op.Inst()) && !op.Inst().NonTemporal {
+	if !u.addresses.isLoadInst(op.Inst()) {
 		u.planStoreSectors(batches)
 		for i := range batches {
 			batches[i].StoreReply = u.cu.comp.Spec.Texture.StoreReply

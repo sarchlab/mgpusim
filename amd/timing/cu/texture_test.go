@@ -750,16 +750,44 @@ func TestCUStoreCreditPressureKeepsTAHead(t *testing.T) {
 	}
 }
 
-func TestNonTemporalStoreHasNoSectorSelection(t *testing.T) {
-	f := newTextureFixture(t, 7)
-	w := f.wave(28, ^uint64(0), 0, 32)
-	w.Inst().NonTemporal = true
-	for _, b := range f.u.plan(w) {
-		for _, m := range b.Members {
-			if len(m.Sectors) != 0 {
-				t.Fatal("NT store enrolled in temporal combining")
+// A non-temporal store takes the same path as a temporal one: sectors, one
+// reply through TD, and the hint on the envelope for the L1 to act on.
+func TestNonTemporalStoreTakesTheStorePath(t *testing.T) {
+	plan := func(nt bool) []textureBatch {
+		f := newTextureFixture(t, 7)
+		f.u.cu.comp.Spec.Texture.StoreReply = true
+		w := f.wave(28, ^uint64(0), 0, 32)
+		w.Inst().NonTemporal = nt
+		return f.u.plan(w)
+	}
+	temporal, nonTemporal := plan(false), plan(true)
+	if len(temporal) != len(nonTemporal) {
+		t.Fatalf("%d NT batches, %d temporal", len(nonTemporal), len(temporal))
+	}
+	for i, b := range nonTemporal {
+		if !b.NonTemporal || !b.StoreReply || len(b.Members) != len(temporal[i].Members) {
+			t.Fatalf("NT batch %d: %+v", i, b)
+		}
+		for j, m := range b.Members {
+			if len(m.Sectors) == 0 || len(m.Sectors) != len(temporal[i].Members[j].Sectors) {
+				t.Fatalf("NT batch %d member %d has sectors %+v", i, j, m.Sectors)
 			}
 		}
+	}
+
+	f := newTextureFixture(t, 7)
+	w := f.wave(28, 1, 0, 0)
+	w.Inst().NonTemporal = true
+	f.u.AcceptWave(w)
+	for cycle := 0; cycle <= 27; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if len(f.p.sent) != 1 {
+		t.Fatalf("sent %d envelopes", len(f.p.sent))
+	}
+	if p, ok := f.p.sent[0].Payload.(vectorbatch.SectorWriteReq); !ok || !p.NonTemporal || len(p.Sectors[0]) != 1 {
+		t.Fatalf("NT store envelope %+v", f.p.sent[0].Payload)
 	}
 }
 

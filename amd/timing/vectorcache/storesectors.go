@@ -177,10 +177,10 @@ func (m *pipeline) flushOlderSectors(t *transaction) bool {
 	return wait
 }
 
-// Ready sectors leave oldest first. With an issue interval, each line parity
-// is one egress lane that takes a sector every interval. A buffered store
-// instruction streams its sectors in turn: one beat for each member with bytes
-// in the sector and one closing beat.
+// Ready sectors leave oldest first. With an issue interval, the lower write
+// port takes one sector every interval. A buffered store instruction streams
+// its sectors in turn: one beat for each member with bytes in the sector and
+// one closing beat.
 func (m *pipeline) issueSectors(credits int, now uint64) bool {
 	c := m.c
 	n := 0
@@ -202,12 +202,11 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 			continue
 		}
 		if c.Spec.SectorIssueInterval > 0 {
-			lane := &c.State.SectorIssueAt[w.Write.Address>>c.Spec.Log2BlockSize&1]
-			if *lane > now {
-				m.wake(*lane)
-				continue
+			if c.State.SectorIssueAt > now {
+				m.wake(c.State.SectorIssueAt)
+				break
 			}
-			*lane = now + uint64(c.Spec.SectorIssueInterval)
+			c.State.SectorIssueAt = now + uint64(c.Spec.SectorIssueInterval)
 		}
 		if m.storeBuffer() && w.Store != 0 {
 			if c.State.StoreIssueAt == nil {

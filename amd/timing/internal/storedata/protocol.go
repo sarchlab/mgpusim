@@ -1,4 +1,4 @@
-// Package storedata carries temporal store bytes from TA to vector-cache ingress.
+// Package storedata carries store bytes from TA to vector-cache ingress.
 // The independently routed address envelope names the same payload ID.
 package storedata
 

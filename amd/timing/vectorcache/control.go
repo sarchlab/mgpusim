@@ -135,14 +135,23 @@ func (m *pipeline) resume(now uint64) {
 			}
 		}
 	}
-	for i, at := range s.SectorIssueAt {
-		if at > s.PausedAt {
-			s.SectorIssueAt[i] += now - s.PausedAt
-		}
+	if s.SectorIssueAt > s.PausedAt {
+		s.SectorIssueAt += now - s.PausedAt
 	}
 	for store, at := range s.StoreIssueAt {
 		if at > s.PausedAt {
 			s.StoreIssueAt[store] += now - s.PausedAt
+		}
+	}
+	for i, at := range s.SetPortFreeAt {
+		if at > s.PausedAt {
+			s.SetPortFreeAt[i] += now - s.PausedAt
+		}
+	}
+	for i := range s.Active {
+		if t := &s.Active[i]; t.PortDoneAt > s.PausedAt {
+			t.PortDoneAt += now - s.PausedAt
+			m.wake(t.PortDoneAt)
 		}
 	}
 	s.Paused = false

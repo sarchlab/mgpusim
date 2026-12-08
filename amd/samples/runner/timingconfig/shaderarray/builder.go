@@ -922,7 +922,8 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
 		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
-		StoreAcksPerCycle: b.texture.StoreAcksPerCycle,
+		StoreAcksPerCycle:  b.texture.StoreAcksPerCycle,
+		SetPortStoreCycles: b.texture.SetPortStoreCycles, SetPortReadCycles: b.texture.SetPortReadCycles,
 	}
 	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
 	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).

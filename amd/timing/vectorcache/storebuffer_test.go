@@ -49,7 +49,7 @@ func TestStoreBufferReleasesWholeStoreAndStreamsByFragment(t *testing.T) {
 	if w := second.Payload.(memprotocol.WriteReq); w.Address != 128 || w.Data[8] != 3 {
 		t.Fatalf("second sector %+v", w)
 	}
-	// Two members' bytes and the closing beat; the other line parity is free.
+	// Two members' bytes and the closing beat.
 	if next-at != 3 {
 		t.Fatalf("second sector left %d cycles after the first, want 3", next-at)
 	}
@@ -70,18 +70,18 @@ func TestStoreBufferReleasesWholeStoreAndStreamsByFragment(t *testing.T) {
 	}
 }
 
-// Lines of one parity share an egress lane, also between stores.
-func TestStoreBufferLineParityLane(t *testing.T) {
+// All sectors share the lower write port, whatever their lines and stores.
+func TestStoreBufferLowerWritePort(t *testing.T) {
 	r := newStoreBufferRig(t)
 	bottom := r.c.Ports.Bottom
-	for _, line := range []uint64{0, 256} {
+	for _, line := range []uint64{0, 128} {
 		s := vectorcacheprotocol.StoreSector{ID: r.c.NewID(), Members: 1, Store: r.c.NewID(), StoreMembers: 1}
 		r.sectorMember(line, []vectorcacheprotocol.StoreSector{s}, map[int]byte{0: 1})
 	}
 	_, at := r.leaves(bottom)
 	_, next := r.leaves(bottom)
 	if next-at != 2 {
-		t.Fatalf("same-parity sectors left %d cycles apart, want 2", next-at)
+		t.Fatalf("sectors left %d cycles apart, want the port interval of 2", next-at)
 	}
 }
 

@@ -7,7 +7,8 @@ import (
 )
 
 // Temporal accesses use ordinary memory payloads. These types carry the gfx942
-// wave-scope non-temporal hint as far as the L1 that consumes it.
+// wave-scope non-temporal hint as far as the L1 that consumes it. A store
+// with a sector selection carries the hint in its SectorWriteReq.
 type NTReadReq memprotocol.ReadReq
 type NTWriteReq memprotocol.WriteReq
 
@@ -28,9 +29,10 @@ type StoreSector struct {
 }
 
 type SectorWriteReq struct {
-	Write   memprotocol.WriteReq
-	Sectors []StoreSector
-	Flush   bool
+	Write       memprotocol.WriteReq
+	Sectors     []StoreSector
+	Flush       bool
+	NonTemporal bool
 }
 
 // FlushStoreMembers releases already-present bytes for the specified physical

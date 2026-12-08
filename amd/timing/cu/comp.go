@@ -46,7 +46,7 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
-	// StoreDataTarget is the paired vector AT on the optional temporal store-data link.
+	// StoreDataTarget is the paired vector AT on the optional store-data link.
 	StoreDataTarget messaging.RemotePort `json:"store_data_target,omitempty"`
 	// VectorMemModules selects the destination for vector memory requests.
 	VectorMemModules mem.AddressMapper `json:"vector_mem_modules"`
@@ -275,7 +275,7 @@ func (m *Middlewares) Initialize(c *Comp) {
 	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
 	paired := c.Spec.Texture.StorePairEntries > 0
 	if len(c.Ports.StoreData) > 1 || paired != (len(c.Ports.StoreData) == 1) || paired != (c.Spec.StoreDataTarget != "") {
-		panic("cu: invalid temporal store data port configuration")
+		panic("cu: invalid store data port configuration")
 	}
 	if c.Spec.Texture.enabled() {
 		validateTextureRoute(c.Spec.VectorMemModules)
