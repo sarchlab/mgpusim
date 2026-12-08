@@ -1,6 +1,6 @@
 # Building gfx942 kernels with ROCm 10.2.0
 
-All checked-in gfx942 kernel binaries are built with AMD ROCm 10.2.0.
+Unless noted below, checked-in gfx942 kernel binaries are built with AMD ROCm 10.2.0.
 The native benchmark Makefiles share `amd/benchmarks/gfx942.mk`, and the
 seven tensor kernels use the same builder through `Makefile.hip`. The validated AMD Clang 24.0.0git
 revision is `bdc35841c97ff51400273b91d7bc05c96e19c2d9`, also used for the MI300X
@@ -142,7 +142,9 @@ cp "$GPU_BENCHMARKS"/tier1/{wide_memory,sustained_memory}/hip/*.hsaco amd/benchm
 
 The producer, read consumer, and in-place read/write consumer share one code object from
 [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/45ebaa0ba2392703559961e993eb8e74a5ee1686/tier1/xcd_line_handoff/hip).
-Use the timed object used for the hardware collection. To rebuild it from a ROCm toolchain:
+The benchmark ships a hand-written gfx942 assembly kernel. The read/write collection
+uses the same timed object as the simulator, assembled with LLVM 20 and linked
+with LLD. The Makefile also supports rebuilding it with the ROCm toolchain:
 
 ```sh
 make -C "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip" PLATFORM=rocm xcd_line_handoff.hsaco

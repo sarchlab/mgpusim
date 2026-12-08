@@ -246,26 +246,32 @@ producer distributes each 128-byte line across one, two, or four work-groups.
 The consumer selects either the producer allocation or a second allocation with
 identical contents. With `-consumer-op=read` (the default) it reads the selected
 data. With `-consumer-op=read_write` it reads and increments each selected dword
-in place. Both kernels accumulate the original values into 32,768 per-lane sums.
-After both dispatches, verification checks every producer word and lane sum;
-read/write verification additionally reads back and checks the control allocation. Hardware uses the suite's vector-add warmer
+in place. Both consumer modes accumulate the original values into 32,768
+per-lane sums. After both dispatches, verification checks every producer word
+and lane sum. Read/write verification also checks the control allocation.
+Hardware uses the suite's vector-add warmer
 after host initialization. The simulator follows the release workflow's
 ordinary host uploads and starts the producer immediately afterward. This
 difference can affect the initial cache contents.
 
-The reference contains seven counter-free kernel-trace repetitions per case
-across 13 payload sizes (512 KiB through 384 MiB), for 78 cases and 156
-median dispatch durations. The compressed launch CSV retains every individual
-timestamp pair. From this directory, reproduce the reference with:
+The default release reference pairs both consumer modes at all 13 payload
+sizes (512 KiB through 384 MiB). Its 12 series cover 156 cases and 312
+median dispatch durations. Each median uses seven counter-free kernel-trace
+repetitions. The launch CSV retains every timestamp pair and actual kernel
+symbol. Rebuild the reference from this directory with:
 
 ```sh
 python3 build_xcd_line_handoff_reference.py \
-  mi300x-xcd-line-handoff-dispatches.csv.gz mi300x-xcd-line-handoff.json.gz \
-  --benchmark-revision 67c15af2c3a16125383d32a68fb895d4963088c8 \
-  --object-sha256 e9972511218f473773edb13bc61fff5925d68eccc07da0388e9d1191127c586a \
+  mi300x-xcd-line-handoff-consumers-dispatches.csv.gz \
+  mi300x-xcd-line-handoff-consumers.json.gz \
+  --benchmark-revision 45ebaa0ba2392703559961e993eb8e74a5ee1686 \
+  --object-sha256 a51546d177ba573b952c443de80571e3f3499b641c48df30094d4677b69d336f \
   --rocm-version 10.2.0 --machine 'AMD Developer Cloud MI300X, 8 XCDs' \
   --collected-at 2026-12-07
 ```
+
+The original read-only collection and its 78 cases remain archived in
+`mi300x-xcd-line-handoff.json.gz` and `mi300x-xcd-line-handoff-dispatches.csv.gz`.
 
 ### `strided_access` collection
 
