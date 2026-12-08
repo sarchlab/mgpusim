@@ -28,17 +28,19 @@ type SectorWriteReq struct {
 func WithStoreSectors(
 	batch messaging.Msg, sectors [][]vectorcacheprotocol.StoreSector, payloadID uint64,
 ) messaging.Msg {
-	if len(sectors) != len(Requests(batch)) {
-		panic("vector store sector selections do not match its members")
-	}
+	p := SectorWriteReq{Sectors: sectors, PayloadID: payloadID}
 	switch writes := batch.Payload.(type) {
 	case batchmemprotocol.BatchWriteReq:
-		batch.Payload = SectorWriteReq{Members: writes.Members, Sectors: sectors, PayloadID: payloadID}
+		p.Members = writes.Members
 	case NTWriteReq:
-		batch.Payload = SectorWriteReq{Members: writes.Members, Sectors: sectors, PayloadID: payloadID, NonTemporal: true}
+		p.Members, p.NonTemporal = writes.Members, true
 	default:
 		panic("not a vector store")
 	}
+	if len(sectors) != len(p.Members) {
+		panic("vector store sector selections do not match its members")
+	}
+	batch.Payload = p
 	return batch
 }
 

@@ -119,10 +119,11 @@ func (m *pipeline) flushMember(id uint64) {
 	}
 }
 
-// A store member occupies the store buffer until its last gathered sector has
-// left for the lower cache; after that it only waits for acknowledgements and
-// for the port of its set.
-func (m *pipeline) full(msg messaging.Msg, now uint64) bool {
+// A store member occupies the store buffer from its admission until its last
+// gathered sector has left for the lower cache. After that it holds no entry,
+// however long the lower acknowledgements, the port of its set or its own
+// acknowledgement upward take.
+func (m *pipeline) full(msg messaging.Msg) bool {
 	if !m.storeBuffer() {
 		return len(m.c.State.Active) >= m.c.Spec.MaxInFlightRequests
 	}
@@ -133,8 +134,9 @@ func (m *pipeline) full(msg messaging.Msg, now uint64) bool {
 		if bufferedStore != incomingStore {
 			continue
 		}
-		waitsForPort := t.Phase == complete && t.PortDoneAt > now
-		if bufferedStore && t.UnsentSectors == 0 && (t.PendingSectors > 0 || waitsForPort) {
+		// A member is gathered at directory issue and has left once none
+		// of its sectors is unsent.
+		if bufferedStore && t.Phase != directory && t.UnsentSectors == 0 {
 			continue
 		}
 		used++

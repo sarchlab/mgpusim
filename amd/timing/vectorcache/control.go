@@ -154,6 +154,13 @@ func (m *pipeline) resume(now uint64) {
 			m.wake(t.PortDoneAt)
 		}
 	}
+	for _, p := range s.StorePorts {
+		for i := range p.Lines {
+			if p.Lines[i].DoneAt > s.PausedAt {
+				p.Lines[i].DoneAt += now - s.PausedAt
+			}
+		}
+	}
 	s.Paused = false
 }
 func (m *pipeline) ack(msg messaging.Msg, err string) {

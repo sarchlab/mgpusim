@@ -3,6 +3,7 @@ package vectorcache
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
@@ -79,6 +80,79 @@ func TestSetPortTakesALineOfOneStoreOnce(t *testing.T) {
 	a, b := r.c.State.Active[0], r.c.State.Active[1]
 	if a.PortDoneAt == 0 || a.PortDoneAt != b.PortDoneAt || r.c.State.SetPortFreeAt[0] != a.PortDoneAt {
 		t.Fatalf("members done at %d and %d, port free at %d", a.PortDoneAt, b.PortDoneAt, r.c.State.SetPortFreeAt[0])
+	}
+	if len(r.c.State.StorePorts) != 0 {
+		t.Fatalf("the turns of a store whose members have all arrived are kept: %+v", r.c.State.StorePorts)
+	}
+}
+
+// The port takes a line of one store once also when a release under pressure
+// has sent, acknowledged and answered the first member of the line before the
+// second arrives.
+func TestSetPortTakesALineOnceAcrossAnEarlyRelease(t *testing.T) {
+	r := newStoreBufferRig(t)
+	r.c.Spec.SetPortStoreCycles = 4
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	s := []vectorcacheprotocol.StoreSector{{ID: r.c.NewID(), Members: 2, Store: r.c.NewID(), StoreMembers: 2}}
+	first := r.sectorMember(0, s, map[int]byte{0: 1})
+	r.send(top, vectorcacheprotocol.FlushStoreMembers{IDs: []uint64{first}}, 0)
+	r.send(bottom, memprotocol.WriteDoneRsp{}, r.take(bottom).ID)
+	if got := r.take(top).RspTo; got != first || len(r.c.State.Active) != 0 {
+		t.Fatalf("answered %d with %d members left, want the first member alone", got, len(r.c.State.Active))
+	}
+	turn := r.c.State.SetPortFreeAt[0]
+	second := r.sectorMember(0, s, map[int]byte{4: 2})
+	r.send(bottom, memprotocol.WriteDoneRsp{}, r.take(bottom).ID)
+	if got := r.take(top).RspTo; got != second {
+		t.Fatalf("answered %d, want the second member", got)
+	}
+	if after := r.c.State.SetPortFreeAt[0]; after != turn || len(r.c.State.StorePorts) != 0 {
+		t.Fatalf("port free at %d after the first member and %d after the second; turns kept: %+v",
+			turn, after, r.c.State.StorePorts)
+	}
+}
+
+// A checkpoint taken while a store waits for its port restores the wait, the
+// tick that ends it and the turn of its line: the member that arrives after
+// the restore shares that turn, and both are answered as without a checkpoint.
+func TestSetPortWaitSurvivesACheckpoint(t *testing.T) {
+	build := func() *rig {
+		r := newStoreBufferRig(t)
+		r.c.Spec.SetPortStoreCycles = 45
+		return r
+	}
+	r := build()
+	s := []vectorcacheprotocol.StoreSector{{ID: r.c.NewID(), Members: 2, Store: r.c.NewID(), StoreMembers: 2}}
+	first := r.sectorMember(0, s, map[int]byte{0: 1})
+	r.send(r.c.Ports.Top, vectorcacheprotocol.FlushStoreMembers{IDs: []uint64{first}}, 0)
+	r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, r.take(r.c.Ports.Bottom).ID)
+	r.step(3)
+	due := r.c.State.Active[0].PortDoneAt
+	path := filepath.Join(t.TempDir(), "port-wait")
+	if err := r.s.SaveCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	next := build()
+	if err := next.s.LoadCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	next.cycle = r.cycle
+	if !next.wakesAt(due) || next.c.State.SetPortFreeAt[0] != due {
+		t.Fatalf("restored port free at %d, want %d with its tick", next.c.State.SetPortFreeAt[0], due)
+	}
+	var answers [2]map[uint64]uint64
+	for i, v := range []*rig{r, next} {
+		second := v.sectorMember(0, s, map[int]byte{4: 2})
+		v.send(v.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, v.take(v.c.Ports.Bottom).ID)
+		at := v.answered(2)
+		if at[first] != due || v.c.State.SetPortFreeAt[0] != due {
+			t.Fatalf("run %d: first member answered in cycle %d, port free at %d, want %d", i, at[first],
+				v.c.State.SetPortFreeAt[0], due)
+		}
+		answers[i] = map[uint64]uint64{first: at[first], 0: at[second]}
+	}
+	if answers[0][0] != answers[1][0] {
+		t.Fatalf("second member answered in cycle %d without and %d with the checkpoint", answers[0][0], answers[1][0])
 	}
 }
 

@@ -69,7 +69,6 @@ type transaction struct {
 	Address, Line, Size             uint64
 	Write, NT, Deferred, LookupDone bool
 	PendingSectors                  int
-	Store                           uint64 // the store instruction of a sector write
 	PortDoneAt                      uint64 // cycle its set's port has finished this line
 	AckedSectors                    int    // sectors already acknowledged upward at the store rate
 	UnsentSectors                   int    // gathered sectors of this store member still in the store buffer
@@ -91,9 +90,10 @@ type State struct {
 	Directory         cache.DirectoryState
 	BankQueued        []int
 	SectorWrites      []sectorWrite
-	SectorIssueAt     uint64            // next cycle a sector may leave on the lower write port
-	SetPortFreeAt     []uint64          // cycle each set's port has finished the accesses it has taken
-	StoreIssueAt      map[uint64]uint64 // next cycle a store instruction may send a sector
+	SectorIssueAt     uint64               // next cycle a sector may leave on the lower write port
+	SetPortFreeAt     []uint64             // cycle each set's port has finished the accesses it has taken
+	StorePorts        map[uint64]storePort // port turns of the store instructions whose members still arrive
+	StoreIssueAt      map[uint64]uint64    // next cycle a store instruction may send a sector
 	SectorMembersSeen map[uint64]int
 	StoreMembersSeen  map[uint64]int // members of a whole-store gather that have arrived
 	Active            []transaction

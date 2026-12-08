@@ -92,7 +92,8 @@ Once every member of the instruction has arrived, the buffer streams its
 sectors to L2 as masked writes, one sector at a time per instruction: a beat
 for each member with bytes in the sector and one closing beat. Instructions
 stream independently, and the L1's write port to L2 takes one sector per
-cycle. A member leaves the buffer when its last sector has been sent. It then
+cycle. A member leaves the buffer when its last sector has been sent, and
+holds no entry after that. It then
 waits for all its sector ACKs, for the port of its set (see
 [The port of an L1 set](#the-port-of-an-l1-set)) and for its own local bank
 work. L1 acknowledges two member sectors per cycle, the oldest first of the
@@ -171,8 +172,9 @@ the lines of a store instruction and the lines of a non-temporal read. The
 port takes a stored line for four cycles and a line read around the cache for
 two, in the order of their directory issue. It takes a line of a store once,
 however many sectors of the line and members of the instruction carry its
-bytes. The port works while L2 does: L1 answers such an access once L2 has
-answered and the port has finished the line. Temporal reads are served from
+bytes, and also when a release under pressure has answered one member of the
+line before the next arrives. The port works while L2 does: L1 answers such
+an access once L2 has answered and the port has finished the line. Temporal reads are served from
 resident lines and fills and do not use the port.
 
 The port follows `strided_store` and `strided_access` with lane strides of 1

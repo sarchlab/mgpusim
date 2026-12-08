@@ -115,6 +115,34 @@ func TestStoreBufferFullWaitsForDrainingStore(t *testing.T) {
 	}
 }
 
+// A member holds its entry until its last sector has left, and not after that:
+// not while the port of its set works on its line, and not while its answer
+// cannot leave upward. An independent store then enters and goes below.
+func TestStoreBufferEntryIsFreeOnceTheLastSectorHasLeft(t *testing.T) {
+	for _, portCycles := range []int{0, 8} {
+		r := newStoreBufferRig(t)
+		r.c.Spec.StoreBufferEntries, r.c.Spec.SetPortStoreCycles = 1, portCycles
+		top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+		for top.CanSend() { // nothing can be answered upward
+			top.Send(messaging.Msg{ID: r.c.NewID(), Src: top.AsRemote(), Dst: "Peer.Top", Payload: memprotocol.WriteDoneRsp{}})
+		}
+		store := func(line uint64) {
+			s := vectorcacheprotocol.StoreSector{ID: r.c.NewID(), Members: 1, Store: r.c.NewID(), StoreMembers: 1}
+			r.sectorMember(line, []vectorcacheprotocol.StoreSector{s}, map[int]byte{0: 1})
+		}
+		store(0)
+		r.send(bottom, memprotocol.WriteDoneRsp{}, r.take(bottom).ID)
+		r.step(20)
+		if a := r.c.State.Active; len(a) != 1 || a[0].Phase != complete || a[0].PortDoneAt > r.cycle {
+			t.Fatalf("port %d: the first store should only wait to be answered: %+v", portCycles, a)
+		}
+		store(128)
+		if w := r.take(bottom).Payload.(memprotocol.WriteReq); w.Address != 128 {
+			t.Fatalf("port %d: lower write to %d, want the second store", portCycles, w.Address)
+		}
+	}
+}
+
 func TestStoreBufferOrdersOverlappingWritesAcrossStores(t *testing.T) {
 	r := newStoreBufferRig(t)
 	a, b := r.c.NewID(), r.c.NewID()
@@ -140,7 +168,7 @@ func TestStoreBufferKeepsOrdinaryAdmissionLimit(t *testing.T) {
 	read := messaging.Msg{Payload: memprotocol.ReadReq{}}
 	store := messaging.Msg{Payload: vectorcacheprotocol.SectorWriteReq{}}
 	r.c.State.Active = []transaction{{Request: read}}
-	if !m.full(read, 0) || m.full(store, 0) {
+	if !m.full(read) || m.full(store) {
 		t.Fatal("ordinary requests and store members must use their own capacities")
 	}
 }
