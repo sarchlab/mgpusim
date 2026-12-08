@@ -49,7 +49,7 @@ func TestStoreBufferReleasesWholeStoreAndStreamsByFragment(t *testing.T) {
 	if w := second.Payload.(memprotocol.WriteReq); w.Address != 128 || w.Data[8] != 3 {
 		t.Fatalf("second sector %+v", w)
 	}
-	// Two members' bytes and the closing beat; the other line parity is free.
+	// Two members' bytes and the closing beat.
 	if next-at != 3 {
 		t.Fatalf("second sector left %d cycles after the first, want 3", next-at)
 	}
@@ -70,18 +70,18 @@ func TestStoreBufferReleasesWholeStoreAndStreamsByFragment(t *testing.T) {
 	}
 }
 
-// Lines of one parity share an egress lane, also between stores.
-func TestStoreBufferLineParityLane(t *testing.T) {
+// All sectors share the lower write port, whatever their lines and stores.
+func TestStoreBufferLowerWritePort(t *testing.T) {
 	r := newStoreBufferRig(t)
 	bottom := r.c.Ports.Bottom
-	for _, line := range []uint64{0, 256} {
+	for _, line := range []uint64{0, 128} {
 		s := vectorcacheprotocol.StoreSector{ID: r.c.NewID(), Members: 1, Store: r.c.NewID(), StoreMembers: 1}
 		r.sectorMember(line, []vectorcacheprotocol.StoreSector{s}, map[int]byte{0: 1})
 	}
 	_, at := r.leaves(bottom)
 	_, next := r.leaves(bottom)
 	if next-at != 2 {
-		t.Fatalf("same-parity sectors left %d cycles apart, want 2", next-at)
+		t.Fatalf("sectors left %d cycles apart, want the port interval of 2", next-at)
 	}
 }
 
@@ -112,6 +112,34 @@ func TestStoreBufferFullWaitsForDrainingStore(t *testing.T) {
 	r.take(top)
 	if got := r.take(top).RspTo; got != second {
 		t.Fatalf("last ACK %d, want %d", got, second)
+	}
+}
+
+// A member holds its entry until its last sector has left, and not after that:
+// not while the port of its set works on its line, and not while its answer
+// cannot leave upward. An independent store then enters and goes below.
+func TestStoreBufferEntryIsFreeOnceTheLastSectorHasLeft(t *testing.T) {
+	for _, portCycles := range []int{0, 8} {
+		r := newStoreBufferRig(t)
+		r.c.Spec.StoreBufferEntries, r.c.Spec.SetPortStoreCycles = 1, portCycles
+		top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+		for top.CanSend() { // nothing can be answered upward
+			top.Send(messaging.Msg{ID: r.c.NewID(), Src: top.AsRemote(), Dst: "Peer.Top", Payload: memprotocol.WriteDoneRsp{}})
+		}
+		store := func(line uint64) {
+			s := vectorcacheprotocol.StoreSector{ID: r.c.NewID(), Members: 1, Store: r.c.NewID(), StoreMembers: 1}
+			r.sectorMember(line, []vectorcacheprotocol.StoreSector{s}, map[int]byte{0: 1})
+		}
+		store(0)
+		r.send(bottom, memprotocol.WriteDoneRsp{}, r.take(bottom).ID)
+		r.step(20)
+		if a := r.c.State.Active; len(a) != 1 || a[0].Phase != complete || a[0].PortDoneAt > r.cycle {
+			t.Fatalf("port %d: the first store should only wait to be answered: %+v", portCycles, a)
+		}
+		store(128)
+		if w := r.take(bottom).Payload.(memprotocol.WriteReq); w.Address != 128 {
+			t.Fatalf("port %d: lower write to %d, want the second store", portCycles, w.Address)
+		}
 	}
 }
 

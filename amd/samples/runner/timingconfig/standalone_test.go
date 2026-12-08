@@ -314,9 +314,14 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 	if c.Spec.BankLatency != 13 {
 		t.Errorf("%s: vector L1 bank latency = %d cycles, want 13", c.Name(), c.Spec.BankLatency)
 	}
-	if s := c.Spec; s.StoreBufferEntries != 256 || s.SectorIssueInterval != 2 || s.StoreAcksPerCycle != 2 {
+	if s := c.Spec; s.StoreBufferEntries != 256 || s.SectorIssueInterval != 1 || s.StoreAcksPerCycle != 2 {
 		t.Errorf("%s: unexpected store buffer %d, sector interval %d, acks %d",
 			c.Name(), s.StoreBufferEntries, s.SectorIssueInterval, s.StoreAcksPerCycle)
+	}
+	// One port per set: four cycles for a stored line, two for a line read around the cache.
+	if s := c.Spec; s.NumSets != 4 || s.SetPortStoreCycles != 4 || s.SetPortReadCycles != 2 {
+		t.Errorf("%s: %d sets, set port %d cycles per stored line and %d per bypass read",
+			c.Name(), s.NumSets, s.SetPortStoreCycles, s.SetPortReadCycles)
 	}
 }
 
@@ -361,7 +366,8 @@ func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
 			FairIssue: true, StoreDataLatency: 8, StoreDataSerial: true, StoreLanesPerBeat: 4,
 			StoreReply: true, StoreNoticeLatency: 24,
-			StoreBufferEntries: 256, StoreSectorInterval: 2, StoreAcksPerCycle: 2}
+			StoreBufferEntries: 256, StoreSectorInterval: 1, StoreAcksPerCycle: 2,
+			SetPortStoreCycles: 4, SetPortReadCycles: 2}
 		if c.Spec.Texture != want || len(c.Ports.StoreData) != 1 || c.Spec.StoreDataTarget == "" ||
 			c.Ports.StoreData[0].Connection() == nil || len(c.Ports.VectorBatch) != 1 ||
 			c.Ports.VectorBatch[0].Connection() == nil ||

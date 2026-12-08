@@ -177,11 +177,15 @@ func MakeBuilder() Builder {
 			// strided_store on MI300X (docs/mi300x-vector-memory.md): TA busy and data
 			// stall give the payload stages, the six-entry payload queue and four
 			// lanes per beat; TD busy and stall give one reply per store and the
-			// notice; 16-wave throughput gives the sector lanes and acknowledgements.
+			// notice; 16-wave throughput gives one sector per cycle on the L1's
+			// write port and the acknowledgements. Lane strides of 1 to 256 lines
+			// give the port of each L1 set: four cycles for a stored line and two
+			// for a line read around the cache (strided_access, non-temporal).
 			FairIssue:        true,
 			StoreDataLatency: 8, StoreDataSerial: true, StoreLanesPerBeat: 4,
 			StoreReply: true, StoreNoticeLatency: 24,
-			StoreBufferEntries: 256, StoreSectorInterval: 2, StoreAcksPerCycle: 2,
+			StoreBufferEntries: 256, StoreSectorInterval: 1, StoreAcksPerCycle: 2,
+			SetPortStoreCycles: 4, SetPortReadCycles: 2,
 		},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
 		// and 128 B for vector L1 and L2.

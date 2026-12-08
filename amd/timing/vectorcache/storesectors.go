@@ -119,8 +119,10 @@ func (m *pipeline) flushMember(id uint64) {
 	}
 }
 
-// A store member occupies the store buffer until its last gathered sector has
-// left for the lower cache; after that it only waits for acknowledgements.
+// A store member occupies the store buffer from its admission until its last
+// gathered sector has left for the lower cache. After that it holds no entry,
+// however long the lower acknowledgements, the port of its set or its own
+// acknowledgement upward take.
 func (m *pipeline) full(msg messaging.Msg) bool {
 	if !m.storeBuffer() {
 		return len(m.c.State.Active) >= m.c.Spec.MaxInFlightRequests
@@ -132,7 +134,9 @@ func (m *pipeline) full(msg messaging.Msg) bool {
 		if bufferedStore != incomingStore {
 			continue
 		}
-		if bufferedStore && t.PendingSectors > 0 && t.UnsentSectors == 0 {
+		// A member is gathered at directory issue and has left once none
+		// of its sectors is unsent.
+		if bufferedStore && t.Phase != directory && t.UnsentSectors == 0 {
 			continue
 		}
 		used++
@@ -177,10 +181,10 @@ func (m *pipeline) flushOlderSectors(t *transaction) bool {
 	return wait
 }
 
-// Ready sectors leave oldest first. With an issue interval, each line parity
-// is one egress lane that takes a sector every interval. A buffered store
-// instruction streams its sectors in turn: one beat for each member with bytes
-// in the sector and one closing beat.
+// Ready sectors leave oldest first. With an issue interval, the lower write
+// port takes one sector every interval. A buffered store instruction streams
+// its sectors in turn: one beat for each member with bytes in the sector and
+// one closing beat.
 func (m *pipeline) issueSectors(credits int, now uint64) bool {
 	c := m.c
 	n := 0
@@ -202,12 +206,11 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 			continue
 		}
 		if c.Spec.SectorIssueInterval > 0 {
-			lane := &c.State.SectorIssueAt[w.Write.Address>>c.Spec.Log2BlockSize&1]
-			if *lane > now {
-				m.wake(*lane)
-				continue
+			if c.State.SectorIssueAt > now {
+				m.wake(c.State.SectorIssueAt)
+				break
 			}
-			*lane = now + uint64(c.Spec.SectorIssueInterval)
+			c.State.SectorIssueAt = now + uint64(c.Spec.SectorIssueInterval)
 		}
 		if m.storeBuffer() && w.Store != 0 {
 			if c.State.StoreIssueAt == nil {

@@ -122,7 +122,16 @@ func TestStoreSectorsSurviveShadowIDs(t *testing.T) {
 	sh, ok := c.Ports.Bottom.RetrieveOutgoing()
 	g.Expect(ok).To(gomega.BeTrue())
 	g.Expect(sh.Payload.(vectorbatch.SectorWriteReq).Sectors).To(gomega.Equal(sectors))
+	g.Expect(vectorbatch.IsNonTemporal(sh)).To(gomega.BeFalse())
 	g.Expect(vectorbatch.Requests(sh)[0].ID).NotTo(gomega.Equal(m.ID))
+
+	// A non-temporal store keeps both its sectors and its hint.
+	c.Ports.Top.Deliver(vectorbatch.WithNonTemporal(env))
+	modelingtest.Tick(c)
+	sh, ok = c.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(sh.Payload.(vectorbatch.SectorWriteReq).Sectors).To(gomega.Equal(sectors))
+	g.Expect(vectorbatch.IsNonTemporal(sh)).To(gomega.BeTrue())
 }
 
 func TestPressureNoticeWaitsForDownstream(t *testing.T) {

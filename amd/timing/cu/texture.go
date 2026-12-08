@@ -36,7 +36,7 @@ type TextureSpec struct {
 	// FairIssue serves wavefronts waiting to issue a vector memory instruction
 	// least-recently-served first instead of by SIMD turn and pool order.
 	FairIssue bool `json:"fair_issue"`
-	// A temporal store's payload leaves TA StoreDataLatency cycles after its
+	// A store's payload leaves TA StoreDataLatency cycles after its
 	// address stage. With StoreDataSerial the vector AT keeps StoreDataEntries
 	// payloads in order and serves one at a time when its address reaches the
 	// L1 data banks: a cycle per line at its busiest dword position and, with
@@ -44,7 +44,7 @@ type TextureSpec struct {
 	StoreDataLatency  int  `json:"store_data_latency"`
 	StoreDataSerial   bool `json:"store_data_serial"`
 	StoreLanesPerBeat int  `json:"store_lanes_per_beat"`
-	// StoreReply sends one completion through TD per temporal store instruction
+	// StoreReply sends one completion through TD per store instruction
 	// once every batch has been acknowledged. TD is busy on that store from its
 	// last address handoff. A zero-count wait sees the store StoreNoticeLatency
 	// cycles after the completion leaves TD.
@@ -52,14 +52,19 @@ type TextureSpec struct {
 	StoreNoticeLatency int  `json:"store_notice_latency"`
 	// With StoreBufferEntries the vector L1 buffers that many members of whole
 	// store instructions and streams each instruction once all of it has
-	// arrived. A line parity takes a sector every StoreSectorInterval cycles
+	// arrived. Its lower write port takes a sector every StoreSectorInterval cycles
 	// and L1 acknowledges StoreAcksPerCycle member sectors per cycle.
 	StoreBufferEntries  int `json:"store_buffer_entries"`
 	StoreSectorInterval int `json:"store_sector_interval"`
 	StoreAcksPerCycle   int `json:"store_acks_per_cycle"`
-	TDLatency           int `json:"td_latency"`
-	BatchWidth          int `json:"batch_width"`     // maximum cache-line requests in an envelope
-	WritebackWidth      int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+	// Each vector L1 set has one port for the lines it does not serve from a
+	// resident copy: it spends SetPortStoreCycles on a line of a store
+	// instruction and SetPortReadCycles on a non-temporal line read.
+	SetPortStoreCycles int `json:"set_port_store_cycles"`
+	SetPortReadCycles  int `json:"set_port_read_cycles"`
+	TDLatency          int `json:"td_latency"`
+	BatchWidth         int `json:"batch_width"`     // maximum cache-line requests in an envelope
+	WritebackWidth     int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
 }
 
 func (s TextureSpec) modelsReadCompletion() bool {
@@ -83,8 +88,8 @@ func (s TextureSpec) validate(limit int) {
 		panic("cu: negative vector read completion latency")
 	}
 	if min(s.StoreDataLatency, s.StoreNoticeLatency, s.StoreLanesPerBeat, s.StoreBufferEntries,
-		s.StoreSectorInterval, s.StoreAcksPerCycle) < 0 || (s.StoreNoticeLatency > 0 && !s.StoreReply) ||
-		(s.StoreLanesPerBeat > 0 && !s.StoreDataSerial) {
+		s.StoreSectorInterval, s.StoreAcksPerCycle, s.SetPortStoreCycles, s.SetPortReadCycles) < 0 ||
+		(s.StoreNoticeLatency > 0 && !s.StoreReply) || (s.StoreLanesPerBeat > 0 && !s.StoreDataSerial) {
 		panic("cu: invalid vector store timing")
 	}
 	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
@@ -299,13 +304,11 @@ func (u *textureUnit) issue() bool {
 		}
 	} else {
 		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
-		if !b.NonTemporal {
-			sectors := make([][]vectorcacheprotocol.StoreSector, len(b.Members))
-			for i, member := range b.Members {
-				sectors[i] = member.Sectors
-			}
-			envelope = vectorbatch.WithStoreSectors(envelope, sectors, b.PayloadID)
+		sectors := make([][]vectorcacheprotocol.StoreSector, len(b.Members))
+		for i, member := range b.Members {
+			sectors[i] = member.Sectors
 		}
+		envelope = vectorbatch.WithStoreSectors(envelope, sectors, b.PayloadID)
 	}
 	if b.NonTemporal {
 		envelope = vectorbatch.WithNonTemporal(envelope)

@@ -35,11 +35,10 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    exit until all its lane/register destinations have consumed writeback slots.
    Unaligned values are assembled from the returned blocks. TD retires at most
    one batch per CU cycle. The last batch decrements the wave's memory counters
-   and completes the instruction. A temporal store sends a single reply through
-   TD: the acknowledgements of its earlier batches only return their slots, and
-   the acknowledgement of its last batch traverses TD and completes the
-   instruction without consuming VGPR slots. Non-temporal store batches each
-   traverse TD.
+   and completes the instruction. A store sends a single reply through TD: the
+   acknowledgements of its earlier batches only return their slots, and the
+   acknowledgement of its last batch traverses TD and completes the
+   instruction without consuming VGPR slots.
 
 For a load, the scheduler also models when a zero vector count becomes
 visible to `s_waitcnt vmcnt(0)`. A single load's completion time is the latest
@@ -49,7 +48,7 @@ cycles. Here `depth` is the largest number of distinct dwords at one of 16
 dword positions within a SIMD16 slice. Broadcasts count once. Reads completing
 before a pending CU notification may share that notification. Each wave waits
 for its latest read notification. Register writes and the TD busy counter still
-end at writeback. A zero-count wait sees a temporal store 24 cycles after its
+end at writeback. A zero-count wait sees a store 24 cycles after its
 reply leaves TD. Nonzero count waits follow the existing counters.
 The completion, replay, and writeback timing are empirical fits to temporal
 strided access and vector pointer chasing on MI300X.
@@ -83,18 +82,22 @@ memory traffic. BUFFER loads use VMCNT; FLAT/GLOBAL also use LGKMCNT.
 On the TA/TD path, the CU marks non-temporal (NT) vector loads and stores
 in the batch. The ROB and AT retain the hint through translation. The physical
 vector L1 consumes it. Temporal loads hit or allocate on a miss and coalesce
-outstanding fills. Temporal stores update a resident copy and do not allocate
-on a miss. The CU labels the original line members of one temporal store by
+outstanding fills. Stores do not allocate on a miss: a temporal store updates
+a resident copy and a non-temporal store evicts it. Both take the same store
+path. The CU labels the original line members of one store by
 their aligned 64-byte sectors. Its batches, tag arbitration, and translation
 lookups use the original addresses. At L1 directory issue each member
 contributes only its dirty bytes to the store buffer, which holds 256 members.
 Once every member of the instruction has arrived, the buffer streams its
 sectors to L2 as masked writes, one sector at a time per instruction: a beat
 for each member with bytes in the sector and one closing beat. Instructions
-stream independently. Lines of one parity share an egress lane that takes one
-sector every two cycles. A member leaves the buffer when its last sector has
-been sent. It then waits for all its sector ACKs and its own local bank work,
-and L1 acknowledges two member sectors per cycle, oldest member first.
+stream independently, and the L1's write port to L2 takes one sector per
+cycle. A member leaves the buffer when its last sector has been sent, and
+holds no entry after that. It then
+waits for all its sector ACKs, for the port of its set (see
+[The port of an L1 set](#the-port-of-an-l1-set)) and for its own local bank
+work. L1 acknowledges two member sectors per cycle, the oldest first of the
+members that have finished waiting.
 
 An actual credit stall at the CU or ROB, a page hold or drain, or a conflicting
 access can require some members to complete before the rest can arrive.
@@ -104,8 +107,8 @@ an older instruction is draining and releases partial packets only when
 nothing is. The CU asks for a release only for the oldest outstanding store.
 There is no time-based gathering window.
 
-An NT access evicts any resident
-copy, forwards the read or masked write to L2 and leaves the line unallocated.
+An NT access evicts any resident copy and leaves the line unallocated. An NT
+read is forwarded to L2; an NT store takes the store path above.
 A temporal store to a line being filled waits for the bank to install it.
 A temporal read waits for older stores on its line to receive their lower
 acknowledgements. A write completes after the lower acknowledgement and any
@@ -122,7 +125,7 @@ conventional CU binds and uses `VectorMem`. A grouped CU uses `VectorBatch[0]`
 for reads and writes and leaves the legacy `VectorMem` slot disconnected. With `L1ReadBanks` set to zero, the same port
 sends ordinary batched reads and the return path skips bank arbitration.
 
-For temporal stores, TA sends ordered address batches through the ROB and
+For stores, TA sends ordered address batches through the ROB and
 sends their bytes and dirty-byte masks on a separate link to the same vector
 AT. Both paths start at TA admission. The payload leaves TA eight cycles after
 its address stage, and the address exit runs at most those eight batches ahead
@@ -144,16 +147,110 @@ pending data and translates the address again after Release. During a drain,
 the address translator finishes admitted address batches and leaves unmatched
 input available for the next Enable.
 
-The temporal store timing follows MI300X `strided_store` with the shared wave
+The store timing follows MI300X `strided_store` with the shared wave
 layout, strides of 0 to 256 B and 1 to 16 waves. TA busy and the TA data stall
 give the eight payload stages, the six-entry queue and its service; TD busy,
 the TD cache stall and the round time give the single reply, the start of the
 TD wait and the 24-cycle notice; the 16-wave throughput gives one sector per
-cycle over two line parities, two member sectors acknowledged per cycle and
+cycle on the write port, two member sectors acknowledged per cycle and
 16 payload cycles per wave. The per-member stream beat, the whole-instruction
 release and the buffer size are the structures that best reproduce the round
 time; hardware has not confirmed them directly. L2 keeps its 100-cycle bank.
-Non-temporal stores are not part of this fit and keep one TD reply per batch.
+
+Those counters were collected for temporal stores. Non-temporal stores take
+the same path because their round times are the same: over the byte strides
+of 8 B and more and the line strides below, the two policies differ by 2 % on
+average and their medians by less than 1 %. At 0 and 4 B a non-temporal store
+takes up to 50 cycles longer (305 against 265 for one wave), which the model
+does not reproduce.
+
+### The port of an L1 set
+
+The vector L1 has four sets, selected by the 128-byte line number modulo four.
+Each set has one port for the lines it does not serve from a resident copy:
+the lines of a store instruction and the lines of a non-temporal read. The
+port takes a stored line for four cycles and a line read around the cache for
+two, in the order of their directory issue. It takes a line of a store once,
+however many sectors of the line and members of the instruction carry its
+bytes, and also when a release under pressure has answered one member of the
+line before the next arrives. The port works while L2 does: L1 answers such
+an access once L2 has answered and the port has finished the line. Temporal reads are served from
+resident lines and fills and do not use the port.
+
+The port follows `strided_store` and `strided_access` with lane strides of 1
+to 256 lines (128 B to 32 KiB), 1 to 16 waves, the shared wave layout and both
+cache policies. All waves use the same lines. An odd stride spreads the 64
+lines of a wave evenly over the four sets, a stride of 2 mod 4 lines over two,
+and a multiple of four puts them all in one. The table gives the median of
+the measured cycles per round at 1680 MHz for sixteen waves, and the model in
+brackets:
+
+| | odd | 2 mod 4 | 0 mod 4 |
+|---|---:|---:|---:|
+| temporal store | 1060 (1024) | 2131 (2047) | 4184 (4094) |
+| non-temporal store | 1059 (1024) | 2098 (2047) | 4122 (4094) |
+| non-temporal read | 1024 (1024) | 1045 (1024) | 2036 (2047) |
+| temporal read | 1023 (1024) | 1023 (1024) | 1023 (1024) |
+
+- *Stores.* A round takes four cycles for each line of the fullest set: 16,
+  32 and 64 lines per wave. The same holds with fewer waves once that time
+  exceeds the 423 cycles of an unloaded store: two waves take 524 cycles with a
+  multiple of four lines, and four waves take 533 and 1044 cycles with 2 mod 4
+  and 0 mod 4.
+- *Non-temporal reads.* A set takes a line every two cycles. With an odd
+  stride the read return path, at one line per cycle, is the limit; with two
+  sets the two limits coincide.
+- *One wave* takes the same time in all three classes (423 cycles for a store,
+  313 for a non-temporal read), although its 64 lines keep one set busy for
+  256 or 128 cycles. The port therefore works beside the L2 access and not
+  before it: a port in front of the L2 write would add its 256 cycles to a
+  single wave.
+- *The L2 channels are not this resource.* `TCC_WRITE` and `TCC_READ` per
+  channel, collected with the same sweep, show eight of the sixteen channels
+  in use at strides of 4, 8, 16 and 32 lines and all sixteen, evenly, at 64,
+  128 and 256 lines. All of these strides take the time of one set.
+- *Byte strides.* The port was fitted to the line strides. With a lane stride
+  of 132 to 252 B each lane also has its own line, and the strides that load
+  the sets unevenly are the slow ones: at 172 B one set holds 22 of the 64
+  lines and sixteen waves take 1390 cycles (model 1407), at 140 B 18 lines and
+  1219 cycles (1152). Below 128 B several lanes share a line. There the one
+  sector per cycle of the write port is the limit (576 cycles at 36 B, 1024
+  from 64 to 116 B), although the sectors spread unevenly over the sets as
+  well. This is why the port takes a line once and not each of its sectors.
+
+What the measurements do not show:
+
+- The time is 2 to 4 % above four cycles per line (66, 133 and 262 cycles per
+  wave for 16, 32 and 64 lines of one set). The model uses four.
+- Whether a temporal read miss uses the port. Only the first round of these
+  kernels fills the L1, and its time varies by 250 cycles between strides of
+  one class, more than the classes differ. Fills are left off the port.
+- Whether the stores and the bypass reads of one set share the port. The
+  model queues both on it; no kernel here mixes them.
+- Whether the port belongs to the L1 of a CU or to something the CUs of an XCD
+  share. All these kernels run one work-group on one CU.
+
+With the private wave layout, where each wave has its own lines, sixteen waves
+of stores take 1072, 1173 and 1175 cycles for the three classes. The model
+gives 1024, 1024 and 1194: it is 12 % fast when every wave uses two sets.
+
+Non-temporal reads with byte strides below 128 B are not improved by the port.
+MI300X takes one cycle for each distinct line of a wave there (sixteen waves
+at 68 B read 34 lines each and take 543 cycles), unless the read return path
+is slower. The model sends one L2 read for each member of the instruction,
+and its 128 reads in flight limit sixteen waves to 864 cycles from 36 to
+116 B.
+
+Lane strides of 127, 129 and 254 lines are a different effect, which the model
+does not have. The per-channel TCC counters show every line of the wave in
+one L2 channel there: the channel number is an XOR of address bits 8 to 11
+with higher bits, and these strides cancel in it. A round then takes 2.5 to
+3.1 cycles per line for stores and non-temporal reads alike, 2590 to 3220
+cycles for sixteen waves against 1024 to 2047 in the model. The model routes
+lines to its sixteen L2 slices by the line number modulo sixteen, and a slice
+has no such service limit. Strides of 63, 65, 97, 190, 194, 222 and 226 lines
+are 8 to 12 % slower than the model for the same kernels, against 2 % for a
+typical stride. That is not explained.
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
 over the run. Each row names its CU, vector AT or vector L1 TLB in `Location`.
@@ -164,8 +261,8 @@ over the run. Each row names its CU, vector AT or vector L1 TLB in `Location`.
 | `ta_address_stall_cycles` | CU cycles | Time spent presenting a ready address batch while the ROB link cannot accept it. |
 | `ta_write_data_stall_cycles` | vector AT cycles | Time a write payload is valid at the data input and cannot enter the payload queue. It can coincide with an address stall. |
 | `ta_data_exit_stall_cycles` | CU cycles | Time a ready write payload is held at TA's data exit because the link still holds the previous one. |
-| `td_busy_cycles` | CU cycles | From the batch leaving TA through its final register write. Includes the wait for the ROB and memory, the TD pipeline, and writeback. For a temporal store: from the handoff of its last address batch until its reply leaves TD. |
-| `td_tc_stall_cycles` | CU cycles | Cycles in which TD can take the oldest memory response and none enters it. A temporal store counts from the handoff of its last address batch until its single reply enters TD. |
+| `td_busy_cycles` | CU cycles | From the batch leaving TA through its final register write. Includes the wait for the ROB and memory, the TD pipeline, and writeback. For a store: from the handoff of its last address batch until its reply leaves TD. |
+| `td_tc_stall_cycles` | CU cycles | Cycles in which TD can take the oldest memory response and none enters it. A store counts from the handoff of its last address batch until its single reply enters TD. |
 | `l1v_tlb_transactions` | requests | Lookups processed by the vector L1 TLB, summed from hits, misses, and MSHR hits. Multiple requests can translate the same page. |
 
 For each CU and unit, overlapping batch intervals count once. TA and TD can

@@ -57,7 +57,7 @@ func (u *textureUnit) setAddressWait(blocked bool) {
 // further data stages; its latches are those stages plus the pair entries.
 func (u *textureUnit) queueStoreData(b *textureBatch) bool {
 	c := u.cu.comp
-	if c.Spec.Texture.StorePairEntries == 0 || b.NonTemporal || len(b.Members) == 0 || len(b.Members[0].Sectors) == 0 {
+	if c.Spec.Texture.StorePairEntries == 0 || len(b.Members) == 0 || len(b.Members[0].Sectors) == 0 {
 		return true
 	}
 	s := &u.state().StoreData

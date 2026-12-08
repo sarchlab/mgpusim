@@ -23,11 +23,17 @@ type Spec struct {
 	NumReqPerCycle, NumMSHREntries, MaxInFlightRequests int
 	DirLatency, BankLatency                             int
 	SetIndexing                                         cache.SetIndexing
-	// Temporal store egress. The zero values release each sector when its last
+	// Store egress. The zero values release each sector when its last
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
 	StoreBufferEntries  int // members of whole store instructions buffered before they drain
-	SectorIssueInterval int // cycles between sector writes to lines of one parity
+	SectorIssueInterval int // cycles between sector writes on the lower port
 	StoreAcksPerCycle   int // sectors of store members acknowledged upward per cycle
+	// Each set has one port for the lines it does not serve from a resident
+	// copy. It takes them in arrival order while the lower cache works on them:
+	// SetPortStoreCycles for a line of a store instruction and SetPortReadCycles
+	// for a non-temporal line read. Zero leaves that kind of access off the port.
+	SetPortStoreCycles int
+	SetPortReadCycles  int
 }
 
 func (s Spec) ByteSize() uint64 { return uint64(s.NumSets) * uint64(s.NumWays) << s.Log2BlockSize }
@@ -63,8 +69,9 @@ type transaction struct {
 	Address, Line, Size             uint64
 	Write, NT, Deferred, LookupDone bool
 	PendingSectors                  int
-	AckedSectors                    int // sectors already acknowledged upward at the store rate
-	UnsentSectors                   int // gathered sectors of this store member still in the store buffer
+	PortDoneAt                      uint64 // cycle its set's port has finished this line
+	AckedSectors                    int    // sectors already acknowledged upward at the store rate
+	UnsentSectors                   int    // gathered sectors of this store member still in the store buffer
 	FlushSectors                    bool
 	WorkTask                        uint64
 	WaitKind                        tasks.MilestoneKind
@@ -83,8 +90,10 @@ type State struct {
 	Directory         cache.DirectoryState
 	BankQueued        []int
 	SectorWrites      []sectorWrite
-	SectorIssueAt     [2]uint64         // next cycle a sector may leave for each line parity
-	StoreIssueAt      map[uint64]uint64 // next cycle a store instruction may send a sector
+	SectorIssueAt     uint64               // next cycle a sector may leave on the lower write port
+	SetPortFreeAt     []uint64             // cycle each set's port has finished the accesses it has taken
+	StorePorts        map[uint64]storePort // port turns of the store instructions whose members still arrive
+	StoreIssueAt      map[uint64]uint64    // next cycle a store instruction may send a sector
 	SectorMembersSeen map[uint64]int
 	StoreMembersSeen  map[uint64]int // members of a whole-store gather that have arrived
 	Active            []transaction
@@ -103,7 +112,8 @@ func (s *State) Initialize(c *Comp) {
 	if v.Freq <= 0 || v.NumSets < 1 || v.NumWays < 1 || v.NumBanks < 1 ||
 		v.NumReqPerCycle < 1 || v.NumMSHREntries < 1 || v.MaxInFlightRequests < 1 ||
 		v.DirLatency < 1 || v.BankLatency < 0 || v.Log2BlockSize >= 63 ||
-		v.StoreBufferEntries < 0 || v.SectorIssueInterval < 0 || v.StoreAcksPerCycle < 0 {
+		v.StoreBufferEntries < 0 || v.SectorIssueInterval < 0 || v.StoreAcksPerCycle < 0 ||
+		v.SetPortStoreCycles < 0 || v.SetPortReadCycles < 0 {
 		panic("invalid vector L1 configuration")
 	}
 	if uint64(v.NumSets) > ((^uint64(0) >> v.Log2BlockSize) / uint64(v.NumWays)) {
@@ -116,6 +126,7 @@ func (s *State) Initialize(c *Comp) {
 		panic(err)
 	}
 	s.BankQueued = make([]int, v.NumBanks)
+	s.SetPortFreeAt = make([]uint64, v.NumSets)
 	cache.DirectoryReset(&s.Directory, v.NumSets, v.NumWays, 1<<v.Log2BlockSize)
 }
 func (m *Middlewares) Initialize(c *Comp) {
@@ -136,7 +147,7 @@ func decode(msg messaging.Msg, log2 uint64) transaction {
 		t.PID, t.Address, t.Size, t.Write = p.PID, p.Address, uint64(len(p.Data)), true
 	case vectorcacheprotocol.SectorWriteReq:
 		t.PID, t.Address, t.Size, t.Write = p.Write.PID, p.Write.Address, uint64(len(p.Write.Data)), true
-		t.FlushSectors = p.Flush
+		t.FlushSectors, t.NT = p.Flush, p.NonTemporal
 	case vectorcacheprotocol.NTWriteReq:
 		t.PID, t.Address, t.Size, t.Write, t.NT = p.PID, p.Address, uint64(len(p.Data)), true, true
 	default:

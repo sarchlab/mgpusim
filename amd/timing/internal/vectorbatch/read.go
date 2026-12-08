@@ -17,9 +17,10 @@ type ReadReq struct {
 
 // SectorWriteReq carries one sector selection per original write member.
 type SectorWriteReq struct {
-	PayloadID uint64 // Matches a separately transported temporal store payload when nonzero.
-	Members   []batchmemprotocol.Member[memprotocol.WriteReq]
-	Sectors   [][]vectorcacheprotocol.StoreSector
+	PayloadID   uint64 // Matches a separately transported store payload when nonzero.
+	Members     []batchmemprotocol.Member[memprotocol.WriteReq]
+	Sectors     [][]vectorcacheprotocol.StoreSector
+	NonTemporal bool
 }
 
 // WithStoreSectors adds the sector membership of each write. A nonzero payloadID
@@ -27,11 +28,19 @@ type SectorWriteReq struct {
 func WithStoreSectors(
 	batch messaging.Msg, sectors [][]vectorcacheprotocol.StoreSector, payloadID uint64,
 ) messaging.Msg {
-	writes := batch.Payload.(batchmemprotocol.BatchWriteReq)
-	if len(sectors) != len(writes.Members) {
+	p := SectorWriteReq{Sectors: sectors, PayloadID: payloadID}
+	switch writes := batch.Payload.(type) {
+	case batchmemprotocol.BatchWriteReq:
+		p.Members = writes.Members
+	case NTWriteReq:
+		p.Members, p.NonTemporal = writes.Members, true
+	default:
+		panic("not a vector store")
+	}
+	if len(sectors) != len(p.Members) {
 		panic("vector store sector selections do not match its members")
 	}
-	batch.Payload = SectorWriteReq{Members: writes.Members, Sectors: sectors, PayloadID: payloadID}
+	batch.Payload = p
 	return batch
 }
 
@@ -72,6 +81,9 @@ func WithNonTemporal(batch messaging.Msg) messaging.Msg {
 		batch.Payload = p
 	case batchmemprotocol.BatchReadReq:
 		batch.Payload = ReadReq{Members: p.Members, NonTemporal: true}
+	case SectorWriteReq:
+		p.NonTemporal = true
+		batch.Payload = p
 	case batchmemprotocol.BatchWriteReq:
 		batch.Payload = NTWriteReq(p)
 	default:
@@ -83,6 +95,8 @@ func WithNonTemporal(batch messaging.Msg) messaging.Msg {
 func IsNonTemporal(batch messaging.Msg) bool {
 	switch p := batch.Payload.(type) {
 	case ReadReq:
+		return p.NonTemporal
+	case SectorWriteReq:
 		return p.NonTemporal
 	case NTWriteReq:
 		return true

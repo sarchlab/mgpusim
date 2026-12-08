@@ -47,3 +47,23 @@ func TestStoreSectorWireTypes(t *testing.T) {
 		t.Fatal("accepted a read member in a sector write")
 	}
 }
+
+// A store keeps its sectors and its non-temporal hint in either order of marking.
+func TestNonTemporalStoreKeepsItsSectors(t *testing.T) {
+	line := messaging.Msg{ID: 1, Src: "CU.Vector", Dst: "ROB.Top", TrafficBytes: 4,
+		Payload: memprotocol.WriteReq{Address: 128, Data: []byte{1}, DirtyMask: []bool{true}}}
+	sectors := [][]vectorcacheprotocol.StoreSector{{{ID: 3, Members: 1}}}
+	if IsNonTemporal(WithStoreSectors(Request(2, []messaging.Msg{line}), sectors, 7)) {
+		t.Fatal("a temporal store became non-temporal")
+	}
+	for _, env := range []messaging.Msg{
+		WithNonTemporal(WithStoreSectors(Request(2, []messaging.Msg{line}), sectors, 7)),
+		WithStoreSectors(WithNonTemporal(Request(2, []messaging.Msg{line})), sectors, 7),
+	} {
+		p, ok := env.Payload.(SectorWriteReq)
+		if !ok || !p.NonTemporal || !IsNonTemporal(env) || p.PayloadID != 7 || !reflect.DeepEqual(p.Sectors, sectors) ||
+			len(Requests(env)) != 1 {
+			t.Fatalf("NT sector store %+v", env.Payload)
+		}
+	}
+}

@@ -30,7 +30,7 @@ func (m *pipeline) step(now uint64) bool {
 	if c.State.Paused {
 		return progress
 	}
-	progress = m.respond() || progress
+	progress = m.respond(now) || progress
 	for range c.Spec.NumReqPerCycle {
 		if !m.receive() {
 			break
@@ -56,7 +56,7 @@ func (m *pipeline) step(now uint64) bool {
 			continue
 		}
 		// Directory issues in FIFO order just like the temporal L1 it replaces.
-		if t.ReadyAt > now || issued == c.Spec.NumReqPerCycle || !m.issue(i) {
+		if t.ReadyAt > now || issued == c.Spec.NumReqPerCycle || !m.issue(i, now) {
 			break
 		}
 		if t.LowerID != 0 {
@@ -112,7 +112,7 @@ func (m *pipeline) wake(cycle uint64) {
 	m.c.TickAt(timing.VTimeInPicoSec(cycle) * m.c.Spec.Freq.Period())
 }
 
-func (m *pipeline) issue(idx int) bool {
+func (m *pipeline) issue(idx int, now uint64) bool {
 	c := m.c
 	s := &c.State
 	t := &s.Active[idx]
@@ -129,7 +129,7 @@ func (m *pipeline) issue(idx int) bool {
 	set, way, hit := c.Spec.SetIndexing.Lookup(&s.Directory, c.Spec.NumSets, 1<<c.Spec.Log2BlockSize, t.PID, t.Line)
 	t.Set, t.Way = set, way
 	if t.NT {
-		return m.bypass(t, hit)
+		return m.bypass(t, hit, now)
 	}
 	if !hit && !t.Write {
 		return m.miss(t)
@@ -146,6 +146,7 @@ func (m *pipeline) issue(idx int) bool {
 		} else if !m.sendLower(t) {
 			return false
 		}
+		m.takeSetPort(t, now)
 		if !hit {
 			m.tag(t, "write-miss")
 			return true
@@ -212,13 +213,16 @@ func (m *pipeline) lineBlocked(idx int) bool {
 	return false
 }
 
-func (m *pipeline) bypass(t *transaction, hit bool) bool {
+func (m *pipeline) bypass(t *transaction, hit bool, now uint64) bool {
 	if hit && (m.block(t).IsLocked || m.block(t).ReadCount > 0) {
 		return m.blocked(t, tasks.MilestoneKindDependency, ".line")
 	}
-	if !m.sendLower(t) {
+	if w, ok := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq); ok {
+		m.gatherSectors(t, w)
+	} else if !m.sendLower(t) {
 		return false
 	}
+	m.takeSetPort(t, now)
 	if hit {
 		m.block(t).IsValid = false
 	}
@@ -427,13 +431,18 @@ func (m *pipeline) finishBank(t *transaction) {
 	}
 }
 
-func (m *pipeline) respond() bool {
+func (m *pipeline) respond(now uint64) bool {
 	c := m.c
 	n := 0
 	acks, acked := c.Spec.StoreAcksPerCycle, false
 	for i := 0; i < len(c.State.Active) && n < c.Spec.NumReqPerCycle; {
 		t := &c.State.Active[i]
 		if t.Phase != complete {
+			i++
+			continue
+		}
+		if t.PortDoneAt > now {
+			m.blocked(t, tasks.MilestoneKindHardwareResource, ".set_port")
 			i++
 			continue
 		}
