@@ -27,7 +27,7 @@ const (
 
 type Parameters struct {
 	PayloadKiB, WritersPerLine int
-	ConsumerBuffer             string
+	ConsumerBuffer, ConsumerOp string
 }
 
 func (p Parameters) Validate() error {
@@ -41,19 +41,22 @@ func (p Parameters) Validate() error {
 	if p.ConsumerBuffer != "same" && p.ConsumerBuffer != "other" {
 		return fmt.Errorf("consumer-buffer must be same or other")
 	}
+	if p.ConsumerOp != "" && p.ConsumerOp != "read" && p.ConsumerOp != "read_write" {
+		return fmt.Errorf("consumer-op must be read or read_write")
+	}
 	return nil
 }
 
 type State struct {
 	benchmarks.Progress
 	Parameters
-	Arch                              arch.Type
-	Context                           rt.Context
-	Queue                             rt.CommandQueue
-	GPUs                              []int
-	Unified                           bool
-	Producer, Other, Checksums        rt.Ptr
-	PayloadReadback, ChecksumReadback rt.HostBuffer
+	Arch                                             arch.Type
+	Context                                          rt.Context
+	Queue                                            rt.CommandQueue
+	GPUs                                             []int
+	Unified                                          bool
+	Producer, Other, Checksums                       rt.Ptr
+	PayloadReadback, OtherReadback, ChecksumReadback rt.HostBuffer
 }
 
 type Benchmark struct {
@@ -82,7 +85,11 @@ func (b *Benchmark) submit() error {
 		return fmt.Errorf("xcd_line_handoff requires one CDNA3 GPU")
 	}
 	producer := insts.LoadKernelCodeObjectFromBytes(object, "xcd_line_producer")
-	consumer := insts.LoadKernelCodeObjectFromBytes(object, "xcd_line_consumer")
+	consumerSymbol := "xcd_line_consumer"
+	if b.ConsumerOp == "read_write" {
+		consumerSymbol = "xcd_line_consumer_rmw"
+	}
+	consumer := insts.LoadKernelCodeObjectFromBytes(object, consumerSymbol)
 	if producer == nil || consumer == nil {
 		return fmt.Errorf("missing xcd_line_handoff kernel")
 	}
@@ -137,10 +144,27 @@ func (b *Benchmark) verify() error {
 	wantSums := make([]uint32, threads)
 	for i, v := range data {
 		want := uint32(i) ^ seed
+		wantSums[i%threads] += want
+		if b.ConsumerOp == "read_write" && b.ConsumerBuffer == "same" {
+			want++
+		}
 		if v != want {
 			return fmt.Errorf("producer word %d: got %#x, want %#x", i, v, want)
 		}
-		wantSums[i%threads] += want
+	}
+	if b.ConsumerOp == "read_write" {
+		if err := benchmarks.Read(b.runtime, b.OtherReadback, data); err != nil {
+			return err
+		}
+		for i, v := range data {
+			want := uint32(i) ^ seed
+			if b.ConsumerBuffer == "other" {
+				want++
+			}
+			if v != want {
+				return fmt.Errorf("control word %d: got %#x, want %#x", i, v, want)
+			}
+		}
 	}
 	sums := make([]uint32, threads)
 	if err := benchmarks.Read(b.runtime, b.ChecksumReadback, sums); err != nil {
@@ -177,6 +201,9 @@ func (b *Benchmark) Step() error {
 			return nil
 		}
 		b.PayloadReadback = benchmarks.Download(b.runtime, b.Queue, b.Producer, b.PayloadKiB*1024)
+		if b.ConsumerOp == "read_write" {
+			b.OtherReadback = benchmarks.Download(b.runtime, b.Queue, b.Other, b.PayloadKiB*1024)
+		}
 		b.ChecksumReadback = benchmarks.Download(b.runtime, b.Queue, b.Checksums, threads*4)
 		b.Phase++
 	case 2:
