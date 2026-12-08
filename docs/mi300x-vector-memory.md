@@ -231,6 +231,13 @@ With the private wave layout, where each wave has its own lines, sixteen waves
 of stores take 1072, 1173 and 1175 cycles for the three classes. The model
 gives 1024, 1024 and 1194: it is 12 % fast when every wave uses two sets.
 
+Non-temporal reads with byte strides below 128 B are not improved by the port.
+MI300X takes one cycle for each distinct line of a wave there (sixteen waves
+at 68 B read 34 lines each and take 543 cycles), unless the read return path
+is slower. The model sends one L2 read for each member of the instruction,
+and its 128 reads in flight limit sixteen waves to 864 cycles from 36 to
+116 B.
+
 Lane strides of 127, 129 and 254 lines are a different effect, which the model
 does not have. The per-channel TCC counters show every line of the wave in
 one L2 channel there: the channel number is an XOR of address bits 8 to 11
