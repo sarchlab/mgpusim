@@ -269,9 +269,7 @@ class PromoteTest(unittest.TestCase):
     def test_checked_in_references_promote_every_listed_benchmark(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
         promoted = {b: d["promote"] for b, d in definitions.items() if "promote" in d}
-        self.assertEqual(promoted, {b: p for b, p in PROMOTE.items() if b in definitions})
-        # Every listed benchmark except the vector-memory one has a checked-in reference.
-        self.assertEqual(set(PROMOTE) - set(promoted), {"grouped_memory_access"})
+        self.assertEqual(promoted, PROMOTE)
         for bench, param in promoted.items():
             self.assertIn(param, definitions[bench]["params"])
             self.assertNotEqual(param, definitions[bench]["scaling_param"])

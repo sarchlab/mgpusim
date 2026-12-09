@@ -310,8 +310,9 @@ def run_key(tag, run_id):
 def report_header(version, revision):
     return {
         "title": f"MGPUSim {version} MI300X calibration",
-        "description": f"Simulation commit {revision}. Each chart compares one dispatch "
-        "with its median timing on an MI300X.",
+        "description": f"Simulation commit {revision}. Each point records one dispatch: its "
+        "simulated time and its median MI300X timing. Benchmark charts sum the calls of "
+        "each kernel at each scaling value.",
         "live": True,  # Required by the schema; the database derives it from the run state.
         "groups": GROUPS,
     }
