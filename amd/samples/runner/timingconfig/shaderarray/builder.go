@@ -101,6 +101,7 @@ type Builder struct {
 	l1vTLBSets, l1vTLBWays    int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
+	l1vStores                 vectorcache.StoreObserver
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
@@ -316,6 +317,13 @@ func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Bui
 // WithL1VBankLatency sets the L1V cache bank latency in cycles.
 func (b Builder) WithL1VBankLatency(latency int) Builder {
 	b.l1vBankLatency = latency
+	return b
+}
+
+// WithL1VStoreObserver sets the observer of the stores that the dedicated
+// vector L1s send to their L2.
+func (b Builder) WithL1VStoreObserver(stores vectorcache.StoreObserver) Builder {
+	b.l1vStores = stores
 	return b
 }
 
@@ -927,7 +935,7 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 	}
 	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
 	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).
-		WithResources(vectorcache.Resources{Storage: storage}).Build(name)
+		WithResources(vectorcache.Resources{Storage: storage, Stores: b.l1vStores}).Build(name)
 	for _, p := range []string{"Top", "Bottom", "Control"} {
 		b.buildPort(l1, p, cfg.NumReqPerCycle)
 	}

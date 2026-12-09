@@ -306,6 +306,12 @@ func (m *pipeline) startBank(t *transaction, now uint64) {
 	m.wake(t.ReadyAt)
 }
 
+func (m *pipeline) noteStore(address uint64) {
+	if stores := m.c.Resources.Stores; stores != nil {
+		stores.StoreIssued(address)
+	}
+}
+
 func (m *pipeline) sendLower(t *transaction) bool {
 	c := m.c
 	if t.Write && m.flushOlderSectors(t) {
@@ -318,6 +324,7 @@ func (m *pipeline) sendLower(t *transaction) bool {
 	if t.Write {
 		msg.Payload = t.writeRequest()
 		msg.TrafficBytes += int(t.Size)
+		m.noteStore(t.Address)
 	} else if t.NT {
 		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Address, AccessByteSize: t.Size}
 	} else {

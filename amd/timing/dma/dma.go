@@ -96,8 +96,13 @@ type State struct {
 
 func (s *State) Initialize(*Comp) { s.PendingTaskIDs = make(map[uint64]uint64) }
 
-// Resources is empty; all routing configuration belongs to Spec.
-type Resources struct{}
+// HostWriteObserver is told the address range of every host-to-device copy
+// when the engine starts it.
+type HostWriteObserver interface{ HostWrote(address, length uint64) }
+
+// Resources holds the optional observer of host-to-device copies; all
+// routing configuration belongs to Spec.
+type Resources struct{ HostWrites HostWriteObserver }
 
 // Comp is a DMAEngine component. A DMAEngine is responsible for accessing
 // data that does not belong to the GPU that the DMAEngine works in.
@@ -362,6 +367,9 @@ func (m *dmaMiddleware) parseMemCopyH2D(
 	offset := uint64(0)
 	lengthLeft := uint64(len(req.Payload.(protocol.MemCopyH2DReq).SrcBuffer))
 	addr := req.Payload.(protocol.MemCopyH2DReq).DstAddress
+	if observer := m.comp.Resources.HostWrites; observer != nil {
+		observer.HostWrote(addr, lengthLeft)
+	}
 
 	for lengthLeft > 0 {
 		addrUnitFirstByte := addr & (^uint64(0) << spec.Log2AccessSize)

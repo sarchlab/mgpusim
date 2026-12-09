@@ -185,3 +185,92 @@ func TestControlPortsMustMatchRegisteredSlicesExactlyOnce(t *testing.T) {
 		t.Fatal("accepted duplicate control port in the directory")
 	}
 }
+
+func coldDies() *Directory {
+	d := NewDirectory(sim.MakeBuilder().Build(), "XCDs", 2, 128, 128).WithPresence(64, 0)
+	d.AddSlice(0, "X0.Bottom", "X0.Control")
+	d.AddSlice(1, "X1.Bottom", "X1.Control")
+	return d
+}
+
+func TestHostWrittenSectorsAreColdUntilAnXCDTouchesThem(t *testing.T) {
+	d := coldDies()
+	if d.TakeCold(0) {
+		t.Fatal("a sector is cold before any host copy")
+	}
+	// A copy of 200 bytes at 100 touches the sectors at 64, 128, 192 and 256.
+	d.HostWrote(100, 200)
+	d.HostWrote(1<<20, 0)
+	if d.TakeCold(0) || d.TakeCold(320) || d.TakeCold(1<<20) {
+		t.Fatal("a sector outside the copy is cold")
+	}
+	// The first access of an XCD warms the sector.
+	if !d.TakeCold(127) || d.TakeCold(64) {
+		t.Fatal("the first access takes the cold sector, the second finds it warm")
+	}
+	var b bytes.Buffer
+	if err := d.SaveCheckpoint(&b); err != nil {
+		t.Fatal(err)
+	}
+	d = coldDies()
+	if err := d.LoadCheckpoint(&b); err != nil {
+		t.Fatal(err)
+	}
+	// A writeback of an XCD warms the sector it writes; a peer GPU's write does not.
+	d.Record("X1.Bottom", 130)
+	d.Record("RDMA", 200)
+	if d.TakeCold(128) || !d.TakeCold(192) || !d.TakeCold(256) || d.TakeCold(256) {
+		t.Fatal("cold sectors after the restore: want 192 and 256 only")
+	}
+	// A full invalidation of the L2s does not bring the data into the cache.
+	d.HostWrote(4096, 64)
+	d.Cleared()
+	if !d.TakeCold(4096) {
+		t.Fatal("a full invalidation warmed a host-written sector")
+	}
+	// A second copy makes a warm sector cold again.
+	d.HostWrote(4096, 1)
+	if !d.TakeCold(4100) {
+		t.Fatal("a second host copy left the sector warm")
+	}
+}
+
+func TestStoringLastsUntilTheWriteback(t *testing.T) {
+	d := twoDies()
+	if d.Storing(130) {
+		t.Fatal("a line is stored before any store")
+	}
+	d.Stores(0).StoreIssued(130)
+	d.Stores(1).StoreIssued(200)
+	if !d.Storing(128) || !d.Storing(255) || d.Storing(0) || d.Storing(256) {
+		t.Fatal("the stored line is the 128-byte line of the address")
+	}
+	// A peer GPU's write and another line's writeback leave the store.
+	d.Record("RDMA", 128)
+	d.Record("X0.Bottom", 0)
+	if !d.Storing(128) {
+		t.Fatal("an unrelated write ended the store")
+	}
+	var b bytes.Buffer
+	if err := d.SaveCheckpoint(&b); err != nil {
+		t.Fatal(err)
+	}
+	d = twoDies()
+	if err := d.LoadCheckpoint(&b); err != nil {
+		t.Fatal(err)
+	}
+	// The line is stored until both XCDs have written it back.
+	d.Record("X0.Bottom", 192)
+	if !d.Storing(128) {
+		t.Fatal("the store of XCD 1 was lost")
+	}
+	d.Record("X1.Bottom", 128)
+	if d.Storing(128) {
+		t.Fatal("a written-back line is still stored")
+	}
+	d.Stores(1).StoreIssued(512)
+	d.Cleared()
+	if d.Storing(512) {
+		t.Fatal("a full invalidation left a store")
+	}
+}

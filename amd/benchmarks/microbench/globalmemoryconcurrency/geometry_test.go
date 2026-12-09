@@ -36,6 +36,30 @@ func TestFixedGeometry(t *testing.T) {
 	}
 }
 
+func TestCustomGeometry(t *testing.T) {
+	// The cfd5 launch of 8 MiB, a payload size outside the sweep with three
+	// field planes, and sixteen groups that loop over 20 MiB.
+	for _, tc := range []struct {
+		bytes int
+		grid  string
+		want  geometry
+	}{
+		{8 << 20, "custom:1639:419456:419456", geometry{1639, 419456, 419456}},
+		{20 << 20, "custom:6827:1747648:1747648", geometry{6827, 1747648, 1747648}},
+		{20 << 20, "custom:16:5242880:4096", geometry{16, 5242880, 4096}},
+	} {
+		got, err := (Parameters{tc.bytes, tc.grid, "read"}).geometry()
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %+v, %v", tc.grid, got, err)
+		}
+	}
+	cfd, _ := (Parameters{8 << 20, "cfd5", "read"}).geometry()
+	custom, _ := (Parameters{8 << 20, "custom:1639:419456:419456", "read"}).geometry()
+	if cfd != custom {
+		t.Errorf("the custom geometry %+v differs from cfd5 %+v", custom, cfd)
+	}
+}
+
 func TestInvalidParameters(t *testing.T) {
 	for _, p := range []Parameters{
 		{65535, "fixed8", "write"},
@@ -44,6 +68,13 @@ func TestInvalidParameters(t *testing.T) {
 		{136 << 20, "fixed8", "write"},
 		{65536, "fixed32", "read"},
 		{65536, "cfd5", "copy"},
+		{65536, "custom:8:16384", "read"},
+		{65536, "custom:0:16384:2048", "read"},
+		{65536, "custom:8:16384:100", "read"},
+		{65536, "custom:8:32768:2048", "read"},
+		{65000, "custom:8:64:2048", "read"},
+		{2 << 30, "custom:8:64:2048", "read"},
+		{65536, "custom:8:16384:2048", "copy"},
 	} {
 		if err := p.Validate(); err == nil {
 			t.Errorf("accepted invalid parameters %+v", p)

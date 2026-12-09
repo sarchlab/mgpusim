@@ -45,7 +45,15 @@ func DefaultSpec() Spec {
 		SetIndexing: cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}}
 }
 
-type Resources struct{ Storage *mem.Storage }
+// StoreObserver is told the address of every store this cache sends to its
+// lower cache. The lower cache holds the stored bytes from then on.
+type StoreObserver interface{ StoreIssued(address uint64) }
+
+// Resources holds the line storage and, optionally, the observer of stores.
+type Resources struct {
+	Storage *mem.Storage
+	Stores  StoreObserver
+}
 type Ports struct {
 	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol.responder"`
 	Bottom  messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`

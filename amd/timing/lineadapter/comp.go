@@ -33,6 +33,17 @@ type Spec struct {
 	// forwarded as without the option. A combined write that leaves counts
 	// against Width like a fragment taken from Top in that cycle.
 	CombineWrites bool `json:"combine_writes"`
+	// ColdReadInterval and ColdReadLatency serve the first read of a lower
+	// line that the host wrote (Resources.XCDDirectory) as the memory behind
+	// the lower cache would. Such reads take turns, one every
+	// ColdReadInterval cycles in arrival order, and a read leaves for the
+	// lower cache ColdReadLatency cycles after its turn. A later read of the
+	// line leaves with it. Other requests pass the reads that wait. The fetch
+	// of a line that an XCD is storing to is not served this way: the modeled
+	// L2 allocates a stored line without reading memory. Both zero serve
+	// every read at once.
+	ColdReadInterval int `json:"cold_read_interval"`
+	ColdReadLatency  int `json:"cold_read_latency"`
 }
 
 func DefaultSpec() Spec {
@@ -92,6 +103,25 @@ type State struct {
 	Waiting       map[uint64]combinedWrite
 	Ready         []uint64
 	Combined      map[uint64]combinedGroup
+
+	// The fields below are used with Spec.ColdReadInterval and
+	// Spec.ColdReadLatency. ColdReads holds the read fragments that wait for
+	// the memory, ordered by the cycle in which they leave. NextTurn is the
+	// first cycle in which a cold read can take a turn. ColdLines maps a
+	// lower line with a cold read in ColdReads to the cycle in which that
+	// read leaves. Every entry belongs to a fragment of one of the at most
+	// Spec.MaxOutstanding requests in Parents.
+	ColdReads []coldRead
+	NextTurn  uint64
+	ColdLines map[uint64]uint64
+}
+
+// coldRead is a read fragment that leaves for the lower cache in the cycle
+// SendAt.
+type coldRead struct {
+	PID      vm.PID
+	Fragment fragment
+	SendAt   uint64
 }
 
 type Resources struct{ XCDDirectory *xcd.Directory }
@@ -104,7 +134,8 @@ type Middlewares struct{ Forward *forwarder }
 type forwarder struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
-	if c.Spec.LowerLineBytes <= 0 || c.Spec.Width <= 0 || c.Spec.MaxOutstanding <= 0 {
+	if c.Spec.LowerLineBytes <= 0 || c.Spec.Width <= 0 || c.Spec.MaxOutstanding <= 0 ||
+		c.Spec.ColdReadInterval < 0 || c.Spec.ColdReadLatency < 0 {
 		panic("invalid line adapter configuration")
 	}
 	if len(c.Spec.LowerMemory.Destinations) > 0 {
@@ -131,25 +162,96 @@ func spansDestinations(routes mem.AddressMapper, lower uint64) bool {
 	return routes.RangeHigh != 0 && (routes.RangeLow%lower != 0 || routes.RangeHigh%lower != 0)
 }
 func (m *forwarder) Handle(timing.Event) bool { return m.Tick() }
-func (m *forwarder) Tick() bool {
+func (m *forwarder) Tick() bool               { return m.step(m.c.Spec.Freq.Cycle(m.c.CurrentTime())) }
+
+// step is one cycle of the adapter, the cycle now of its clock.
+func (m *forwarder) step(now uint64) bool {
 	progress := false
 	for i := 0; i < m.c.Spec.Width && m.respond(); i++ {
 		progress = true
 	}
-	// Combined writes and the fragments of the requests at Top share Width. A
-	// combined write leaves before the requests still at Top, so a fill at
-	// Top follows the write it waited for.
+	// Combined writes, cold reads whose time has come and the fragments of
+	// the requests at Top share Width. A combined write leaves before the
+	// requests still at Top, so a fill at Top follows the write it waited for.
 	issued := 0
 	for ; issued < m.c.Spec.Width && m.sendCombined(); issued++ {
 		progress = true
 	}
-	for ; issued < m.c.Spec.Width && m.issue(); issued++ {
+	for ; issued < m.c.Spec.Width && m.sendCold(now); issued++ {
+		progress = true
+	}
+	for ; issued < m.c.Spec.Width && m.issue(now); issued++ {
+		progress = true
+	}
+	// A cold read that leaves in the cycle it arrived, with no latency.
+	for ; issued < m.c.Spec.Width && m.sendCold(now); issued++ {
 		progress = true
 	}
 	return progress
 }
 
-func (m *forwarder) issue() bool {
+// holdCold decides whether the read fragment f waits for the memory, and if
+// so puts it among the cold reads. A fragment waits when it is the first
+// access of an XCD to a sector the host wrote, unless an XCD is storing to
+// its line, and when a cold read of its lower line is waiting already.
+func (m *forwarder) holdCold(read memprotocol.ReadReq, f fragment, now uint64) bool {
+	c := m.c
+	s := &c.State
+	directory := c.Resources.XCDDirectory
+	if directory == nil || (c.Spec.ColdReadInterval == 0 && c.Spec.ColdReadLatency == 0) {
+		return false
+	}
+	line := m.lowerLine(f.Address)
+	// Any access of an XCD warms the sector, the fetch for a store included.
+	cold := directory.TakeCold(f.Address) && !directory.Storing(f.Address)
+	sendAt, waiting := s.ColdLines[line]
+	if !cold && !waiting {
+		return false
+	}
+	if cold {
+		turn := max(now, s.NextTurn)
+		s.NextTurn = turn + uint64(c.Spec.ColdReadInterval)
+		// A line with two cold sectors leaves when the later of them has come.
+		sendAt = max(sendAt, turn+uint64(c.Spec.ColdReadLatency))
+		if s.ColdLines == nil {
+			s.ColdLines = make(map[uint64]uint64)
+		}
+		s.ColdLines[line] = sendAt
+	}
+	at := len(s.ColdReads)
+	for at > 0 && s.ColdReads[at-1].SendAt > sendAt {
+		at--
+	}
+	s.ColdReads = slices.Insert(s.ColdReads, at, coldRead{PID: read.PID, Fragment: f, SendAt: sendAt})
+	return true
+}
+
+// sendCold issues the cold read that leaves first once its cycle has come,
+// and otherwise wakes the adapter for that cycle.
+func (m *forwarder) sendCold(now uint64) bool {
+	c := m.c
+	s := &c.State
+	if len(s.ColdReads) == 0 {
+		return false
+	}
+	r := s.ColdReads[0]
+	if now < r.SendAt {
+		c.TickAt(timing.VTimeInPicoSec(r.SendAt) * c.Spec.Freq.Period())
+		return false
+	}
+	if !c.Ports.Bottom.CanSend() {
+		return false
+	}
+	s.ColdReads = s.ColdReads[1:]
+	if line := m.lowerLine(r.Fragment.Address); s.ColdLines[line] <= r.SendAt {
+		delete(s.ColdLines, line)
+	}
+	m.send(memprotocol.ReadReq{PID: r.PID, Address: r.Fragment.Address, AccessByteSize: uint64(r.Fragment.Size)},
+		r.Fragment)
+	return true
+}
+
+func (m *forwarder) issue(now uint64) bool {
 	c := m.c
 	req, ok := c.Ports.Top.PeekIncoming()
 	if !ok || !c.Ports.Bottom.CanSend() {
@@ -173,9 +275,9 @@ func (m *forwarder) issue() bool {
 	write, isWrite := piece.(memprotocol.WriteReq)
 	f := fragment{ParentID: req.ID, Offset: offset, Size: bytes, Address: address,
 		Written: isWrite && (write.DirtyMask == nil || slices.Contains(write.DirtyMask, true))}
-	if join {
+	if read, isRead := piece.(memprotocol.ReadReq); join {
 		m.combine(write, f)
-	} else {
+	} else if !isRead || !m.holdCold(read, f, now) {
 		m.send(piece, f)
 	}
 	s.NextOffset = offset + bytes

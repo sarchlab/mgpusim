@@ -5,6 +5,7 @@ package globalmemoryconcurrency
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 const (
@@ -32,11 +33,14 @@ func (p Parameters) Validate() error {
 }
 
 func (p Parameters) geometry() (geometry, error) {
-	if !supportsPayload(p.PayloadBytes) {
-		return geometry{}, fmt.Errorf("unsupported payload size %d", p.PayloadBytes)
-	}
 	if !slices.Contains([]string{"read", "write", "control_read", "control_write"}, p.Operation) {
 		return geometry{}, fmt.Errorf("unsupported operation %q", p.Operation)
+	}
+	if strings.HasPrefix(p.Grid, "custom:") {
+		return p.customGeometry()
+	}
+	if !supportsPayload(p.PayloadBytes) {
+		return geometry{}, fmt.Errorf("unsupported payload size %d", p.PayloadBytes)
 	}
 	words := p.PayloadBytes / 4
 	groups := 0
@@ -56,6 +60,26 @@ func (p Parameters) geometry() (geometry, error) {
 		return geometry{}, fmt.Errorf("unsupported grid %q", p.Grid)
 	}
 	return geometry{groups, words, groups * blockSize}, nil
+}
+
+// customGeometry parses "custom:GROUPS:FIRST:STEP": the number of work-groups
+// and the kernel's first_limit and step_words arguments, in words. It serves
+// launches outside the release sweep: other payload sizes, field counts and
+// group counts. Every wave stays whole, as in the release grids. A write must
+// still cover the payload for its verification to pass.
+func (p Parameters) customGeometry() (geometry, error) {
+	var g geometry
+	if n, err := fmt.Sscanf(p.Grid, "custom:%d:%d:%d", &g.groups, &g.firstLimit, &g.stepWords); n != 3 || err != nil {
+		return geometry{}, fmt.Errorf("unsupported grid %q", p.Grid)
+	}
+	if p.PayloadBytes <= 0 || p.PayloadBytes%(4*waveSize) != 0 || p.PayloadBytes > 1<<30 {
+		return geometry{}, fmt.Errorf("unsupported payload size %d", p.PayloadBytes)
+	}
+	if g.groups <= 0 || g.stepWords <= 0 || g.stepWords%waveSize != 0 ||
+		g.firstLimit < 0 || g.firstLimit%waveSize != 0 || g.firstLimit > p.PayloadBytes/4 {
+		return geometry{}, fmt.Errorf("unsupported grid %q", p.Grid)
+	}
+	return g, nil
 }
 
 func payloadValue(i int) uint32 { return uint32(i) ^ 0x5a5a5a5a }

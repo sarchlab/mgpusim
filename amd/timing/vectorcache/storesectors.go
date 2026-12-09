@@ -249,6 +249,7 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 		msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom.Find(w.Write.Address),
 			Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
 		w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
+		m.noteStore(w.Write.Address)
 		c.Ports.Bottom.Send(msg)
 		for j := range c.State.Active {
 			if t := &c.State.Active[j]; slices.Contains(w.Members, t.Request.ID) {
