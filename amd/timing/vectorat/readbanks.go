@@ -63,3 +63,42 @@ func batchReadReplays(spec Spec, g *group) int {
 	}
 	return replays
 }
+
+// quadPositionWords is the size of a return position in dwords: lanes of a
+// quad whose data sit at the same 8-byte position of their lines take turns.
+const quadPositionWords = 2
+
+// quadReadTurns is the number of cycles the return path spends on the quad
+// of a multi-dword load: one for each of its lines that needs the same
+// position. Lanes at different positions, and lanes of one line, return
+// together.
+func quadReadTurns(g *group) int {
+	var lines [1 << 6]uint8
+	turns := 1
+	for _, s := range g.Slots {
+		var seen uint64
+		for _, word := range s.Words {
+			pos := word / quadPositionWords
+			if pos >= uint64(len(lines)) || seen&(1<<pos) != 0 {
+				continue
+			}
+			seen |= 1 << pos
+			lines[pos]++
+			turns = max(turns, int(lines[pos]))
+		}
+	}
+	return turns
+}
+
+// reserveQuadRead takes the return path for a completed quad. The path
+// returns one quad at a time, in the order their data arrive, and does not
+// use the dword banks of one-dword loads. Its first cycle can overlap the
+// cache-return cycle, as with the banks.
+func (m *pipeline) reserveQuadRead(g *group) timing.VTimeInPicoSec {
+	c := m.c
+	period := c.Spec.Freq.Period()
+	turns := timing.VTimeInPicoSec(quadReadTurns(g))
+	at := max(c.CurrentTime(), c.State.QuadReadFreeAt)
+	c.State.QuadReadFreeAt = at + turns*period
+	return at + (turns-1)*period
+}

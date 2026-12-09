@@ -17,6 +17,28 @@ type sectorWrite struct {
 	Write                          memprotocol.WriteReq
 	Members                        []uint64
 	Ready                          bool
+	Follows                        bool // opened while the L1 still held another store's write of the sector
+}
+
+// followedSectorLanes is the number of lanes of a sector that the L1
+// acknowledges one by one when the sector follows another store's write of
+// it, one the lower cache has not acknowledged yet. MI300X, sixteen waves
+// storing to the same bytes at two acknowledgements per cycle: 32 cycles per
+// wave with four or more lanes of 4 to 16 B in each 64 B (strides of 16 to
+// 28 B, and packed dwordx4), and 24 with the twelve sectors of a wave at
+// 12 B. Waves that store to their own bytes are not held to that rate: 20 to
+// 28 cycles per wave at 20 to 28 B, the cycle per sector of the write port,
+// and 16 for a stream of packed dwordx4.
+const followedSectorLanes = 4
+
+// followAcks is what a member owes at the store rate for a sector that
+// follows another store's write: one acknowledgement, and for the first
+// member of the sector one more for each lane the members do not count.
+func followAcks(sector vectorcacheprotocol.StoreSector, first bool) int {
+	if !first {
+		return 1
+	}
+	return 1 + max(0, min(sector.Lanes, followedSectorLanes)-sector.Members)
 }
 
 // With StoreBufferEntries the L1 store buffer holds a store instruction until
@@ -41,6 +63,9 @@ func (m *pipeline) gatherSectors(t *transaction, req vectorcacheprotocol.SectorW
 		w.mergeBytes(req.Write, lo, end)
 		w.Members = append(w.Members, t.Request.ID)
 		seen := c.State.SectorMembersSeen[sector.ID] + 1
+		if w.Follows {
+			t.FollowAcks += followAcks(sector, seen == 1)
+		}
 		if seen == sector.Members {
 			delete(c.State.SectorMembersSeen, sector.ID)
 			w.Ready = !m.storeBuffer() || sector.Store == 0
@@ -83,6 +108,7 @@ func (w *sectorWrite) mergeBytes(src memprotocol.WriteReq, lo, end int) {
 func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSector, lo, end int) *sectorWrite {
 	s := &m.c.State
 	addr := t.Address + uint64(lo)
+	follows := false
 	for i := len(s.SectorWrites) - 1; i >= 0; i-- {
 		w := &s.SectorWrites[i]
 		if w.Write.Address != addr || w.Write.PID != t.PID {
@@ -94,9 +120,11 @@ func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSe
 		// A different store now writes the same physical sector. Do not
 		// reorder its bytes past a previously gathered write.
 		w.Ready = true
+		follows = w.Follows || w.Group != sector.ID
 		break
 	}
 	s.SectorWrites = append(s.SectorWrites, sectorWrite{Group: sector.ID, Store: sector.Store, ParentTask: t.InTask,
+		Follows: follows,
 		Write: memprotocol.WriteReq{
 			Address: addr, PID: t.PID, Data: make([]byte, end-lo), DirtyMask: make([]bool, end-lo),
 		}})

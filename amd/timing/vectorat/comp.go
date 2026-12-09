@@ -89,6 +89,7 @@ type group struct {
 	NextRound, Rounds, Completed int
 	DataReadyAt                  timing.VTimeInPicoSec
 	TranslatedAt                 timing.VTimeInPicoSec // latest translation of this batch's lookups
+	Quad                         bool                  // four consecutive lanes of a multi-dword load
 }
 
 // issued reports that every member has left for L1 (or has already replied).
@@ -115,6 +116,7 @@ type State struct {
 	Groups         []group
 	StoreFlushes   []messaging.Msg
 	ReadBankFreeAt []timing.VTimeInPicoSec
+	QuadReadFreeAt timing.VTimeInPicoSec // the return path has finished the quads it has taken
 	ControlState   controlState
 	PausedAt       timing.VTimeInPicoSec
 	Drain          messaging.Msg
@@ -181,6 +183,7 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 			}
 			g.Slots[i].Words = words
 		}
+		g.Quad = masked.Quad
 	}
 	if w, ok := env.Payload.(vectorbatch.SectorWriteReq); ok {
 		g.PayloadID = w.PayloadID

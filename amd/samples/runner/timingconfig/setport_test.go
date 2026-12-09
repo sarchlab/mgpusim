@@ -18,9 +18,18 @@ import (
 // and with 64 rounds and returns the cycles of one further round.
 func roundCycles(t *testing.T, build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark) int {
 	t.Helper()
+	return roundCyclesBetween(t, 8, 64, build)
+}
+
+// roundCyclesBetween runs a kernel with fewer and with more rounds and
+// returns the cycles of one further round.
+func roundCyclesBetween(
+	t *testing.T, fewer, more int, build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark,
+) int {
+	t.Helper()
 	var end [2]int64
 	var period int64
-	for i, rounds := range []int{8, 64} {
+	for i, rounds := range []int{fewer, more} {
 		p := buildStandaloneGPU(t, "mi300x", 21, false, func(b gpubuilder.GPUBuilder) gpubuilder.GPUBuilder {
 			return b.(mi300x.Builder).WithNumShaderArray(mi300x.NumXCD).WithNumCUPerShaderArray(1)
 		})
@@ -38,7 +47,7 @@ func roundCycles(t *testing.T, build func(rt *gpuruntime.Runtime, rounds int) be
 		end[i] = int64(p.sim.Engine().CurrentTime())
 		period = int64(p.gpu.CommandProcessor.Spec.Freq.Period())
 	}
-	return int((end[1] - end[0]) / 56 / period)
+	return int((end[1] - end[0]) / int64(more-fewer) / period)
 }
 
 // The lines of a wave fall in the four sets of the vector L1 by their line

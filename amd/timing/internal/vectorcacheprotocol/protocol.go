@@ -20,12 +20,15 @@ const StoreSectorBytes = 64
 // write the same sector. Offset is relative to the member's cache line; ID
 // survives translation and the ROB's replacement of individual request IDs.
 // Store names the instruction, which has StoreMembers line members in all.
+// Lanes is the number of lanes of the instruction whose data begin in the
+// sector.
 type StoreSector struct {
 	ID           uint64
 	Offset       int
 	Members      int
 	Store        uint64
 	StoreMembers int
+	Lanes        int
 }
 
 type SectorWriteReq struct {

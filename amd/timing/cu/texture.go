@@ -36,14 +36,20 @@ type TextureSpec struct {
 	// FairIssue serves wavefronts waiting to issue a vector memory instruction
 	// least-recently-served first instead of by SIMD turn and pool order.
 	FairIssue bool `json:"fair_issue"`
+	// WideQuads issues a load or store of two to four dwords per lane in
+	// groups of four consecutive lanes, also when the lanes are contiguous.
+	WideQuads bool `json:"wide_quads"`
 	// A store's payload leaves TA StoreDataLatency cycles after its
 	// address stage. With StoreDataSerial the vector AT keeps StoreDataEntries
 	// payloads in order and serves one at a time when its address reaches the
 	// L1 data banks: a cycle per line at its busiest dword position and, with
 	// StoreLanesPerBeat, at least a cycle per that many lanes.
-	StoreDataLatency  int  `json:"store_data_latency"`
-	StoreDataSerial   bool `json:"store_data_serial"`
-	StoreLanesPerBeat int  `json:"store_lanes_per_beat"`
+	// StoreDataWaitEntries payloads can wait behind a held data exit before
+	// TA stops admitting store batches.
+	StoreDataLatency     int  `json:"store_data_latency"`
+	StoreDataSerial      bool `json:"store_data_serial"`
+	StoreLanesPerBeat    int  `json:"store_lanes_per_beat"`
+	StoreDataWaitEntries int  `json:"store_data_wait_entries"`
 	// StoreReply sends one completion through TD per store instruction
 	// once every batch has been acknowledged. TD is busy on that store from its
 	// last address handoff. A zero-count wait sees the store StoreNoticeLatency
@@ -53,7 +59,8 @@ type TextureSpec struct {
 	// With StoreBufferEntries the vector L1 buffers that many members of whole
 	// store instructions and streams each instruction once all of it has
 	// arrived. Its lower write port takes a sector every StoreSectorInterval cycles
-	// and L1 acknowledges StoreAcksPerCycle member sectors per cycle.
+	// and L1 acknowledges StoreAcksPerCycle member sectors or lanes per cycle
+	// of the sectors that follow another store's write of the same bytes.
 	StoreBufferEntries  int `json:"store_buffer_entries"`
 	StoreSectorInterval int `json:"store_sector_interval"`
 	StoreAcksPerCycle   int `json:"store_acks_per_cycle"`
@@ -88,7 +95,8 @@ func (s TextureSpec) validate(limit int) {
 		panic("cu: negative vector read completion latency")
 	}
 	if min(s.StoreDataLatency, s.StoreNoticeLatency, s.StoreLanesPerBeat, s.StoreBufferEntries,
-		s.StoreSectorInterval, s.StoreAcksPerCycle, s.SetPortStoreCycles, s.SetPortReadCycles) < 0 ||
+		s.StoreSectorInterval, s.StoreAcksPerCycle, s.SetPortStoreCycles, s.SetPortReadCycles,
+		s.StoreDataWaitEntries) < 0 ||
 		(s.StoreNoticeLatency > 0 && !s.StoreReply) || (s.StoreLanesPerBeat > 0 && !s.StoreDataSerial) {
 		panic("cu: invalid vector store timing")
 	}
@@ -119,7 +127,8 @@ type textureMember struct {
 	Message      messaging.Msg
 	Destinations []textureDest
 	Sectors      []vectorcacheprotocol.StoreSector
-	StoreLanes   int // lanes with bytes in this store member
+	StoreLanes   int   // lanes with bytes in this store member
+	LaneStarts   []int // for a store: offset in the line of the first byte of each lane that begins here
 }
 
 // Duplicated lane reads of one word share its bank access. An unaligned
@@ -142,6 +151,7 @@ type textureBatch struct {
 	Wave           waveHandle
 	Members        []textureMember
 	NonTemporal    bool
+	Quad           bool // four consecutive lanes of a multi-dword access
 	StoreReply     bool // acknowledgement of a store that completes through one TD reply
 	FirstRead      bool // first real read batch of this instruction
 	ReadDepth      int  // on its last real read batch only
@@ -163,6 +173,8 @@ type textureState struct {
 	Wave                              waveHandle     // decoded wave waiting to generate addresses
 	Pending                           []textureBatch // unsent suffix of one wave
 	TA, TD                            queueing.FastPipeline[textureBatch]
+	Offered                           textureBatch          // on the ROB link, out of TA's last stage
+	OfferHeld                         bool                  // the link has not accepted Offered yet
 	Outstanding                       []textureBatch        // awaiting an in-order reply or local completion
 	StoreReplies                      int                   // stores awaiting TD after final TA handoff
 	PressureSent                      bool                  // sent a release notice for this credit stall
@@ -191,7 +203,7 @@ func (u *textureUnit) CanAcceptWave() bool     { return u.state().Wave == 0 && l
 func (u *textureUnit) AcceptWave(w *Wavefront) { u.state().Wave = u.cu.useWave(w) }
 func (u *textureUnit) IsIdle() bool {
 	s := u.state()
-	return u.CanAcceptWave() && s.TA.Size() == 0 && s.InFlight == 0 &&
+	return u.CanAcceptWave() && s.TA.Size() == 0 && !s.OfferHeld && s.InFlight == 0 &&
 		len(s.StoreData.Pending) == 0 && len(s.StoreData.Sent) == 0
 }
 
@@ -269,14 +281,11 @@ func (u *textureUnit) pipelineTask(inst uint64, name string) uint64 {
 
 func (u *textureUnit) issue() bool {
 	s := u.state()
-	b, ok := s.TA.Peek()
-	if !ok {
+	if s.OfferHeld {
 		return false
 	}
-	// A stalled data exit holds the stages between it and the address exit.
-	if b.PayloadID != 0 && s.StoreData.Ahead > u.cu.comp.Spec.Texture.StoreDataLatency &&
-		u.cu.comp.Spec.Texture.StoreDataLatency > 0 {
-		u.setAddressWait(false)
+	b, ok := s.TA.Peek()
+	if !ok {
 		return false
 	}
 	if wait := u.issueWait(b); wait != "" {
@@ -292,6 +301,33 @@ func (u *textureUnit) issue() bool {
 	for i, member := range b.Members {
 		msgs[i] = member.Message
 	}
+	envelope := u.envelope(&b, msgs)
+	for _, m := range msgs {
+		u.cu.startRequest(m, c.State.InstTasks[b.Inst])
+	}
+	u.cu.startRequest(envelope, c.State.InstTasks[b.Inst])
+	port := u.port()
+	port.Send(envelope)
+	if _, holdsHead := port.(*taOutputPort); holdsHead {
+		s.TAWait = tasks.MilestoneKindNetworkBusy
+		s.TAOfferedAt = c.CurrentTime()
+		u.setAddressWait(true)
+		// The offered batch is out of the last stage, so the stages behind
+		// it advance on this edge and a full TA admits a batch every cycle.
+		// TA offers nothing else until the link has accepted this batch.
+		s.Offered, _ = s.TA.Pop()
+		s.OfferHeld = true
+	} else {
+		// An ordinary buffered port takes ownership on Send.
+		u.releaseTA(envelope.ID)
+	}
+	return true
+}
+
+// envelope wraps the member requests of a batch with what the ROB, the AT and
+// the L1 need to know about it.
+func (u *textureUnit) envelope(b *textureBatch, msgs []messaging.Msg) messaging.Msg {
+	c := u.cu.comp
 	var envelope messaging.Msg
 	if _, read := msgs[0].Payload.(memprotocol.ReadReq); read {
 		envelope = batchmemprotocol.NewReadReq(c.NewID(), msgs)
@@ -301,6 +337,9 @@ func (u *textureUnit) issue() bool {
 				words[i] = member.readWords()
 			}
 			envelope = vectorbatch.WithReadWords(envelope, words)
+			if b.Quad {
+				envelope = vectorbatch.WithQuad(envelope)
+			}
 		}
 	} else {
 		envelope = batchmemprotocol.NewWriteReq(c.NewID(), msgs)
@@ -313,29 +352,20 @@ func (u *textureUnit) issue() bool {
 	if b.NonTemporal {
 		envelope = vectorbatch.WithNonTemporal(envelope)
 	}
-	for _, m := range msgs {
-		u.cu.startRequest(m, c.State.InstTasks[b.Inst])
-	}
-	u.cu.startRequest(envelope, c.State.InstTasks[b.Inst])
-	port := u.port()
-	port.Send(envelope)
-	if _, holdsHead := port.(*taOutputPort); holdsHead {
-		s.TAWait = tasks.MilestoneKindNetworkBusy
-		s.TAOfferedAt = c.CurrentTime()
-		u.setAddressWait(true)
-	} else {
-		// An ordinary buffered port takes ownership on Send.
-		u.releaseTA(envelope.ID)
-	}
-	return true
+	return envelope
 }
 
 // releaseTA transfers ownership and the busy interval at the same edge.
 func (u *textureUnit) releaseTA(id uint64) {
 	s := u.state()
-	b, ok := s.TA.Pop()
-	if !ok {
-		panic("cu: transferred a batch without a ready TA head")
+	b := s.Offered
+	if s.OfferHeld {
+		s.Offered, s.OfferHeld = textureBatch{}, false
+	} else {
+		var ok bool
+		if b, ok = s.TA.Pop(); !ok {
+			panic("cu: transferred a batch without a ready TA head")
+		}
 	}
 	// A direct connection can accept on the same edge that TA presents the
 	// batch. Only a later delivery completes a network wait interval.
@@ -357,9 +387,6 @@ func (u *textureUnit) releaseTA(id uint64) {
 	}
 	if b.ReadDepth > 0 {
 		b.HandedOffAt = u.cu.CurrentTime()
-	}
-	if b.PayloadID != 0 {
-		s.StoreData.Ahead++
 	}
 	s.InFlight += b.slots()
 	s.Outstanding = append(s.Outstanding, b)

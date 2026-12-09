@@ -170,8 +170,15 @@ func MakeBuilder() Builder {
 		mallBankLatency: 185,
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		texture: cu.TextureSpec{
-			StorePairEntries: 1, StoreAddressEntries: 16, StoreDataEntries: 6,
-			TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+			// wide_memory, sustained_memory and the lane-permutation probe: loads and
+			// stores of two to four dwords per lane issue four consecutive lanes
+			// together, and a stream of one-beat store batches keeps one batch per
+			// cycle (32 addresses can wait for their data, 16 payloads behind a
+			// held data exit).
+			WideQuads:        true,
+			StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6,
+			StoreDataWaitEntries: 16,
+			TALatency:            25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 			L1ReadBanks: 8, L1ReadReplayCycles: 5,
 			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
 			// strided_store on MI300X (docs/mi300x-vector-memory.md): TA busy and data

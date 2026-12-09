@@ -12,28 +12,37 @@ import (
 
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
 // Other patterns merge matching blocks among lanes i, i+4, i+8 and i+12.
+// With WideQuads an access of two to four dwords per lane does neither: it
+// issues the four consecutive lanes 4i to 4i+3 together, a quad.
 // Each member covers a real configured cache block, even for unaligned accesses.
 func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	op := w.emulation()
 	u.addresses.validateVectorMemoryInstruction(op.Inst())
 	size, words := textureAccessShape(op.Inst())
 	addrs, mask := u.addresses.readLaneAddresses(op)
+	quads := words > 1 && u.cu.comp.Spec.Texture.WideQuads
 	var batches []textureBatch
 	for base := 0; base < 64; base += 16 {
-		interleave := 4
-		if regularSlice(&addrs, mask, base, size*words) {
-			interleave = 1
+		groups, step := 4, 4
+		if quads {
+			step = 1
+		} else if regularSlice(&addrs, mask, base, size*words) {
+			groups, step = 1, 1
 		}
-		for i := 0; i < interleave; i++ {
+		for i := 0; i < groups; i++ {
+			first, last := base+i, base+16
+			if quads {
+				first, last = base+4*i, base+4*i+4
+			}
 			var members []textureMember
-			for lane := base + i; lane < base+16; lane += interleave {
+			for lane := first; lane < last; lane += step {
 				if laneMasked(mask, uint(lane)) {
 					members = u.planLane(members, w, lane, addrs[lane], size, words)
 				}
 			}
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
-				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle,
+				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Quad: quads,
 					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal})
 				members = members[n:]
 			}
@@ -122,6 +131,7 @@ func (u *textureUnit) planLane(
 				p := m.Message.Payload.(memprotocol.WriteReq)
 				if word == 0 && offset == 0 {
 					m.StoreLanes++
+					m.LaneStarts = append(m.LaneStarts, inLine)
 				}
 				copy(p.Data[inLine:inLine+n], value[offset:offset+n])
 				for j := range n {
@@ -162,12 +172,24 @@ func (u *textureUnit) lineMember(
 	return members, &members[len(members)-1]
 }
 
+// lanesStartingIn counts the lanes of a store member whose first byte is at
+// line offsets off to end.
+func (m *textureMember) lanesStartingIn(off, end int) int {
+	n := 0
+	for _, start := range m.LaneStarts {
+		if start >= off && start < end {
+			n++
+		}
+	}
+	return n
+}
+
 // Keep all the original TA batches and cache-line members. Sectors describe
 // which of their bytes contribute to each lower write.
 func (u *textureUnit) planStoreSectors(batches []textureBatch) {
 	type sectorPlan struct {
-		id      uint64
-		members int
+		id             uint64
+		members, lanes int
 	}
 	byAddress := make(map[uint64]*sectorPlan)
 	for _, batch := range batches {
@@ -186,6 +208,7 @@ func (u *textureUnit) planStoreSectors(batches []textureBatch) {
 					byAddress[addr] = plan
 				}
 				plan.members++
+				plan.lanes += member.lanesStartingIn(off, end)
 				member.Sectors = append(member.Sectors, vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off})
 			}
 		}
@@ -198,7 +221,8 @@ func (u *textureUnit) planStoreSectors(batches []textureBatch) {
 		for _, member := range batch.Members {
 			addr := member.Message.Payload.(memprotocol.WriteReq).Address
 			for i, s := range member.Sectors {
-				member.Sectors[i].Members = byAddress[addr+uint64(s.Offset)].members
+				plan := byAddress[addr+uint64(s.Offset)]
+				member.Sectors[i].Members, member.Sectors[i].Lanes = plan.members, plan.lanes
 				member.Sectors[i].Store, member.Sectors[i].StoreMembers = store, members
 			}
 		}

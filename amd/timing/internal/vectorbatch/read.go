@@ -13,6 +13,22 @@ type ReadReq struct {
 	Members     []batchmemprotocol.Member[memprotocol.ReadReq]
 	Words       [][]uint64
 	NonTemporal bool
+	// Quad marks the lines of four consecutive lanes of a multi-dword load.
+	Quad bool
+}
+
+// WithQuad marks a batch that already names its words.
+func WithQuad(batch messaging.Msg) messaging.Msg {
+	p := batch.Payload.(ReadReq)
+	p.Quad = true
+	batch.Payload = p
+	return batch
+}
+
+// IsQuad reports whether the batch is a quad of a multi-dword load.
+func IsQuad(batch messaging.Msg) bool {
+	p, ok := batch.Payload.(ReadReq)
+	return ok && p.Quad
 }
 
 // SectorWriteReq carries one sector selection per original write member.
