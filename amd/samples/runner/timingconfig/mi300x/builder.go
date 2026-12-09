@@ -815,19 +815,30 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 // The MALL is modeled as a read- and write-allocating write-through cache
 // rather than a write-back cache. As a memory-side cache it fronts DRAM for
 // every memory access (GPU L2 misses AND host DMA), so write-through (write
-// allocates the line and also writes DRAM) keeps DRAM authoritative while
-// letting host copies populate the MALL — a key behavior for the DRAM-proxy
-// model. Write-through also means the MALL never holds dirty data, so it needs
+// allocates the line and also writes DRAM) keeps DRAM authoritative.
+// Write-through also means the MALL never holds dirty data, so it needs
 // no flush and stays out of the CP control list; this avoids the deadlock that
 // stacking two write-back caches (L2 over MALL) and flushing both at every
 // kernel boundary would cause (the L2 writes back into a MALL that is itself
 // flushing), and the O(256 MB) write-back scan per kernel.
+//
+// The writes of a host-to-device copy are the exception (hostCopyPort): the
+// MALL drops a line that such a copy writes, takes in no line for it, and
+// passes its bytes on to DRAM. The next read of the line fills the MALL from
+// DRAM like any other miss. On MI300X a kernel reads 80 MiB that a kernel
+// wrote in 14.6 us after a host copy to another buffer and in 21.0 us after a
+// host copy over them, and data that a 768 MiB fill took out of the MALL in
+// 35.0 us and 35.8 us (h2d_overwrite, cfd5 grid, first read;
+// docs/mi300x-vector-memory.md, "Host copies and the MALL").
 func (b *Builder) buildMALL() {
 	byteSize := b.mallCacheSize / uint64(b.numMemoryBank)
 
 	spec := writethroughcache.DefaultSpec()
 	spec.Freq = b.freq
 	spec.WritePolicy = "write-through"
+	spec.SourceWritePolicies = []writethroughcache.SourceWritePolicy{
+		{Source: b.hostCopyPort(), Policy: writethroughcache.WritePolicyWriteEvict},
+	}
 	spec.Log2BlockSize = b.log2CacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
@@ -860,9 +871,8 @@ func (b *Builder) buildMALL() {
 		// The MALL is a memory-side cache: it fronts DRAM for ALL memory
 		// traffic, not just GPU L2 misses. So the DMA engine (host MemCopy)
 		// targets the MALL too, via the same interleaving the L1->L2 path
-		// uses. This keeps the MALL coherent with host copies and lets an
-		// H2D copy populate it (write-through), so a subsequent kernel reads
-		// resident data instead of always missing to DRAM.
+		// uses. This keeps the MALL coherent with host copies: it drops the
+		// lines that an H2D copy writes, and a D2H copy reads through it.
 		b.dmaLocalDataSource.Destinations = append(b.dmaLocalDataSource.Destinations, mall.Ports.Top.AsRemote())
 	}
 }
@@ -946,7 +956,7 @@ func (b *Builder) buildRDMAEngine() {
 func (b *Builder) buildDMAEngine() {
 	spec := dma.DefaultSpec()
 	spec.LocalDataSource = *b.dmaLocalDataSource
-	// The DMA engine writes the MALL, which serves one cache line at most.
+	// The DMA engine accesses the MALL, which serves one cache line at most.
 	spec.Log2AccessSize = b.log2CacheLineSize
 	b.dmaEngine = dma.MakeBuilder().
 		WithSimulation(b.simulation).
@@ -955,6 +965,15 @@ func (b *Builder) buildDMAEngine() {
 
 	b.buildPort(b.dmaEngine, "ToCP", dmaToCPBufSize)
 	b.buildPort(b.dmaEngine, "ToMem", dmaToMemBufSize)
+	if b.dmaEngine.Ports.ToMem.AsRemote() != b.hostCopyPort() {
+		panic("mi300x: the MALL does not know the port of the host copies")
+	}
+}
+
+// hostCopyPort names the port that the memory accesses of the host copies
+// come from: the memory port of the DMA engine, which is built after the MALL.
+func (b *Builder) hostCopyPort() messaging.RemotePort {
+	return messaging.RemotePort(b.name + ".DMA.ToMem")
 }
 
 // setKernelRelease makes a kernel end with the release of the private L2s.

@@ -380,6 +380,71 @@ across I/O dies first. Each channel has its own memory-controller path. The
 stripe order is a model choice. The XCD and I/O die capacities and channel
 counts follow the [AMD CDNA 3 white paper, pp. 10–11](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf#page=10).
 
+### Host copies and the MALL
+
+A host-to-device copy leaves none of its data in the MALL. The DMA engine
+sends the writes of the copy to the MALL channels, like every other access to
+the memory below the L2s. The MALL treats the writes that come from the
+engine with a write-evict policy: it drops a line that the copy writes, takes
+in no line for a write of data that it does not hold, and replaces no other
+line. It passes the bytes of each write on to HBM, which keeps the other
+bytes of the line, and acknowledges the write after HBM has. The next read of
+such a line misses the MALL and fills it from HBM like any other miss; no
+record of host-written lines is kept. The writes of the L2s, of the RDMA
+engine and of the data mover of page migration still write through and stay
+in the MALL, and a device-to-host copy still reads through the MALL.
+
+The `h2d_overwrite` reference measures this on MI300X. A kernel writes a
+payload, the host copies as many bytes over the payload or to another buffer,
+and a kernel reads the payload twice. In the swept runs a kernel fills another
+768 MiB before the copy, which takes the payload out of the 256 MiB MALL. The
+first read of 80 MiB takes, at the median of seven runs:
+
+| payload before the copy | host copy to | cfd5 grid | fixed8 grid |
+|---|---|---|---|
+| in the MALL | another buffer | 14.6 us | 897 us |
+| in the MALL | the payload | 21.0 us | 1,131 us |
+| swept out | another buffer | 35.0 us | 1,171 us |
+| swept out | the payload | 35.8 us | 1,170 us |
+
+The second read takes 19.3 to 19.8 us and 871 to 873 us in all four. A copy
+over data in the MALL therefore removes them from it, and a copy over data
+that the MALL does not hold does not bring them in. A MALL that took in what
+the host writes would read the payload after a copy over it no slower than
+after a copy to another buffer.
+
+The model reproduces which of these reads miss the MALL. How long a miss
+takes is the unchanged DRAM controller:
+
+- With the 32 waves of the fixed8 grid, which wait for every bundle, the
+  simulated first read of 80 MiB takes 754 us after a copy to another buffer
+  and 951 us after a copy over the payload, 197 us more against 234 us on
+  the device. Both reads take 0.84 of the measured time, and the second
+  read 0.86 (754 us against 872 us).
+- With one bundle per wave (cfd5), the same two reads take 14.4 us and
+  15.1 us, 0.7 us more against 6.5 us on the device. A DRAM controller
+  answers sixteen lines per nanosecond, so a stream of misses is hardly
+  slower than a stream of hits. The rate at which HBM serves such a stream
+  is not modeled, and neither is its dependence on what the fills replace
+  in the MALL (35 us after the 768 MiB fill against 21 us after the copy).
+
+What else is not modeled:
+
+- On the device a device-to-host copy also removes the lines it reads from
+  the MALL (a separate measurement of 2026-12-09: 25.9 to 27.2 us for the
+  first cfd5 read of 80 MiB after the host read them, against 19.2 to
+  20.0 us). Here it reads through the MALL, which keeps them.
+- A line that a host copy drops keeps its place in the replacement order of
+  its set, so the fills that follow can replace other lines first.
+- A host write to a line that the MALL is fetching for a kernel is merged
+  into the fetched line, which stays in the MALL.
+- The code of a kernel and the arguments of every launch reach the device
+  as host copies, so a kernel reads its code from HBM on its first launch
+  and its arguments on every launch. The control kernel of
+  `global_memory_concurrency`, launched once, takes about 0.1 us longer for
+  it. The device takes 0.6 to 1.1 us longer for the first launch of a kernel
+  than for a later one; what part of that is the code was not measured.
+
 At a simulated kernel's completion, the CP drains admissions to all private
 L2s and orders dirty data written through the MALL. It waits for memory-side
 acknowledgements before invalidating every private copy of the modified

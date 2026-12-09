@@ -477,7 +477,7 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		{"L1ICache", 6, 8, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
-	var adapters, banks int
+	var adapters, banks, malls int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
 		case *lineadapter.Comp:
@@ -487,6 +487,10 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 			if !c.Spec.CombineWrites {
 				t.Errorf("%s: several XCDs' writes to one MALL line are not combined", c.Name())
+			}
+		case *writethrough.Comp:
+			if checkWritePolicies(t, c) {
+				malls++
 			}
 		case *writeback.Comp:
 			banks++
@@ -506,9 +510,29 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		}
 	}
-	if adapters != 128 || banks != 128 {
-		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	if adapters != 128 || banks != 128 || malls != 128 {
+		t.Errorf("%d adapters for %d L2 banks and %d MALL channels", adapters, banks, malls)
 	}
+}
+
+// checkWritePolicies reports whether c is a MALL channel. A MALL channel
+// writes through, except for the host copies of the DMA engine of its GPU,
+// whose lines it drops. No other cache tells its requesters apart.
+func checkWritePolicies(t *testing.T, c *writethrough.Comp) bool {
+	t.Helper()
+	gpu, _, isMALL := strings.Cut(c.Name(), ".IOD[")
+	var want []writethrough.SourceWritePolicy
+	if isMALL {
+		want = []writethrough.SourceWritePolicy{
+			{Source: messaging.RemotePort(gpu + ".DMA.ToMem"), Policy: writethrough.WritePolicyWriteEvict}}
+		if c.Spec.WritePolicy != writethrough.WritePolicyWriteThrough {
+			t.Errorf("%s: write policy %q", c.Name(), c.Spec.WritePolicy)
+		}
+	}
+	if !slices.Equal(c.Spec.SourceWritePolicies, want) {
+		t.Errorf("%s: write policies by requester %+v, want %+v", c.Name(), c.Spec.SourceWritePolicies, want)
+	}
+	return isMALL
 }
 
 func TestR9NanoCacheGeometry(t *testing.T) {
