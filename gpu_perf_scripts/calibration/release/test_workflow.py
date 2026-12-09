@@ -26,6 +26,7 @@ from workflow import (
     BATCHES_PER_SAMPLE,
     HARDWARE_VALUE_NAME,
     LOG_TAIL_LINES,
+    PROMOTE,
     MAX_JOBS,
     REFERENCES,
     SERIES_BUDGET_SKIP_REASON,
@@ -34,7 +35,6 @@ from workflow import (
     WRITE_DEADLINE_SECONDS,
     benchmark_definitions,
     case_points,
-    cfd_launch_groups,
     finalize,
     matrix_jobs,
     matrix_batches,
@@ -46,7 +46,6 @@ from workflow import (
     run_key,
     run_series,
     series_ids,
-    series_launch_groups,
     sweep,
 )
 
@@ -62,18 +61,6 @@ SERIES = {
     "parameters": {"block_size": 16},
     "cases": [{"case": i, "x": i * 64, "launches": [HARDWARE]} for i in range(1, 4)],
 }
-CFD_NAMES = [
-    "copy_variables_kernel",
-    "cfd_device::compute_step_factor_kernel",
-    "cfd_device::compute_flux_kernel",
-    "cfd_device::rk_update_kernel",
-    "cfd_device::compute_flux_kernel",
-    "cfd_device::rk_update_kernel",
-    "cfd_device::compute_flux_kernel",
-    "cfd_device::rk_update_kernel",
-] * 10
-
-
 def point_for(series, launches, status="complete"):
     case = series["cases"][0]
     (point,) = case_points(series, case, {"status": status, "launches": launches})
@@ -85,9 +72,8 @@ class PointTest(unittest.TestCase):
         case = SERIES["cases"][0]
         (verified,) = case_points(SERIES, case, {"status": "complete", "launches": [SIMULATED]})
         self.assertEqual(verified["values"], {"mi300x": 2000, "mgpusim": 1500})
-        self.assertEqual(
-            verified["non_scaling_params"], {"launch": "#1 kernel", "block_size": 16}
-        )
+        self.assertEqual(verified["non_scaling_params"], {"block_size": 16})
+        self.assertEqual(verified["launch"], {"kernel": "kernel", "index": 1})
         self.assertNotIn("statuses", verified)
 
         (failed,) = case_points(SERIES, case, {
@@ -114,10 +100,10 @@ class PointTest(unittest.TestCase):
         point = point_for(series, [SIMULATED])
         self.assertEqual(
             point["non_scaling_params"],
-            {"launch": "#1 kernel", "block_size": 16, "ops_per_iter": 2},
+            {"block_size": 16, "ops_per_iter": 2},
         )
         params = benchmark_definitions([series])["example"]["params"]
-        self.assertEqual(list(params), ["size", "launch", "block_size", "ops_per_iter"])
+        self.assertEqual(list(params), ["size", "block_size", "ops_per_iter"])
 
     def test_long_reasons_are_bounded_without_splitting_characters(self):
         reason = "panic: " + "é" * 600  # 1,207 UTF-8 bytes
@@ -222,176 +208,71 @@ class PointTest(unittest.TestCase):
                     self.assertEqual(point_for(series, simulated)["values"]["mgpusim"], expected)
 
 
-class CfdLaunchGroupTest(unittest.TestCase):
-    def setUp(self):
-        self.hardware = [[f"{name}(int)", *SHAPE, 2000] for name in CFD_NAMES]
-        self.series = {
-            **SERIES,
-            "benchmark": "altis_cfd",
-            "cases": [
-                {"case": 1, "x": 64, "launches": self.hardware},
-                {"case": 2, "x": 128, "launches": self.hardware},
-            ],
-        }
-
-    def test_labels_depend_only_on_hardware(self):
-        labels = cfd_launch_groups(self.series["cases"])
-        self.assertEqual(
-            Counter(labels),
-            {
-                "copy_first": 1,
-                "copy": 9,
-                "step_factor_first": 1,
-                "step_factor": 9,
-                "flux_stage_0_first": 1,
-                "flux_stage_0": 9,
-                "flux_stages_1_2": 20,
-                "update_stage_0": 10,
-                "update_stages_1_2": 20,
-            },
-        )
-        params = benchmark_definitions([self.series])["altis_cfd"]["params"]
-        self.assertEqual(list(params), ["size", "launch", "block_size", "launch_group"])
-
-        simulated = [
-            [name.removeprefix("cfd_device::"), *SHAPE, 1500 + i]
-            for i, name in enumerate(CFD_NAMES)
-        ]
-        mismatched = [["different_kernel", *SHAPE, 1500], *simulated[1:]]
-        for result in (
-            {"status": "complete", "launches": simulated},
-            {"status": "complete", "launches": mismatched},
-            {"status": "complete", "launches": simulated[:-1]},
-            {"status": "timeout", "reason": "Budget expired."},
+class LaunchTest(unittest.TestCase):
+    def test_each_dispatch_is_the_kth_call_of_its_kernel(self):
+        kernels = ("lbm::collide", "copy", "lbm::collide", "lbm::collide", "copy")
+        hardware = [[f"{name}(int)", *SHAPE, 2000 + i] for i, name in enumerate(kernels)]
+        simulated = [[name, *SHAPE, 1500 + i] for i, name in enumerate(kernels)]
+        cases = [{"case": c, "x": c * 64, "launches": hardware} for c in (1, 2)]
+        series = {**SERIES, "cases": cases}
+        expected = [("lbm::collide", 1), ("copy", 1), ("lbm::collide", 2), ("lbm::collide", 3),
+                    ("copy", 2)]
+        for case, result in (
+            (cases[0], {"status": "complete", "launches": simulated}),
+            # The counter restarts in every case, whatever the simulation did.
+            (cases[1], {"status": "timeout", "reason": "Budget expired."}),
         ):
-            points = case_points(self.series, self.series["cases"][0], result, labels)
-            self.assertEqual(len(points), 80)
-            self.assertEqual(len({p["non_scaling_params"]["launch"] for p in points}), 80)
-            self.assertEqual(
-                [p["non_scaling_params"]["launch_group"] for p in points], list(labels)
-            )
-
-        points = case_points(
-            self.series, self.series["cases"][0], {"status": "complete", "launches": simulated},
-            labels,
-        )
-        self.assertEqual([p["values"]["mgpusim"] for p in points], list(range(1500, 1580)))
-        points = case_points(
-            self.series, self.series["cases"][0], {"status": "complete", "launches": mismatched},
-            labels,
-        )
-        self.assertEqual(points[0]["statuses"]["mgpusim"]["state"], "unsupported")
-
-        # Unqualified hardware symbols still match through the aliases.
-        unqualified = [[f"{name.removeprefix('cfd_device::')}(int)", *SHAPE, 2000]
-                       for name in CFD_NAMES]
-        self.assertEqual(cfd_launch_groups([{"launches": unqualified}]), labels)
-
-    def test_a_hardware_mismatch_drops_the_labels_of_the_benchmark(self):
-        for index, value in ((0, "different_kernel(int)"), (1, 128)):
-            with self.subTest(index=index):
-                changed = [list(row) for row in self.hardware]
-                changed[5][index] = value
-                series = {
-                    **self.series,
-                    "cases": [*self.series["cases"], {"case": 3, "x": 256, "launches": changed}],
-                }
-                self.assertEqual(cfd_launch_groups(series["cases"]), ())
-                self.assertNotIn(
-                    "launch_group", benchmark_definitions([series])["altis_cfd"]["params"]
-                )
-                # Every series of the benchmark shares the declaration.
-                self.assertNotIn(
-                    "launch_group",
-                    benchmark_definitions([self.series, series])["altis_cfd"]["params"],
-                )
-
-
-class IterativeLaunchGroupTest(unittest.TestCase):
-    def test_repeated_dispatches_are_grouped_without_merging_them(self):
-        examples = (
-            (
-                "rodinia_pathfinder", {"rows": 8, "pyramid_height": 3},
-                ("dynproc_kernel",) * 3,
-                ("dynproc_kernel_first", "dynproc_kernel", "dynproc_kernel_tail"),
-            ),
-            (
-                "parboil_lbm", {"num_timesteps": 2},
-                ("lbm::lbm_collide_stream_kernel",) * 2,
-                ("lbm_collide_stream_kernel_first", "lbm_collide_stream_kernel"),
-            ),
-            (
-                "polybench_fdtd2d", {"tmax": 2},
-                ("fdtd_update_ex", "fdtd_update_ey", "fdtd_update_hz") * 2,
-                (
-                    "fdtd_update_ex_first", "fdtd_update_ey_first",
-                    "fdtd_update_hz_first", "fdtd_update_ex", "fdtd_update_ey",
-                    "fdtd_update_hz",
-                ),
-            ),
-            (
-                "polybench_jacobi2d", {"tsteps": 2},
-                ("jacobi2d_kernel", "jacobi2d_copy_kernel") * 2,
-                (
-                    "jacobi2d_kernel_first", "jacobi2d_copy_kernel_first",
-                    "jacobi2d_kernel", "jacobi2d_copy_kernel",
-                ),
-            ),
-        )
-        for bench, parameters, kernels, groups in examples:
-            with self.subTest(benchmark=bench):
-                hardware = [[f"{name}(int)", *SHAPE, 2000 + i] for i, name in enumerate(kernels)]
-                simulated = [[name.split("::")[-1], *SHAPE, 1500 + i] for i, name in enumerate(kernels)]
-                cases = [
-                    {"case": 1, "x": 64, "launches": hardware},
-                    {"case": 2, "x": 128, "launches": hardware},
-                ]
-                series = {**SERIES, "benchmark": bench, "parameters": parameters, "cases": cases}
-                definition = benchmark_definitions([series])[bench]
-                self.assertIn("launch_group", definition["params"])
-                labels = series_launch_groups(series, definition)
-                points = [
-                    *case_points(series, cases[0], {"status": "complete", "launches": simulated},
-                                 labels),
-                    *case_points(series, cases[1], {"status": "timeout", "reason": "Budget expired."},
-                                 labels),
-                ]
+            with self.subTest(case=case["case"]):
+                points = case_points(series, case, result)
                 self.assertEqual(
-                    [p["non_scaling_params"]["launch_group"] for p in points], list(groups) * 2
+                    [(p["launch"]["kernel"], p["launch"]["index"]) for p in points], expected
                 )
+                for point in points:
+                    self.assertEqual(point["non_scaling_params"], {"block_size": 16})
                 self.assertEqual(
-                    [p["values"]["mi300x"] for p in points], [row[-1] for row in hardware] * 2
+                    [p["values"]["mi300x"] for p in points], [row[-1] for row in hardware]
                 )
-                self.assertEqual(
-                    [p["values"]["mgpusim"] for p in points],
-                    [row[-1] for row in simulated] + [None] * len(kernels),
-                )
-                self.assertFalse(any("statuses" in p for p in points[:len(kernels)]))
-                self.assertEqual(
-                    [p["non_scaling_params"]["launch"] for p in points[:len(kernels)]],
-                    [f"#{i + 1} {name}" for i, name in enumerate(kernels)],
-                )
+        points = case_points(series, cases[0], {"status": "complete", "launches": simulated})
+        self.assertEqual([p["values"]["mgpusim"] for p in points], [row[-1] for row in simulated])
+        self.assertFalse(any("statuses" in p for p in points))
 
-    def test_groups_fall_back_when_a_reference_series_is_inconsistent(self):
-        hardware = [["lbm_collide_stream_kernel", *SHAPE, 2000] for _ in range(2)]
-        first = {
-            **SERIES, "benchmark": "parboil_lbm", "parameters": {"num_timesteps": 2},
-            "cases": [{"case": 1, "x": 64, "launches": hardware}],
-        }
-        other_shape = ["lbm_collide_stream_kernel", 32, *SHAPE[1:], 2000]
-        second = {
-            **first, "cases": [{"case": 2, "x": 128, "launches": [hardware[0], other_shape]}],
-        }
-        definition = benchmark_definitions([first, second])["parboil_lbm"]
+    def test_launch_is_not_a_declared_parameter(self):
+        definition = benchmark_definitions([SERIES])["example"]
+        self.assertNotIn("launch", definition["params"])
         self.assertNotIn("launch_group", definition["params"])
-        for series in (first, second):
-            labels = series_launch_groups(series, definition)
-            self.assertEqual(labels, ())
-            points = case_points(series, series["cases"][0], {"status": "timeout", "reason": "x"},
-                                 labels)
-            self.assertEqual(len(points), 2)
-            for point in points:
-                self.assertNotIn("launch_group", point["non_scaling_params"])
+        point = point_for(SERIES, [SIMULATED])
+        self.assertEqual(set(point["non_scaling_params"]), set(definition["params"]) - {"size"})
+
+
+class PromoteTest(unittest.TestCase):
+    def test_promote_is_declared_only_for_a_declared_non_scaling_param(self):
+        self.assertEqual(PROMOTE, {
+            "strided_read": "lane_stride_bytes",
+            "strided_write": "lane_stride_bytes",
+            "grouped_memory_access": "ops_per_group",
+            "sustained_memory": "burst",
+            "loop_wait_layout": "loop_head_offset",
+            "code_fetch_latency": "loops",
+        })
+        declared = {**SERIES, "benchmark": "grouped_memory_access", "parameters": {"ops_per_group": 2}}
+        varied = {**SERIES, "benchmark": "sustained_memory", "parameters": {},
+                  "cases": [{**case, "parameters": {"burst": 4}} for case in SERIES["cases"]]}
+        missing = {**SERIES, "benchmark": "strided_read"}
+        scaling = {**SERIES, "benchmark": "code_fetch_latency", "axis": "loops"}
+        definitions = benchmark_definitions([declared, varied, missing, scaling, SERIES])
+        self.assertEqual(definitions["grouped_memory_access"]["promote"], "ops_per_group")
+        self.assertEqual(definitions["sustained_memory"]["promote"], "burst")
+        for bench in ("strided_read", "code_fetch_latency", "example"):
+            with self.subTest(benchmark=bench):
+                self.assertNotIn("promote", definitions[bench])
+
+    def test_checked_in_references_promote_every_listed_benchmark(self):
+        definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
+        promoted = {b: d["promote"] for b, d in definitions.items() if "promote" in d}
+        self.assertEqual(promoted, PROMOTE)
+        for bench, param in promoted.items():
+            self.assertIn(param, definitions[bench]["params"])
+            self.assertNotEqual(param, definitions[bench]["scaling_param"])
 
 
 class ReferenceTest(unittest.TestCase):
@@ -835,8 +716,7 @@ class RunTest(unittest.TestCase):
             redirect_stdout(log),
         ):
             output = Path(folder) / "result"
-            run_series(series_list, Path("sample"), output, "key", dict.fromkeys(series_list, ()),
-                       start=0, **options)
+            run_series(series_list, Path("sample"), output, "key", start=0, **options)
             self.assertEqual([p for p in output.rglob("*") if p.parent != output], [])
         return writes, log.getvalue()
 
@@ -921,7 +801,7 @@ class RunTest(unittest.TestCase):
             patch("builtins.print"),
             self.assertRaises(psycopg.OperationalError),
         ):
-            run_series({0: SERIES, 1: SERIES}, Path("sample"), Path(folder), "key", {0: (), 1: ()})
+            run_series({0: SERIES, 1: SERIES}, Path("sample"), Path(folder), "key")
         self.assertEqual(run.call_count, 1)
 
     def test_the_series_clock_starts_before_the_run_is_opened(self):

@@ -87,9 +87,13 @@ def measured_strided_access_series():
 @unittest.skipUnless(INGEST and ADMIN, "needs CALIBRATION_REPORT_TEST_DSN and _ADMIN_DSN")
 class DatabaseTest(unittest.TestCase):
     def setUp(self):
-        patcher = patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": INGEST})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": INGEST}),
+            # Plan and every sweep declare the same promoted parameter.
+            patch.dict("workflow.PROMOTE", {"example": "block_size"}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def query(self, sql, *params):
         with psycopg.connect(ADMIN) as connection:
@@ -153,8 +157,12 @@ class DatabaseTest(unittest.TestCase):
             self.query("""SELECT b.key, array_agg(p.key ORDER BY p.ordinal) FROM cr.benchmarks b
                           JOIN cr.runs r ON r.id = b.run_id JOIN cr.params p ON p.benchmark_id = b.id
                           WHERE r.key = %s GROUP BY b.key ORDER BY b.key""", key),
-            [("altis_cfd", ["size", "launch", "block_size", "launch_group"]),
-             ("example", ["size", "launch", "block_size"])],
+            [("altis_cfd", ["size", "block_size"]), ("example", ["size", "block_size"])],
+        )
+        self.assertEqual(
+            self.query("""SELECT b.key, b.promote FROM cr.benchmarks b JOIN cr.runs r ON r.id = b.run_id
+                          WHERE r.key = %s ORDER BY b.key""", key),
+            [("altis_cfd", None), ("example", "block_size")],
         )
 
         self.assertEqual(
@@ -184,7 +192,7 @@ class DatabaseTest(unittest.TestCase):
                JOIN cr.series s ON s.id = o.series_id
                WHERE r.key = %s GROUP BY b.key ORDER BY b.key""", key)
         self.assertEqual(rows, [
-            ("altis_cfd", 80, 160, 80, ["unsupported"]),
+            ("altis_cfd", 4, 160, 80, ["unsupported"]),
             ("example", 2, 6, 3, ["failed", "timeout", "unsupported"]),
         ])
         self.assertEqual(
@@ -194,11 +202,23 @@ class DatabaseTest(unittest.TestCase):
                    JOIN cr.groups g ON g.id = pl.group_id WHERE r.key = %s ORDER BY b.key""", key),
             [("altis_cfd", "full"), ("example", "micro")],
         )
-        labels = self.query(
-            """SELECT DISTINCT pl.params ->> 'launch_group' FROM cr.plots pl
-               JOIN cr.runs r ON r.id = pl.run_id JOIN cr.benchmarks b ON b.id = pl.benchmark_id
-               WHERE r.key = %s AND b.key = 'altis_cfd'""", key)
-        self.assertEqual(len(labels), 9)
+        # One plot per kernel; each point is the k-th call of its kernel in its case.
+        self.assertEqual(
+            self.query(
+                """SELECT b.key, pl.kernel, pl.params, count(*), min(pt.launch), max(pt.launch)
+                   FROM cr.plots pl JOIN cr.runs r ON r.id = pl.run_id
+                   JOIN cr.benchmarks b ON b.id = pl.benchmark_id
+                   JOIN cr.points pt ON pt.plot_id = pl.id
+                   WHERE r.key = %s GROUP BY b.key, pl.id ORDER BY b.key, pl.kernel, pl.id""", key),
+            [
+                ("altis_cfd", "cfd_device::compute_flux_kernel", {"block_size": 256}, 60, 1, 30),
+                ("altis_cfd", "cfd_device::compute_step_factor_kernel", {"block_size": 256}, 20, 1, 10),
+                ("altis_cfd", "cfd_device::rk_update_kernel", {"block_size": 256}, 60, 1, 30),
+                ("altis_cfd", "copy_variables_kernel", {"block_size": 256}, 20, 1, 10),
+                ("example", "kernel", {"block_size": 16}, 3, 1, 1),
+                ("example", "kernel", {"block_size": 32}, 3, 1, 1),
+            ],
+        )
         # The long failure reason is stored truncated and printed whole in the log.
         ((reason,),) = self.query(
             """SELECT o.reason FROM cr.observations o JOIN cr.points pt ON pt.id = o.point_id
