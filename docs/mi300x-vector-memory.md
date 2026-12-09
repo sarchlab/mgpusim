@@ -666,6 +666,7 @@ What the measurements do not show:
   first read after the initial upload was measured.
 
 Kernel code and arguments are host-written as well, so the first fetches of
-every kernel are cold: a kernel takes 0.1 to 0.2 µs longer than in v5.6.3.
+every kernel are cold: a kernel that reads no host data takes 0.1 to 0.2 µs
+longer than in v5.6.3.
 The smallest bodies of `code_fetch_latency` were already too slow and are
 0.2 µs slower, 1.61 µs against 1.20 µs measured for 16 operations.
