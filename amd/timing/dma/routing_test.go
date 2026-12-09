@@ -57,7 +57,7 @@ func TestLocalDataSourceIsImmutableCheckpointConfiguration(t *testing.T) {
 
 func initializeRoutingComponent(t *testing.T, s *sim.Simulation, c *Comp) {
 	t.Helper()
-	for _, name := range []string{"ToCP", "ToMem"} {
+	for _, name := range []string{"ToCP", "ToMem", "ToCaches"} {
 		c.BindPort(name, twowaybuffered.MakeBuilder().WithSimulation(s).
 			WithSpec(twowaybuffered.Spec{IncomingCapacity: 4, OutgoingCapacity: 4}).Build())
 	}

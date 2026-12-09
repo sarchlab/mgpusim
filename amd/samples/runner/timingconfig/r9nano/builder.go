@@ -330,6 +330,8 @@ func (b *Builder) connectCP() {
 
 	dmaToCPPort := b.dmaEngine.Ports.ToCP
 	b.internalConn.BindPort(dmaToCPPort)
+	// The engine copies below the L2, which the driver flushes: it invalidates no cache.
+	b.internalConn.BindPort(b.dmaEngine.Ports.ToCaches)
 
 	b.connectCPWithCUs()
 	b.connectCPWithCaches()
@@ -637,6 +639,7 @@ func (b *Builder) buildDMAEngine() {
 
 	b.buildPort(b.dmaEngine, "ToCP", dmaToCPBufSize)
 	b.buildPort(b.dmaEngine, "ToMem", dmaToMemBufSize)
+	b.buildPort(b.dmaEngine, "ToCaches", dmaToMemBufSize)
 }
 
 func (b *Builder) buildCP() {

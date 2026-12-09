@@ -5,7 +5,6 @@ package mi300x
 import (
 	"fmt"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
-	"math"
 
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
@@ -71,8 +70,6 @@ const (
 	stacksPerIOD     = 2
 	channelsPerStack = 16
 	l2SlicesPerXCD   = 16
-	// The round trip of a read through a DRAM controller.
-	hbmPipelineNanoseconds = 96
 )
 
 func (b *Builder) memoryStackName(channel int) string {
@@ -110,7 +107,10 @@ type Builder struct {
 	l2DirIssueWindow               int
 	mallCacheSize                  uint64
 	mallBankLatency                int
+	mallReadPicoseconds            int
 	hbmReadPicoseconds             int
+	mallWriteBackPicoseconds       int
+	mallUnwrittenEvery             int
 	numMemoryBank                  int
 	log2CacheLineSize              uint64
 	log2DataCacheLineSize          uint64
@@ -145,7 +145,10 @@ type Builder struct {
 	sharedMemory       mem.AddressMapper
 	writeDirectory     *xcd.Directory
 	l1TLBAddressMapper *mem.AddressMapper
-	dmaLocalDataSource *mem.AddressMapper
+	// mallChannels routes an address to its MALL channel.
+	mallChannels *mem.AddressMapper
+	// hbmInterfaces are the interfaces of the HBM channels, below the MALL.
+	hbmInterfaces []*lineadapter.Comp
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
@@ -172,10 +175,12 @@ func MakeBuilder() Builder {
 		mallCacheSize: 256 * mem.MB,
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
-		// One 64-byte line per HBM channel every 2.976 ns, five core cycles:
-		// 2.75 TB/s for the 128 channels (see buildLineAdapter).
-		hbmReadPicoseconds: 2976,
-		numMemoryBank:      numIODs * stacksPerIOD * channelsPerStack,
+		// The rates of the memory side (see buildHBMInterface).
+		mallReadPicoseconds:      1550,
+		hbmReadPicoseconds:       2150,
+		mallWriteBackPicoseconds: 1500,
+		mallUnwrittenEvery:       2,
+		numMemoryBank:            numIODs * stacksPerIOD * channelsPerStack,
 		texture: cu.TextureSpec{
 			// wide_memory, sustained_memory and the lane-permutation probe: loads and
 			// stores of two to four dwords per lane issue four consecutive lanes
@@ -311,10 +316,26 @@ func (b Builder) WithMALLBankLatency(latency int) Builder {
 	return b
 }
 
-// WithHBMReadPicoseconds sets the time between two cold 64-byte reads of one
-// HBM channel. Zero does not limit the rate.
+// WithMALLReadPicoseconds sets the time between two 64-byte reads that the
+// L2s send to one MALL channel. Zero does not limit the rate.
+func (b Builder) WithMALLReadPicoseconds(ps int) Builder {
+	b.mallReadPicoseconds = ps
+	return b
+}
+
+// WithHBMReadPicoseconds sets the time between two 64-byte reads that a MALL
+// channel sends to its HBM channel. Zero does not limit the rate.
 func (b Builder) WithHBMReadPicoseconds(ps int) Builder {
 	b.hbmReadPicoseconds = ps
+	return b
+}
+
+// WithMALLWriteBack sets the time that a read from HBM waits when its line
+// replaces an unwritten line of the MALL, and the MALL that the GPU starts
+// with: full with one unwritten line in unwrittenEvery, or empty when that is
+// zero. Zero picoseconds keeps no record of unwritten lines.
+func (b Builder) WithMALLWriteBack(picoseconds, unwrittenEvery int) Builder {
+	b.mallWriteBackPicoseconds, b.mallUnwrittenEvery = picoseconds, unwrittenEvery
 	return b
 }
 
@@ -498,6 +519,8 @@ func (b *Builder) connectCP() {
 
 	dmaToCPPort := b.dmaEngine.Ports.ToCP
 	b.internalConn.BindPort(dmaToCPPort)
+	// The MALL control ports that the DMA engine addresses are on this connection.
+	b.internalConn.BindPort(b.dmaEngine.Ports.ToCaches)
 
 	b.connectCPWithCUs()
 	b.connectCPWithCaches()
@@ -597,11 +620,10 @@ func (b *Builder) connectL2AndMALL() {
 		b.l2ToMALLConnection.BindPort(topPort)
 	}
 
-	b.l2ToMALLConnection.BindPort(b.dmaEngine.Ports.ToMem)
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
 
-	// Page copies go around the L2 on both ends but, like every other
-	// memory access, through the MALL: the data mover of this GPU writes
+	// Page copies go around the L2 on both ends but, like the accesses of
+	// the L2s, through the MALL: the data mover of this GPU writes
 	// the MALL, and those of the other GPUs read it through the RDMA
 	// engine. The MALL stays coherent with DRAM (write-through).
 	if b.dataMover != nil {
@@ -619,10 +641,18 @@ func (b *Builder) connectL2AndMALL() {
 }
 
 func (b *Builder) connectMALLAndDRAM() {
+	// The MALL channels and the DMA engine, which copies around the MALL,
+	// reach the interfaces of the HBM channels.
+	toHBM := directconnection.NewConnection(b.name+".MALLToHBM", b.simulation, b.freq)
+	toHBM.BindPort(b.dmaEngine.Ports.ToMem)
+	for channel, mall := range b.malls {
+		toHBM.BindPort(mall.Ports.Bottom)
+		toHBM.BindPort(b.hbmInterfaces[channel].Ports.Top)
+	}
 	for iod := 0; iod < min(numIODs, len(b.malls)); iod++ {
-		conn := directconnection.NewConnection(fmt.Sprintf("%s.IOD[%d].MALLToHBM", b.name, iod), b.simulation, b.freq)
+		conn := directconnection.NewConnection(fmt.Sprintf("%s.IOD[%d].HBM", b.name, iod), b.simulation, b.freq)
 		for channel := iod; channel < len(b.malls); channel += numIODs {
-			conn.BindPort(b.malls[channel].Ports.Bottom)
+			conn.BindPort(b.hbmInterfaces[channel].Ports.Bottom)
 			conn.BindPort(b.drams[channel].Ports.Top)
 		}
 	}
@@ -804,50 +834,34 @@ func (b *Builder) buildPrivateL2(die int, spec writeback.Spec) {
 	}
 }
 
-// coreCycles converts a time of the memory side to cycles of the core clock,
-// which the interface between the L2s and the MALL runs on.
-func (b *Builder) coreCycles(picoseconds int) int {
-	return int(math.Round(float64(picoseconds) / float64(b.freq.Period())))
-}
-
 func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
 	spec.Freq = b.freq
 	spec.LowerLineBytes = 1 << b.log2CacheLineSize
-	spec.LowerMemory = *b.dmaLocalDataSource
+	spec.LowerMemory = *b.mallChannels
 	// Several XCDs write back the same line at a kernel release. The MALL
 	// takes the writes to one of its lines one after another, so the later
 	// ones leave the interface as a single write.
 	spec.CombineWrites = true
-	// The data of a host copy are in HBM: a kernel reads host-initialized
-	// data at the latency of HBM, with or without a pass over other memory
-	// between the copy and the kernel, while data that a kernel wrote come
-	// from the MALL (docs/mi300x-vector-memory.md, "Cold reads").
-	// The simulated MALL takes every write, host copies included, so the
-	// interface serves the first read of a host-written 64-byte line as HBM
-	// would: after the round trip of the DRAM controller, and one line per
-	// channel every hbmReadPicoseconds. The read then goes on to the MALL,
-	// and from then on the line is in the MALL as on the device.
+	// A kernel reads what a kernel wrote from the MALL. The read kernel of
+	// global_memory_concurrency takes 0.20 us for each further MiB of a cfd5
+	// payload that the write kernel left in the MALL, from 48 to 112 MiB,
+	// against 0.13 us for its control: 5.3 TB/s
+	// (docs/mi300x-vector-memory.md, "Reads from the MALL and from HBM").
+	// The simulated MALL answers as fast as it is asked, so the interface
+	// gives the 64-byte reads of a channel one turn every
+	// mallReadPicoseconds; 1.55 ns is 5.3 TB/s for the 128 channels. The
+	// measurement spreads its reads evenly over the channels and does not
+	// show how the device shares the rate.
 	//
-	// The read kernel of global_memory_concurrency takes 0.37 to 0.38 us
-	// longer for each further MiB of a cfd5 payload, from 8 to 128 MiB: 2.7
-	// to 2.9 TB/s. One 64-byte line per channel every 2.976 ns is 2.75 TB/s
-	// for the 128 channels. The measurement spreads its reads evenly over
-	// the channels and does not show how the device shares the rate. It was
-	// taken after the vector-add warmer. Without the warmer the kernel takes
-	// the same time up to 56 MiB and less above, so the rate depends on what
-	// ran before; the model applies it to every first read of host-written
-	// data.
-	//
-	// A store does not read a host-written line: the L2 of MI300X sends no
-	// read for a store (TCC_EA0_RDREQ stays at the few hundred of the control
-	// kernel while the write kernel sends 1.3 million 64-byte writes). The
-	// simulated L2 fetches the line before it writes part of it; that fetch
-	// is served from the MALL as before.
-	spec.ColdReadInterval = b.coreCycles(b.hbmReadPicoseconds)
-	spec.ColdReadLatency = b.coreCycles(hbmPipelineNanoseconds * 1000)
+	// A store takes no turn: the L2 of MI300X sends no read for a store
+	// (TCC_EA0_RDREQ stays at the few hundred of the control kernel while the
+	// write kernel sends 1.3 million 64-byte writes). The simulated L2
+	// fetches the line before it writes part of it.
+	spec.ReadIntervalPicoseconds = b.mallReadPicoseconds
 	adapter := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).
-		WithResources(lineadapter.Resources{XCDDirectory: b.writeDirectory}).Build(name + ".MALLInterface")
+		WithResources(lineadapter.Resources{XCDDirectory: b.writeDirectory, Stores: b.writeDirectory}).
+		Build(name + ".MALLInterface")
 	b.buildPort(adapter, "Top", l2CachePortBufSize)
 	b.buildPort(adapter, "Bottom", l2CachePortBufSize)
 	b.lineAdapters = append(b.lineAdapters, adapter)
@@ -861,15 +875,15 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 // device-wide last-level cache striped across the channels.
 //
 // The MALL is modeled as a read- and write-allocating write-through cache
-// rather than a write-back cache. As a memory-side cache it fronts DRAM for
-// every memory access (GPU L2 misses AND host DMA), so write-through (write
-// allocates the line and also writes DRAM) keeps DRAM authoritative while
-// letting host copies populate the MALL — a key behavior for the DRAM-proxy
-// model. Write-through also means the MALL never holds dirty data, so it needs
-// no flush and stays out of the CP control list; this avoids the deadlock that
-// stacking two write-back caches (L2 over MALL) and flushing both at every
-// kernel boundary would cause (the L2 writes back into a MALL that is itself
-// flushing), and the O(256 MB) write-back scan per kernel.
+// rather than a write-back cache: a write allocates the line and also writes
+// DRAM. DRAM stays authoritative, so a host copy can go around the MALL
+// (buildDMAEngine). Write-through also means the MALL never holds dirty data,
+// so it needs no flush and stays out of the CP control list; this avoids the
+// deadlock that stacking two write-back caches (L2 over MALL) and flushing
+// both at every kernel boundary would cause (the L2 writes back into a MALL
+// that is itself flushing), and the O(256 MB) write-back scan per kernel. The
+// interface of each HBM channel records which lines the MALL of the device
+// would not have written yet (buildHBMInterface).
 func (b *Builder) buildMALL() {
 	byteSize := b.mallCacheSize / uint64(b.numMemoryBank)
 
@@ -890,7 +904,8 @@ func (b *Builder) buildMALL() {
 
 	for i := 0; i < b.numMemoryBank; i++ {
 		cacheName := fmt.Sprintf("%s.MALL[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
-		spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.drams[i].Ports.Top.AsRemote()}}
+		spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{
+			b.buildHBMInterface(cacheName, int(byteSize>>b.log2CacheLineSize), b.drams[i].Ports.Top.AsRemote())}}
 		mall := modeling.MakeBuilder[*writethroughcache.Comp](spec).WithSimulation(b.simulation).
 			WithResources(writethroughcache.Resources{
 				Storage: mem.MakeStorageBuilder().
@@ -905,20 +920,15 @@ func (b *Builder) buildMALL() {
 		b.buildPort(mall, "Control", l2CachePortBufSize)
 
 		b.malls = append(b.malls, mall)
-		// The MALL is a memory-side cache: it fronts DRAM for ALL memory
-		// traffic, not just GPU L2 misses. So the DMA engine (host MemCopy)
-		// targets the MALL too, via the same interleaving the L1->L2 path
-		// uses. This keeps the MALL coherent with host copies. An H2D copy
-		// populates the simulated MALL (write-through); on the device its
-		// data are in HBM, so the interface between the L2s and the MALL
-		// serves a kernel's first read of them as HBM would
-		// (buildLineAdapter).
-		b.dmaLocalDataSource.Destinations = append(b.dmaLocalDataSource.Destinations, mall.Ports.Top.AsRemote())
+		// The MALL is a memory-side cache: the L2s, the RDMA engine and the
+		// page copies of the data mover reach it through the same
+		// interleaving. Only the host copies of the DMA engine go around it.
+		b.mallChannels.Destinations = append(b.mallChannels.Destinations, mall.Ports.Top.AsRemote())
 	}
 }
 
 func (b *Builder) buildDRAMControllers() {
-	b.dmaLocalDataSource = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	b.mallChannels = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
 
 	for i := 0; i < b.numMemoryBank; i++ {
 		dramName := fmt.Sprintf("%s.DRAM[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
@@ -940,7 +950,7 @@ func (b *Builder) buildDRAMControllers() {
 		spec.BankPipelineWidth = 1
 		// Model the extra round trip beyond MALL on a dependent HBM read.
 		// The pipeline can still accept one request per bank per nanosecond.
-		spec.BankPipelineDepth = hbmPipelineNanoseconds
+		spec.BankPipelineDepth = 96
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
 		spec.PostPipelineBufSize = 128
@@ -962,6 +972,51 @@ func (b *Builder) buildDRAMControllers() {
 	}
 }
 
+// buildHBMInterface builds the interface of the HBM channel below the MALL
+// channel mall, which holds lines lines. The reads of the MALL for lines that
+// it does not hold pass it, and the host copies of the DMA engine, which go
+// around the MALL.
+//
+// The first read of global_memory_read, cfd5 grid, was measured on data that
+// the MALL does not hold, with the memory side in different states
+// (docs/mi300x-vector-memory.md, "Reads from the MALL and from HBM"). For
+// each further MiB from 48 to 112 MiB the kernel takes
+//
+//   - 0.27 to 0.28 us when the lines that its reads replace in the MALL were
+//     dropped by a host copy or were read from HBM themselves,
+//   - 0.47 us when a kernel wrote them, and
+//   - 0.34 to 0.35 us after the vector-add warmer, which reads two lines for
+//     each line it writes; the reference measurements give 0.37 to 0.39 us.
+//
+// The interface therefore gives the reads of a MALL channel one turn every
+// hbmReadPicoseconds (2.15 ns is 0.275 us per MiB), and a read whose line
+// replaces a line that a kernel wrote and that has not been replaced since
+// waits mallWriteBackPicoseconds longer (3.65 ns is 0.47 us per MiB). The
+// simulated MALL writes every line through at once; the interface keeps the
+// record of the lines that the device would not have written yet. That the
+// device writes such a line to HBM when it replaces it is an inference from
+// these times. The GPU starts with a MALL that fits the references, which
+// ran the warmer: full, with one unwritten line in mallUnwrittenEvery (0.37 us
+// per MiB with every second line).
+func (b *Builder) buildHBMInterface(mall string, lines int, memory messaging.RemotePort) messaging.RemotePort {
+	spec := lineadapter.DefaultSpec()
+	spec.Freq = b.freq
+	spec.LowerLineBytes = 1 << b.log2CacheLineSize
+	spec.Destination = memory
+	spec.ReadIntervalPicoseconds = b.hbmReadPicoseconds
+	spec.Upper = messaging.RemotePort(mall + ".Bottom")
+	if b.mallWriteBackPicoseconds > 0 {
+		spec.UpperLines, spec.UpperUnwrittenEvery = lines, b.mallUnwrittenEvery
+		spec.WriteBackPicoseconds = b.mallWriteBackPicoseconds
+	}
+	adapter := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).
+		WithResources(lineadapter.Resources{Stores: b.writeDirectory}).Build(mall + ".HBMInterface")
+	b.buildPort(adapter, "Top", l2CachePortBufSize)
+	b.buildPort(adapter, "Bottom", l2CachePortBufSize)
+	b.hbmInterfaces = append(b.hbmInterfaces, adapter)
+	return adapter.Ports.Top.AsRemote()
+}
+
 func (b *Builder) buildRDMAEngine() {
 	name := fmt.Sprintf("%s.RDMA", b.name)
 
@@ -971,7 +1026,7 @@ func (b *Builder) buildRDMAEngine() {
 	spec.RemoteRDMAAddressTable = b.rdmaAddressMapper
 	spec.DeviceID = b.gpuID
 	spec.Log2PageSize = b.log2PageSize
-	spec.MigrationModules = *b.dmaLocalDataSource
+	spec.MigrationModules = *b.mallChannels
 
 	if b.pageMigration.AccessCounterHandler != "" {
 		spec.AccessCounterHandler = b.pageMigration.AccessCounterHandler
@@ -993,20 +1048,31 @@ func (b *Builder) buildRDMAEngine() {
 	b.buildPort(b.rdmaEngine, "MigrationInside", rdmaPortBufSize)
 }
 
+// buildDMAEngine builds the engine of the host copies. On the device the
+// MALL holds no line of a host copy afterwards, in either direction: after a
+// host write of data that the MALL held, and after a host read of them, a
+// kernel reads the data from HBM (docs/mi300x-vector-memory.md, "Reads from
+// the MALL and from HBM"). The engine therefore accesses the interfaces of
+// the HBM channels and has the MALL channels of a copy drop its lines.
+// Whether the copy of the device passes the MALL was not measured.
 func (b *Builder) buildDMAEngine() {
 	spec := dma.DefaultSpec()
-	spec.LocalDataSource = *b.dmaLocalDataSource
-	// The DMA engine writes the MALL, which serves one cache line at most.
+	spec.LocalDataSource = mem.AddressMapper{InterleavingSize: b.mallChannels.InterleavingSize}
+	for channel, mall := range b.malls {
+		spec.LocalDataSource.Destinations = append(spec.LocalDataSource.Destinations,
+			b.hbmInterfaces[channel].Ports.Top.AsRemote())
+		spec.CopyInvalidates = append(spec.CopyInvalidates, mall.Ports.Control.AsRemote())
+	}
+	// The DMA engine accesses one MALL line at a time.
 	spec.Log2AccessSize = b.log2CacheLineSize
-	// The data of a host copy are in HBM on the device (buildLineAdapter).
 	b.dmaEngine = dma.MakeBuilder().
 		WithSimulation(b.simulation).
 		WithSpec(spec).
-		WithResources(dma.Resources{HostWrites: b.writeDirectory}).
 		Build(fmt.Sprintf("%s.DMA", b.name))
 
 	b.buildPort(b.dmaEngine, "ToCP", dmaToCPBufSize)
 	b.buildPort(b.dmaEngine, "ToMem", dmaToMemBufSize)
+	b.buildPort(b.dmaEngine, "ToCaches", dmaToMemBufSize)
 }
 
 // setKernelRelease makes a kernel end with the release of the private L2s.
@@ -1107,7 +1173,7 @@ func (b *Builder) buildCP() {
 func (b *Builder) buildDataMover() {
 	b.dataMover = gpubuilder.BuildDataMover(b.simulation,
 		b.name, b.freq, 1<<b.log2CacheLineSize,
-		*b.dmaLocalDataSource, b.pageMigration)
+		*b.mallChannels, b.pageMigration)
 }
 
 // connectCPWithMigrationPeers connects the Control ports of the address

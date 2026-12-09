@@ -65,6 +65,7 @@ func TestDMARecordsDataMilestoneOnMemCopyComplete(t *testing.T) {
 	}
 	_ = assign("ToCP")
 	toMem := assign("ToMem")
+	_ = assign("ToCaches")
 
 	if err := reg.Initialize(); err != nil {
 		t.Fatal(err)

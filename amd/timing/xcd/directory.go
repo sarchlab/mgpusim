@@ -33,13 +33,7 @@ type Directory struct {
 	// storing maps a line to the XCDs that sent a store of it to their L2 and
 	// have not written it back yet.
 	storing map[uint64]uint64
-	// cold holds the sectors that the host wrote and no XCD has read or
-	// stored since: a bit for each of the 64 sectors of a block.
-	cold map[uint64]uint64
 }
-
-// sectorsPerBlock is the number of sectors that one entry of cold covers.
-const sectorsPerBlock = 64
 
 const externalWriter = uint64(1) << 63
 
@@ -147,27 +141,6 @@ func (d *Directory) Record(src messaging.RemotePort, address uint64) {
 			d.storing[line] = storing
 		}
 	}
-	if writer != externalWriter {
-		// The sector now holds what an XCD wrote.
-		d.warm(address)
-	}
-}
-
-// warm removes the sector at address from the cold sectors and reports
-// whether it was one of them.
-func (d *Directory) warm(address uint64) bool {
-	sector := address / d.sectorBytes
-	block, bit := sector/sectorsPerBlock, uint64(1)<<(sector%sectorsPerBlock)
-	sectors, ok := d.cold[block]
-	if !ok || sectors&bit == 0 {
-		return false
-	}
-	if sectors &^= bit; sectors == 0 {
-		delete(d.cold, block)
-	} else {
-		d.cold[block] = sectors
-	}
-	return true
 }
 
 // StoreIssued is called when a vector L1 of the XCD sends a store of the line
@@ -180,32 +153,6 @@ func (d *Directory) StoreIssued(die int, address uint64) {
 		d.storing = make(map[uint64]uint64)
 	}
 	d.storing[d.line(address)] |= uint64(1) << die
-}
-
-// HostWrote is called when the host copies length bytes to address. The data
-// of a host copy are in memory and not in the memory-side cache of the
-// modeled device, whatever the simulated cache holds: every sector the copy
-// touches is cold until an XCD reads it or stores to it.
-func (d *Directory) HostWrote(address, length uint64) {
-	if length == 0 {
-		return
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.cold == nil {
-		d.cold = make(map[uint64]uint64)
-	}
-	for sector := address / d.sectorBytes; sector <= (address+length-1)/d.sectorBytes; sector++ {
-		d.cold[sector/sectorsPerBlock] |= uint64(1) << (sector % sectorsPerBlock)
-	}
-}
-
-// TakeCold reports whether the sector at address is cold, and warms it: the
-// caller is the first access of an XCD to the sector since the host wrote it.
-func (d *Directory) TakeCold(address uint64) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.warm(address)
 }
 
 // DieStores reports the stores of one XCD to its directory.
@@ -325,13 +272,12 @@ type checkpoint struct {
 	Holders  [][]uint64        `json:"holders"`
 	Earlier  []int             `json:"earlier"`
 	Storing  map[uint64]uint64 `json:"storing,omitempty"`
-	Cold     map[uint64]uint64 `json:"cold,omitempty"`
 }
 
 func (d *Directory) SaveCheckpoint(w io.Writer) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	state := checkpoint{Modified: d.modified, Sectors: d.sectors, Storing: d.storing, Cold: d.cold}
+	state := checkpoint{Modified: d.modified, Sectors: d.sectors, Storing: d.storing}
 	for die := range d.holders {
 		lines, earlier := d.holders[die].lines()
 		state.Holders = append(state.Holders, lines)
@@ -350,7 +296,7 @@ func (d *Directory) LoadCheckpoint(r io.Reader) error {
 	if len(state.Holders) != len(d.holders) || len(state.Earlier) != len(d.holders) {
 		return fmt.Errorf("checkpoint has %d XCD presence sets, expected %d", len(state.Holders), len(d.holders))
 	}
-	d.modified, d.sectors, d.storing, d.cold = state.Modified, state.Sectors, state.Storing, state.Cold
+	d.modified, d.sectors, d.storing = state.Modified, state.Sectors, state.Storing
 	if d.modified == nil {
 		d.modified = make(map[uint64]uint64)
 	}

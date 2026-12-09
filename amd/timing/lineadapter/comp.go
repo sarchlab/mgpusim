@@ -1,5 +1,7 @@
 // Package lineadapter splits whole cache-line fills and writebacks into
-// lower-cache accesses and rejoins their responses in address order.
+// lower-cache accesses and rejoins their responses in address order. It can
+// pace the fills and record the lines of the cache above that are not yet in
+// the lower memory.
 package lineadapter
 
 import (
@@ -33,17 +35,35 @@ type Spec struct {
 	// forwarded as without the option. A combined write that leaves counts
 	// against Width like a fragment taken from Top in that cycle.
 	CombineWrites bool `json:"combine_writes"`
-	// ColdReadInterval and ColdReadLatency serve the first read of a lower
-	// line that the host wrote (Resources.XCDDirectory) as the memory behind
-	// the lower cache would. Such reads take turns, one every
-	// ColdReadInterval cycles in arrival order, and a read leaves for the
-	// lower cache ColdReadLatency cycles after its turn. A later read of the
-	// line leaves with it. Other requests pass the reads that wait. The fetch
-	// of a line that an XCD is storing to is not served this way: the modeled
-	// L2 allocates a stored line without reading memory. Both zero serve
-	// every read at once.
-	ColdReadInterval int `json:"cold_read_interval"`
-	ColdReadLatency  int `json:"cold_read_latency"`
+	// ReadIntervalPicoseconds paces the read fragments. They take turns in
+	// arrival order, one turn every ReadIntervalPicoseconds, and a fragment
+	// leaves for the lower memory in the first cycle that is not before its
+	// turn. An idle adapter saves no turns. Other requests pass the reads
+	// that wait. The fetch of a line that an XCD is storing to
+	// (Resources.Stores) takes no turn: the modeled L2 allocates a stored
+	// line without reading memory. Zero does not pace.
+	ReadIntervalPicoseconds int `json:"read_interval_picoseconds"`
+	// Upper names the port of a cache above the adapter. A request from
+	// another port is a copy that goes around that cache: it takes no turn.
+	// Empty treats every requester alike.
+	Upper messaging.RemotePort `json:"upper"`
+	// UpperLines, when it is not zero, makes the adapter keep a record of the
+	// lines of the cache at Upper, which has that many. The simulated cache
+	// writes a line through at once. On the device the line stays unwritten
+	// in the cache until another line takes its place, and the fill that
+	// takes the place waits for the write. The record lists the lines of the
+	// cache in the order in which the cache got them and tells which are
+	// unwritten: every fill and every write of a line that is not unwritten
+	// yet add a line, and the oldest line leaves a full cache. A paced fill
+	// that makes an unwritten line leave takes its turn WriteBackPicoseconds
+	// later. A copy around the cache takes its line out of the unwritten
+	// lines. The fetch of a line that an XCD is storing to adds no line; the
+	// write that follows does. UpperUnwrittenEvery starts the record with a
+	// full cache in which every UpperUnwrittenEvery-th line is unwritten;
+	// zero starts with an empty cache.
+	UpperLines           int `json:"upper_lines"`
+	UpperUnwrittenEvery  int `json:"upper_unwritten_every"`
+	WriteBackPicoseconds int `json:"write_back_picoseconds"`
 }
 
 func DefaultSpec() Spec {
@@ -104,27 +124,55 @@ type State struct {
 	Ready         []uint64
 	Combined      map[uint64]combinedGroup
 
-	// The fields below are used with Spec.ColdReadInterval and
-	// Spec.ColdReadLatency. ColdReads holds the read fragments that wait for
-	// the memory, ordered by the cycle in which they leave. NextTurn is the
-	// first cycle in which a cold read can take a turn. ColdLines maps a
-	// lower line with a cold read in ColdReads to the cycle in which that
-	// read leaves. Every entry belongs to a fragment of one of the at most
-	// Spec.MaxOutstanding requests in Parents.
-	ColdReads []coldRead
-	NextTurn  uint64
-	ColdLines map[uint64]uint64
+	// The fields below are used with Spec.ReadIntervalPicoseconds. PacedReads
+	// holds the read fragments that have taken a turn and wait for its cycle,
+	// in the order of their turns. NextReadTurn is the time in picoseconds of
+	// the first turn that a read can still take. Every entry belongs to a
+	// fragment of one of the at most Spec.MaxOutstanding requests in Parents.
+	PacedReads   []pacedRead
+	NextReadTurn uint64
+
+	// The fields below are used with Spec.UpperLines. UpperCount is the
+	// number of lines in the cache above. UpperOrder lists them from the
+	// oldest, after the UpperInitial lines that the record started with.
+	// Unwritten holds the unwritten lines; an unwritten line in UpperOrder
+	// that is not in Unwritten has left the cache. UpperStarted is set once
+	// the record has its first lines (Spec.UpperUnwrittenEvery).
+	UpperStarted bool
+	UpperCount   int
+	UpperInitial int
+	UpperOrder   []upperRun
+	Unwritten    map[uint64]bool
 }
 
-// coldRead is a read fragment that leaves for the lower cache in the cycle
+// upperRun is a part of the lines of the cache above in the order in which
+// the cache got them: Clean lines that the cache read, or the unwritten line
+// at Line when Clean is zero.
+type upperRun struct {
+	Clean int
+	Line  uint64
+}
+
+// pacedRead is a read fragment that leaves for the lower memory in the cycle
 // SendAt.
-type coldRead struct {
+type pacedRead struct {
 	PID      vm.PID
 	Fragment fragment
 	SendAt   uint64
 }
 
-type Resources struct{ XCDDirectory *xcd.Directory }
+// StoreQuery reports whether an XCD is storing to the line at an address and
+// has not written it back.
+type StoreQuery interface{ Storing(address uint64) bool }
+
+// Resources holds the record of the XCDs' lines, which an interface between
+// the L2s and the memory side keeps, and the stores whose fetches take no
+// turn and add no line (Spec.ReadIntervalPicoseconds, Spec.UpperLines). Both
+// are optional.
+type Resources struct {
+	XCDDirectory *xcd.Directory
+	Stores       StoreQuery
+}
 type Ports struct {
 	Top    messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.responder"`
 	Bottom messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
@@ -135,7 +183,8 @@ type forwarder struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
 	if c.Spec.LowerLineBytes <= 0 || c.Spec.Width <= 0 || c.Spec.MaxOutstanding <= 0 ||
-		c.Spec.ColdReadInterval < 0 || c.Spec.ColdReadLatency < 0 {
+		c.Spec.ReadIntervalPicoseconds < 0 || c.Spec.UpperLines < 0 || c.Spec.UpperUnwrittenEvery < 0 ||
+		c.Spec.WriteBackPicoseconds < 0 {
 		panic("invalid line adapter configuration")
 	}
 	if len(c.Spec.LowerMemory.Destinations) > 0 {
@@ -170,71 +219,136 @@ func (m *forwarder) step(now uint64) bool {
 	for i := 0; i < m.c.Spec.Width && m.respond(); i++ {
 		progress = true
 	}
-	// Combined writes, cold reads whose time has come and the fragments of
+	// Combined writes, paced reads whose turn has come and the fragments of
 	// the requests at Top share Width. A combined write leaves before the
 	// requests still at Top, so a fill at Top follows the write it waited for.
 	issued := 0
 	for ; issued < m.c.Spec.Width && m.sendCombined(); issued++ {
 		progress = true
 	}
-	for ; issued < m.c.Spec.Width && m.sendCold(now); issued++ {
+	for ; issued < m.c.Spec.Width && m.sendPaced(now); issued++ {
 		progress = true
 	}
 	for ; issued < m.c.Spec.Width && m.issue(now); issued++ {
 		progress = true
 	}
-	// A cold read that leaves in the cycle it arrived, with no latency.
-	for ; issued < m.c.Spec.Width && m.sendCold(now); issued++ {
+	// A read whose turn is in the cycle it arrived.
+	for ; issued < m.c.Spec.Width && m.sendPaced(now); issued++ {
 		progress = true
 	}
 	return progress
 }
 
-// holdCold decides whether the read fragment f waits for the memory, and if
-// so puts it among the cold reads. A fragment waits when it is the first
-// access of an XCD to a sector the host wrote, unless an XCD is storing to
-// its line, and when a cold read of its lower line is waiting already.
-func (m *forwarder) holdCold(read memprotocol.ReadReq, f fragment, now uint64) bool {
+// pace gives the read fragment f, which arrives in the cycle now, its turn and
+// puts it among the paced reads, unless an XCD is storing to the line of f or
+// reads are not paced. A fill that replaces an unwritten line of the cache
+// above has its turn after the write of that line.
+func (m *forwarder) pace(read memprotocol.ReadReq, f fragment, now uint64) bool {
 	c := m.c
 	s := &c.State
-	directory := c.Resources.XCDDirectory
-	if directory == nil || (c.Spec.ColdReadInterval == 0 && c.Spec.ColdReadLatency == 0) {
+	if c.Resources.Stores != nil && c.Resources.Stores.Storing(f.Address) {
 		return false
 	}
-	line := m.lowerLine(f.Address)
-	// Any access of an XCD warms the sector, the fetch for a store included.
-	cold := directory.TakeCold(f.Address) && !directory.Storing(f.Address)
-	sendAt, waiting := s.ColdLines[line]
-	if !cold && !waiting {
+	writeBack := uint64(0)
+	if c.Spec.UpperLines > 0 && m.fillUpper(m.lowerLine(f.Address)) {
+		writeBack = uint64(c.Spec.WriteBackPicoseconds)
+	}
+	interval := uint64(c.Spec.ReadIntervalPicoseconds)
+	if interval == 0 {
 		return false
 	}
-	if cold {
-		turn := max(now, s.NextTurn)
-		s.NextTurn = turn + uint64(c.Spec.ColdReadInterval)
-		// A line with two cold sectors leaves when the later of them has come.
-		sendAt = max(sendAt, turn+uint64(c.Spec.ColdReadLatency))
-		if s.ColdLines == nil {
-			s.ColdLines = make(map[uint64]uint64)
-		}
-		s.ColdLines[line] = sendAt
-	}
-	at := len(s.ColdReads)
-	for at > 0 && s.ColdReads[at-1].SendAt > sendAt {
-		at--
-	}
-	s.ColdReads = slices.Insert(s.ColdReads, at, coldRead{PID: read.PID, Fragment: f, SendAt: sendAt})
+	period := uint64(c.Spec.Freq.Period())
+	turn := max(now*period, s.NextReadTurn) + writeBack
+	s.NextReadTurn = turn + interval
+	s.PacedReads = append(s.PacedReads, pacedRead{PID: read.PID, Fragment: f, SendAt: (turn + period - 1) / period})
 	return true
 }
 
-// sendCold issues the cold read that leaves first once its cycle has come,
-// and otherwise wakes the adapter for that cycle.
-func (m *forwarder) sendCold(now uint64) bool {
+// fillUpper records that the cache above reads line, and reports whether the
+// line takes the place of an unwritten line.
+func (m *forwarder) fillUpper(line uint64) bool {
+	s := &m.c.State
+	// The simulated cache has lost a line that the record still holds.
+	m.dropUpper(line)
+	unwritten := m.placeUpper()
+	if n := len(s.UpperOrder); n > 0 && s.UpperOrder[n-1].Clean > 0 {
+		s.UpperOrder[n-1].Clean++
+	} else {
+		s.UpperOrder = append(s.UpperOrder, upperRun{Clean: 1})
+	}
+	return unwritten
+}
+
+// writeUpper records that the cache above writes line.
+func (m *forwarder) writeUpper(line uint64) {
+	s := &m.c.State
+	if s.Unwritten[line] {
+		return
+	}
+	m.placeUpper()
+	if s.Unwritten == nil {
+		s.Unwritten = make(map[uint64]bool)
+	}
+	s.Unwritten[line] = true
+	s.UpperOrder = append(s.UpperOrder, upperRun{Line: line})
+}
+
+// dropUpper records that the cache above no longer holds line.
+func (m *forwarder) dropUpper(line uint64) {
+	s := &m.c.State
+	if s.Unwritten[line] {
+		delete(s.Unwritten, line)
+		s.UpperCount--
+	}
+}
+
+// placeUpper makes room for one more line in the record of the cache above.
+// The oldest line leaves a full cache; placeUpper reports whether that line
+// was unwritten.
+func (m *forwarder) placeUpper() bool {
 	c := m.c
 	s := &c.State
-	if len(s.ColdReads) == 0 {
+	if !s.UpperStarted {
+		s.UpperStarted = true
+		if c.Spec.UpperUnwrittenEvery > 0 {
+			s.UpperCount, s.UpperInitial = c.Spec.UpperLines, c.Spec.UpperLines
+		}
+	}
+	if s.UpperCount < c.Spec.UpperLines {
+		s.UpperCount++
 		return false
 	}
-	r := s.ColdReads[0]
+	if s.UpperInitial > 0 {
+		s.UpperInitial--
+		return s.UpperInitial%c.Spec.UpperUnwrittenEvery == 0
+	}
+	for len(s.UpperOrder) > 0 {
+		oldest := &s.UpperOrder[0]
+		if oldest.Clean > 1 {
+			oldest.Clean--
+			return false
+		}
+		s.UpperOrder = s.UpperOrder[1:]
+		if oldest.Clean == 1 {
+			return false
+		}
+		if s.Unwritten[oldest.Line] {
+			delete(s.Unwritten, oldest.Line)
+			return true
+		}
+	}
+	return false
+}
+
+// sendPaced issues the paced read whose turn is first once its cycle has
+// come, and otherwise wakes the adapter for that cycle.
+func (m *forwarder) sendPaced(now uint64) bool {
+	c := m.c
+	s := &c.State
+	if len(s.PacedReads) == 0 {
+		return false
+	}
+	r := s.PacedReads[0]
 	if now < r.SendAt {
 		c.TickAt(timing.VTimeInPicoSec(r.SendAt) * c.Spec.Freq.Period())
 		return false
@@ -242,10 +356,7 @@ func (m *forwarder) sendCold(now uint64) bool {
 	if !c.Ports.Bottom.CanSend() {
 		return false
 	}
-	s.ColdReads = s.ColdReads[1:]
-	if line := m.lowerLine(r.Fragment.Address); s.ColdLines[line] <= r.SendAt {
-		delete(s.ColdLines, line)
-	}
+	s.PacedReads = s.PacedReads[1:]
 	m.send(memprotocol.ReadReq{PID: r.PID, Address: r.Fragment.Address, AccessByteSize: uint64(r.Fragment.Size)},
 		r.Fragment)
 	return true
@@ -275,9 +386,19 @@ func (m *forwarder) issue(now uint64) bool {
 	write, isWrite := piece.(memprotocol.WriteReq)
 	f := fragment{ParentID: req.ID, Offset: offset, Size: bytes, Address: address,
 		Written: isWrite && (write.DirtyMask == nil || slices.Contains(write.DirtyMask, true))}
-	if read, isRead := piece.(memprotocol.ReadReq); join {
+	read, isRead := piece.(memprotocol.ReadReq)
+	// A request that does not come from the cache above goes around it.
+	around := c.Spec.Upper != "" && req.Src != c.Spec.Upper
+	if c.Spec.UpperLines > 0 {
+		if line := m.lowerLine(address); around {
+			m.dropUpper(line)
+		} else if f.Written {
+			m.writeUpper(line)
+		}
+	}
+	if join {
 		m.combine(write, f)
-	} else if !isRead || !m.holdCold(read, f, now) {
+	} else if !isRead || around || !m.pace(read, f, now) {
 		m.send(piece, f)
 	}
 	s.NextOffset = offset + bytes

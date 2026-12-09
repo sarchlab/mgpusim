@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/cache/writeback"
@@ -30,7 +31,7 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 	t.Helper()
 	r := xcdReleaseRig{p: buildStandaloneGPU(t, "mi300x", 21, false, nil)}
 	for _, component := range r.p.sim.Components() {
-		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil {
+		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil && isMALLInterface(a) {
 			r.memorySide = a.Ports.Top
 		}
 		if c, ok := component.(*cp.Comp); ok {
@@ -59,6 +60,10 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 	}
 	return r
 }
+
+// isMALLInterface tells the interface between the L2s and a MALL channel from
+// the interface of an HBM channel.
+func isMALLInterface(a *lineadapter.Comp) bool { return strings.HasSuffix(a.Name(), ".MALLInterface") }
 
 func (r xcdReleaseRig) request(t *testing.T, src, dst messaging.Port, payload any) any {
 	t.Helper()

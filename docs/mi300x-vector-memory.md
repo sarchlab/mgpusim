@@ -565,108 +565,184 @@ to be discarded before the next kernel dispatch on the receiving GPU.
 
 The MI300X vector AT sends sector metadata to its dedicated L1. If the AT routes writes to multiple independent caches, it sends ordinary masked writes so each destination can complete its requests independently.
 
-## Cold reads
+## Reads from the MALL and from HBM
 
-A kernel reads data that the host copied to the device from HBM. The
-simulated MALL takes every write, host copies included, and used to answer
-these reads: the read kernel of `global_memory_concurrency` took 14.1 µs for
-an 80 MiB cfd5 payload against 34.9 µs measured.
+A kernel reads data from the MALL while the MALL holds them, and from HBM
+otherwise. The data of a host copy are in HBM. The simulated MALL used to
+take every write, host copies included, and to answer every read as fast as
+it was asked: the read kernel of `global_memory_concurrency` took 14.1 µs
+for an 80 MiB cfd5 payload against 34.9 µs measured.
 
-The MALL interface serves the first read of a host-written 64-byte line as a
-read from HBM:
+### Measurements
 
-- The DMA engine reports every host-to-device copy to the record of the
-  XCDs' lines, which marks the sectors of the copy cold. A sector is cold
-  until an XCD reads it or writes it back.
-- The first read of a cold sector takes a turn at its interface. An
-  interface gives one turn every 5 core cycles (2.976 ns at 1680 MHz), and
-  the read leaves for the MALL 161 cycles (96 ns, the round trip of the
-  simulated DRAM controller) after its turn. The MALL answers it as it
-  answers any other read, and the line is in the MALL from then on.
-- A read of the same line that arrives while the first one waits leaves
-  with it. Writes and reads of other lines pass the waiting reads.
-- A store to a cold line does not wait. The vector L1 reports every store
-  it issues, and until the L2 has written that line back, a fill of the line
-  is served from the MALL as before. The device sends no read for a store;
-  the simulated L2 fetches a line before it writes part of it.
+A process brings a payload and the MALL into one state with host copies and
+the kernels of `global_memory_concurrency`, runs the control kernel and then
+reads the payload with `global_memory_read`. The times are kernel-trace
+medians of that read over five to seven processes, in µs, for the cfd5 grid
+at a 1680 MHz clock limit. A wave reads one bundle of five loads; the
+control kernel has the same loop without the loads. The last column is the
+time for each further MiB from 48 to 112 MiB.
 
-The 128 interfaces together pass 128 lines of 64 bytes every 2.976 ns, which
-is 2.75 TB/s. Both times are set in picoseconds and nanoseconds when the
-platform is built (`WithHBMReadPicoseconds`) and counted in core cycles.
+| the payload before the read | 48 MiB | 80 MiB | 112 MiB | per MiB |
+|---|---|---|---|---|
+| (control kernel) | 7.7 to 7.9 | 11.8 | 16.0 to 16.2 | 0.13 |
+| a kernel wrote it | 12.7 to 12.8 | 19.2 to 20.0 | 25.3 to 25.7 | 0.20 |
+| a kernel wrote it, the host wrote it | 16.2 | 25.4 to 26.7 | 34.1 | 0.28 |
+| a kernel wrote it, the host read it | | 25.9 to 27.2 | | |
+| a kernel wrote it and then 768 MiB of other data, which a host copy dropped from the MALL | 15.0 | 23.9 to 25.0 | 32.0 | 0.27 |
+| the same, and a kernel read the other data again | 14.7 | 23.9 to 25.0 | 32.2 | 0.27 |
+| a kernel wrote it and then 768 MiB of other data | 23.5 to 23.7 | 38.6 to 40.0 | 53.8 | 0.47 |
+| the same, and the host wrote the payload | 24.0 | 39.7 | 53.5 | 0.46 |
+| a kernel wrote it, the vector-add warmer ran | 19.2 | 30.0 to 33.9 | 41.1 | 0.34 |
+| the host wrote it, the vector-add warmer ran | 18.8 | 31.1 to 33.7 | 41.1 | 0.35 |
 
-The measurements are kernel-trace medians and TCC counters of
-`global_memory_concurrency` at a 1680 MHz clock limit. Each process uploads
-the payload, runs the vector-add warmer over 768 MiB of other memory and
-launches one kernel. A wave reads bundles of five loads and waits for each
-bundle; the control kernel has the same loop without the loads.
+The last row is the state of the reference measurements, in which the read
+kernel is the first launch of its process: 20.7, 34.9 and 45.9 µs. Repeated
+that way on the device of the table, the 80 MiB read took 31.9 and 36.8 µs.
 
-- *The MALL does not answer.* With 32 waves (fixed8), the read kernel takes
-  386 to 394 ns longer than its control for each bundle, from 4 to 128 MiB.
-  v5.6.3 took 235 ns, with the MALL answering. Without the warmer the
-  difference is 382 to 386 ns from 4 to 16 MiB, where the controls of the two
-  collections agree within 2 %: the upload itself leaves the data out of the
-  MALL. In `xcd_line_handoff`, a consumer kernel reads 16 MiB that a
-  producer kernel wrote in 40.3 µs and 16 MiB that the host initialized in
-  56.5 µs. The host-initialized buffer takes 3.3 to 3.5 µs per MiB at every
-  size from 16 to 384 MiB, and the producer's buffer takes the same from
-  288 MiB, beyond the MALL.
-- *Rate.* In the cfd5 grid every wave reads one bundle, and the control
-  kernel dispatches 1 MiB of waves every 0.127 µs. The read kernel takes 0.37
-  to 0.38 µs longer for each further MiB from 8 to 128 MiB, 2.7 to 2.9 TB/s.
-  From 4 MiB, a read request is outstanding for 782 to 791 cycles
-  (`TCC_EA0_RDREQ_LEVEL` over `TCC_EA0_RDREQ`) with 32 waves, 877 to 1,022
-  with 1,024 waves, and 2,028 to 3,346 in cfd5.
+- *A host copy leaves no line in the MALL.* After a host write or a host
+  read of a payload that the MALL held, the kernel takes the time of a
+  payload that the MALL does not hold, and it reads the values that the host
+  wrote. A host write of a payload that the MALL did not hold changes
+  nothing. The copies are SDMA copies: the SDMA queue of the process
+  advances only during them. With `HSA_ENABLE_SDMA=0` a kernel does the copy
+  and the read takes 18.8 µs at 80 MiB, the time of a payload in the MALL.
+- *A read from HBM costs by the line that it replaces in the MALL.* The
+  kernel takes 0.27 µs per MiB when the lines it replaces were dropped by a
+  host copy or were read from HBM themselves, 0.47 µs when a kernel wrote
+  them, and 0.34 to 0.35 µs after the warmer, which reads two lines for each
+  line it writes. The reference measurements give 0.37 to 0.39 µs.
+- *The state changes the rate more than the latency.* With 32 waves (fixed8)
+  and 80 MiB, a bundle takes 291 to 294 ns longer than in the control kernel
+  when the MALL holds the payload and 380 to 396 ns in every other state of
+  the table.
+- *The L2s keep nothing between kernels.* A second read takes 18.6 to
+  19.9 µs at 80 MiB, and every read sends one request for each 128-byte
+  line.
 - *Stores.* The cfd5 write kernel sends 1,310,720 64-byte writes for 80 MiB
   and 263 read requests. Its control sends 168.
 
-With the model, the simulated read kernel takes these fractions of the
-measured time. Each value is the median over the 25 payload sizes of the
-grid, from 64 KiB to 128 MiB, with the range.
+About 2 % of the launches take 43 to 53 µs at 80 MiB, and the time after the
+warmer shifts by 4 µs between rounds of processes.
 
-| grid | v5.6.3 | with cold reads |
-|---|---|---|
-| cfd5 | 0.44 (0.41 to 0.81) | 0.99 (0.86 to 1.07) |
-| fixed8 | 0.66 (0.65 to 0.80) | 0.84 (0.81 to 0.91) |
-| fixed64 | 0.65 (0.63 to 0.82) | 0.82 (0.80 to 0.92) |
-| fixed256 | 0.60 (0.55 to 0.81) | 0.77 (0.71 to 0.97) |
+### Model
 
-The 80 MiB cfd5 kernel takes 34.0 µs against 34.9 µs measured. The fixed
-grids stay too fast. Their control kernels, which have no loads, take 0.78 to
-0.80 of the measured time, and a bundle adds 334 to 361 ns with 32 waves,
-349 to 375 ns with 256 and 420 to 494 ns with 1,024, against 386 to 394, 420
-to 438 and 575 to 617 ns measured. The cfd5 control kernel is 17 to 23 % too
-slow from 48 MiB. Neither is part of this model.
+- *Host copies.* The DMA engine reads and writes the HBM channels below the
+  MALL. After the accesses of a copy it sends an invalidation of the copied
+  range to the MALL channels of the copied stripes and answers the copy when
+  they have dropped their lines. Whether the copy of the device passes the
+  MALL was not measured; the model has the state that was: no line of the
+  copy in the MALL.
+- *Reads from the MALL.* The interface between the L2s and a MALL channel
+  gives the 64-byte reads of the channel one turn every 1.55 ns
+  (`WithMALLReadPicoseconds`), 5.3 TB/s for the 128 channels, which is also
+  the peak memory bandwidth that AMD states for the device. A read leaves
+  for the MALL in the first cycle that is not before its turn. Writes pass
+  the reads that wait.
+- *Reads from HBM.* Each HBM channel has an interface below its MALL
+  channel. It gives the reads of the MALL for lines that the MALL does not
+  hold one turn every 2.15 ns (`WithHBMReadPicoseconds`), 3.8 TB/s. The
+  round trip of the DRAM controller behind it takes 96 ns as before.
+- *Lines that a kernel wrote.* The simulated MALL writes a line to HBM when
+  it gets it. The interface of the HBM channel keeps a record of the lines
+  that a kernel wrote and that have not left the MALL since, in the order
+  in which the MALL got its lines. When the 32,768 lines of a channel are in
+  use, a new line replaces the oldest. A read from HBM whose line replaces a
+  line of the record has its turn 1.5 ns later (`WithMALLWriteBack`):
+  2.2 TB/s for a stream of such reads. A host copy takes its lines out of
+  the record.
+- *The MALL of a new GPU.* The references ran the warmer before the kernel.
+  A simulated GPU starts with the MALL that fits their rates: full, with
+  every second line written by a kernel. The second argument of
+  `WithMALLWriteBack` sets another share or an empty MALL.
+- *Stores.* A store takes no turn at either interface and adds no line when
+  the L2 fetches its line; the write of the line adds it. The vector L1
+  reports every store it issues until the L2 has written that line back. The
+  device sends no read for a store; the simulated L2 fetches a line before it
+  writes part of it.
 
-Two measurements were not used to set the times. In `xcd_line_handoff`, the
-consumer of a host-initialized buffer takes longer than the consumer of the
-producer's buffer by 16.1 µs at 16 MiB, 29.0 µs at 32 MiB and 46.0 µs at
-64 MiB. The model has 14.0, 27.6 and 56.2 µs, and v5.6.3 had 1.2, 2.2 and
-5.4 µs. One pass over a cold kernel body in `code_fetch_latency` takes 0.93
-to 0.97 of the measured time from 1,024 operations, against 0.66 to 0.69 in
-v5.6.3.
+That the MALL of the device keeps a kernel's lines unwritten and writes one
+to HBM when another line takes its place is an inference from the times
+above. No counter was read for it.
 
-What the measurements do not show:
+The three rates come from the times per MiB of the table: 0.20 µs for a
+payload in the MALL, 0.27 to 0.28 µs for lines that replace none of a
+kernel, and 0.47 µs for lines that each replace one. For the MALL of a new
+GPU, one kernel-written line in three gives 0.34 µs per MiB, the time after
+the warmer in the table, and one in two gives 0.37 µs, the time of the
+reference measurements. The model uses one in two.
 
-- *The cause of the limit.* It is not a constant of HBM. The cfd5 write
-  kernel takes 0.21 µs per MiB, so the memory side takes stores at 5 TB/s.
-  Without the warmer, the cfd5 read kernel is within 7 % of its time with
-  the warmer from 24 to 56 MiB and faster above: 36.7 µs against 50.6 µs at
-  128 MiB, although its control is 1.7 times slower there, at a clock that
-  was not held. Above 56 MiB the rate therefore depends on what ran before
-  the kernel. Lines of the warmer that a fill replaces in the MALL and that
-  go to HBM first would explain half the rate of HBM; that was not measured.
-  The model applies the limit to every first read of host-written data,
-  whatever ran before, which is the state of the warmed references.
-- *How the channels share the rate.* The payloads spread their reads evenly
+### Simulated times
+
+One simulated process for each size has the host write a payload and a
+kernel read it as the first kernel, as in the references. A kernel then
+writes a second payload, the control kernel and the read kernel run on it,
+the host writes it, and the read kernel runs again. The times are in µs,
+with the measured ones in parentheses.
+
+| the payload before the read | 48 MiB | 80 MiB | 112 MiB |
+|---|---|---|---|
+| (control kernel) | 8.6 (7.7 to 7.9) | 13.9 (11.8) | 19.2 (16.0 to 16.2) |
+| the host wrote it, new GPU | 20.5 (18.8, reference 20.7) | 33.1 (31.1 to 33.7, reference 34.9) | 45.1 (41.1, reference 45.9) |
+| a kernel wrote it | 11.1 (12.7 to 12.8) | 18.3 (19.2 to 20.0) | 24.6 (25.3 to 25.7) |
+| a kernel wrote it, the host wrote it | 15.1 (16.2) | 25.1 (25.4 to 26.7) | 34.0 (34.1) |
+
+A 48 MiB payload that a kernel wrote, and that 384 MiB of kernel-written
+data then replaced in the MALL, is read in 24.5 µs, against 23.5 to 23.7 µs
+measured with 768 MiB, and in 11.1 µs the second time. After a host read of
+a kernel-written 48 MiB payload the simulated kernel takes 15.2 µs.
+
+With the flags for host-written lines that this model replaces, the first
+read of a host-written 48 MiB payload took 20.9 µs and the read of a
+kernel-written one 8.7 µs, the time of every read in v5.6.3. The flags also
+read at that speed a payload that had left the MALL: with a MALL of 32 MiB,
+a kernel-written payload of 6 MiB that 48 MiB of kernel-written data had
+replaced was read in 2.6 µs, next to a control of 1.9 µs. This model reads
+it in 4.4 µs, and in 3.4 µs after the host wrote the 48 MiB.
+
+What the model leaves out, and what was not simulated again:
+
+- *The control kernel and the fixed time of a kernel.* The simulated control
+  kernel dispatches 1 MiB of waves every 0.165 µs against 0.13 µs measured:
+  it is 10 to 19 % slower than the controls of the table and 18 to 23 %
+  slower than those of the references, as before. A kernel has less fixed
+  time in the simulator than on the device. With the measured rate, the
+  read of a payload in the MALL is 0.7 to 1.7 µs too fast at the three
+  sizes. The write kernel takes 12.1, 17.4 and 22.4 µs against 13.8, 21.0
+  and 26.2 µs in the references; with the flags it took 12.6 µs at 48 MiB.
+- *The fixed grids.* They stay too fast, as before. With 32 waves and
+  16 MiB the control kernel takes 0.78 of the measured time, and a bundle
+  adds 337 ns from HBM and 233 to 235 ns from the MALL, against 380 to
+  396 ns and 252 to 294 ns measured. The turns do not change the latency of
+  a read.
+- *Other sizes and benchmarks.* Only the three sizes above were simulated
+  with this model, not the 25 payload sizes of the four grids. In
+  `xcd_line_handoff`, a consumer kernel reads 16 MiB that a producer kernel
+  wrote in 40.3 µs and 16 MiB that the host initialized in 56.5 µs. The
+  simulator has 34.7 and 48.6 µs: 13.8 µs more for the host-initialized
+  buffer against 16.1 µs measured and 1.2 µs in v5.6.3. The measured
+  host-initialized buffer takes 3.3 to 3.5 µs per MiB at every size from 16
+  to 384 MiB, and the producer's buffer takes the same from 288 MiB, beyond
+  the MALL; those sizes were not simulated again.
+- *The order of the lines in the MALL.* The record keeps the order in which
+  a channel got its lines. The simulated MALL replaces the least recently
+  used line of a set of 16. The record does not know the lines that the MALL
+  read and a host copy dropped: a later read from HBM replaces an older line
+  where the device has a free place.
+- *The MALL without the warmer.* Without the warmer, at a clock that was not
+  held, the cfd5 read kernel took 36.7 µs at 128 MiB against 50.6 µs with
+  it, the rate of lines that replace none of a kernel. From 24 to 56 MiB it
+  was within 7 % of its time with the warmer. What the MALL held in those
+  processes is not known.
+- *How the channels share the rates.* The payloads spread their reads evenly
   over the channels. The model limits each channel by itself.
-- *The clock.* All of this was measured at one core clock.
-- *Other cold lines.* A line that left the MALL because the working set
-  exceeds it is read through the DRAM controller without the turns.
-- *Later host copies.* A host copy makes its lines cold again. Only the
-  first read after the initial upload was measured.
+- *The clock.* All of this was measured at one core clock. From 4 MiB, a
+  read request is outstanding for 782 to 791 cycles (`TCC_EA0_RDREQ_LEVEL`
+  over `TCC_EA0_RDREQ`) with 32 waves, 877 to 1,022 with 1,024 waves, and
+  2,028 to 3,346 in cfd5.
 
-Kernel code and arguments are host-written as well, so the first fetches of
-every kernel are cold: a kernel that reads no host data takes 0.1 to 0.2 µs
-longer than in v5.6.3.
-The smallest bodies of `code_fetch_latency` were already too slow and are
-0.2 µs slower, 1.61 µs against 1.20 µs measured for 16 operations.
+Kernel code and arguments are host-written as well, so every kernel reads
+them from HBM. One pass over a kernel body in `code_fetch_latency` takes
+0.96 to 1.01 of the measured time from 1,024 operations, against 0.66 to
+0.69 in v5.6.3. The smallest bodies were already too slow: 1.71 µs against
+1.20 µs measured for 16 operations, and 2.64 µs against 2.37 µs for 256.

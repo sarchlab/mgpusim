@@ -3,8 +3,10 @@ package dma
 import (
 	"log"
 	"reflect"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling"
@@ -23,6 +25,11 @@ type RequestCollection struct {
 	SuperiorRequest       messaging.Msg
 	SubordinateRequestIDs []uint64
 	SubordinateCount      int
+	// Invalidations is the number of caches that have not acknowledged the
+	// invalidation of the copied range yet, and Reply the answer to the
+	// superior request that waits for them (Spec.CopyInvalidates).
+	Invalidations int
+	Reply         messaging.Msg
 }
 
 // decrementCountIfExists reduces the subordinate count if a specific ID is
@@ -83,6 +90,16 @@ type Spec struct {
 	// MaxRequestCount is the maximum number of memory-copy requests that the
 	// DMA engine processes concurrently.
 	MaxRequestCount uint64 `json:"max_request_count"`
+
+	// CopyInvalidates lists the control ports of caches that sit above the
+	// memory of LocalDataSource and that the engine copies around. After the
+	// memory accesses of a copy, in either direction, the engine sends an
+	// Invalidate of the copied range to the caches that can hold a line of
+	// it, and answers the copy when they have acknowledged: the caches keep
+	// no line that a copy read or wrote. With as many ports as LocalDataSource
+	// has destinations, port i is the cache above destination i and only the
+	// caches of the stripes of the range are asked; otherwise all are.
+	CopyInvalidates []messaging.RemotePort `json:"copy_invalidates"`
 }
 
 // State contains all queued requests, partial copyback bytes and task handles.
@@ -92,17 +109,19 @@ type State struct {
 	ToSendToMem    []messaging.Msg
 	ToSendToCP     []messaging.Msg
 	PendingTaskIDs map[uint64]uint64
+	// ToSendToCaches holds the invalidations to send, and Invalidating maps an
+	// invalidation that was sent to the superior request it belongs to.
+	ToSendToCaches []messaging.Msg
+	Invalidating   map[uint64]uint64
 }
 
-func (s *State) Initialize(*Comp) { s.PendingTaskIDs = make(map[uint64]uint64) }
+func (s *State) Initialize(*Comp) {
+	s.PendingTaskIDs = make(map[uint64]uint64)
+	s.Invalidating = make(map[uint64]uint64)
+}
 
-// HostWriteObserver is told the address range of every host-to-device copy
-// when the engine starts it.
-type HostWriteObserver interface{ HostWrote(address, length uint64) }
-
-// Resources holds the optional observer of host-to-device copies; all
-// routing configuration belongs to Spec.
-type Resources struct{ HostWrites HostWriteObserver }
+// Resources is empty; all routing configuration belongs to Spec.
+type Resources struct{}
 
 // Comp is a DMAEngine component. A DMAEngine is responsible for accessing
 // data that does not belong to the GPU that the DMAEngine works in.
@@ -110,10 +129,12 @@ type Resources struct{ HostWrites HostWriteObserver }
 // Ports (declared in Build, assigned externally):
 //   - "ToCP": connects to the Command Processor.
 //   - "ToMem": connects to the memory system.
+//   - "ToCaches": connects to the control ports of Spec.CopyInvalidates.
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 type Ports struct {
-	ToCP  messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.dma"`
-	ToMem messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	ToCP     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.dma"`
+	ToMem    messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	ToCaches messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
 }
 type Middlewares struct{ DMA *dmaMiddleware }
 
@@ -143,10 +164,108 @@ func (m *dmaMiddleware) Tick() bool {
 
 	madeProgress = m.send(m.toCP(), &m.comp.State.ToSendToCP) || madeProgress
 	madeProgress = m.send(m.toMem(), &m.comp.State.ToSendToMem) || madeProgress
+	madeProgress = m.send(m.comp.Ports.ToCaches, &m.comp.State.ToSendToCaches) || madeProgress
+	madeProgress = m.parseFromCaches() || madeProgress
 	madeProgress = m.parseFromMem() || madeProgress
 	madeProgress = m.parseFromCP() || madeProgress
 
 	return madeProgress
+}
+
+// complete ends a copy whose memory accesses are done. The copy is answered
+// at once, or after the caches of Spec.CopyInvalidates that can hold a line
+// of its range have dropped those lines.
+func (m *dmaMiddleware) complete(rc *RequestCollection, reply messaging.Msg) {
+	c := m.comp
+	c.TaskTracker().
+		AddMilestone(tasks.Milestone{TaskID: rc.RecvTaskID, Kind: tasks.MilestoneKindData, What: "ToMem"})
+
+	start, end := copiedRange(rc.SuperiorRequest, c.Spec.Log2AccessSize)
+	caches := m.cachesOf(start, end)
+	if len(caches) == 0 {
+		m.answer(rc.getSuperiorID(), rc.RecvTaskID, reply)
+		return
+	}
+
+	rc.Invalidations, rc.Reply = len(caches), reply
+	for _, dst := range caches {
+		msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCaches.AsRemote(), Dst: dst,
+			Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdInvalidate, HasRange: true,
+				Range: memcontrolprotocol.AddressRange{Start: start, End: end}}}
+		c.State.ToSendToCaches = append(c.State.ToSendToCaches, msg)
+		c.State.Invalidating[msg.ID] = rc.getSuperiorID()
+	}
+}
+
+// answer queues the reply of a finished copy for the Command Processor.
+func (m *dmaMiddleware) answer(superior, task uint64, reply messaging.Msg) {
+	m.comp.TaskTracker().EndReqIn(task)
+	m.removeReqFromProcessingReqList(superior)
+	m.comp.State.ToSendToCP = append(m.comp.State.ToSendToCP, reply)
+}
+
+// copiedRange returns the lines of 1<<log2Unit bytes that a copy accessed.
+func copiedRange(req messaging.Msg, log2Unit uint64) (start, end uint64) {
+	switch r := req.Payload.(type) {
+	case protocol.MemCopyH2DReq:
+		start, end = r.DstAddress, r.DstAddress+uint64(len(r.SrcBuffer))
+	case protocol.MemCopyD2HReq:
+		start, end = r.SrcAddress, r.SrcAddress+r.ByteSize
+	}
+	unit := uint64(1) << log2Unit
+	return start &^ (unit - 1), (end + unit - 1) &^ (unit - 1)
+}
+
+// cachesOf lists the caches to invalidate for the range [start, end): with
+// one cache per destination of LocalDataSource, those above the destinations
+// of the range, in address order; otherwise all of them.
+func (m *dmaMiddleware) cachesOf(start, end uint64) []messaging.RemotePort {
+	spec := &m.comp.Spec
+	caches, memories := spec.CopyInvalidates, spec.LocalDataSource.Destinations
+	stripe := spec.LocalDataSource.InterleavingSize
+	if len(caches) == 0 || start >= end {
+		return nil
+	}
+	if len(caches) != len(memories) || stripe == 0 || (end-1)/stripe-start/stripe+1 >= uint64(len(memories)) {
+		return caches
+	}
+	selected := make([]messaging.RemotePort, 0, (end-1)/stripe-start/stripe+1)
+	for address := start / stripe * stripe; address < end; address += stripe {
+		cache := caches[slices.Index(memories, spec.LocalDataSource.Find(address))]
+		if !slices.Contains(selected, cache) {
+			selected = append(selected, cache)
+		}
+	}
+	return selected
+}
+
+// parseFromCaches takes in the acknowledgement of one invalidation and
+// answers the copy it belongs to after the last one.
+func (m *dmaMiddleware) parseFromCaches() bool {
+	rsp, ok := m.comp.Ports.ToCaches.RetrieveIncoming()
+	if !ok {
+		return false
+	}
+	if r, isRsp := rsp.Payload.(memcontrolprotocol.Rsp); !isRsp || !r.Success {
+		log.Panicf("dma: invalidation of a copied range failed: %+v", rsp.Payload)
+	}
+	state := &m.comp.State
+	superior, known := state.Invalidating[rsp.RspTo]
+	if !known {
+		panic("dma: unexpected cache response")
+	}
+	delete(state.Invalidating, rsp.RspTo)
+	for i := range state.ProcessingReqs {
+		rc := &state.ProcessingReqs[i]
+		if rc.getSuperiorID() != superior {
+			continue
+		}
+		if rc.Invalidations--; rc.Invalidations == 0 {
+			m.answer(superior, rc.RecvTaskID, rc.Reply)
+		}
+		return true
+	}
+	panic("dma: invalidation of an unknown copy")
 }
 
 func (m *dmaMiddleware) send(
@@ -215,18 +334,11 @@ func (m *dmaMiddleware) processDataReadyRsp(
 	copy(result.Data[offset:], rsp.Payload.(memprotocol.DataReadyRsp).Data)
 
 	if result.isFinished() {
-		// All bottom reads have returned: mark the end of the wait for memory.
-		m.comp.TaskTracker().
-			AddMilestone(tasks.Milestone{TaskID: result.RecvTaskID, Kind: tasks.MilestoneKindData, What: "ToMem"})
-		m.comp.TaskTracker().EndReqIn(result.RecvTaskID)
-		m.removeReqFromProcessingReqList(processing.ID)
-
-		rsp := messaging.Msg{ID: m.comp.NewID(),
+		// All bottom reads have returned: the wait for memory ends.
+		m.complete(result, messaging.Msg{ID: m.comp.NewID(),
 			Src:   processing.Dst,
 			Dst:   processing.Src,
-			RspTo: processing.ID, Payload: protocol.MemCopyD2HRsp{Data: result.Data}}
-
-		m.comp.State.ToSendToCP = append(m.comp.State.ToSendToCP, rsp)
+			RspTo: processing.ID, Payload: protocol.MemCopyD2HRsp{Data: result.Data}})
 	}
 }
 
@@ -252,18 +364,11 @@ func (m *dmaMiddleware) processDoneRsp(
 
 	if result.isFinished() {
 		processing := result.getSuperior()
-		// All bottom writes have completed: mark the end of the wait for memory.
-		m.comp.TaskTracker().
-			AddMilestone(tasks.Milestone{TaskID: result.RecvTaskID, Kind: tasks.MilestoneKindData, What: "ToMem"})
-		m.comp.TaskTracker().EndReqIn(result.RecvTaskID)
-		m.removeReqFromProcessingReqList(processing.ID)
-
-		rsp := messaging.Msg{ID: m.comp.NewID(),
+		// All bottom writes have completed: the wait for memory ends.
+		m.complete(result, messaging.Msg{ID: m.comp.NewID(),
 			Src:   processing.Dst,
 			Dst:   processing.Src,
-			RspTo: processing.ID, Payload: protocol.GeneralRsp{}}
-
-		m.comp.State.ToSendToCP = append(m.comp.State.ToSendToCP, rsp)
+			RspTo: processing.ID, Payload: protocol.GeneralRsp{}})
 	}
 }
 
@@ -367,9 +472,6 @@ func (m *dmaMiddleware) parseMemCopyH2D(
 	offset := uint64(0)
 	lengthLeft := uint64(len(req.Payload.(protocol.MemCopyH2DReq).SrcBuffer))
 	addr := req.Payload.(protocol.MemCopyH2DReq).DstAddress
-	if observer := m.comp.Resources.HostWrites; observer != nil {
-		observer.HostWrote(addr, lengthLeft)
-	}
 
 	for lengthLeft > 0 {
 		addrUnitFirstByte := addr & (^uint64(0) << spec.Log2AccessSize)
@@ -446,8 +548,8 @@ func DefaultSpec() Spec {
 
 // Builder builds DMA engines. Configuration is supplied as a whole
 // through WithSpec; wiring is supplied through WithSimulation and
-// WithResources. The component declares its "ToCP" and "ToMem" ports; the
-// port instances are supplied externally after Build with BindPort.
+// WithResources. The component declares its "ToCP", "ToMem" and "ToCaches"
+// ports; the port instances are supplied externally after Build with BindPort.
 type Builder struct {
 	spec      Spec
 	registrar modeling.Simulation
@@ -481,8 +583,8 @@ func (b Builder) WithResources(r Resources) Builder {
 	return b
 }
 
-// Build builds a new Comp. It declares the component's "ToCP" and "ToMem"
-// ports; assign the port instances after Build with BindPort.
+// Build builds a new Comp. It declares the component's "ToCP", "ToMem" and
+// "ToCaches" ports; assign the port instances after Build with BindPort.
 func (b Builder) Build(name string) *Comp {
 	if b.registrar == nil {
 		panic("dma: Builder requires WithSimulation")

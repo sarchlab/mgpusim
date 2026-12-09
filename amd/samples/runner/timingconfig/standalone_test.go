@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
@@ -477,17 +479,21 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		{"L1ICache", 6, 8, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
-	var adapters, banks int
+	var adapters, memories, banks int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
 		case *lineadapter.Comp:
-			adapters++
-			if c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 128 {
-				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
+			if isMALLInterface(c) {
+				adapters++
+				checkMALLInterface(t, c)
+			} else {
+				memories++
+				checkHBMInterface(t, c)
 			}
-			if !c.Spec.CombineWrites {
-				t.Errorf("%s: several XCDs' writes to one MALL line are not combined", c.Name())
-			}
+		case *writethrough.Comp:
+			checkMALLReadsItsHBMInterface(t, c)
+		case *dma.Comp:
+			checkHostCopyRoutes(t, c)
 		case *writeback.Comp:
 			banks++
 			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 1 {
@@ -506,8 +512,75 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		}
 	}
-	if adapters != 128 || banks != 128 {
-		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	if adapters != 128 || banks != 128 || memories != 128 {
+		t.Errorf("%d adapters for %d L2 banks, %d HBM interfaces", adapters, banks, memories)
+	}
+}
+
+// The interface between the L2s and a MALL channel splits L2 lines into MALL
+// lines, combines the writes of several XCDs, and paces the reads.
+func checkMALLInterface(t *testing.T, c *lineadapter.Comp) {
+	t.Helper()
+	if c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 128 {
+		t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
+	}
+	if !c.Spec.CombineWrites {
+		t.Errorf("%s: several XCDs' writes to one MALL line are not combined", c.Name())
+	}
+	if c.Spec.ReadIntervalPicoseconds != 1550 || c.Resources.Stores == nil || c.Spec.UpperLines != 0 {
+		t.Errorf("%s: reads from the MALL are not paced at 1.55 ns: %+v", c.Name(), c.Spec)
+	}
+}
+
+// A MALL channel reads the lines that it does not hold through the interface
+// of its HBM channel, which knows the MALL by the port of these reads.
+func checkMALLReadsItsHBMInterface(t *testing.T, c *writethrough.Comp) {
+	t.Helper()
+	if !strings.Contains(c.Name(), ".MALL[") {
+		return
+	}
+	want := messaging.RemotePort(c.Name() + ".HBMInterface.Top")
+	if len(c.Spec.Bottom.Destinations) != 1 || c.Spec.Bottom.Destinations[0] != want ||
+		string(c.Ports.Bottom.AsRemote()) != c.Name()+".Bottom" {
+		t.Errorf("%s reads %v from its port %s, want %s", c.Name(), c.Spec.Bottom.Destinations,
+			c.Ports.Bottom.AsRemote(), want)
+	}
+}
+
+// The interface of an HBM channel is below one MALL channel of 2 MiB. It
+// paces the reads of that channel, records its unwritten lines from the MALL
+// of the warmed references, and writes to the DRAM controller of the channel.
+func checkHBMInterface(t *testing.T, c *lineadapter.Comp) {
+	t.Helper()
+	mall := strings.TrimSuffix(c.Name(), ".HBMInterface")
+	want := lineadapter.DefaultSpec()
+	want.Freq = c.Spec.Freq
+	want.Destination = messaging.RemotePort(strings.Replace(mall, ".MALL[", ".DRAM[", 1) + ".Top")
+	want.Upper = messaging.RemotePort(mall + ".Bottom")
+	want.ReadIntervalPicoseconds, want.WriteBackPicoseconds = 2150, 1500
+	want.UpperLines, want.UpperUnwrittenEvery = int(2*mem.MB/64), 2
+	if !reflect.DeepEqual(c.Spec, want) || c.Resources.Stores == nil || c.Resources.XCDDirectory != nil {
+		t.Errorf("%s: %+v, want %+v with the stores and without the record of the XCDs", c.Name(), c.Spec, want)
+	}
+}
+
+// In the model a host copy goes around the MALL: the DMA engine accesses the
+// interface of the HBM channel of each stripe and has the MALL channel above
+// it drop the lines of the copy.
+func checkHostCopyRoutes(t *testing.T, c *dma.Comp) {
+	t.Helper()
+	routes, caches := c.Spec.LocalDataSource, c.Spec.CopyInvalidates
+	if routes.InterleavingSize != 128 || len(routes.Destinations) != 128 || len(caches) != 128 {
+		t.Fatalf("%s: %d stripes of %d bytes, %d caches", c.Name(), len(routes.Destinations), routes.InterleavingSize,
+			len(caches))
+	}
+	for channel := range 128 {
+		mall := fmt.Sprintf("%s.IOD[%d].HBM[%d].MALL[%d]", strings.TrimSuffix(c.Name(), ".DMA"), channel%4, channel/64,
+			channel/4%16)
+		if string(routes.Destinations[channel]) != mall+".HBMInterface.Top" || string(caches[channel]) != mall+".Control" {
+			t.Fatalf("%s: stripe %d is copied to %s and invalidates %s", c.Name(), channel, routes.Destinations[channel],
+				caches[channel])
+		}
 	}
 }
 

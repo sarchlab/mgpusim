@@ -51,6 +51,7 @@ var _ = Describe("DMAEngine", func() {
 
 		toCP = assign("ToCP")
 		toMem = assign("ToMem")
+		assign("ToCaches")
 
 		Expect(reg.Initialize()).To(Succeed())
 		dmaMW = dmaEngine.Middlewares.DMA
