@@ -619,6 +619,32 @@ bundle; the control kernel has the same loop without the loads.
 - *Stores.* The cfd5 write kernel sends 1,310,720 64-byte writes for 80 MiB
   and 263 read requests. Its control sends 168.
 
+With the model, the simulated read kernel takes these fractions of the
+measured time. Each value is the median over the 25 payload sizes of the
+grid, from 64 KiB to 128 MiB, with the range.
+
+| grid | v5.6.3 | with cold reads |
+|---|---|---|
+| cfd5 | 0.44 (0.41 to 0.81) | 0.99 (0.86 to 1.07) |
+| fixed8 | 0.66 (0.65 to 0.80) | 0.84 (0.81 to 0.91) |
+| fixed64 | 0.65 (0.63 to 0.82) | 0.82 (0.80 to 0.92) |
+| fixed256 | 0.60 (0.55 to 0.81) | 0.77 (0.71 to 0.97) |
+
+The 80 MiB cfd5 kernel takes 34.0 µs against 34.9 µs measured. The fixed
+grids stay too fast. Their control kernels, which have no loads, take 0.78 to
+0.80 of the measured time, and a bundle adds 334 to 361 ns with 32 waves,
+349 to 375 ns with 256 and 420 to 494 ns with 1,024, against 386 to 394, 420
+to 438 and 575 to 617 ns measured. The cfd5 control kernel is 17 to 23 % too
+slow from 48 MiB. Neither is part of this model.
+
+Two measurements were not used to set the times. In `xcd_line_handoff`, the
+consumer of a host-initialized buffer takes longer than the consumer of the
+producer's buffer by 16.1 µs at 16 MiB, 29.0 µs at 32 MiB and 46.0 µs at
+64 MiB. The model has 14.0, 27.6 and 56.2 µs, and v5.6.3 had 1.2, 2.2 and
+5.4 µs. One pass over a cold kernel body in `code_fetch_latency` takes 0.93
+to 0.97 of the measured time from 1,024 operations, against 0.66 to 0.69 in
+v5.6.3.
+
 What the measurements do not show:
 
 - *The cause of the limit.* It is not a constant of HBM. The cfd5 write
@@ -640,4 +666,6 @@ What the measurements do not show:
   first read after the initial upload was measured.
 
 Kernel code and arguments are host-written as well, so the first fetches of
-every kernel are cold.
+every kernel are cold: a kernel takes 0.1 to 0.2 µs longer than in v5.6.3.
+The smallest bodies of `code_fetch_latency` were already too slow and are
+0.2 µs slower, 1.61 µs against 1.20 µs measured for 16 operations.
