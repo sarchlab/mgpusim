@@ -611,26 +611,27 @@ the release calibration directory:
 python3 build_vector_pointer_chase_reference.py final.tgz mi300x-vector-pointer-chase.json.gz
 ```
 
-Some benchmarks label repeated dispatches with a `launch_group` non-scaling
-parameter. The labels depend only on the hardware reference, so they are
-declared before any simulation runs. A benchmark is labelled only when every
-reference series of it passes the checks; otherwise all its series
-keep individual launch labels. The original `launch` labels, per-dispatch
-values, and statuses are preserved. A simulated sequence that does not match
-marks the affected points `unsupported` without changing their labels.
+Each point is one hardware dispatch. Besides its non-scaling parameters, a
+point carries a `launch` property, `{"kernel": <name>, "index": k}`: the
+dispatch is the k-th call of that kernel within its case, counting from 1. The
+kernel name is the hardware symbol without its signature. `launch` is not a
+declared parameter. The report draws one chart per kernel and parameter
+combination and sums repeated calls of a kernel at each scaling value, while
+keeping each dispatch's values and status. A simulated sequence that does not
+match marks the affected points `unsupported`. ALTIS CFD pairing recognizes the
+simulator's three unqualified CFD C symbols as aliases for the corresponding
+measured `cfd_device` names.
 
-ALTIS CFD is labelled when each configuration has the expected 80-dispatch
-sequence of ten timesteps with common launch geometry. Pairing
-recognizes the simulator's three unqualified CFD C symbols as aliases for the
-corresponding measured `cfd_device` names. Copy, step factor, and stage-0 flux
-separate the first timestep from later timesteps. Flux and update each group
-stages 1 and 2 together.
-
-Rodinia Pathfinder, Parboil LBM, PolyBench FDTD2D, and PolyBench Jacobi2D are
-labelled when each configuration has the launch count, phase order, and grid
-and workgroup dimensions implied by its parameters. Their labels separate each
-phase's first launch from later launches and mark a shorter final Pathfinder
-launch separately.
+A benchmark may also declare `promote`, the non-scaling parameter that its
+report charts promote to their X axis by default: each chart point is then the
+slope of one plot's values over the scaling parameter. The defaults are listed in
+`PROMOTE` in `workflow.py`, keyed by public benchmark name: `lane_stride_bytes`
+for `strided_read` and `strided_write`, `ops_per_group` for
+`grouped_memory_access`, `burst` for `sustained_memory`, `loop_head_offset` for
+`loop_wait_layout`, and `loops` for `code_fetch_latency`. A benchmark declares
+it only when the parameter is one of its declared non-scaling parameters. The
+report fixes `promote` when a run is opened, so a run opened without it, or with
+a different one, cannot be reopened by this workflow.
 
 ## Tests
 
@@ -638,4 +639,6 @@ Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `c++filt`. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
-a database with the calibration-report migrations (`0001` to `0004`) applied.
+a database with the calibration-report migrations (`0001` to `0006`) applied.
+Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
+login password.

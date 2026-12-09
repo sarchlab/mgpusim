@@ -103,6 +103,18 @@ UNITS = {
     "grid_spacing": "Å",
     "amb_temp": "°C",
 }
+# The parameter that each benchmark's report charts promote to their X axis
+# by default (the report's `promote`), declared only where the benchmark has it.
+# Keys are public names (strided_access, strided_store and vmem_group are the
+# legacy collection IDs of the first three).
+PROMOTE = {
+    "strided_read": "lane_stride_bytes",
+    "strided_write": "lane_stride_bytes",
+    "grouped_memory_access": "ops_per_group",
+    "sustained_memory": "burst",
+    "loop_wait_layout": "loop_head_offset",
+    "code_fetch_latency": "loops",
+}
 
 
 def read_reference(paths):
@@ -288,99 +300,6 @@ def same_dispatch(hardware, simulated, demangled, *, benchmark=""):
     return matches and list(simulated[1:-1]) == hardware[1:-1]
 
 
-def cfd_launch_groups(cases):
-    # CFD records ten timesteps, each with a copy, a factor calculation, and
-    # three Runge–Kutta stages. Validate the whole hardware series before
-    # labelling it so that labels are known before any simulation runs.
-    stage = ("cfd_device::compute_flux_kernel", "cfd_device::rk_update_kernel")
-    step = ("copy_variables_kernel", "cfd_device::compute_step_factor_kernel") + stage * 3
-    aliases = KERNEL_ALIASES["altis_cfd"]
-    for case in cases:
-        hardware = case["launches"]
-        names = (base_kernel_name(row[0]) for row in hardware)
-        if tuple(aliases.get(name, name) for name in names) != step * 10:
-            return ()
-        if any(row[1:-1] != hardware[0][1:-1] for row in hardware):
-            return ()
-
-    # Keep observed first-timestep effects separate and group the similar
-    # stage 1 and 2 timings in the MI300X reference.
-    steady = (
-        "copy",
-        "step_factor",
-        "flux_stage_0",
-        "update_stage_0",
-        "flux_stages_1_2",
-        "update_stages_1_2",
-        "flux_stages_1_2",
-        "update_stages_1_2",
-    )
-    first = ("copy_first", "step_factor_first", "flux_stage_0_first", *steady[3:])
-    return first + steady * 9
-
-
-ITERATIVE_LAUNCH_PATTERNS = {
-    "parboil_lbm": ("num_timesteps", ("lbm::lbm_collide_stream_kernel",)),
-    "polybench_fdtd2d": (
-        "tmax", ("fdtd_update_ex", "fdtd_update_ey", "fdtd_update_hz"),
-    ),
-    "polybench_jacobi2d": ("tsteps", ("jacobi2d_kernel", "jacobi2d_copy_kernel")),
-}
-
-
-def iterative_launch_groups(series):
-    benchmark = series["benchmark"]
-    parameters = series["parameters"]
-    tail = False
-    if benchmark == "rodinia_pathfinder":
-        rows = parameters.get("rows")
-        height = parameters.get("pyramid_height")
-        if type(rows) is not int or type(height) is not int or rows < 2 or height < 1:
-            return ()
-        steps, remainder = divmod(rows - 1, height)
-        tail = remainder != 0
-        count = steps + tail
-        kernels = ("dynproc_kernel",)
-    else:
-        step_count, kernels = ITERATIVE_LAUNCH_PATTERNS[benchmark]
-        count = parameters.get(step_count)
-
-    if type(count) is not int or count < 2:
-        return ()
-
-    expected = kernels * count
-    phases = len(kernels)
-    aliases = KERNEL_ALIASES.get(benchmark, {})
-    for case in series["cases"]:
-        hardware = case["launches"]
-        names = (base_kernel_name(row[0]) for row in hardware)
-        if tuple(aliases.get(name, name) for name in names) != expected:
-            return ()
-        if any(row[1:-1] != hardware[i % phases][1:-1] for i, row in enumerate(hardware)):
-            return ()
-
-    labels = tuple(kernel.rsplit("::", 1)[-1] for kernel in kernels)
-    groups = tuple(f"{label}_first" for label in labels) + labels * (count - 1)
-    if tail:
-        groups = groups[:-1] + (f"{labels[0]}_tail",)
-    return groups
-
-
-def launch_groups(series):
-    # Labels depend only on the hardware reference, so they are known before
-    # any simulation runs.
-    benchmark = series["benchmark"]
-    if benchmark == "altis_cfd":
-        return cfd_launch_groups(series["cases"])
-    if benchmark == "rodinia_pathfinder" or benchmark in ITERATIVE_LAUNCH_PATTERNS:
-        return iterative_launch_groups(series)
-    return None
-
-
-def series_launch_groups(series, definition):
-    return launch_groups(series) if "launch_group" in definition["params"] else ()
-
-
 def run_key(tag, run_id):
     key = f"mgpusim-mi300x-{tag}" if tag else f"mgpusim-mi300x-preview-{run_id}"
     if not RUN_KEY.fullmatch(key):
@@ -405,7 +324,7 @@ def benchmark_definitions(series_list):
         # A case may add parameters of its own to those of its series.
         varied = (key for case in series["cases"] for key in case.get("parameters", {}))
         params = {
-            key: {"unit": UNITS.get(key, "")} for key in (axis, "launch", *fixed, *varied)
+            key: {"unit": UNITS.get(key, "")} for key in (axis, *fixed, *varied)
         }
         definition = benchmarks.setdefault(
             bench,
@@ -427,17 +346,10 @@ def benchmark_definitions(series_list):
             },
         )
         definition["params"].update(params)
-    # Parameters are declared per benchmark. Keep every series of a benchmark
-    # ungrouped if any of its reference traces is inconsistent.
-    grouped = {}
-    for series in series_list:
-        groups = launch_groups(series)
-        if groups is not None:
-            bench = series["benchmark"]
-            grouped[bench] = grouped.get(bench, True) and bool(groups)
-    for bench, declared in grouped.items():
-        if declared:
-            benchmarks[bench]["params"]["launch_group"] = {"unit": ""}
+    for bench, definition in benchmarks.items():
+        promote = PROMOTE.get(bench)
+        if promote in definition["params"] and promote != definition["scaling_param"]:
+            definition["promote"] = promote
     return benchmarks
 
 
@@ -499,26 +411,25 @@ def bounded_reason(reason):
     return kept + ellipsis
 
 
-def case_points(series, case, result, launch_groups=()):
+def case_points(series, case, result):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     hardware = case["launches"]
     simulated = result.get("launches", [])
     paired = paired_timings(bench, hardware, simulated, kernel_names(simulated))
     points = []
+    # Each point is one dispatch: the k-th call of its kernel in this case.
+    calls = {}
     for index, real in enumerate(hardware):
+        kernel = base_kernel_name(real[0])
+        calls[kernel] = calls.get(kernel, 0) + 1
         point = {
             "benchmark": bench,
             "group": series["kind"],
             "x": case["x"],
-            "non_scaling_params": {
-                "launch": f"#{index + 1} {base_kernel_name(real[0])}",
-                **fixed,
-                **case.get("parameters", {}),
-            },
+            "non_scaling_params": {**fixed, **case.get("parameters", {})},
+            "launch": {"kernel": kernel, "index": calls[kernel]},
             "values": {"mi300x": real[-1], "mgpusim": paired[index]},
         }
-        if launch_groups:
-            point["non_scaling_params"]["launch_group"] = launch_groups[index]
         if state == "complete" and paired[index] is None:
             point["statuses"] = {
                 "mgpusim": {
@@ -553,7 +464,7 @@ def report_case(series_id, case, result, points, log):
         print(log_tail(log), flush=True)
 
 
-def run_series(series_list, binary, output, key, launch_groups, budget=BUDGET_SECONDS, start=None):
+def run_series(series_list, binary, output, key, budget=BUDGET_SECONDS, start=None):
     """Run the cases of every series, given by ID, within one budget."""
     start = time.monotonic() if start is None else start
     deadline = start + budget
@@ -572,7 +483,7 @@ def run_series(series_list, binary, output, key, launch_groups, budget=BUDGET_SE
                 }
             else:
                 result = run_case(binary.resolve(), case, case_directory, remaining)
-            points = case_points(series, case, result, launch_groups[series_id])
+            points = case_points(series, case, result)
             report_case(series_id, case, result, points, case_directory / "stdout.log")
             if remaining > 0:
                 shutil.rmtree(case_directory)
@@ -620,11 +531,7 @@ def sweep(reference, args):
         queued_progress(list(series_list.values())),
         deadline=start + WRITE_DEADLINE_SECONDS,
     )
-    labels = {
-        i: series_launch_groups(series, benchmarks[series["benchmark"]])
-        for i, series in series_list.items()
-    }
-    run_series(series_list, args.binary, args.output, args.run_key, labels, start=start)
+    run_series(series_list, args.binary, args.output, args.run_key, start=start)
 
 
 def finalize(reference, args):
