@@ -587,8 +587,11 @@ of seven successful rocprofv3 kernel traces with the vector-add warm-up
 disabled and no hardware counters collected. Each simulated value is the
 duration of the matching dispatch in ns. The release records both as raw
 durations and does not subtract a control or derive memory traffic from the
-payload size. Rebuild the reference using the original and extended archives
-in this order:
+payload size. Outside the release sweep, `-grid
+custom:GROUPS:FIRST_LIMIT_WORDS:STEP_WORDS` launches the same kernels with
+another number of work-groups and other kernel arguments, for any payload
+that is a multiple of 256 bytes up to 1 GiB. It has no hardware reference.
+Rebuild the reference using the original and extended archives in this order:
 
 ```sh
 python3 build_global_memory_concurrency_reference.py original/final.tgz extended/final.tgz mi300x-global-memory-concurrency.json.gz

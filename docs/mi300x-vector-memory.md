@@ -564,3 +564,80 @@ RDMA requests use the shared MALL, and peer writes cause stale private copies
 to be discarded before the next kernel dispatch on the receiving GPU.
 
 The MI300X vector AT sends sector metadata to its dedicated L1. If the AT routes writes to multiple independent caches, it sends ordinary masked writes so each destination can complete its requests independently.
+
+## Cold reads
+
+A kernel reads data that the host copied to the device from HBM. The
+simulated MALL takes every write, host copies included, and used to answer
+these reads: the read kernel of `global_memory_concurrency` took 14.1 µs for
+an 80 MiB cfd5 payload against 34.9 µs measured.
+
+The MALL interface serves the first read of a host-written 64-byte line as a
+read from HBM:
+
+- The DMA engine reports every host-to-device copy to the record of the
+  XCDs' lines, which marks the sectors of the copy cold. A sector is cold
+  until an XCD reads it or writes it back.
+- The first read of a cold sector takes a turn at its interface. An
+  interface gives one turn every 5 core cycles (2.976 ns at 1680 MHz), and
+  the read leaves for the MALL 161 cycles (96 ns, the round trip of the
+  simulated DRAM controller) after its turn. The MALL answers it as it
+  answers any other read, and the line is in the MALL from then on.
+- A read of the same line that arrives while the first one waits leaves
+  with it. Writes and reads of other lines pass the waiting reads.
+- A store to a cold line does not wait. The vector L1 reports every store
+  it issues, and until the L2 has written that line back, a fill of the line
+  is served from the MALL as before. The device sends no read for a store;
+  the simulated L2 fetches a line before it writes part of it.
+
+The 128 interfaces together pass 128 lines of 64 bytes every 2.976 ns, which
+is 2.75 TB/s. Both times are set in picoseconds and nanoseconds when the
+platform is built (`WithHBMReadPicoseconds`) and counted in core cycles.
+
+The measurements are kernel-trace medians and TCC counters of
+`global_memory_concurrency` at a 1680 MHz clock limit. Each process uploads
+the payload, runs the vector-add warmer over 768 MiB of other memory and
+launches one kernel. A wave reads bundles of five loads and waits for each
+bundle; the control kernel has the same loop without the loads.
+
+- *The MALL does not answer.* With 32 waves (fixed8), the read kernel takes
+  386 to 394 ns longer than its control for each bundle, from 4 to 128 MiB.
+  v5.6.3 took 235 ns, with the MALL answering. Without the warmer the
+  difference is 382 to 386 ns from 4 to 16 MiB, where the controls of the two
+  collections agree within 2 %: the upload itself leaves the data out of the
+  MALL. In `xcd_line_handoff`, a consumer kernel reads 16 MiB that a
+  producer kernel wrote in 40.3 µs and 16 MiB that the host initialized in
+  56.5 µs. The host-initialized buffer takes 3.3 to 3.5 µs per MiB at every
+  size from 16 to 384 MiB, and the producer's buffer takes the same from
+  288 MiB, beyond the MALL.
+- *Rate.* In the cfd5 grid every wave reads one bundle, and the control
+  kernel dispatches 1 MiB of waves every 0.127 µs. The read kernel takes 0.37
+  to 0.38 µs longer for each further MiB from 8 to 128 MiB, 2.7 to 2.9 TB/s.
+  From 4 MiB, a read request is outstanding for 782 to 791 cycles
+  (`TCC_EA0_RDREQ_LEVEL` over `TCC_EA0_RDREQ`) with 32 waves, 877 to 1,022
+  with 1,024 waves, and 2,028 to 3,346 in cfd5.
+- *Stores.* The cfd5 write kernel sends 1,310,720 64-byte writes for 80 MiB
+  and 263 read requests. Its control sends 168.
+
+What the measurements do not show:
+
+- *The cause of the limit.* It is not a constant of HBM. The cfd5 write
+  kernel takes 0.21 µs per MiB, so the memory side takes stores at 5 TB/s.
+  Without the warmer, the cfd5 read kernel is within 7 % of its time with
+  the warmer from 24 to 56 MiB and faster above: 36.7 µs against 50.6 µs at
+  128 MiB, although its control is 1.7 times slower there, at a clock that
+  was not held. Above 56 MiB the rate therefore depends on what ran before
+  the kernel. Lines of the warmer that a fill replaces in the MALL and that
+  go to HBM first would explain half the rate of HBM; that was not measured.
+  The model applies the limit to every first read of host-written data,
+  whatever ran before, which is the state of the warmed references.
+- *How the channels share the rate.* The payloads spread their reads evenly
+  over the channels. The model limits each channel by itself.
+- *The clock.* All of this was measured at one core clock.
+- *Other cold lines.* A line that left the MALL because the working set
+  exceeds it is read through the DRAM controller without the turns.
+- *Later host copies.* A host copy makes its lines cold again. Only the
+  first read after the initial upload was measured.
+
+Kernel code and arguments are host-written as well, so the first fetches of
+every kernel are cold.

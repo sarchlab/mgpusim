@@ -820,9 +820,9 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	// ones leave the interface as a single write.
 	spec.CombineWrites = true
 	// The data of a host copy are in HBM: a kernel reads host-initialized
-	// data at the latency and the rate of HBM, with or without a pass over
-	// other memory between the copy and the kernel, while data that a kernel
-	// wrote come from the MALL (docs/mi300x-vector-memory.md, "Cold reads").
+	// data at the latency of HBM, with or without a pass over other memory
+	// between the copy and the kernel, while data that a kernel wrote come
+	// from the MALL (docs/mi300x-vector-memory.md, "Cold reads").
 	// The simulated MALL takes every write, host copies included, so the
 	// interface serves the first read of a host-written 64-byte line as HBM
 	// would: after the round trip of the DRAM controller, and one line per
@@ -833,7 +833,11 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	// longer for each further MiB of a cfd5 payload, from 8 to 128 MiB: 2.7
 	// to 2.9 TB/s. One 64-byte line per channel every 2.976 ns is 2.75 TB/s
 	// for the 128 channels. The measurement spreads its reads evenly over
-	// the channels and does not show how the device shares the rate.
+	// the channels and does not show how the device shares the rate. It was
+	// taken after the vector-add warmer. Without the warmer the kernel takes
+	// the same time up to 56 MiB and less above, so the rate depends on what
+	// ran before; the model applies it to every first read of host-written
+	// data.
 	//
 	// A store does not read a host-written line: the L2 of MI300X sends no
 	// read for a store (TCC_EA0_RDREQ stays at the few hundred of the control
