@@ -1,7 +1,12 @@
+import csv
+import gzip
+import hashlib
 import itertools
+import json
+from pathlib import Path
 import unittest
 
-from build_h2d_overwrite_reference import GRIDS, READ, SIZES, STATES, TARGETS, shape
+from build_h2d_overwrite_reference import GRIDS, READ, SIZES, STATES, TARGETS, build, shape
 from workflow import REFERENCES, matrix_rows, paired_timings, read_reference
 
 
@@ -27,6 +32,24 @@ class H2DOverwriteTest(unittest.TestCase):
                     self.assertEqual(read[:-1], [READ, *shape(size, grid)])
                     self.assertGreater(read[-1], 0)
         self.assertEqual(seen, set(itertools.product(STATES, TARGETS, GRIDS, SIZES)))
+
+    def test_raw_dispatches_rebuild_every_checked_in_median(self):
+        path = Path(__file__).parent
+        with gzip.open(path / "mi300x-h2d-overwrite.json.gz", "rt") as file:
+            archived = json.load(file)
+        raw = path / archived["raw_input"]["name"]
+        self.assertEqual(hashlib.sha256(raw.read_bytes()).hexdigest(), archived["raw_input"]["sha256"])
+        manifest = json.loads((path / "mi300x-h2d-overwrite-measured-elf.json").read_text())
+        self.assertEqual(archived["measured_executable_sha256"], manifest["exe_sha256"])
+        measured = {name: obj["sha256"] for name, obj in manifest["embedded"].items()}
+        self.assertEqual(archived["measured_object_sha256"], measured)
+        objects = path.parents[2] / "amd/benchmarks/microbench/globalmemoryconcurrency"
+        for name, measured_hash in measured.items():
+            digest = hashlib.sha256((objects / (name + ".hsaco")).read_bytes()).hexdigest()
+            self.assertEqual(archived["simulator_object_sha256"][name], digest)
+            self.assertEqual(digest, measured_hash)
+        with gzip.open(raw, "rt") as file:
+            self.assertEqual(build(csv.DictReader(file)), archived["series"])
 
     def test_setup_is_checked_before_pairing_identical_reads(self):
         setup = [["h2d_prepare", *shape(80, "cfd5")], ["h2d_prepare", *shape(768, "cfd5")]]

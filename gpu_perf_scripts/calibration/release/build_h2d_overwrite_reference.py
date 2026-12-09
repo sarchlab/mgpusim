@@ -5,6 +5,7 @@ import csv
 import gzip
 import hashlib
 import itertools
+import json
 from pathlib import Path
 from statistics import median
 
@@ -68,6 +69,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rows", type=Path, help="gzip-compressed CSV of verified rocprofv3 probe launches")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--measured-elf", type=Path, required=True,
+                        help="manifest extracted from the executable used for the hardware timing")
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--machine", required=True)
     parser.add_argument("--rocm-version", required=True)
@@ -77,8 +80,11 @@ if __name__ == "__main__":
     kernels = Path(__file__).resolve().parents[3] / "amd/benchmarks/microbench/globalmemoryconcurrency"
     hashes = {name: hashlib.sha256((kernels / (name + ".hsaco")).read_bytes()).hexdigest()
               for name in ("h2d_prepare", READ)}
+    manifest = json.loads(args.measured_elf.read_text())
+    measured = {name: manifest["embedded"][name]["sha256"] for name in hashes}
     write(args.output, dict(series=series, source_revision=args.source_revision,
-        kernel_object_sha256=hashes, machine=args.machine,
+        simulator_object_sha256=hashes, measured_object_sha256=measured,
+        measured_executable_sha256=manifest["exe_sha256"], machine=args.machine,
         rocm_version=args.rocm_version, raw_input=dict(name=args.rows.name,
         sha256=hashlib.sha256(args.rows.read_bytes()).hexdigest()), configured_gfx_clock_mhz=1680,
         timing_source="rocprofv3 kernel trace, median of seven independent runs"))

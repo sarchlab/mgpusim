@@ -661,6 +661,7 @@ reference metadata:
 
 ```sh
 python3 build_h2d_overwrite_reference.py mi300x-h2d-overwrite-dispatches.csv.gz \
-  mi300x-h2d-overwrite.json.gz --source-revision "$GPU_BENCHMARKS_SHA" \
+  mi300x-h2d-overwrite.json.gz --measured-elf mi300x-h2d-overwrite-measured-elf.json \
+  --source-revision "$GPU_BENCHMARKS_SHA" \
   --machine "$MEASUREMENT_MACHINE" --rocm-version "$ROCM_VERSION"
 ```
