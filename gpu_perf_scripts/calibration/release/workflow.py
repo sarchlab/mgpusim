@@ -64,7 +64,7 @@ WARMED_REPLACEMENTS = {
 BASELINE_SOURCES = {
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
-    + ("mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz"),
+    + ("mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz", "mi300x-h2d-overwrite.json.gz"),
 }
 
 
@@ -95,6 +95,7 @@ UNITS = {
     "array_bytes": "B",
     "payload_bytes": "B",
     "payload_kib": "KiB",
+    "payload_mib": "MiB",
     "instruction_stride_bytes": "B",
     "group_stride_bytes": "B",
     "buffer_size_mb": "MiB",
@@ -374,10 +375,18 @@ def queued_progress(series_list):
     }
 
 
-def paired_timings(bench, hardware, simulated, demangled):
+def paired_timings(bench, hardware, simulated, demangled, setup=()):
     # Hardware times only the second dispatch. A vector trace containing
     # just the primer is indistinguishable from one containing just the chase.
     paired = [None] * len(hardware)
+    # Validate the state-establishing kernels before pairing the measured reads.
+    if setup:
+        if len(simulated) != len(setup) + len(hardware):
+            return paired
+        for expected, actual in zip(setup, simulated):
+            if not same_dispatch([*expected, None], actual, demangled, benchmark=bench):
+                return paired
+        simulated = simulated[len(setup):]
     chase_kernels = {
         "pointer_chasing_scalar": "pointer_chase_kernel",
         "pointer_chasing_vector": "vector_pointer_chase_kernel",
@@ -416,7 +425,7 @@ def case_points(series, case, result):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     hardware = case["launches"]
     simulated = result.get("launches", [])
-    paired = paired_timings(bench, hardware, simulated, kernel_names(simulated))
+    paired = paired_timings(bench, hardware, simulated, kernel_names(simulated), case.get("setup_launches", ()))
     points = []
     # Each point is one dispatch: the k-th call of its kernel in this case.
     calls = {}

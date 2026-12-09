@@ -38,9 +38,13 @@ func (p Parameters) geometry() (geometry, error) {
 	if !slices.Contains([]string{"read", "write", "control_read", "control_write"}, p.Operation) {
 		return geometry{}, fmt.Errorf("unsupported operation %q", p.Operation)
 	}
-	words := p.PayloadBytes / 4
+	return streamGeometry(p.PayloadBytes, p.Grid)
+}
+
+func streamGeometry(bytes int, grid string) (geometry, error) {
+	words := bytes / 4
 	groups := 0
-	switch p.Grid {
+	switch grid {
 	case "fixed8":
 		groups = 8
 	case "fixed64":
@@ -53,7 +57,7 @@ func (p Parameters) geometry() (geometry, error) {
 		pitch := (words + 5*waveSize - 1) / (5 * waveSize) * waveSize
 		return geometry{(pitch + blockSize - 1) / blockSize, pitch, pitch}, nil
 	default:
-		return geometry{}, fmt.Errorf("unsupported grid %q", p.Grid)
+		return geometry{}, fmt.Errorf("unsupported grid %q", grid)
 	}
 	return geometry{groups, words, groups * blockSize}, nil
 }

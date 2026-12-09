@@ -642,3 +642,25 @@ Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 a database with the calibration-report migrations (`0001` to `0006`) applied.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
 login password.
+
+### H2D overwrite
+
+The eight `h2d_overwrite` series combine the initial state (`gpu_written` or
+`swept`), equal-sized H2D destination (`same` or `other`) and probe geometry
+(`cfd5` or `fixed8`). Each series sweeps 48–112 MiB in 8 MiB increments.
+The hardware clock warmer runs before `h2d_prepare` establishes the initial
+state. In the swept arm a second preparation kernel writes a disjoint 768 MiB.
+After the host transfer both reads target the original buffer; the report
+identifies them by occurrence 1 and 2. The measured quantity is each kernel's
+trace duration in ns. The checks run after both reads. The release runner
+checks the simulated preparation sequence and geometry before pairing probes.
+
+Recreate the reference from the checked-in probe rows, using the hardware
+collection's source revision, machine and ROCm version as recorded in the
+reference metadata:
+
+```sh
+python3 build_h2d_overwrite_reference.py mi300x-h2d-overwrite-dispatches.csv.gz \
+  mi300x-h2d-overwrite.json.gz --source-revision "$GPU_BENCHMARKS_SHA" \
+  --machine "$MEASUREMENT_MACHINE" --rocm-version "$ROCM_VERSION"
+```
