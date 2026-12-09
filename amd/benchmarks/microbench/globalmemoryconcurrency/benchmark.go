@@ -11,7 +11,7 @@ import (
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-//go:embed global_memory_*.hsaco
+//go:embed *.hsaco
 var objects embed.FS
 
 type State struct {

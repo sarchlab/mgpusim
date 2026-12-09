@@ -174,3 +174,35 @@ done
 cmp measured.hsaco.normalized xcd_line_handoff.hsaco.normalized
 echo '38bc6f9dffe22196199ade669f50ea0c295def4148fdfc8618131ec369ae89fb  measured.hsaco.normalized' | sha256sum -c -
 ```
+
+### H2D overwrite
+
+Both probes execute `global_memory_read`. The setup kernel `h2d_prepare`
+uses the seeded-write variant of the same assembly source. Check out
+[GPU Benchmarks d1c70f2d](https://github.com/sarchlab/gpu_benchmarks/tree/d1c70f2d6397a43b8ca001c9545e3729767b42aa/tier1/h2d_overwrite/hip)
+in a separate directory. From the MGPUSim root, rebuild the two ELF objects
+using ROCm 10.2.0 (AMD Clang/LLD revision
+`bdc35841c97ff51400273b91d7bc05c96e19c2d9`):
+
+```sh
+git -C "$GPU_BENCHMARKS" rev-parse HEAD # d1c70f2d6397a43b8ca001c9545e3729767b42aa
+objects="$GPU_BENCHMARKS/tier1/h2d_overwrite/hip"
+make -B -C "$objects" PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 \
+  h2d_prepare.hsaco global_memory_read.hsaco
+(cd "$objects" && sha256sum -c - <<'HASHES'
+aaaeb4ec682e8d880234a175beb6adecb2c753c6d3408f6d79108a2e3e353546  h2d_prepare.hsaco
+75ddb2664eba081f0ac3c67a00bf942ecb85f7c6e5a789b22f72da71d2c695d9  global_memory_read.hsaco
+HASHES
+)
+for file in h2d_prepare.hsaco global_memory_read.hsaco; do
+  cmp "$objects/$file" "amd/benchmarks/microbench/globalmemoryconcurrency/$file"
+done
+```
+
+The recorded MI300X executable has SHA-256
+`11d26d57065685b432a96a80c752318acda615cace22eec32c4fe10aedce5c95`.
+The bytes between each ELF symbol pair `_binary_<name>_hsaco_start` and
+`_binary_<name>_hsaco_end` in that executable match the corresponding
+checked-in object byte for byte, including the previously embedded read.
+The [measurement manifest](../gpu_perf_scripts/calibration/release/mi300x-h2d-overwrite-measured-elf.json)
+records the source executable digest, individual sizes and digests.
