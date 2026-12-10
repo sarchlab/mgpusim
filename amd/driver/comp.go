@@ -52,7 +52,8 @@ type Spec struct {
 	// filled, the next descriptor would wait in the network endpoint that the
 	// GPU shares with the data movers, in front of the read responses they
 	// need to finish, and the GPU would deadlock. The limit must stay well
-	// below the capacity of the command processor's driver port.
+	// below the capacity of the command processor's driver port. Zero uses
+	// the same limit as DefaultSpec.
 	MaxHostCopyPiecesPerGPU int `json:"max_host_copy_pieces_per_gpu"`
 
 	// PageMigration holds the policy and the tuning parameters of page
@@ -80,6 +81,8 @@ type Execution struct {
 	// piece is sent before the last flush has been answered, so no data moves
 	// while a cache may still write back.
 	WaitsForFlush bool
+	// FlushEnd is the exclusive piece index of the range currently being cleaned.
+	FlushEnd int
 
 	// PendingPieces are the pieces of a memory copy that are not sent yet:
 	// they wait for the flushes or for MaxHostCopyPiecesPerGPU.
@@ -137,8 +140,8 @@ type Middlewares struct {
 }
 
 func (m *Middlewares) Initialize(c *Comp) {
-	if c.Spec.MaxHostCopyPiecesPerGPU < 1 {
-		panic("driver: MaxHostCopyPiecesPerGPU must be positive")
+	if c.Spec.MaxHostCopyPiecesPerGPU < 0 {
+		panic("driver: MaxHostCopyPiecesPerGPU cannot be negative")
 	}
 
 	if err := c.Spec.PageMigration.validate(len(c.Spec.GPUs), len(c.Spec.MigrationAgents)); err != nil {

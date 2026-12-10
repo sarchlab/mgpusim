@@ -275,6 +275,12 @@ func TestADownloadOfWhatTheKernelOfAnotherContextWrote(t *testing.T) {
 				other.touch(1, output, source, floats)
 				other.run()
 
+				if gpuType == "mi300x" {
+					// Prime the private XCDs before a store reaches just one of them.
+					for i := 0; i < 8; i++ {
+						mustEqualFloats(t, "warm source", s.download(output, floats), data)
+					}
+				}
 				s.requirePostKernelStorage(s.frame(output), data)
 				data[0] = s.leavePendingStore(1, s.frame(output), data[0])
 

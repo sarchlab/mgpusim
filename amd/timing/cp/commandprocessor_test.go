@@ -54,7 +54,7 @@ var _ = Describe("CommandProcessor", func() {
 	)
 
 	const driverPort = messaging.RemotePort("Driver.ToGPU")
-	const dmaPort = messaging.RemotePort("DMA.ToCP")
+	const moverPort = messaging.RemotePort("HostMover.Top")
 	const rdmaPort = messaging.RemotePort("RDMA.Ctrl")
 
 	remoteList := func(prefix string, n int) []messaging.RemotePort {
@@ -124,7 +124,7 @@ var _ = Describe("CommandProcessor", func() {
 	BeforeEach(func() {
 		spec = DefaultSpec()
 		spec.Driver = driverPort
-		spec.HostMover = dmaPort
+		spec.HostMover = moverPort
 		spec.RDMA = rdmaPort
 		spec.L1ICaches = remoteList("L1I", 2)
 		spec.L1SCaches = remoteList("L1S", 2)
@@ -253,7 +253,7 @@ var _ = Describe("CommandProcessor", func() {
 
 		cloned, ok := toHostMover.RetrieveOutgoing()
 		Expect(ok).To(BeTrue())
-		Expect(cloned.Dst).To(Equal(dmaPort))
+		Expect(cloned.Dst).To(Equal(moverPort))
 		Expect(
 			cloned.Payload.(datamoverprotocol.Req).DstAddress,
 		).To(Equal(req.Payload.(protocol.HostCopyReq).DeviceAddress))
@@ -261,7 +261,7 @@ var _ = Describe("CommandProcessor", func() {
 		Expect(cp.State.HostCopies).To(HaveKey(cloned.ID))
 
 		dmaRsp := messaging.Msg{ID: cp.NewID(),
-			Src:   dmaPort,
+			Src:   moverPort,
 			Dst:   toHostMover.AsRemote(),
 			RspTo: cloned.ID, Payload: datamoverprotocol.Rsp{}}
 
@@ -291,7 +291,7 @@ var _ = Describe("CommandProcessor", func() {
 		Expect(ok).To(BeTrue())
 
 		toHostMover.Deliver(messaging.Msg{ID: cp.NewID(),
-			Src:   dmaPort,
+			Src:   moverPort,
 			Dst:   toHostMover.AsRemote(),
 			RspTo: cloned.ID, Payload: datamoverprotocol.Rsp{}})
 

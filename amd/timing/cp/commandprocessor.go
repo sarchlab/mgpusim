@@ -5,7 +5,6 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/timing"
-	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/resource"
@@ -129,8 +128,7 @@ type State struct {
 
 	// In-flight memory-copy bookkeeping: cloned request ID -> original
 	// request from the driver.
-	HostDirection protocol.HostCopyDirection `json:"host_direction"`
-	HostCopies    map[uint64]messaging.Msg   `json:"host_copies"`
+	HostCopies map[uint64]messaging.Msg `json:"host_copies"`
 
 	// Control-sequence bookkeeping. CtrlSeq names the sequence in progress
 	// (flush or kernelStart), CtrlStep is the index of the
@@ -197,7 +195,7 @@ type State struct {
 //   - "ToHostMover": connects to the host copy mover.
 //   - "ToCUs": connects to the Compute Units (dispatching).
 //   - "ToCaches": connects to the Control ports of the L1/L2 caches.
-//   - "ToRDMA": connects to the Ctrl port of the Rhost copy mover.
+//   - "ToRDMA": connects to the Ctrl port of the RDMA engine.
 //   - "ToTranslation": connects to the Control ports of the address
 //     translators and the TLBs.
 //   - "ToDataMover": connects to the Top port of the data mover.

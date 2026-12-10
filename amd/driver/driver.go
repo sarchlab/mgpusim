@@ -185,7 +185,15 @@ func (m *executionMW) receive() bool {
 // else finishes.
 func (m *executionMW) requestsDone(i int) {
 	e := &m.comp.State.Executing[i]
-	e.WaitsForFlush = false
+	if e.WaitsForFlush {
+		if e.FlushEnd < len(e.PendingPieces) {
+			m.flushNextRange(e)
+			return
+		}
+		e.WaitsForFlush = false
+		m.startPreparedCopy(e)
+		return
+	}
 	if len(e.PendingPieces) > 0 {
 		m.sendCopyPieces(e)
 		return

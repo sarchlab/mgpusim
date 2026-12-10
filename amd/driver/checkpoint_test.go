@@ -134,3 +134,44 @@ func readHostBytes(r *gpuruntime.Runtime, ctx gpuruntime.Context, addr gpuruntim
 	}
 	return data
 }
+
+func TestRestoreFragmentedCopyWhileWaitingForFlush(t *testing.T) {
+	f := newFixture(t, false)
+	host := f.r.AllocateHostBuffer(f.q, 8192)
+	device := f.r.AllocateMemory(f.ctx, 8192)
+	f.r.SelectGPU(f.ctx, 2)
+	peer := f.r.AllocateMemory(f.ctx, 4096)
+	last, _ := f.p.Find(f.r.QueuePID(f.q), uint64(device)+4096)
+	last.PAddr = f.pagePAddr(peer)
+	last.DeviceID = 2
+	f.p.Update(last)
+	f.r.MarkBuffersDirty(f.ctx)
+	f.r.EnqueueMemCopyH2D(f.q, device, host.Address, 8192)
+	tickDriver(f.c)
+	var state bytes.Buffer
+	if err := f.c.SaveCheckpoint(&state); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.LoadCheckpoint(&state); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		e := &f.c.State.Executing[0]
+		if !e.WaitsForFlush || len(e.Requests) != 2 || e.FlushEnd != i || len(e.PendingPieces) != 2 {
+			t.Fatalf("bad flush batch %d", i)
+		}
+		first, second := e.Requests[0], e.Requests[1]
+		f.reply(first, protocol.GeneralRsp{})
+		f.reply(second, protocol.GeneralRsp{})
+	}
+	e := &f.c.State.Executing[0]
+	if e.WaitsForFlush || len(e.Requests) != 2 || len(e.PendingPieces) != 0 {
+		t.Fatal("copy did not issue after the last flush")
+	}
+	first, second := e.Requests[0], e.Requests[1]
+	f.reply(second, protocol.GeneralRsp{})
+	f.reply(first, protocol.GeneralRsp{})
+	if f.r.Unfinished()[0] != 0 {
+		t.Fatal("copy did not finish")
+	}
+}

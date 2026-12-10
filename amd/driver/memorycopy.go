@@ -67,15 +67,6 @@ func (m *executionMW) copy(i int) {
 	e := &c.State.Executing[i]
 	r := c.Resources.Runtime
 	pieces := m.hostCopyPieces(e)
-	if len(e.Command.Packets) != 0 {
-		// GPU accesses use the original virtual addresses. Only a local GPU
-		// dispatch can resolve every mapped device page through its private L2.
-		if len(e.Command.GPUs) == 1 && localCopy(pieces, e.Command.GPUs[0]) {
-			m.launch(e)
-			return
-		}
-	}
-
 	start, size, _ := copyRange(e.Command)
 	flush := (!c.Spec.UseMagicMemoryCopy || e.Command.Internal && !c.Spec.UncachedGPUs) &&
 		r.NeedsFlush(r.QueueContext(e.Queue), gpuruntime.Ptr(start), size)
@@ -90,25 +81,41 @@ func (m *executionMW) copy(i int) {
 		m.finish(i)
 		return
 	}
+	e.PendingPieces = pieces
 	if flush {
-		e.PendingPieces, e.WaitsForFlush = pieces, true
-		for len(pieces) > 0 {
-			first := pieces[0].Req
-			n := first.ByteSize
-			pieces = pieces[1:]
-			for len(pieces) > 0 && pieces[0].Req.DeviceAddress == first.DeviceAddress+n {
-				n += pieces[0].Req.ByteSize
-				pieces = pieces[1:]
-			}
-			for gpu := range c.Spec.GPUs {
-				m.request(e, gpu+1, protocol.FlushReq{
-					Address: first.DeviceAddress, ByteSize: n, ReadOnly: first.Direction == protocol.DeviceToHost})
-			}
-		}
+		m.flushNextRange(e)
 		return
 	}
+	m.startPreparedCopy(e)
+}
 
-	e.PendingPieces = pieces
+// Coalesce physically adjacent pieces, then issue at most one outstanding
+// maintenance request per GPU per copy, even for heavily fragmented buffers.
+func (m *executionMW) flushNextRange(e *Execution) {
+	pieces := e.PendingPieces
+	first := pieces[e.FlushEnd].Req
+	n := first.ByteSize
+	e.FlushEnd++
+	for e.FlushEnd < len(pieces) && pieces[e.FlushEnd].Req.DeviceAddress == first.DeviceAddress+n {
+		n += pieces[e.FlushEnd].Req.ByteSize
+		e.FlushEnd++
+	}
+	e.WaitsForFlush = true
+	for gpu := range m.comp.Spec.GPUs {
+		m.request(e, gpu+1, protocol.FlushReq{
+			Address: first.DeviceAddress, ByteSize: n, ReadOnly: first.Direction == protocol.DeviceToHost})
+	}
+}
+
+// A kernel may see an old line on a different XCD or a reused page.
+// Wait for the same range maintenance as a mover before dispatch.
+func (m *executionMW) startPreparedCopy(e *Execution) {
+	cmd := &e.Command
+	if len(cmd.Packets) != 0 && len(cmd.GPUs) == 1 && localCopy(e.PendingPieces, cmd.GPUs[0]) {
+		e.PendingPieces = nil
+		m.launch(e)
+		return
+	}
 	m.sendCopyPieces(e)
 }
 
@@ -117,10 +124,14 @@ func (m *executionMW) copy(i int) {
 func (m *executionMW) sendCopyPieces(e *Execution) bool {
 	c := m.comp
 	sent := 0
+	limit := c.Spec.MaxHostCopyPiecesPerGPU
+	if limit == 0 {
+		limit = DefaultSpec().MaxHostCopyPiecesPerGPU
+	}
 
 	for _, p := range e.PendingPieces {
 		dst := c.Spec.GPUs[p.GPU-1]
-		if c.State.HostCopiesInFlight[dst] >= c.Spec.MaxHostCopyPiecesPerGPU {
+		if c.State.HostCopiesInFlight[dst] >= limit {
 			break
 		}
 

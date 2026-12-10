@@ -127,7 +127,7 @@ Dependents: samples/runner + timingconfig + emusystem, benchmarks
 - `Driver.GPUs []sim.Port` → `[]messaging.RemotePort`;
   `RegisterGPU(p messaging.RemotePort, props)` — pass `port.AsRemote()`.
 - Builder: `WithRegistrar(reg)` + `WithSpec(driver.Spec{Freq, Log2PageSize,
-  UseMagicMemoryCopy, D2HCycles, H2DCycles})` from `DefaultSpec()` +
+  UseMagicMemoryCopy, MaxHostCopyPiecesPerGPU})` from `DefaultSpec()` +
   `WithResources(driver.Resources{PageTable, GlobalStorage})`.
 - Port: Build declares `driver.GPUPortName` ("GPU"); config builds the port
   externally and `AssignPort(driver.GPUPortName, p)` (v4 auto-created

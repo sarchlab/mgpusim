@@ -555,6 +555,8 @@ func (m *ctrlMiddleware) Handle(timing.Event) bool { return m.Tick() }
 // execCopyStep cleans dirty bytes before either direction. Only a host write
 // discards lines. L1 and MALL are write-through, so maintenance there only
 // invalidates; the L2 flush reaches DRAM before a partial-line overwrite.
+// As for any noncoherent mover, streams must order device accesses to these
+// lines around the transfer. The control ACK does not reserve the lines.
 func (m *ctrlMiddleware) execCopyStep(step int, copyReq protocol.FlushReq) int {
 	s := &m.comp.State
 	span := memcontrolprotocol.AddressRange{Start: copyReq.Address, End: copyReq.Address + copyReq.ByteSize}

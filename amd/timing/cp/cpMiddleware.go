@@ -121,6 +121,19 @@ func (m *cpMiddleware) processMemCopyRsp(rsp messaging.Msg) bool {
 	return true
 }
 
+// A host-copy dispatch follows range maintenance, which can have just
+// published a local write from another XCD, in addition to RDMA writes.
+func (m *cpMiddleware) needsAcquire(req protocol.LaunchKernelReq) bool {
+	if !m.comp.Spec.WritebackL2OnKernelCompletion {
+		return false
+	}
+	d := m.comp.Resources.XCDDirectory
+	if req.InternalCopy {
+		return d.HasWrites()
+	}
+	return d.HasExternalWrites()
+}
+
 func (m *cpMiddleware) processLaunchKernelReq(
 	req messaging.Msg,
 ) bool {
@@ -139,7 +152,7 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	// starts (the acquire at kernel start). The request stays in the buffer
 	// while the kernel-start sequence runs; see ctrlMiddleware.go.
 	if state.KernelStartReqID != req.ID {
-		needAcquire := m.comp.Spec.WritebackL2OnKernelCompletion && m.comp.Resources.XCDDirectory.HasExternalWrites()
+		needAcquire := m.needsAcquire(req.Payload.(protocol.LaunchKernelReq))
 		state.WaitingForL2Acquire = needAcquire && m.ctrlMW().l2OpsStarted()
 		if state.WaitingForL2Acquire {
 			return false
@@ -195,7 +208,7 @@ func (m *cpMiddleware) processFlushReq(req messaging.Msg) bool {
 		return false
 	}
 
-	// The flush drains and flushes the whole of every L2 bank, so it waits
+	// Cache maintenance shares the L2 control ports, so it waits
 	// for the L2 maintenance of pages that has started, including the
 	// Invalidate that follows each Flush. It goes before the maintenance
 	// that has not started: none starts while the flush is next at this
@@ -228,12 +241,7 @@ func (m *cpMiddleware) processMemCopyReq(req messaging.Msg) bool {
 
 	copyReq := req.Payload.(protocol.HostCopyReq)
 	move := hostCopyMove(copyReq)
-	// The mover changes direction only once its accepted requests finish.
-	if len(state.HostCopies) > 0 && state.HostDirection != copyReq.Direction {
-		return false
-	}
 	cloned := messaging.Msg{ID: m.comp.NewID(), Src: m.toHostMover().AsRemote(), Dst: m.comp.Spec.HostMover, Payload: move}
-	state.HostDirection = copyReq.Direction
 	state.HostCopies[cloned.ID] = req
 	m.comp.State.CopyRecvTasks[req.ID] = m.comp.TaskTracker().StartReqIn(m.comp, req)
 	m.comp.State.CopySendTasks[cloned.ID] = m.comp.TaskTracker().
