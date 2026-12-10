@@ -1,0 +1,55 @@
+import csv
+import gzip
+import json
+from pathlib import Path
+import unittest
+
+from build_sequential_scan_reference import CONDITIONS, GEOMETRY, READ, SIZES, SAMPLE, build
+from workflow import REFERENCES, case_points, matrix_jobs, read_reference
+
+
+class SequentialScanTest(unittest.TestCase):
+    def test_default_release_runs_all_sizes_histories_and_final_read(self):
+        ref = read_reference(REFERENCES)
+        jobs = [job for job in matrix_jobs(ref, "") if job["sample"] == SAMPLE]
+        seen = set()
+        for job in jobs:
+            ids = job["series"].split()
+            self.assertEqual(len(ids), 1)
+            series = ref["series"][int(ids[0])]
+            condition = series["parameters"]["condition"]
+            for case in series["cases"]:
+                key = condition, case["x"]
+                self.assertNotIn(key, seen)
+                seen.add(key)
+                prep = [[k, *GEOMETRY, 100] for k in CONDITIONS[condition]]
+                target = [READ, *GEOMETRY, 333]
+                point, = case_points(series, case, dict(status="complete", launches=prep + [target]))
+                self.assertEqual(point["values"]["mgpusim"], 333)
+                self.assertEqual(point["values"]["mi300x"], case["launches"][0][-1])
+                if case["repetitions"] < 7:
+                    self.assertIsNone(point["values"]["mi300x"])
+                    self.assertIn("mi300x", point["statuses"])
+                if prep:
+                    missing, = case_points(series, case, dict(status="complete", launches=[target]))
+                    self.assertIsNone(missing["values"]["mgpusim"])
+        self.assertEqual(seen, {(c, n) for c in CONDITIONS for n in SIZES})
+        self.assertEqual(len(seen), 78)
+
+    def test_only_seven_repetitions_form_a_reference(self):
+        rows = [dict(condition="after_h2d", size_bytes=4096, num_dwords=1024, repetition=i, duration_ns=i)
+                for i in range(1, 8)]
+        self.assertIsNone(build(rows[:-1])[0]["cases"][0]["launches"][0][-1])
+        self.assertEqual(build(rows)[0]["cases"][0]["launches"][0][-1], 4)
+        with self.assertRaises(ValueError):
+            build(rows + rows[:1])
+
+    def test_checked_in_reference_rebuilds(self):
+        directory = Path(__file__).parent
+        with gzip.open(directory / "mi300x-sequential-scan.json.gz", "rt") as f:
+            archive = json.load(f)
+        rows = []
+        if "raw_input" in archive:
+            with gzip.open(directory / archive["raw_input"]["name"], "rt") as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(build(rows), archive["series"])

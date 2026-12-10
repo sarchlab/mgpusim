@@ -206,3 +206,21 @@ The bytes between each ELF symbol pair `_binary_<name>_hsaco_start` and
 checked-in object byte for byte, including the previously embedded read.
 The [measurement manifest](../gpu_perf_scripts/calibration/release/mi300x-h2d-overwrite-measured-elf.json)
 records the source executable digest, individual sizes and digests.
+
+### Sequential memory scan
+
+The read and write kernels both come from [GPU Benchmarks' sequential scan
+assembly](https://github.com/sarchlab/gpu_benchmarks/tree/a004ecc7d2ccaf00f6d80d84c7c8b885a0f9d3d6/tier1/sequential_memory_scan/hip).
+From that source directory, use the standard compiler to regenerate both ELFs.
+
+```sh
+make -B PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 sequential_scan_read.hsaco sequential_scan_write.hsaco
+```
+
+MGPUSim loads the two objects in `amd/benchmarks/microbench/sequentialscan`.
+The hardware measurement executable contains a ROCm 7.2.4 build. The
+instruction bytes and all parsed dispatch descriptors match the ROCm 10.2
+objects. The 84 read-instruction bytes have SHA-256
+`650e5a926e5a2c199faa1dbb852a4fc1bb210e8e4adec5bf750e53fa46c05620`,
+and the 60 write-instruction bytes have SHA-256
+`89bb13c46d303746cdf2b7efe6cec4a597f6dd4d243ecae858b0148f371b29df`.

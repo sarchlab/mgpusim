@@ -665,3 +665,25 @@ python3 build_h2d_overwrite_reference.py mi300x-h2d-overwrite-dispatches.csv.gz 
   --source-revision "$GPU_BENCHMARKS_SHA" \
   --machine "$MEASUREMENT_MACHINE" --rocm-version "$ROCM_VERSION"
 ```
+
+### Sequential memory scan
+
+`sequential_memory_scan` walks the entire array in ascending 4-byte steps
+with one active lane. Each load waits for its data before the next load. The
+three conditions time only the final read of A after an H2D initialization,
+a complete GPU read, or a complete GPU read followed by a full GPU write.
+The ordered setup launches and single-thread geometry must match before a
+simulation time is accepted.
+
+The default plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
+Hardware values appear after seven verified, vec-add-warmed kernel traces per
+configuration. A blank hardware reference permits reporting the simulated
+duration independently. Larger sizes have independent CI job budgets.
+To refresh the reference from the verified individual timings, run this in
+the release calibration directory:
+
+```sh
+python build_sequential_scan_reference.py mi300x-sequential-scan.json.gz \
+  --samples mi300x-sequential-scan-dispatches.csv.gz \
+  --source-revision "$GPU_BENCHMARK_REVISION" --executable-sha256 "$MEASURED_BINARY_SHA256"
+```

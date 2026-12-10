@@ -125,7 +125,8 @@ func (r *assembly) buildEmuPlatform() {
 	b := emusystem.MakeBuilder().
 		WithSimulation(r.simulation).
 		WithNumGPUs(slices.Max(r.GPUIDs)).
-		WithArchitecture(r.ArchType)
+		WithArchitecture(r.ArchType).
+		WithMemoryBytes(r.MI300XMemoryBytes)
 
 	if *isaDebug {
 		b = b.WithDebugISA()

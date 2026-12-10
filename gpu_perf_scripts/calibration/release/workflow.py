@@ -64,7 +64,8 @@ WARMED_REPLACEMENTS = {
 BASELINE_SOURCES = {
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
-    + ("mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz", "mi300x-h2d-overwrite.json.gz"),
+    + ("mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz", "mi300x-h2d-overwrite.json.gz",
+       "mi300x-sequential-scan.json.gz"),
 }
 
 
@@ -159,7 +160,8 @@ def matrix_jobs(reference, benchmark):
     """Group the selected series into the entries of one GitHub matrix."""
     groups, small = [], {}
     for row in matrix_rows(reference, benchmark):
-        if len(reference["series"][row["id"]]["cases"]) <= SMALL_SERIES_CASES:
+        series = reference["series"][row["id"]]
+        if not series.get("dedicated_job") and len(series["cases"]) <= SMALL_SERIES_CASES:
             small.setdefault(row["sample"], []).append(row)
         else:
             groups.append([row])
@@ -452,6 +454,10 @@ def case_points(series, case, result):
             if state == "unsupported" and status["reason"] == SERIES_BUDGET_SKIP_REASON:
                 status["symbol"] = "↷"
             point["statuses"] = {"mgpusim": status}
+        if real[-1] is None:
+            point.setdefault("statuses", {})["mi300x"] = {
+                "state": "unsupported", "reason": "Awaiting seven verified MI300X hardware repetitions."
+            }
         points.append(point)
     return points
 
