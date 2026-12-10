@@ -11,7 +11,8 @@ import (
 )
 
 func TestAllConditions(t *testing.T) {
-	for _, cond := range []string{"after_h2d", "after_read", "after_read_write"} {
+	for _, cond := range []string{"after_h2d", "after_read", "after_read_write",
+		"after_read_write_b", "after_read_h2d_a", "after_read_h2d_b"} {
 		t.Run(cond, func(t *testing.T) {
 			s := sim.MakeBuilder().Build()
 			r := emusystem.MakeBuilder().WithSimulation(s).WithNumGPUs(1).WithArchitecture(arch.CDNA3).Build()

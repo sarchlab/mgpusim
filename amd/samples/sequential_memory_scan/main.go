@@ -14,7 +14,7 @@ func main() {
 	var p sequentialscan.Parameters
 	flag.Uint64Var(&p.ArrayBytes, "array-bytes", 4096, "Buffer size in bytes. Read one dword per 128-byte line.")
 	flag.StringVar(&p.Condition, "condition", "after_h2d",
-		"Access history: after_h2d, after_read, or after_read_write.")
+		"Access history: after_h2d, after_read, after_read_write, after_read_write_b, after_read_h2d_a, or after_read_h2d_b.")
 	flag.Parse()
 	if err := p.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
