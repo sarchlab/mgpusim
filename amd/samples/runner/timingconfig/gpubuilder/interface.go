@@ -46,6 +46,9 @@ type GPU struct {
 	// which receives the driver's migration commands.
 	PageMigrationPort messaging.Port
 
+	// HostCopyPort accesses host DRAM independently of migration.
+	HostCopyPort messaging.Port
+
 	// DataMoverPort is the Outside port of the data mover, which reads the
 	// pages that migrate to this GPU from the other GPUs. It is nil when the
 	// GPU has no data mover: its builder was not told where the memory of
@@ -77,7 +80,7 @@ func (g *GPU) ExternalPorts() []messaging.Port {
 		g.CommandProcessorPort,
 		g.RDMARequestPort,
 		g.RDMADataPort,
-		g.PageMigrationPort,
+		g.PageMigrationPort, g.HostCopyPort,
 	}
 
 	if g.DataMoverPort != nil {

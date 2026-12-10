@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/datamover"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
-	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
 
@@ -106,13 +106,13 @@ func checkRouting(t *testing.T, s *simulation.Simulation, c any, numGPUs int) {
 		if c.Spec.LocalModules.Fallback != c.Ports.RDMARequestInside.AsRemote() {
 			t.Fatal("wrong local fallback")
 		}
-	case *dma.Comp:
-		for _, dst := range c.Spec.LocalDataSource.Destinations {
+	case *datamover.Comp:
+		for _, dst := range c.Spec.Inside.Destinations {
 			if dst == "" {
 				t.Fatal("empty DMA destination")
 			}
 		}
-		if len(c.Spec.LocalDataSource.Destinations) == 0 {
+		if len(c.Spec.Inside.Destinations) == 0 {
 			t.Fatal("missing DMA routes")
 		}
 	}

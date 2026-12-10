@@ -115,10 +115,39 @@ if err := runtime.FreeMemory(host.Context, host.Address); err != nil { return er
 ```
 
 ReadHost is repeatable and does not consume memory. There is no Runtime result
-mailbox. Partial D2H responses write their destination pages directly, so a
-mid-copy checkpoint saves those bytes along with the remaining protocol work.
-Timing platforms retain their DMA/cache/request path; CPU storage access does
-not turn timing-mode copies into magic copies.
+mailbox. The driver translates both ends and splits transfers at either page
+boundary. Each GPU has a host copy engine separate from page migration. The CP
+receives physical addresses, direction and length. An Akita data mover reads
+one memory and writes the other, responding only after the last write. Its
+outside port reaches host DRAM and its inside port reaches device DRAM directly.
+For a possibly cached buffer, all GPUs first write back overlapping dirty L2
+lines. H2D also invalidates the overlapping L1, L2 and MALL lines. D2H keeps
+clean lines. A checkpoint saves completed bytes in storage and outstanding
+work in the driver, CP and mover. As with ordinary host transfers, order
+accesses to the copied lines across streams. Range maintenance does not lock
+lines against a racing kernel for the duration of a transfer.
+
+Custom builders should start with `driver.DefaultSpec()`. The old `H2DCycles`
+and `D2HCycles` delays are removed. `MaxHostCopyPiecesPerGPU` bounds the
+number of unanswered descriptors per GPU (default 1024). MI300X connects the
+MALL and host mover to HBM on a common direct connection. Each HBM endpoint
+retains its own port. This models connectivity, not calibrated fabric latency.
+
+On the MI300X timing platform, a local user transfer of 1 to 16,384 bytes
+uses an internal GPU dispatch. A pinned H2D and D2H trace sweep on MI300X
+showed a copy dispatch through 16,384 bytes and none from 16,385 onward.
+The model uses 512 work-items per group, one 16-byte element per work-item
+for aligned vector copies and byte elements otherwise. The driver excludes
+these launches from application kernel times and dispatch tables. Whole-run
+CU counters and workgroup traces still see their real device work.
+Code, argument and packet
+uploads always use the descriptor path, preventing recursive dispatch.
+Use `WithHostCopyKernelMaxBytes(0)` to disable this path. Peer and distributed
+copies use the owning GPU's mover. The runtime skips dispatch staging if it
+can already see a non-local page or a unified queue. If a page migrates away
+after enqueue, the driver rechecks placement and falls back to the mover,
+retaining the cost of the earlier uploads. Emulation and explicit magic copies still
+use direct storage access.
 
 `benchmarks.Transfers` saves upload staging descriptors and releases them in the
 next drained Step. Its Upload helper explicitly copies Go data into owned CPU

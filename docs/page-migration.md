@@ -188,7 +188,7 @@ serviced, it names a free frame, is ignored, or comes from a throttled GPU
 | RDMA engines | With `counter`, count the requests on `RDMARequestInside` (the remote demand accesses of their GPU) per physical page frame. They also pass the reads of other GPUs' data movers from `MigrationOutside` to the memory below the L2 (`MigrationInside`). |
 | Driver (`amd/driver/pagemigration*.go`) | Takes the notifications, decides in batches what each page does (target, prefetching, thrashing), allocates frames from the Runtime, updates the page table, and runs every page through its phases. |
 | Command processor (`amd/timing/cp/migration.go`) | Turns each one-page command of the driver into control requests for its address translators, TLBs, or L2 banks, or into a request for its data mover. It works on the commands of different pages at the same time. |
-| Data mover (Akita, one per GPU) | Pulls the pages that migrate to its GPU: it reads a page from the memory below the L2 of the GPU that has it, through that GPU's RDMA engine, and writes it to the memory below the L2 of its own GPU. It keeps `DataMoverPages` copies in flight. A GPU that a page leaves uses no data mover of its own for it. |
+| Migration data mover (Akita, one per GPU) | Pulls the pages that migrate to its GPU: it reads a page from the memory below the L2 of the GPU that has it, through that GPU's RDMA engine, and writes it to the memory below the L2 of its own GPU. It keeps `DataMoverPages` copies in flight. A GPU that a page leaves uses no data mover of its own for it. |
 | Runtime allocator | Hands out the frames, from the free list or the buddy allocator. |
 
 The platform builder (`timingconfig.Builder`) configures page migration for
@@ -499,7 +499,7 @@ hold lines of such a frame:
   allocation has finished, and that the first kernel to use a recycled frame
   launches after the free. The L1 data caches are invalidated when a kernel
   starts.
-- A host copy reads and writes the memory below the caches. A buffer that
+- A host data mover reads and writes DRAM directly. A buffer that
   gets a recycled frame, when it is allocated or when `Remap` or `Distribute`
   moves its pages to other GPUs, is therefore treated like a buffer that a
   kernel has written: the driver flushes the caches before a timed host copy
@@ -562,9 +562,10 @@ page and a range that reaches into the slack of a last page, and `Distribute`
 leaves an allocation smaller than a page where it is, whether it shares its
 page or not: a migration never moves a neighbor.
 
-A timed host copy of a page that has migrated goes through the GPU that has
-the page now, which reads or writes the memory below its L2, where the data
-mover put the page. The migration itself does not make the buffer dirty.
+A timed host transfer uses the GPU owning the current physical page. The
+host mover connects to DRAM and is separate from the migration mover, which
+continues to use MALL on MI300X. Small local MI300X copies can also dispatch
+an internal kernel. See [runtime transfers](runtime-and-benchmark-steps.md).
 
 The frame that a page leaves is **retired**: it is not returned to the
 allocator, so nothing that still names it, such as an L1 line of another GPU
@@ -612,7 +613,7 @@ DRAM. What a GPU has of a buffer can differ from it:
   MALL, a write-through cache in front of the DRAM. Writes that reach the
   MALL also reach the DRAM, so a magic download sees them. But a magic upload
   changes the DRAM below the MALL: a line that the MALL has keeps its old
-  contents, for the L2, for timed copies, and for page copies, which all read
+  contents for the L2 and for page copies, which both read
   the MALL. A page that migrates after such an upload takes the old lines
   along. On R9 Nano the memory below the L2 is the DRAM itself, and a page
   copy takes the upload.

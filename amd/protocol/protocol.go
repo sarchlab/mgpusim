@@ -9,8 +9,7 @@ var Protocol = messaging.DefineProtocol(
 		Sends: []any{
 			FlushReq{},
 			LaunchKernelReq{},
-			MemCopyH2DReq{},
-			MemCopyD2HReq{},
+			HostCopyReq{},
 			RDMADrainCmdFromDriver{},
 			RDMARestartCmdFromDriver{},
 			PageHoldReq{},
@@ -26,10 +25,13 @@ var Protocol = messaging.DefineProtocol(
 		Sends: []any{
 			LaunchKernelRsp{},
 			GeneralRsp{},
-			MemCopyD2HRsp{},
 			RDMADrainRspToDriver{},
 			RDMARestartRspToDriver{},
 			MapWGReq{},
+		},
+	},
+	messaging.RoleDef{
+		Name: "legacydmahost", Sends: []any{
 			MemCopyH2DReq{},
 			MemCopyD2HReq{},
 		},

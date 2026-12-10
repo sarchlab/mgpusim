@@ -46,7 +46,7 @@ func (r *kernelDispatchRecorder) TaskEnded(task tasks.Task) {
 		return
 	}
 	req, ok := msg.Payload.(protocol.LaunchKernelReq)
-	if !ok {
+	if !ok || req.InternalCopy {
 		return
 	}
 

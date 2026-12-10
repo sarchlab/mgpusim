@@ -11,15 +11,15 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/datamover"
+	"github.com/sarchlab/akita/v5/mem/datamoverprotocol"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
-	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/emusystem"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig"
-	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
 )
 
 type recoveryResult struct {
@@ -156,9 +156,9 @@ func TestBFSFreshProcessRecovery(t *testing.T) {
 								}
 								found = len(cu.State.PendingCompletions) > 0
 							}
-							if dma, ok := component.(*dma.Comp); ok && mode == "d2h" {
-								for _, copy := range dma.State.ProcessingReqs {
-									if _, ok := copy.SuperiorRequest.Payload.(protocol.MemCopyD2HReq); ok && copy.SubordinateCount > 0 {
+							if mover, ok := component.(*datamover.Comp); ok && mode == "d2h" {
+								for _, move := range mover.State.Transactions {
+									if move.SrcSide == datamoverprotocol.SideInside {
 										found = true
 									}
 								}

@@ -32,7 +32,6 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
-	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
@@ -76,13 +75,9 @@ func (b *Builder) memoryStackName(channel int) string {
 	return fmt.Sprintf("%s.IOD[%d].HBM[%d]", b.name, channel%numIODs, channel/numIODs/channelsPerStack)
 }
 
-// Port buffer sizes. The CP and DMA-to-CP ports mirror the v4 4096-deep
-// buffers (v4 used 40M for DMA ToCP; 4096 is plenty). The other sizes mirror
-// the v4 component builders' internal port sizes.
+// Port buffer sizes.
 const (
 	cpPortBufSize      = 4096
-	dmaToCPBufSize     = 4096
-	dmaToMemBufSize    = 64
 	rdmaPortBufSize    = 128
 	dramTopPortBufSize = 1024 // v4: WithTopPortBufferSize(1024)
 	l2TLBPortBufSize   = 1024
@@ -125,7 +120,7 @@ type Builder struct {
 	gpu                *gpubuilder.GPU
 	cp                 *cp.Comp
 	rdmaEngine         *rdma.Comp
-	dmaEngine          *dma.Comp
+	hostMover          *datamover.Comp
 	dataMover          *datamover.Comp
 	sas                []*shaderarray.ShaderArray
 	l2Caches           []*writeback.Comp
@@ -141,7 +136,7 @@ type Builder struct {
 	sharedMemory       mem.AddressMapper
 	writeDirectory     *xcd.Directory
 	l1TLBAddressMapper *mem.AddressMapper
-	dmaLocalDataSource *mem.AddressMapper
+	lowerMemory        *mem.AddressMapper
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
@@ -357,7 +352,7 @@ func (b Builder) WithDriverPort(
 
 // WithPageMigration sets how the GPU takes part in page migration: the
 // access counters of its RDMA engine and its data mover. It is optional: a
-// GPU that is built without it counts nothing and has no data mover.
+// GPU that is built without it counts nothing and has no migration mover.
 func (b Builder) WithPageMigration(
 	cfg gpubuilder.PageMigrationConfig,
 ) gpubuilder.GPUBuilder {
@@ -397,7 +392,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	b.buildDRAMControllers()
 	b.buildMALL()
 	b.buildL2Caches()
-	b.buildDMAEngine()
+	b.buildHostMover()
 	b.buildDataMover()
 	b.buildRDMAEngine()
 	if b.walkerSpec != nil {
@@ -443,6 +438,7 @@ func (b *Builder) populateGPU() {
 		Name:                 b.name,
 		PageTableMMU:         b.walker,
 		CommandProcessor:     b.cp,
+		HostCopyPort:         b.hostMover.Ports.Outside,
 		CommandProcessorPort: b.cp.Ports.ToDriver,
 		RDMARequestPort:      b.rdmaEngine.Ports.RDMARequestOutside,
 		RDMADataPort:         b.rdmaEngine.Ports.RDMADataOutside,
@@ -467,7 +463,7 @@ func (b *Builder) populateGPU() {
 func (b *Builder) connectCP() {
 	b.internalConn = directconnection.NewConnection(b.name+".InternalConn", b.simulation, b.freq)
 
-	b.internalConn.BindPort(b.cp.Ports.ToDMA)
+	b.internalConn.BindPort(b.cp.Ports.ToHostMover)
 	b.internalConn.BindPort(b.cp.Ports.ToCaches)
 	b.internalConn.BindPort(b.cp.Ports.ToCUs)
 	b.internalConn.BindPort(b.cp.Ports.ToRDMA)
@@ -482,8 +478,8 @@ func (b *Builder) connectCP() {
 	rdmaCtrlPort := b.rdmaEngine.Ports.Ctrl
 	b.internalConn.BindPort(rdmaCtrlPort)
 
-	dmaToCPPort := b.dmaEngine.Ports.ToCP
-	b.internalConn.BindPort(dmaToCPPort)
+	b.internalConn.BindPort(b.hostMover.Ports.Top)
+	b.internalConn.BindPort(b.hostMover.Ports.Control)
 
 	b.connectCPWithCUs()
 	b.connectCPWithCaches()
@@ -524,10 +520,7 @@ func (b *Builder) connectCPWithCaches() {
 		b.internalConn.BindPort(ctrlPort)
 	}
 
-	// The MALL is deliberately NOT registered in the CP control list: it is a
-	// write-through cache backing authoritative DRAM, so it never needs draining
-	// or flushing. Its Control port is still plugged into the internal
-	// connection so the control protocol topology stays fully connected.
+	// Host writes to HBM invalidate matching lines in the write-through MALL.
 	for _, c := range b.malls {
 		b.internalConn.BindPort(c.Ports.Control)
 	}
@@ -583,11 +576,10 @@ func (b *Builder) connectL2AndMALL() {
 		b.l2ToMALLConnection.BindPort(topPort)
 	}
 
-	b.l2ToMALLConnection.BindPort(b.dmaEngine.Ports.ToMem)
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
 
-	// Page copies go around the L2 on both ends but, like every other
-	// memory access, through the MALL: the data mover of this GPU writes
+	// Page copies go around the L2 on both ends but still go
+	// through the MALL: the data mover of this GPU writes
 	// the MALL, and those of the other GPUs read it through the RDMA
 	// engine. The MALL stays coherent with DRAM (write-through).
 	if b.dataMover != nil {
@@ -605,12 +597,13 @@ func (b *Builder) connectL2AndMALL() {
 }
 
 func (b *Builder) connectMALLAndDRAM() {
-	for iod := 0; iod < min(numIODs, len(b.malls)); iod++ {
-		conn := directconnection.NewConnection(fmt.Sprintf("%s.IOD[%d].MALLToHBM", b.name, iod), b.simulation, b.freq)
-		for channel := iod; channel < len(b.malls); channel += numIODs {
-			conn.BindPort(b.malls[channel].Ports.Bottom)
-			conn.BindPort(b.drams[channel].Ports.Top)
-		}
+	// Each HBM channel retains its own endpoint and bank pipeline. A shared
+	// direct connection lets the host mover address channels on every die.
+	conn := directconnection.NewConnection(b.name+".MALLToHBM", b.simulation, b.freq)
+	conn.BindPort(b.hostMover.Ports.Inside)
+	for channel, mall := range b.malls {
+		conn.BindPort(mall.Ports.Bottom)
+		conn.BindPort(b.drams[channel].Ports.Top)
 	}
 }
 
@@ -793,7 +786,7 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
 	spec.Freq = b.freq
 	spec.LowerLineBytes = 1 << b.log2CacheLineSize
-	spec.LowerMemory = *b.dmaLocalDataSource
+	spec.LowerMemory = *b.lowerMemory
 	// Several XCDs write back the same line at a kernel release. The MALL
 	// takes the writes to one of its lines one after another, so the later
 	// ones leave the interface as a single write.
@@ -812,16 +805,8 @@ func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 // each backing its own DRAM controller, so the slices together form a single
 // device-wide last-level cache striped across the channels.
 //
-// The MALL is modeled as a read- and write-allocating write-through cache
-// rather than a write-back cache. As a memory-side cache it fronts DRAM for
-// every memory access (GPU L2 misses AND host DMA), so write-through (write
-// allocates the line and also writes DRAM) keeps DRAM authoritative while
-// letting host copies populate the MALL — a key behavior for the DRAM-proxy
-// model. Write-through also means the MALL never holds dirty data, so it needs
-// no flush and stays out of the CP control list; this avoids the deadlock that
-// stacking two write-back caches (L2 over MALL) and flushing both at every
-// kernel boundary would cause (the L2 writes back into a MALL that is itself
-// flushing), and the O(256 MB) write-back scan per kernel.
+// GPU fills and write-through stores use the MALL. Host transfers go directly
+// to HBM after the CP has maintained the overlapping cache lines.
 func (b *Builder) buildMALL() {
 	byteSize := b.mallCacheSize / uint64(b.numMemoryBank)
 
@@ -857,18 +842,12 @@ func (b *Builder) buildMALL() {
 		b.buildPort(mall, "Control", l2CachePortBufSize)
 
 		b.malls = append(b.malls, mall)
-		// The MALL is a memory-side cache: it fronts DRAM for ALL memory
-		// traffic, not just GPU L2 misses. So the DMA engine (host MemCopy)
-		// targets the MALL too, via the same interleaving the L1->L2 path
-		// uses. This keeps the MALL coherent with host copies and lets an
-		// H2D copy populate it (write-through), so a subsequent kernel reads
-		// resident data instead of always missing to DRAM.
-		b.dmaLocalDataSource.Destinations = append(b.dmaLocalDataSource.Destinations, mall.Ports.Top.AsRemote())
+		b.lowerMemory.Destinations = append(b.lowerMemory.Destinations, mall.Ports.Top.AsRemote())
 	}
 }
 
 func (b *Builder) buildDRAMControllers() {
-	b.dmaLocalDataSource = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	b.lowerMemory = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
 
 	for i := 0; i < b.numMemoryBank; i++ {
 		dramName := fmt.Sprintf("%s.DRAM[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
@@ -921,7 +900,7 @@ func (b *Builder) buildRDMAEngine() {
 	spec.RemoteRDMAAddressTable = b.rdmaAddressMapper
 	spec.DeviceID = b.gpuID
 	spec.Log2PageSize = b.log2PageSize
-	spec.MigrationModules = *b.dmaLocalDataSource
+	spec.MigrationModules = *b.lowerMemory
 
 	if b.pageMigration.AccessCounterHandler != "" {
 		spec.AccessCounterHandler = b.pageMigration.AccessCounterHandler
@@ -943,18 +922,13 @@ func (b *Builder) buildRDMAEngine() {
 	b.buildPort(b.rdmaEngine, "MigrationInside", rdmaPortBufSize)
 }
 
-func (b *Builder) buildDMAEngine() {
-	spec := dma.DefaultSpec()
-	spec.LocalDataSource = *b.dmaLocalDataSource
-	// The DMA engine writes the MALL, which serves one cache line at most.
-	spec.Log2AccessSize = b.log2CacheLineSize
-	b.dmaEngine = dma.MakeBuilder().
-		WithSimulation(b.simulation).
-		WithSpec(spec).
-		Build(fmt.Sprintf("%s.DMA", b.name))
-
-	b.buildPort(b.dmaEngine, "ToCP", dmaToCPBufSize)
-	b.buildPort(b.dmaEngine, "ToMem", dmaToMemBufSize)
+func (b *Builder) buildHostMover() {
+	dram := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	for _, channel := range b.drams {
+		dram.Destinations = append(dram.Destinations, channel.Ports.Top.AsRemote())
+	}
+	b.hostMover = gpubuilder.BuildHostMover(b.simulation, b.name, b.freq,
+		1<<b.log2CacheLineSize, dram, b.rdmaAddressMapper)
 }
 
 // setKernelRelease makes a kernel end with the release of the private L2s.
@@ -1006,22 +980,10 @@ func (b *Builder) buildCP() {
 	spec.MinWorkGroupDispatchCycles = 10
 
 	spec.Driver = b.driverPort
-	spec.DMAEngine = b.dmaEngine.Ports.ToCP.AsRemote()
+	spec.MALLCaches = b.mallControlPorts()
+	spec.HostMover = b.hostMover.Ports.Top.AsRemote()
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
-	for _, sa := range b.sas {
-		for _, c := range sa.CUs {
-			spec.CUs = append(spec.CUs, cp.DescribeCU(cu.DispatcherView{CU: c}))
-		}
-		for i := range sa.CUs {
-			_, _, ctrl := sa.VectorCachePorts(i)
-			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
-		}
-		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
-		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())
-	}
-	for _, c := range b.l2Caches {
-		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())
-	}
+	b.setComputePeers(&spec)
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
 	spec.AddressTranslators = gpubuilder.RemotePorts(ats)
 	spec.TLBs = gpubuilder.RemotePorts(tlbs)
@@ -1036,7 +998,7 @@ func (b *Builder) buildCP() {
 		Build(b.name + ".CommandProcessor")
 
 	b.buildPort(b.cp, "ToDriver", cpPortBufSize)
-	b.buildPort(b.cp, "ToDMA", cpPortBufSize)
+	b.buildPort(b.cp, "ToHostMover", cpPortBufSize)
 	b.buildPort(b.cp, "ToCUs", cpPortBufSize)
 	for die := range spec.NumDies {
 		b.buildPort(b.cp, fmt.Sprintf("XCDDispatch[%d]", die), cpPortBufSize)
@@ -1055,7 +1017,7 @@ func (b *Builder) buildCP() {
 func (b *Builder) buildDataMover() {
 	b.dataMover = gpubuilder.BuildDataMover(b.simulation,
 		b.name, b.freq, 1<<b.log2CacheLineSize,
-		*b.dmaLocalDataSource, b.pageMigration)
+		*b.lowerMemory, b.pageMigration)
 }
 
 // connectCPWithMigrationPeers connects the Control ports of the address
@@ -1093,4 +1055,29 @@ func (b *Builder) buildL2TLB() {
 	b.l2TLBs = append(b.l2TLBs, l2TLB)
 
 	b.l1TLBAddressMapper.Destinations = []messaging.RemotePort{l2TLB.Ports.Top.AsRemote()}
+}
+
+func (b *Builder) mallControlPorts() []messaging.RemotePort {
+	var ports []messaging.RemotePort
+	for _, mall := range b.malls {
+		ports = append(ports, mall.Ports.Control.AsRemote())
+	}
+	return ports
+}
+
+func (b *Builder) setComputePeers(spec *cp.Spec) {
+	for _, sa := range b.sas {
+		for _, c := range sa.CUs {
+			spec.CUs = append(spec.CUs, cp.DescribeCU(cu.DispatcherView{CU: c}))
+		}
+		for i := range sa.CUs {
+			_, _, ctrl := sa.VectorCachePorts(i)
+			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
+		}
+		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
+		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())
+	}
+	for _, c := range b.l2Caches {
+		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())
+	}
 }

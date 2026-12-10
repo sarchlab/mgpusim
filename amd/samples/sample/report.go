@@ -161,9 +161,7 @@ func (r *reporter) injectKernelTimeTracer(s *simulation.Simulation) {
 	for _, comp := range s.Components() {
 		if strings.Contains(comp.Name(), "CommandProcessor") {
 			tracer := tracing.NewBusyTimeTracer(
-				func(task tasks.Task) bool {
-					return task.What == launchKernelRequest
-				})
+				isApplicationLaunch)
 			s.TaskTracker().Subscribe(tracer, comp.(naming.Named))
 			r.perGPUKernelTimeTracers = append(
 				r.perGPUKernelTimeTracers,

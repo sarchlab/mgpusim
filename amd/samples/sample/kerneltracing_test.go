@@ -56,7 +56,7 @@ func TestKernelOnlyTracingPreservesQueuedLaunchTime(t *testing.T) {
 	msg := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{}}
 	g.Expect(selection.PortBuffer(port, msg, true)).To(gomega.BeTrue())
 	g.Expect(selection.PortBuffer(port, msg, false)).To(gomega.BeFalse())
-	g.Expect(selection.PortBuffer(port, messaging.Msg{Payload: protocol.MemCopyH2DReq{}}, true)).To(gomega.BeFalse())
+	g.Expect(selection.PortBuffer(port, messaging.Msg{Payload: protocol.HostCopyReq{}}, true)).To(gomega.BeFalse())
 
 	tracker := s.TaskTracker()
 	driverTime := tracing.NewBusyTimeTracer(nil)
@@ -141,4 +141,15 @@ func TestWorkgroupReportSelectsOnlyReceivingCURequests(t *testing.T) {
 	if kernelTimingTask(computeUnit, request) {
 		t.Fatal("an outgoing request was selected")
 	}
+}
+
+func TestInternalCopiesAreExcludedFromKernelTiming(t *testing.T) {
+	g := gomega.NewWithT(t)
+	selection := tasks.Selection{PortBuffer: kernelTimingBuffer, Start: kernelTimingTask}
+	s, _, processor := buildKernelTimingSystem(t, selection)
+	port := processor.Ports.ToDriver
+	internal := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{InternalCopy: true}}
+	g.Expect(selection.PortBuffer(port, internal, true)).To(gomega.BeFalse())
+	g.Expect(s.TaskTracker().StartReqIn(processor, internal)).To(gomega.BeZero())
+	g.Expect(isApplicationLaunch(tasks.Task{What: launchKernelRequest, Detail: internal})).To(gomega.BeFalse())
 }

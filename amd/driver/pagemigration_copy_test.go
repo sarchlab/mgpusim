@@ -59,7 +59,7 @@ func (f *migrationFixture) stored(pAddr uint64) uint32 {
 }
 
 // requests prints the requests of a command that are not answered yet as
-// "<what>><GPU>", for example "MemCopyH2D>2".
+// "<what>><GPU>", for example "HostCopy>2".
 func (f *migrationFixture) requests(e Execution) []string {
 	return describe(e.Requests)
 }
@@ -146,7 +146,7 @@ func copyOfNoBytesMustBeDoneAtOnce(t *testing.T, magic, toHost bool, page int) {
 	}
 
 	if _, sent := f.port.RetrieveOutgoing(); sent || len(f.c.State.Executing) != 0 ||
-		len(f.c.State.RequestsToSend) != 0 || len(f.c.State.CopyAwaiting) != 0 {
+		len(f.c.State.RequestsToSend) != 0 {
 		t.Fatalf("the copy of no bytes is not done, or asked a GPU: %+v", f.c.State.Executing)
 	}
 
@@ -190,7 +190,7 @@ func TestAWaitingCopyDoesNotHoldBackTheCopyOfAnotherQueue(t *testing.T) {
 		t.Fatalf("after the second page: %+v", e)
 	}
 
-	mustEqual(t, "requests of the second copy", f.requests(e[1]), []string{"MemCopyH2D>2"})
+	mustEqual(t, "requests of the second copy", f.requests(e[1]), []string{"HostCopy>2"})
 
 	// The first copy starts when its page is idle.
 	f.finish(pages[0])
@@ -201,7 +201,7 @@ func TestAWaitingCopyDoesNotHoldBackTheCopyOfAnotherQueue(t *testing.T) {
 		t.Fatalf("after the first page: %+v", e)
 	}
 
-	mustEqual(t, "requests of the first copy", f.requests(e[0]), []string{"MemCopyH2D>2"})
+	mustEqual(t, "requests of the first copy", f.requests(e[0]), []string{"HostCopy>2"})
 }
 
 // The faults of a page that a memory copy uses wait for the copy. They do
@@ -217,7 +217,7 @@ func TestFaultsBehindAFaultThatWaitsForAMemoryCopyAreServiced(t *testing.T) {
 	// A copy from the first page is in flight.
 	f.running(gpuruntime.Command{
 		Kind: gpuruntime.CopyD2H, Src: gpuruntime.Ptr(pages[0].VAddr), ByteSize: 64,
-	}, []messaging.Msg{f.request(protocol.MemCopyD2HReq{})})
+	}, []messaging.Msg{f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost})})
 
 	for _, p := range pages {
 		f.deliverFault(p, 2)
@@ -260,7 +260,7 @@ func TestAFaultStaysInThePortWhileAFaultThatWaitsForACopyFillsTheQueue(t *testin
 	// A copy from page A is in flight.
 	f.running(gpuruntime.Command{
 		Kind: gpuruntime.CopyD2H, Src: gpuruntime.Ptr(a.VAddr), ByteSize: 64,
-	}, []messaging.Msg{f.request(protocol.MemCopyD2HReq{})})
+	}, []messaging.Msg{f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost})})
 
 	f.deliverFault(a, 2)
 	f.deliverFault(b, 2)
@@ -386,7 +386,8 @@ func TestATimedCopyOfDirtyMemoryFlushesTheCaches(t *testing.T) {
 				t.Fatalf("the copy is not in flight: %+v", e)
 			}
 
-			mustEqual(t, "requests", f.requests(e[0]), []string{"Flush>1", "Flush>2", "MemCopyH2D>1"})
+			mustEqual(t, "requests", f.requests(e[0]), []string{"Flush>1", "Flush>2"})
+			mustEqual(t, "pieces after the flush", len(e[0].PendingPieces), 1)
 			mustEqual(t, "page in the global storage", f.stored(page.PAddr), uint32(0))
 		})
 	}
@@ -424,7 +425,7 @@ func TestATimedCopyIntoAPageThatIsUsedForTheFirstTimeFlushesNothing(t *testing.T
 		t.Fatalf("the copy is not in flight: %+v", e)
 	}
 
-	mustEqual(t, "requests", f.requests(e[0]), []string{"MemCopyH2D>2"})
+	mustEqual(t, "requests", f.requests(e[0]), []string{"HostCopy>2"})
 }
 
 // A magic copy reads and writes the global storage itself, in no time and
@@ -482,6 +483,7 @@ func TestACopyThroughAnotherContextOfTheAddressSpaceIsFlushed(t *testing.T) {
 		t.Fatalf("the copy is not in flight: %+v", e)
 	}
 
-	mustEqual(t, "requests", f.requests(e[0]), []string{"Flush>1", "Flush>2", "MemCopyH2D>1"})
+	mustEqual(t, "requests", f.requests(e[0]), []string{"Flush>1", "Flush>2"})
+	mustEqual(t, "pieces after the flush", len(e[0].PendingPieces), 1)
 	mustEqual(t, "page in the global storage", f.stored(page.PAddr), uint32(0))
 }

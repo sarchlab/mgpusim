@@ -37,23 +37,22 @@ type Builder struct {
 	simulation *simulation.Simulation
 	monitor    *monitoring2.Monitor
 
-	numGPUs            int
-	numCUPerSA         int
-	numSAPerGPU        int
-	cpuMemSize         uint64
-	gpuMemSize         uint64
-	log2PageSize       uint64
-	useMagicMemoryCopy bool
-	gpuType            string
-	switchLatency      int // latency of a PCIe switch or mesh hop in cycles
-	rootComplexLatency int // latency of the PCIe root complex in cycles
-	d2hCycles          int
-	h2dCycles          int
-	pageMigration      driver.PageMigrationSpec
-	pageTable          PageTableSpec
-	hostMemory         *HostMemorySpec
-	allocator          gpuruntime.AllocatorType
-	waferMesh          waferscale.Mesh
+	numGPUs                int
+	numCUPerSA             int
+	numSAPerGPU            int
+	cpuMemSize             uint64
+	gpuMemSize             uint64
+	log2PageSize           uint64
+	hostCopyKernelMaxBytes uint64
+	useMagicMemoryCopy     bool
+	gpuType                string
+	switchLatency          int // latency of a PCIe switch or mesh hop in cycles
+	rootComplexLatency     int // latency of the PCIe root complex in cycles
+	pageMigration          driver.PageMigrationSpec
+	pageTable              PageTableSpec
+	hostMemory             *HostMemorySpec
+	allocator              gpuruntime.AllocatorType
+	waferMesh              waferscale.Mesh
 
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
@@ -65,21 +64,20 @@ type Builder struct {
 // MakeBuilder creates a new Builder with default parameters.
 func MakeBuilder() Builder {
 	return Builder{
-		numGPUs:            1,
-		numCUPerSA:         4,
-		numSAPerGPU:        16,
-		cpuMemSize:         4 * mem.GB,
-		gpuMemSize:         4 * mem.GB,
-		log2PageSize:       12,
-		useMagicMemoryCopy: false,
-		gpuType:            "r9nano",
-		switchLatency:      140,
-		rootComplexLatency: 140,
-		d2hCycles:          300,
-		h2dCycles:          500,
-		pageMigration:      driver.DefaultPageMigrationSpec(),
-		pageTable:          DefaultPageTableSpec(),
-		waferMesh:          waferscale.DefaultMesh,
+		numGPUs:                1,
+		numCUPerSA:             4,
+		numSAPerGPU:            16,
+		cpuMemSize:             4 * mem.GB,
+		gpuMemSize:             4 * mem.GB,
+		log2PageSize:           12,
+		useMagicMemoryCopy:     false,
+		hostCopyKernelMaxBytes: 16 << 10,
+		gpuType:                "r9nano",
+		switchLatency:          140,
+		rootComplexLatency:     140,
+		pageMigration:          driver.DefaultPageMigrationSpec(),
+		pageTable:              DefaultPageTableSpec(),
+		waferMesh:              waferscale.DefaultMesh,
 	}
 }
 
@@ -95,6 +93,13 @@ func (b Builder) WithSimulation(sim *simulation.Simulation) Builder {
 // WithNumGPUs sets the number of GPUs to simulate.
 func (b Builder) WithNumGPUs(numGPUs int) Builder {
 	b.numGPUs = numGPUs
+	return b
+}
+
+// WithHostCopyKernelMaxBytes selects MI300X kernel copies up to and
+// including size. Zero sends all copies through the host mover.
+func (b Builder) WithHostCopyKernelMaxBytes(size uint64) Builder {
+	b.hostCopyKernelMaxBytes = size
 	return b
 }
 
@@ -180,9 +185,10 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec.HostMemoryBytes = b.cpuMemSize
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
+	if b.gpuType == "mi300x" && !b.useMagicMemoryCopy {
+		runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
+	}
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
-	spec.D2HCycles = b.d2hCycles
-	spec.H2DCycles = b.h2dCycles
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
 		gpu := b.createGPU(i, b.createGPUBuilder(legacy, i), network)
@@ -264,10 +270,6 @@ func (b *Builder) adjustConfigForGPUType() {
 		}
 		b.numCUPerSA = mi300x.NumCUPerShaderArray
 		b.numSAPerGPU = mi300x.NumShaderArray
-		// Host-transfer latencies are inherited from the MI300A baseline and are
-		// not tuned for the MI300X, a discrete GPU on PCIe Gen5.
-		b.d2hCycles = 150
-		b.h2dCycles = 250
 		// Model large device allocations with 2 MiB system pages. The MI300X
 		// vector L1 TLB has 32 effective entries.
 		b.log2PageSize = 21 // 2 MB huge pages

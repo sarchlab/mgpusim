@@ -446,7 +446,7 @@ func (r *Runtime) EnqueueMemCopyH2D(q CommandQueue, dst, src Ptr, size int) Comm
 	if size < 0 {
 		panic("runtime: negative copy size")
 	}
-	return r.enqueue(q, Command{Kind: CopyH2D, Dst: dst, Src: src, ByteSize: size})
+	return r.enqueueHostCopy(q, Command{Kind: CopyH2D, Dst: dst, Src: src, ByteSize: size})
 }
 
 // EnqueueMemCopyD2H writes CPU storage. Read/reuse/free the destination only
@@ -455,7 +455,7 @@ func (r *Runtime) EnqueueMemCopyD2H(q CommandQueue, dst, src Ptr, size int) Comm
 	if size < 0 {
 		panic("runtime: negative copy size")
 	}
-	return r.enqueue(q, Command{Kind: CopyD2H, Dst: dst, Src: src, ByteSize: size})
+	return r.enqueueHostCopy(q, Command{Kind: CopyD2H, Dst: dst, Src: src, ByteSize: size})
 }
 func (r *Runtime) EnqueueRecordEvent(q CommandQueue) Event {
 	e := Event(r.enqueue(q, Command{Kind: RecordEvent}))

@@ -22,6 +22,11 @@ func (r *Runtime) EnqueueLaunchKernel(
 	group [3]uint16,
 	args any,
 ) CommandID {
+	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args))
+}
+
+func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelCodeObject,
+	grid [3]uint32, group [3]uint16, args any) Command {
 	if co.KernargSegmentByteSize == 0 && args != nil {
 		panic("runtime: zero-argument kernel requires nil arguments")
 	}
@@ -34,7 +39,7 @@ func (r *Runtime) EnqueueLaunchKernel(
 	if dev := r.devices[queue.GPU]; dev.Type == internal.DeviceTypeUnifiedGPU {
 		gpus = append([]int(nil), dev.UnifiedGPUIDs...)
 	}
-	cmd := Command{Kind: LaunchKernel, Code: insts.CodeObjectSnapshot(co), GPUs: gpus}
+	cmd.Code, cmd.GPUs = insts.CodeObjectSnapshot(co), gpus
 	codeHash := hashCode(cmd.Code)
 	for _, device := range gpus {
 		ctx.GPU = device
@@ -62,7 +67,7 @@ func (r *Runtime) EnqueueLaunchKernel(
 		cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
 		cmd.Owned = append(cmd.Owned, packetAddress)
 	}
-	return r.enqueue(q, cmd)
+	return cmd
 }
 
 // stageKernargs stages the kernarg segment of a launch as the kernel reads

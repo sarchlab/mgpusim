@@ -85,8 +85,9 @@ func TestHostCopyReadsStorageAtExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	tickDriver(f.c)
-	got := f.c.State.Executing[0].Requests[0].Payload.(protocol.MemCopyH2DReq).SrcBuffer
-	if !bytes.Equal(got, []byte{99, 0, 0, 0, 103, 0, 0, 0}) {
+	req := f.c.State.Executing[0].Requests[0].Payload.(protocol.HostCopyReq)
+	if got := f.c.Resources.GlobalStorage.Read(req.HostAddress, req.ByteSize); !bytes.Equal(
+		got, []byte{99, 0, 0, 0, 103, 0, 0, 0}) {
 		t.Fatal(got)
 	}
 }
@@ -123,5 +124,54 @@ func TestQueueCodeUploadDoesNotDependOnAnotherQueue(t *testing.T) {
 	if f.snapshot().Queues[f.q-1].Pending[0].Kind != gpuruntime.Noop ||
 		len(f.c.State.Executing) != 1 || f.c.State.Executing[0].Queue != q2 {
 		t.Fatal("second upload did not progress independently while first queue was delayed")
+	}
+}
+
+func readHostBytes(r *gpuruntime.Runtime, ctx gpuruntime.Context, addr gpuruntime.Ptr, n uint64) []byte {
+	data := make([]byte, n)
+	if err := r.ReadHost(gpuruntime.HostBuffer{Context: ctx, Address: addr, ByteSize: int(n)}, data); err != nil {
+		panic(err)
+	}
+	return data
+}
+
+func TestRestoreFragmentedCopyWhileWaitingForFlush(t *testing.T) {
+	f := newFixture(t, false)
+	host := f.r.AllocateHostBuffer(f.q, 8192)
+	device := f.r.AllocateMemory(f.ctx, 8192)
+	f.r.SelectGPU(f.ctx, 2)
+	peer := f.r.AllocateMemory(f.ctx, 4096)
+	last, _ := f.p.Find(f.r.QueuePID(f.q), uint64(device)+4096)
+	last.PAddr = f.pagePAddr(peer)
+	last.DeviceID = 2
+	f.p.Update(last)
+	f.r.MarkBuffersDirty(f.ctx)
+	f.r.EnqueueMemCopyH2D(f.q, device, host.Address, 8192)
+	tickDriver(f.c)
+	var state bytes.Buffer
+	if err := f.c.SaveCheckpoint(&state); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.LoadCheckpoint(&state); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		e := &f.c.State.Executing[0]
+		if !e.WaitsForFlush || len(e.Requests) != 2 || e.FlushEnd != i || len(e.PendingPieces) != 2 {
+			t.Fatalf("bad flush batch %d", i)
+		}
+		first, second := e.Requests[0], e.Requests[1]
+		f.reply(first, protocol.GeneralRsp{})
+		f.reply(second, protocol.GeneralRsp{})
+	}
+	e := &f.c.State.Executing[0]
+	if e.WaitsForFlush || len(e.Requests) != 2 || len(e.PendingPieces) != 0 {
+		t.Fatal("copy did not issue after the last flush")
+	}
+	first, second := e.Requests[0], e.Requests[1]
+	f.reply(second, protocol.GeneralRsp{})
+	f.reply(first, protocol.GeneralRsp{})
+	if f.r.Unfinished()[0] != 0 {
+		t.Fatal("copy did not finish")
 	}
 }

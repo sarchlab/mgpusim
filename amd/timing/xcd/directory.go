@@ -142,6 +142,14 @@ func (d *Directory) RecordFill(src messaging.RemotePort, address uint64) {
 	}
 }
 
+// HasWrites includes local writebacks published by host-copy maintenance.
+// A kernel may otherwise consume a stale copy in a different XCD.
+func (d *Directory) HasWrites() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.modified) != 0
+}
+
 func (d *Directory) HasExternalWrites() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

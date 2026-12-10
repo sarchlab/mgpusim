@@ -141,25 +141,23 @@ func (f *fixture) answerFirstRequest() {
 	}
 }
 
+// A checkpoint in the middle of a copy keeps the piece that is not answered:
+// the restored Driver finishes the command on its answer. The pieces carry no
+// data, and a completed destination can be reused as the next source.
+//
 //nolint:funlen // Keep the partial-copy, restore, and buffer-reuse lifecycle together.
-func TestPartialD2HStorageAndContinuationRestore(t *testing.T) {
+func TestPartialD2HCopyAndContinuationRestore(t *testing.T) {
 	f := newFixture(t, false)
 	host := f.r.AllocateHostBuffer(f.q, 8)
-	first := f.request(protocol.MemCopyD2HReq{ByteSize: 4, DstOffset: 0})
-	second := f.request(protocol.MemCopyD2HReq{ByteSize: 4, DstOffset: 4})
+	first := f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost, ByteSize: 4})
+	second := f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost, ByteSize: 4})
 	f.running(gpuruntime.Command{Kind: gpuruntime.CopyD2H, Dst: host.Address, ByteSize: 8}, []messaging.Msg{first, second})
-	f.reply(first, protocol.MemCopyD2HRsp{Data: []byte{3, 0, 0, 0}})
-	var runtime, component, storage bytes.Buffer
+	f.reply(first, protocol.GeneralRsp{})
+	var runtime, component bytes.Buffer
 	if err := f.r.SaveCheckpoint(&runtime); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.c.SaveCheckpoint(&component); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.c.Resources.GlobalStorage.SaveCheckpoint(&storage); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.r.WriteHost(host, []uint32{99, 99}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.r.LoadCheckpoint(&runtime); err != nil {
@@ -168,22 +166,12 @@ func TestPartialD2HStorageAndContinuationRestore(t *testing.T) {
 	if err := f.c.LoadCheckpoint(&component); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.c.Resources.GlobalStorage.LoadCheckpoint(&storage); err != nil {
-		t.Fatal(err)
+	if len(f.c.State.Executing) != 1 || len(f.c.State.Executing[0].Requests) != 1 || f.r.Unfinished()[0] != 1 {
+		t.Fatal("in-flight ownership lost")
 	}
-	out := make([]uint32, 2)
-	if err := f.r.ReadHost(host, out); err != nil {
-		t.Fatal(err)
-	}
-	if out[0] != 3 || out[1] != 0 || f.r.Unfinished()[0] != 1 {
-		t.Fatal("partial bytes or in-flight ownership lost", out)
-	}
-	f.reply(second, protocol.MemCopyD2HRsp{Data: []byte{5, 0, 0, 0}})
-	if err := f.r.ReadHost(host, out); err != nil {
-		t.Fatal(err)
-	}
-	if out[0] != 3 || out[1] != 5 || f.r.Unfinished()[0] != 0 {
-		t.Fatal("restored copy did not complete", out)
+	f.reply(second, protocol.GeneralRsp{})
+	if len(f.c.State.Executing) != 0 || f.r.Unfinished()[0] != 0 {
+		t.Fatal("restored copy did not complete")
 	}
 	// Reuse the completed CPU destination as the next upload source.
 	if err := f.r.WriteHost(host, []uint32{7, 11}); err != nil {
@@ -193,16 +181,11 @@ func TestPartialD2HStorageAndContinuationRestore(t *testing.T) {
 	f.r.EnqueueMemCopyH2D(f.q, dst, host.Address, 8)
 	tickDriver(f.c)
 	request := f.c.State.Executing[0].Requests[0]
-	if !bytes.Equal(request.Payload.(protocol.MemCopyH2DReq).SrcBuffer, []byte{7, 0, 0, 0, 11, 0, 0, 0}) {
-		t.Fatal("reused buffer uploaded stale data")
+	piece := request.Payload.(protocol.HostCopyReq)
+	if !bytes.Equal(f.c.Resources.GlobalStorage.Read(piece.HostAddress, piece.ByteSize), []byte{7, 0, 0, 0, 11, 0, 0, 0}) {
+		t.Fatal("reused buffer is not the upload source")
 	}
 	f.reply(request, protocol.GeneralRsp{})
-	if err := f.r.ReadHost(host, out); err != nil {
-		t.Fatal(err)
-	}
-	if out[0] != 7 || out[1] != 11 {
-		t.Fatal("reused buffer data", out)
-	}
 	if err := f.r.FreeMemory(host.Context, host.Address); err != nil {
 		t.Fatal(err)
 	}

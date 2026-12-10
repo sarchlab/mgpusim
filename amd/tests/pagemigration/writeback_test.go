@@ -236,7 +236,7 @@ func (p *writebackPlatform) commandProcessor(name string, change func(*cp.Spec))
 	change(&spec)
 
 	c := cp.MakeBuilder().WithSimulation(p.sim).WithSpec(spec).Build(name)
-	p.ports(c, "ToDriver", "ToDMA", "ToCUs", "ToCaches", "ToRDMA",
+	p.ports(c, "ToDriver", "ToHostMover", "ToCUs", "ToCaches", "ToRDMA",
 		"ToTranslation", "ToDataMover", "PageMigration")
 
 	return c
