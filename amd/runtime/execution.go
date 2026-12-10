@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/runtime/internal"
 )
 
 // QueueCount returns the number of registered streams for Driver's ordered scan.
@@ -22,6 +23,11 @@ func (r *Runtime) DeviceCUCount(gpu int) int { return r.config.Devices[gpu-1].CU
 
 // DeviceIDByPAddr resolves the physical owner for Driver's copy requests.
 func (r *Runtime) DeviceIDByPAddr(addr uint64) int { return r.allocator.GetDeviceIDByPAddr(addr) }
+
+// IsHostPAddr reports whether a physical address is in the memory of the CPU.
+func (r *Runtime) IsHostPAddr(addr uint64) bool {
+	return r.devices[r.DeviceIDByPAddr(addr)].Type == internal.DeviceTypeCPU
+}
 
 // AllocateFrame takes a physical page on GPU gpu for a page that migrates
 // there; the caller maps it in the page table. The frame comes from the

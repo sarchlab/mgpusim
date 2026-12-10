@@ -75,7 +75,7 @@ func (b Builder) WithMonitor(monitor *monitoring2.Monitor) Builder {
 }
 
 // Build builds a new Command Processor. It declares the component's ports
-// ("ToDriver", "ToDMA", "ToCUs",
+// ("ToDriver", "ToHostMover", "ToCUs",
 // "ToCaches", "ToRDMA", "ToTranslation", "ToDataMover", "PageMigration");
 // assign the port instances after Build with
 // BindPort.

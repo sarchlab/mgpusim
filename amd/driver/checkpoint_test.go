@@ -85,8 +85,9 @@ func TestHostCopyReadsStorageAtExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	tickDriver(f.c)
-	got := f.c.State.Executing[0].Requests[0].Payload.(protocol.MemCopyH2DReq).SrcBuffer
-	if !bytes.Equal(got, []byte{99, 0, 0, 0, 103, 0, 0, 0}) {
+	req := f.c.State.Executing[0].Requests[0].Payload.(protocol.HostCopyReq)
+	if got := f.c.Resources.GlobalStorage.Read(req.HostAddress, req.ByteSize); !bytes.Equal(
+		got, []byte{99, 0, 0, 0, 103, 0, 0, 0}) {
 		t.Fatal(got)
 	}
 }
@@ -124,4 +125,12 @@ func TestQueueCodeUploadDoesNotDependOnAnotherQueue(t *testing.T) {
 		len(f.c.State.Executing) != 1 || f.c.State.Executing[0].Queue != q2 {
 		t.Fatal("second upload did not progress independently while first queue was delayed")
 	}
+}
+
+func readHostBytes(r *gpuruntime.Runtime, ctx gpuruntime.Context, addr gpuruntime.Ptr, n uint64) []byte {
+	data := make([]byte, n)
+	if err := r.ReadHost(gpuruntime.HostBuffer{Context: ctx, Address: addr, ByteSize: int(n)}, data); err != nil {
+		panic(err)
+	}
+	return data
 }

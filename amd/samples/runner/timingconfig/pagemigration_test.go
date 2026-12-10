@@ -3,6 +3,7 @@ package timingconfig
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/datamover"
@@ -311,7 +312,7 @@ func TestEachGPUHasOneDataMoverThatPullsAroundTheL2(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			p := buildMigrationPlatform(t, g.name, defaultPlatform)
 
-			if len(p.movers) != 2 {
+			if len(p.movers) != 4 {
 				t.Fatalf("%d data movers for two GPUs", len(p.movers))
 			}
 
@@ -371,6 +372,9 @@ func TestDataMoverPagesComeFromTheSystemSpecification(t *testing.T) {
 	})
 
 	for name, mover := range p.movers {
+		if strings.HasSuffix(name, ".HostMover") {
+			continue
+		}
 		if mover.Spec.MaxTransactions != 8 {
 			t.Fatalf("%s keeps %d page copies in flight", name, mover.Spec.MaxTransactions)
 		}

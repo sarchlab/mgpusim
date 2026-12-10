@@ -47,8 +47,6 @@ type Builder struct {
 	gpuType            string
 	switchLatency      int // latency of a PCIe switch or mesh hop in cycles
 	rootComplexLatency int // latency of the PCIe root complex in cycles
-	d2hCycles          int
-	h2dCycles          int
 	pageMigration      driver.PageMigrationSpec
 	pageTable          PageTableSpec
 	hostMemory         *HostMemorySpec
@@ -75,8 +73,6 @@ func MakeBuilder() Builder {
 		gpuType:            "r9nano",
 		switchLatency:      140,
 		rootComplexLatency: 140,
-		d2hCycles:          300,
-		h2dCycles:          500,
 		pageMigration:      driver.DefaultPageMigrationSpec(),
 		pageTable:          DefaultPageTableSpec(),
 		waferMesh:          waferscale.DefaultMesh,
@@ -181,8 +177,6 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
-	spec.D2HCycles = b.d2hCycles
-	spec.H2DCycles = b.h2dCycles
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
 		gpu := b.createGPU(i, b.createGPUBuilder(legacy, i), network)
@@ -264,10 +258,6 @@ func (b *Builder) adjustConfigForGPUType() {
 		}
 		b.numCUPerSA = mi300x.NumCUPerShaderArray
 		b.numSAPerGPU = mi300x.NumShaderArray
-		// Host-transfer latencies are inherited from the MI300A baseline and are
-		// not tuned for the MI300X, a discrete GPU on PCIe Gen5.
-		b.d2hCycles = 150
-		b.h2dCycles = 250
 		// Model large device allocations with 2 MiB system pages. The MI300X
 		// vector L1 TLB has 32 effective entries.
 		b.log2PageSize = 21 // 2 MB huge pages

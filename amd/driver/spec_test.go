@@ -11,7 +11,7 @@ import (
 
 func TestRuntimeAndDriverCheckpointConfigurationsAreIndependent(t *testing.T) {
 	first := newFixture(t, false)
-	second := newConfiguredFixture(t, false, func(s *Spec) { s.Freq = 2 * timing.GHz; s.D2HCycles = 17; s.H2DCycles = 23 })
+	second := newConfiguredFixture(t, false, func(s *Spec) { s.Freq = 2 * timing.GHz })
 	var runtime, component bytes.Buffer
 	if err := first.r.SaveCheckpoint(&runtime); err != nil {
 		t.Fatal(err)

@@ -286,7 +286,7 @@ func TestAFaultWaitsForAMemoryCopyThatUsesThePage(t *testing.T) {
 
 	f.running(gpuruntime.Command{
 		Kind: gpuruntime.CopyD2H, Src: gpuruntime.Ptr(page.VAddr), ByteSize: 64,
-	}, []messaging.Msg{f.request(protocol.MemCopyD2HReq{})})
+	}, []messaging.Msg{f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost})})
 
 	f.fault(page, 2)
 

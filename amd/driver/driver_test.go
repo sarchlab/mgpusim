@@ -66,8 +66,6 @@ func newFixtureWithSimulation(t *testing.T, mixed bool, configure func(*Spec),
 	spec := DefaultSpec()
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
 	runtimeSpec.Log2PageSize = pageBits
-	spec.H2DCycles = 1
-	spec.D2HCycles = 1
 	for i := 0; i < 2; i++ {
 		spec.GPUs = append(spec.GPUs, messaging.RemotePort(fmt.Sprintf("GPU[%d].CommandProcessor", i+1)))
 		spec.MigrationAgents = append(spec.MigrationAgents,
@@ -145,7 +143,7 @@ func (f *fixture) reply(req messaging.Msg, payload any) {
 	tickDriver(f.c)
 }
 
-//nolint:gocognit // Keep each recovery/protocol scenario with its complete assertions.
+//nolint:gocognit,funlen // Keep each recovery/protocol scenario with its complete assertions.
 func TestCopyRequestPartitioning(t *testing.T) {
 	for _, read := range []bool{false, true} {
 		t.Run(fmt.Sprint("D2H=", read), func(t *testing.T) {
@@ -163,11 +161,6 @@ func TestCopyRequestPartitioning(t *testing.T) {
 				v += size
 				p += size
 			}
-			count := 4
-			if read {
-				count = 1
-			}
-
 			if read {
 				f.r.EnqueueMemCopyD2H(f.q, host.Address, gpuruntime.Ptr(0x200000100), 4)
 			} else {
@@ -185,150 +178,127 @@ func TestCopyRequestPartitioning(t *testing.T) {
 					t.Fatal("partition routed to wrong physical owner", req.Dst)
 				}
 			}
-			if len(e.Requests) != count || len(f.c.State.RequestsToSend) != count {
+			if len(e.Requests) == 0 {
 				t.Fatalf("requests: %+v", e)
 			}
-			if read && e.Requests[0].TrafficBytes != 12 {
-				t.Fatalf("D2H request traffic=%d, want 12", e.Requests[0].TrafficBytes)
-			}
-			if !read {
-				want := []int{0x700, 0x800, 0x1000, 0x300}
-				for i, req := range e.Requests {
-					if got := len(req.Payload.(protocol.MemCopyH2DReq).SrcBuffer); got != want[i] {
-						t.Fatalf("chunk %d=%d, want %d", i, got, want[i])
-					}
-					if req.TrafficBytes != want[i]+12 {
-						t.Fatalf("chunk %d traffic=%d, want %d", i, req.TrafficBytes, want[i]+12)
-					}
+			total := uint64(0)
+			for _, req := range e.Requests {
+				p := req.Payload.(protocol.HostCopyReq)
+				total += p.ByteSize
+				if req.TrafficBytes != protocol.HostCopyReqBytes {
+					t.Fatalf("copy descriptor traffic=%d", req.TrafficBytes)
 				}
+			}
+			if read && total != 4 || !read && total != 0x2200 {
+				t.Fatalf("pieces cover %#x bytes", total)
+			}
+			// Every piece stays in one page of the device: the pages of
+			// 0x800 and 0x1000 bytes are in the table, starting at v.
+			deviceOffset := uint64(0x100)
+			for _, req := range e.Requests {
+				n := req.Payload.(protocol.HostCopyReq).ByteSize
+				pageStart, pageSize := uint64(0), uint64(0)
+				for _, size := range sizes {
+					if deviceOffset < pageStart+size {
+						pageSize = size
+						break
+					}
+					pageStart += size
+				}
+				if deviceOffset+n > pageStart+pageSize {
+					t.Fatalf("piece of %#x bytes at %#x crosses a device page", n, deviceOffset)
+				}
+				deviceOffset += n
 			}
 		})
 	}
 }
 
-//nolint:gocognit // Keep each recovery/protocol scenario with its complete assertions.
 func TestCopyResponseOwnership(t *testing.T) {
-	for _, read := range []bool{false, true} {
+	for _, direction := range []protocol.HostCopyDirection{protocol.HostToDevice, protocol.DeviceToHost} {
 		for _, count := range []int{1, 2} {
-			t.Run(fmt.Sprintf("D2H=%v/requests=%d", read, count), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/requests=%d", direction, count), func(t *testing.T) {
 				f := newFixture(t, false)
 				host := f.r.AllocateHostBuffer(f.q, count*4)
-				cmd := gpuruntime.Command{Kind: gpuruntime.CopyH2D, Dst: host.Address, ByteSize: count * 4}
-				if read {
-					cmd.Kind = gpuruntime.CopyD2H
-					cmd.ByteSize = count * 4
+				cmd := gpuruntime.Command{Kind: gpuruntime.CopyH2D, Src: host.Address, ByteSize: count * 4}
+				if direction == protocol.DeviceToHost {
+					cmd = gpuruntime.Command{Kind: gpuruntime.CopyD2H, Dst: host.Address, ByteSize: count * 4}
 				}
 				reqs := make([]messaging.Msg, count)
 				for i := range reqs {
-					var p any = protocol.MemCopyH2DReq{DstAddress: uint64(0x100 + i*4)}
-					if read {
-						p = protocol.MemCopyD2HReq{SrcAddress: uint64(0x100 + i*4), ByteSize: 4, DstOffset: uint64(i * 4)}
-					}
-					reqs[i] = f.request(p)
+					reqs[i] = f.request(protocol.HostCopyReq{Direction: direction, ByteSize: 4})
 				}
 				f.running(cmd, reqs)
 				for i, req := range reqs {
-					var p any = protocol.GeneralRsp{}
-					if read {
-						p = protocol.MemCopyD2HRsp{Data: []byte{byte(i + 1), 0, 0, 0}}
-					}
-					f.reply(req, p)
-					if i+1 < count {
-						if len(f.c.State.Executing) != 1 || len(f.c.State.Executing[0].Requests) != count-i-1 ||
-							f.r.Unfinished()[0] != 1 {
-							t.Fatal("copy completed before all replies")
-						}
-						if read {
-							partial := make([]uint32, count)
-							if err := f.r.ReadHost(host, partial); err != nil {
-								t.Fatal(err)
-							}
-							if partial[0] != 1 || partial[count-1] != 0 {
-								t.Fatal("partial CPU storage", partial)
-							}
-						}
+					f.reply(req, protocol.GeneralRsp{})
+					if i+1 < count && (len(f.c.State.Executing) != 1 ||
+						len(f.c.State.Executing[0].Requests) != count-i-1 || f.r.Unfinished()[0] != 1) {
+						t.Fatal("copy completed before all replies")
 					}
 				}
 				if len(f.c.State.Executing) != 0 || f.r.Unfinished()[0] != 0 {
 					t.Fatal("copy did not complete")
-				}
-				if read {
-					out := make([]uint32, count)
-					if err := f.r.ReadHost(host, out); err != nil {
-						t.Fatal(err)
-					}
-					for i, v := range out {
-						if v != uint32(i+1) {
-							t.Fatalf("output %v", out)
-						}
-					}
 				}
 			})
 		}
 	}
 }
 
-//nolint:gocognit // Keep each recovery/protocol scenario with its complete assertions.
-func TestCopyCompletesForEveryFlushResponseOrder(t *testing.T) {
-	orders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {2, 0, 1}, {1, 2, 0}, {2, 1, 0}}
+// The pieces of a copy of dirty memory wait for the flush of every GPU, in
+// whatever order the GPUs answer: no copy descriptor leaves the Driver before
+// the last flush has finished.
+//
+//nolint:gocognit // Keep the whole flush-then-copy sequence in one scenario.
+func TestCopyWaitsForTheFlushOfEveryGPU(t *testing.T) {
 	for _, read := range []bool{false, true} {
-		for _, order := range orders {
+		for _, order := range [][]int{{0, 1}, {1, 0}} {
 			t.Run(fmt.Sprintf("D2H=%v/%v", read, order), func(t *testing.T) {
 				f := newFixture(t, false)
-				payload := []byte{0x78, 0x56, 0x34, 0x12}
-				host := f.r.AllocateHostBuffer(f.q, 4)
-				cmd := gpuruntime.Command{Kind: gpuruntime.CopyH2D, Dst: host.Address, ByteSize: 4}
-				var copyPayload any = protocol.MemCopyH2DReq{SrcBuffer: payload}
+				device := f.r.AllocateMemory(f.ctx, 8)
+				host := f.r.AllocateHostBuffer(f.q, 8)
+				f.r.MarkBuffersDirty(f.ctx)
 				if read {
-					cmd.Kind = gpuruntime.CopyD2H
-					cmd.ByteSize = 4
-					copyPayload = protocol.MemCopyD2HReq{ByteSize: 4}
+					f.r.EnqueueMemCopyD2H(f.q, host.Address, device, 8)
+				} else {
+					f.r.EnqueueMemCopyH2D(f.q, device, host.Address, 8)
 				}
-				reqs := []messaging.Msg{f.request(copyPayload), f.request(protocol.FlushReq{}), f.request(protocol.FlushReq{})}
-				f.running(cmd, reqs)
 				f.enqueue(f.q, gpuruntime.Command{Kind: gpuruntime.Noop})
-				for i, index := range order {
-					var p any = protocol.GeneralRsp{}
-					if read && index == 0 {
-						p = protocol.MemCopyD2HRsp{Data: payload}
-					}
-					f.reply(reqs[index], p)
-					if i < 2 {
-						if f.r.Unfinished()[0] != 2 || len(f.snapshot().Queues[f.q-1].Pending) != 1 ||
-							len(f.c.State.Executing[0].Requests) != 2-i {
-							t.Fatal("flush/copy ownership released early")
-						}
-						if read {
-							var out uint32
-							if err := f.r.ReadHost(host, &out); err != nil {
-								t.Fatal(err)
-							}
-							copied := false
-							for _, done := range order[:i+1] {
-								copied = copied || done == 0
-							}
-							if (out == 0x12345678) != copied {
-								t.Fatal("CPU bytes do not match delivered copy response")
-							}
-						}
+				tickDriver(f.c)
+
+				flushes := append([]messaging.Msg(nil), f.c.State.Executing[0].Requests...)
+				if len(flushes) != 2 || len(f.c.State.RequestsToSend) != 2 {
+					t.Fatalf("requests before the flushes finished: %+v", flushes)
+				}
+				for _, req := range flushes {
+					if _, ok := req.Payload.(protocol.FlushReq); !ok {
+						t.Fatalf("%T left before the flushes finished", req.Payload)
 					}
 				}
-				if f.r.Unfinished()[0] != 0 || len(f.c.State.Executing) != 0 || len(f.snapshot().Queues[f.q-1].Pending) != 0 {
-					t.Fatal("last reply did not release the copy and next gpuruntime.Noop")
+
+				f.c.State.RequestsToSend = nil
+				f.reply(flushes[order[0]], protocol.GeneralRsp{})
+				if len(f.c.State.RequestsToSend) != 0 || len(f.c.State.Executing[0].PendingPieces) != 1 {
+					t.Fatal("a copy piece left before the last flush finished")
 				}
-				if read {
-					var out uint32
-					if err := f.r.ReadHost(host, &out); err != nil {
-						t.Fatal(err)
-					}
-					if out != 0x12345678 {
-						t.Fatalf("result %x", out)
-					}
+
+				f.reply(flushes[order[1]], protocol.GeneralRsp{})
+				e := f.c.State.Executing[0]
+				if len(e.PendingPieces) != 0 || len(e.Requests) != 1 || len(f.c.State.RequestsToSend) != 1 {
+					t.Fatalf("the copy did not start after the last flush: %+v", e)
+				}
+				if _, ok := e.Requests[0].Payload.(protocol.HostCopyReq); !ok {
+					t.Fatalf("%T after the flushes", e.Requests[0].Payload)
+				}
+
+				f.reply(e.Requests[0], protocol.GeneralRsp{})
+				if f.r.Unfinished()[0] != 0 || len(f.c.State.Executing) != 0 {
+					t.Fatal("last reply did not release the copy and the next command")
 				}
 			})
 		}
 	}
 }
+
 func TestKernelSubmitAndCompletion(t *testing.T) {
 	f := newFixture(t, false)
 	code := insts.CodeObjectValue{Present: true, HasMeta: true, Version: insts.CodeObjectV5,

@@ -5,6 +5,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/resource"
@@ -17,11 +18,12 @@ type Spec struct {
 	// private-L2 system before returning the launch completion to the driver.
 	WritebackL2OnKernelCompletion bool                   `json:"writeback_l2_on_kernel_completion"`
 	Driver                        messaging.RemotePort   `json:"driver"`
-	DMAEngine                     messaging.RemotePort   `json:"dma_engine"`
+	HostMover                     messaging.RemotePort   `json:"host_mover"`
 	RDMA                          messaging.RemotePort   `json:"rdma"`
 	L1VCaches                     []messaging.RemotePort `json:"l1v_caches"`
 	L1SCaches                     []messaging.RemotePort `json:"l1s_caches"`
 	L1ICaches                     []messaging.RemotePort `json:"l1i_caches"`
+	MALLCaches                    []messaging.RemotePort `json:"mall_caches,omitempty"`
 	L2Caches                      []messaging.RemotePort `json:"l2_caches"`
 
 	// Page migration: the Control ports of every address translator
@@ -127,8 +129,8 @@ type State struct {
 
 	// In-flight memory-copy bookkeeping: cloned request ID -> original
 	// request from the driver.
-	BottomMemCopyH2DToTop map[uint64]messaging.Msg `json:"bottom_mem_copy_h2d_to_top"`
-	BottomMemCopyD2HToTop map[uint64]messaging.Msg `json:"bottom_mem_copy_d2h_to_top"`
+	HostDirection protocol.HostCopyDirection `json:"host_direction"`
+	HostCopies    map[uint64]messaging.Msg   `json:"host_copies"`
 
 	// Control-sequence bookkeeping. CtrlSeq names the sequence in progress
 	// (flush or kernelStart), CtrlStep is the index of the
@@ -192,10 +194,10 @@ type State struct {
 //
 // Ports (declared in Build, assigned externally):
 //   - "ToDriver": connects to the driver.
-//   - "ToDMA": connects to the DMA engine.
+//   - "ToHostMover": connects to the host copy mover.
 //   - "ToCUs": connects to the Compute Units (dispatching).
 //   - "ToCaches": connects to the Control ports of the L1/L2 caches.
-//   - "ToRDMA": connects to the Ctrl port of the RDMA engine.
+//   - "ToRDMA": connects to the Ctrl port of the Rhost copy mover.
 //   - "ToTranslation": connects to the Control ports of the address
 //     translators and the TLBs.
 //   - "ToDataMover": connects to the Top port of the data mover.
@@ -208,9 +210,9 @@ type Resources struct {
 	Sampler      *sampling.SampledEngine
 }
 type Ports struct {
-	ToDriver messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
-	ToDMA    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
-	ToCUs    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToDriver    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToHostMover messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
+	ToCUs       messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	// XCDDispatch is populated for systems with independent XCD dispatch links.
 	XCDDispatch []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	ToCaches    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
@@ -273,8 +275,7 @@ func (s *State) Initialize(c *Comp) {
 		panic("cp: per-die dispatch requires equal nonempty CU partitions")
 	}
 
-	s.BottomMemCopyH2DToTop = make(map[uint64]messaging.Msg)
-	s.BottomMemCopyD2HToTop = make(map[uint64]messaging.Msg)
+	s.HostCopies = make(map[uint64]messaging.Msg)
 	s.CopyRecvTasks = make(map[uint64]uint64)
 	s.CopySendTasks = make(map[uint64]uint64)
 	s.PageJobs = make(map[uint64]pageJob)

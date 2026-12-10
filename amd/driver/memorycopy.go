@@ -1,6 +1,9 @@
 package driver
 
 import (
+	"fmt"
+
+	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -48,81 +51,151 @@ func (m *executionMW) startWaitingCopies() bool {
 	return false
 }
 
-// copy starts a memory copy. A magic copy reads or writes the global storage
+// hostCopyPiece is the part of a host copy that stays within one host page
+// and one device page. GPU owns the device page.
+type hostCopyPiece struct {
+	GPU int
+	Req protocol.HostCopyReq
+}
+
+// copy starts a memory copy. A magic copy reads and writes the global storage
 // itself, in no time and around the GPUs, whatever their caches hold: it
-// never flushes them. Any other copy goes through the GPUs, which read and
-// write the memory below their caches, after a flush of the caches if they
-// may hold lines of the memory. The runtime's own copy into the code, the
-// arguments or the packet of a launch is such a copy even with magic copies,
-// unless the GPUs are known to have no caches, when a GPU may hold lines of
-// the memory: the kernel of the launch must read what the copy wrote, not
-// what the memory held before. Whether a GPU may hold lines is asked only
-// when the answer can change the copy: a copy that is magic whatever the
-// answer does not walk the allocations of the address space.
+// never flushes them. Internal uploads to cached allocations still go through
+// the mover so a reused kernel packet cannot leave stale instructions or data.
 func (m *executionMW) copy(i int) {
 	c := m.comp
 	e := &c.State.Executing[i]
 	r := c.Resources.Runtime
-	cmd := &e.Command
-	ctx := r.QueueContext(e.Queue)
-	addr := uint64(cmd.Dst)
-	size := cmd.ByteSize
-	if cmd.Kind == gpuruntime.CopyD2H {
-		addr = uint64(cmd.Src)
-	}
-	direct := c.Spec.UseMagicMemoryCopy
-	if (!direct || cmd.Internal && !c.Spec.UncachedGPUs) && r.NeedsFlush(ctx, gpuruntime.Ptr(addr), uint64(size)) {
-		direct = false
-		for gpu := range c.Spec.GPUs {
-			m.request(e, gpu+1, protocol.FlushReq{}, false)
-		}
-	}
-	offset := uint64(0)
-	for offset < uint64(size) {
-		page, ok := c.Resources.PageTable.Find(r.QueuePID(e.Queue), addr)
-		if !ok {
-			panic("driver: page not found")
-		}
-		pageOffset := addr - page.VAddr
-		n := min(page.PageSize-pageOffset, uint64(size)-offset)
-		paddr := page.PAddr + pageOffset
-		if direct {
-			if cmd.Kind == gpuruntime.CopyH2D {
-				c.Resources.GlobalStorage.Write(paddr, readHostBytes(r, ctx, cmd.Src+gpuruntime.Ptr(offset), n))
-			} else {
-				writeHostBytes(r, ctx, cmd.Dst+gpuruntime.Ptr(offset), c.Resources.GlobalStorage.Read(paddr, n))
+	pieces := m.hostCopyPieces(e)
+
+	start, size, _ := copyRange(e.Command)
+	flush := (!c.Spec.UseMagicMemoryCopy || e.Command.Internal && !c.Spec.UncachedGPUs) &&
+		r.NeedsFlush(r.QueueContext(e.Queue), gpuruntime.Ptr(start), size)
+	if c.Spec.UseMagicMemoryCopy && !flush {
+		for _, p := range pieces {
+			src, dst := p.Req.HostAddress, p.Req.DeviceAddress
+			if p.Req.Direction == protocol.DeviceToHost {
+				src, dst = dst, src
 			}
-		} else {
-			gpu := r.DeviceIDByPAddr(paddr)
-			if cmd.Kind == gpuruntime.CopyH2D {
-				data := readHostBytes(r, ctx, cmd.Src+gpuruntime.Ptr(offset), n)
-				m.request(e, gpu, protocol.MemCopyH2DReq{SrcBuffer: data, DstAddress: paddr}, true)
-			} else {
-				m.request(e, gpu, protocol.MemCopyD2HReq{SrcAddress: paddr, ByteSize: n, DstOffset: offset}, true)
-			}
+			c.Resources.GlobalStorage.Write(dst, c.Resources.GlobalStorage.Read(src, p.Req.ByteSize))
 		}
-		addr += n
-		offset += n
-	}
-	if len(e.Requests) == 0 {
 		m.finish(i)
 		return
 	}
-	if cmd.Kind == gpuruntime.CopyH2D {
-		c.State.CopyCyclesLeft = c.Spec.H2DCycles
-	} else {
-		c.State.CopyCyclesLeft = c.Spec.D2HCycles
+	if flush {
+		e.PendingPieces, e.WaitsForFlush = pieces, true
+		for len(pieces) > 0 {
+			first := pieces[0].Req
+			n := first.ByteSize
+			pieces = pieces[1:]
+			for len(pieces) > 0 && pieces[0].Req.DeviceAddress == first.DeviceAddress+n {
+				n += pieces[0].Req.ByteSize
+				pieces = pieces[1:]
+			}
+			for gpu := range c.Spec.GPUs {
+				m.request(e, gpu+1, protocol.FlushReq{Address: first.DeviceAddress, ByteSize: n, ReadOnly: first.Direction == protocol.DeviceToHost})
+			}
+		}
+		return
 	}
+
+	e.PendingPieces = pieces
+	m.sendCopyPieces(e)
 }
-func readHostBytes(r *gpuruntime.Runtime, ctx gpuruntime.Context, addr gpuruntime.Ptr, n uint64) []byte {
-	data := make([]byte, n)
-	if err := r.ReadHost(gpuruntime.HostBuffer{Context: ctx, Address: addr, ByteSize: int(n)}, data); err != nil {
-		panic(err)
+
+// sendCopyPieces sends the pieces of a copy, in order, while their GPU can
+// take more, and reports whether it sent any.
+func (m *executionMW) sendCopyPieces(e *Execution) bool {
+	c := m.comp
+	sent := 0
+
+	for _, p := range e.PendingPieces {
+		dst := c.Spec.GPUs[p.GPU-1]
+		if c.State.HostCopiesInFlight[dst] >= c.Spec.MaxHostCopyPiecesPerGPU {
+			break
+		}
+
+		c.State.HostCopiesInFlight[dst]++
+		m.request(e, p.GPU, p.Req)
+		sent++
 	}
-	return data
+
+	e.PendingPieces = e.PendingPieces[sent:]
+
+	return sent > 0
 }
-func writeHostBytes(r *gpuruntime.Runtime, ctx gpuruntime.Context, addr gpuruntime.Ptr, data []byte) {
-	if err := r.WriteHost(gpuruntime.HostBuffer{Context: ctx, Address: addr, ByteSize: len(data)}, data); err != nil {
-		panic(err)
+
+// sendWaitingCopyPieces continues the copies whose pieces wait for a GPU.
+func (m *executionMW) sendWaitingCopyPieces() bool {
+	progress := false
+
+	for i := range m.comp.State.Executing {
+		if e := &m.comp.State.Executing[i]; !e.WaitsForFlush && len(e.PendingPieces) > 0 {
+			progress = m.sendCopyPieces(e) || progress
+		}
 	}
+
+	return progress
+}
+
+// hostCopyPieces translates both sides of a copy and splits it at the page
+// boundaries of both. It panics if a side is unmapped or physically on the
+// wrong kind of device, before any byte moves.
+func (m *executionMW) hostCopyPieces(e *Execution) []hostCopyPiece {
+	c := m.comp
+	r := c.Resources.Runtime
+	cmd := &e.Command
+	pid := r.QueuePID(e.Queue)
+
+	direction, hostVA, deviceVA := protocol.HostToDevice, uint64(cmd.Src), uint64(cmd.Dst)
+	if cmd.Kind == gpuruntime.CopyD2H {
+		direction, hostVA, deviceVA = protocol.DeviceToHost, uint64(cmd.Dst), uint64(cmd.Src)
+	}
+
+	var (
+		pieces               []hostCopyPiece
+		hostPage, devicePage vm.Page
+	)
+	for offset, size := uint64(0), uint64(cmd.ByteSize); offset < size; {
+		// A page is looked up once, when the copy enters it.
+		if offset == 0 || hostVA+offset >= hostPage.VAddr+hostPage.PageSize {
+			hostPage = m.copyPage(pid, direction, "host", hostVA+offset)
+		}
+		if offset == 0 || deviceVA+offset >= devicePage.VAddr+devicePage.PageSize {
+			devicePage = m.copyPage(pid, direction, "device", deviceVA+offset)
+		}
+		hostInPage := hostVA + offset - hostPage.VAddr
+		deviceInPage := deviceVA + offset - devicePage.VAddr
+		n := min(hostPage.PageSize-hostInPage, devicePage.PageSize-deviceInPage, size-offset)
+		hostPA := hostPage.PAddr + hostInPage
+		devicePA := devicePage.PAddr + deviceInPage
+
+		if !r.IsHostPAddr(hostPA) {
+			panic(fmt.Sprintf("driver: %s copy: host address %#x is at physical %#x on device %d, not on the CPU",
+				direction, hostVA+offset, hostPA, r.DeviceIDByPAddr(hostPA)))
+		}
+		if r.IsHostPAddr(devicePA) {
+			panic(fmt.Sprintf("driver: %s copy: device address %#x is at physical %#x on device %d (the CPU), not on a GPU",
+				direction, deviceVA+offset, devicePA, r.DeviceIDByPAddr(devicePA)))
+		}
+
+		pieces = append(pieces, hostCopyPiece{
+			GPU: r.DeviceIDByPAddr(devicePA),
+			Req: protocol.HostCopyReq{
+				Direction: direction, HostAddress: hostPA, DeviceAddress: devicePA, ByteSize: n,
+			},
+		})
+		offset += n
+	}
+
+	return pieces
+}
+
+func (m *executionMW) copyPage(pid vm.PID, direction protocol.HostCopyDirection, side string, addr uint64) vm.Page {
+	page, ok := m.comp.Resources.PageTable.Find(pid, addr)
+	if !ok {
+		panic(fmt.Sprintf("driver: %s copy: %s address %#x is not mapped", direction, side, addr))
+	}
+
+	return page
 }

@@ -92,9 +92,9 @@ func TestDirtyLaunchArgumentsGoThroughTheGPUsDespiteMagicCopies(t *testing.T) {
 		t.Fatal("the upload of the second launch's arguments is not executing")
 	}
 
-	want := []string{"Flush>1", "Flush>2", "MemCopyH2D>1"}
+	want := []string{"Flush>1", "Flush>2"}
 	if got := describe(f.c.State.Executing[0].Requests); !slices.Equal(got, want) {
-		t.Fatalf("the upload into the reused slot requests %v, want a flush of each GPU and a copy through GPU 1", got)
+		t.Fatalf("the upload into the reused slot requests %v, want a flush of each GPU before any copy", got)
 	}
 
 	if got := storage.Read(frame, 4); !bytes.Equal(got, []byte{1, 0, 0, 0}) {

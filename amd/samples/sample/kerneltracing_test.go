@@ -56,7 +56,7 @@ func TestKernelOnlyTracingPreservesQueuedLaunchTime(t *testing.T) {
 	msg := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{}}
 	g.Expect(selection.PortBuffer(port, msg, true)).To(gomega.BeTrue())
 	g.Expect(selection.PortBuffer(port, msg, false)).To(gomega.BeFalse())
-	g.Expect(selection.PortBuffer(port, messaging.Msg{Payload: protocol.MemCopyH2DReq{}}, true)).To(gomega.BeFalse())
+	g.Expect(selection.PortBuffer(port, messaging.Msg{Payload: protocol.HostCopyReq{}}, true)).To(gomega.BeFalse())
 
 	tracker := s.TaskTracker()
 	driverTime := tracing.NewBusyTimeTracer(nil)

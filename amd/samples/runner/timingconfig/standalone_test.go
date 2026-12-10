@@ -2,6 +2,7 @@ package timingconfig
 
 import (
 	"fmt"
+	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,19 +115,22 @@ func buildStandaloneGPU(
 		WithMemAddrOffset(deviceBytes).
 		WithRDMAAddressMapper(mem.AddressMapper{
 			InterleavingSize: deviceBytes,
-			Destinations:     []messaging.RemotePort{"CPU", "GPU[1].RDMA.RDMADataOutside"},
+			Destinations:     []messaging.RemotePort{cpuMemoryTop, "GPU[1].RDMA.RDMADataOutside"},
 		}).
 		Build("GPU[1]")
 
 	conn := directconnection.NewConnection("InterDeviceConn", s, timing.GHz)
 	conn.BindPort(mmuComp.Ports.Top)
+	memory := modeling.MakeBuilder[*simplebankedmemory.Comp](R9NanoHostMemorySpec().bankedSpec()).WithSimulation(s).WithResources(simplebankedmemory.Resources{Storage: storage}).Build("CPU.Memory")
+	conn.BindPort(port(memory, "Top"))
+	port(memory, "Control")
 
 	// A caller connects either every port that the GPU hands out, or only
 	// the ports that a GPU had before page migration.
 	external := gpu.ExternalPorts()
 	if basePortsOnly {
 		external = append([]messaging.Port{
-			gpu.CommandProcessorPort, gpu.RDMARequestPort, gpu.RDMADataPort,
+			gpu.CommandProcessorPort, gpu.RDMARequestPort, gpu.RDMADataPort, gpu.HostCopyPort,
 		}, gpu.TranslationPorts...)
 	}
 
@@ -137,7 +141,7 @@ func buildStandaloneGPU(
 	// The driver of a platform whose GPUs cannot migrate pages.
 	spec := driver.DefaultSpec()
 	spec.PageMigration.Policy = driver.PageMigrationNone
-	spec.H2DCycles, spec.D2HCycles = 500, 300
+
 	spec.GPUs = []messaging.RemotePort{gpu.CommandProcessorPort.AsRemote()}
 
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
@@ -209,29 +213,29 @@ func copyKernel(
 // The exported builders of R9 Nano and MI300X build a GPU that works on its
 // own, with the configuration that they needed before page migration and no
 // WithPageMigration: such a GPU has nothing to copy pages from, so it has no
-// data mover, and every port that it hands out is a port. Whether the caller
+// migration mover, and every port that it hands out is a port. Whether the caller
 // connects all of them or only the ports that a GPU had before, a host
 // uploads to the GPU, a kernel runs on it, and the host downloads the result.
 func TestAGPUBuiltOnItsOwnNeedsNoPageMigrationConfiguration(t *testing.T) {
 	for _, g := range gpuTypes {
-		for _, ports := range []string{"every-port", "ports-as-before"} {
+		for _, ports := range []string{"every-port", "required-ports"} {
 			t.Run(g.name+"/"+ports, func(t *testing.T) {
-				p := buildStandaloneGPU(t, g.name, g.log2PageSize, ports == "ports-as-before", nil)
+				p := buildStandaloneGPU(t, g.name, g.log2PageSize, ports == "required-ports", nil)
 				if err := p.sim.Initialize(); err != nil {
 					t.Fatal(err)
 				}
-				p.mustHaveNoDataMover(t)
+				p.mustHaveNoMigrationMover(t)
 				p.mustRunAKernel(t, g.name)
 			})
 		}
 	}
 }
 
-func (p standaloneGPU) mustHaveNoDataMover(t *testing.T) {
+func (p standaloneGPU) mustHaveNoMigrationMover(t *testing.T) {
 	t.Helper()
 
 	for _, c := range p.sim.Components() {
-		if mover, ok := c.(*datamover.Comp); ok {
+		if mover, ok := c.(*datamover.Comp); ok && mover.Ports.Outside != p.gpu.HostCopyPort {
 			t.Fatalf("a GPU without peers has the data mover %s", mover.Name())
 		}
 	}
@@ -589,7 +593,7 @@ func TestThePlatformOfOneGPUHasAWorkingDataMover(t *testing.T) {
 				mover := p.movers["GPU[1].DataMover"]
 				cpComp := p.cps["GPU[1].CommandProcessor"]
 
-				if len(p.movers) != 1 || mover == nil || cpComp.Spec.DataMover != mover.Ports.Top.AsRemote() {
+				if len(p.movers) != 2 || mover == nil || cpComp.Spec.DataMover != mover.Ports.Top.AsRemote() {
 					t.Fatalf("%d data movers; the command processor copies with %q", len(p.movers), cpComp.Spec.DataMover)
 				}
 

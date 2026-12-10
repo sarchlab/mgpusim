@@ -26,17 +26,12 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
-	"github.com/sarchlab/mgpusim/v5/amd/timing/dma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
 
-// Port buffer sizes. The CP and DMA-to-CP ports mirror the v4 4096-deep
-// buffers (v4 used 40M for DMA ToCP; 4096 is plenty). The other sizes mirror
-// the v4 component builders' internal port sizes.
+// Port buffer sizes.
 const (
 	cpPortBufSize      = 4096
-	dmaToCPBufSize     = 4096
-	dmaToMemBufSize    = 64
 	rdmaPortBufSize    = 128
 	memCtrlPortBufSize = 16
 	l2TLBPortBufSize   = 1024
@@ -73,7 +68,7 @@ type Builder struct {
 	gpu                *gpubuilder.GPU
 	cp                 *cp.Comp
 	rdmaEngine         *rdma.Comp
-	dmaEngine          *dma.Comp
+	hostMover          *datamover.Comp
 	dataMover          *datamover.Comp
 	sas                []*shaderarray.ShaderArray
 	l2Caches           []*writeback.Comp
@@ -83,7 +78,7 @@ type Builder struct {
 	l2ToDramConnection *directconnection.Connection
 	l1AddressMapper    *mem.AddressMapper
 	l1TLBAddressMapper *mem.AddressMapper
-	dmaLocalDataSource *mem.AddressMapper
+	lowerMemory        *mem.AddressMapper
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
@@ -246,7 +241,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	// are fully populated before the shader arrays are built.
 	b.buildDRAMControllers()
 	b.buildL2Caches()
-	b.buildDMAEngine()
+	b.buildHostMover()
 	b.buildDataMover()
 	b.buildRDMAEngine()
 	if b.walkerSpec != nil {
@@ -291,6 +286,7 @@ func (b *Builder) populateGPU() {
 		Name:                 b.name,
 		PageTableMMU:         b.walker,
 		CommandProcessor:     b.cp,
+		HostCopyPort:         b.hostMover.Ports.Outside,
 		CommandProcessorPort: b.cp.Ports.ToDriver,
 		RDMARequestPort:      b.rdmaEngine.Ports.RDMARequestOutside,
 		RDMADataPort:         b.rdmaEngine.Ports.RDMADataOutside,
@@ -313,7 +309,7 @@ func (b *Builder) populateGPU() {
 func (b *Builder) connectCP() {
 	b.internalConn = directconnection.NewConnection(b.name+".InternalConn", b.simulation, b.freq)
 
-	b.internalConn.BindPort(b.cp.Ports.ToDMA)
+	b.internalConn.BindPort(b.cp.Ports.ToHostMover)
 	b.internalConn.BindPort(b.cp.Ports.ToCaches)
 	b.internalConn.BindPort(b.cp.Ports.ToCUs)
 	b.internalConn.BindPort(b.cp.Ports.ToRDMA)
@@ -328,8 +324,8 @@ func (b *Builder) connectCP() {
 	rdmaCtrlPort := b.rdmaEngine.Ports.Ctrl
 	b.internalConn.BindPort(rdmaCtrlPort)
 
-	dmaToCPPort := b.dmaEngine.Ports.ToCP
-	b.internalConn.BindPort(dmaToCPPort)
+	b.internalConn.BindPort(b.hostMover.Ports.Top)
+	b.internalConn.BindPort(b.hostMover.Ports.Control)
 
 	b.connectCPWithCUs()
 	b.connectCPWithCaches()
@@ -410,7 +406,7 @@ func (b *Builder) connectL2AndDRAM() {
 		b.l2ToDramConnection.BindPort(topPort)
 	}
 
-	b.l2ToDramConnection.BindPort(b.dmaEngine.Ports.ToMem)
+	b.l2ToDramConnection.BindPort(b.hostMover.Ports.Inside)
 
 	// Page copies go around the L2 on both ends: the data mover of this GPU
 	// writes the DRAM directly, and those of the other GPUs read it through
@@ -507,7 +503,7 @@ func (b *Builder) buildL2Caches() {
 // HBM timing model for experiments (v4 kept the same alternative as dead
 // code in createDramControllerBuilder).
 func (b *Builder) buildDRAMControllers() {
-	b.dmaLocalDataSource = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	b.lowerMemory = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
 
 	spec := idealmemcontroller.DefaultSpec()
 	spec.Freq = b.freq
@@ -525,7 +521,7 @@ func (b *Builder) buildDRAMControllers() {
 		b.buildPort(dramComp, "Control", memCtrlPortBufSize)
 
 		b.drams = append(b.drams, dramComp)
-		b.dmaLocalDataSource.Destinations = append(b.dmaLocalDataSource.Destinations, dramComp.Ports.Top.AsRemote())
+		b.lowerMemory.Destinations = append(b.lowerMemory.Destinations, dramComp.Ports.Top.AsRemote())
 	}
 }
 
@@ -605,7 +601,7 @@ func (b *Builder) buildRDMAEngine() {
 	spec.RemoteRDMAAddressTable = b.rdmaAddressMapper
 	spec.DeviceID = b.gpuID
 	spec.Log2PageSize = b.log2PageSize
-	spec.MigrationModules = *b.dmaLocalDataSource
+	spec.MigrationModules = *b.lowerMemory
 
 	if b.pageMigration.AccessCounterHandler != "" {
 		spec.AccessCounterHandler = b.pageMigration.AccessCounterHandler
@@ -627,16 +623,12 @@ func (b *Builder) buildRDMAEngine() {
 	b.buildPort(b.rdmaEngine, "MigrationInside", rdmaPortBufSize)
 }
 
-func (b *Builder) buildDMAEngine() {
-	spec := dma.DefaultSpec()
-	spec.LocalDataSource = *b.dmaLocalDataSource
-	b.dmaEngine = dma.MakeBuilder().
-		WithSimulation(b.simulation).
-		WithSpec(spec).
-		Build(fmt.Sprintf("%s.DMA", b.name))
-
-	b.buildPort(b.dmaEngine, "ToCP", dmaToCPBufSize)
-	b.buildPort(b.dmaEngine, "ToMem", dmaToMemBufSize)
+func (b *Builder) buildHostMover() {
+	dram := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	for _, channel := range b.drams {
+		dram.Destinations = append(dram.Destinations, channel.Ports.Top.AsRemote())
+	}
+	b.hostMover = gpubuilder.BuildHostMover(b.simulation, b.name, b.freq, 1<<b.log2CacheLineSize, dram, b.rdmaAddressMapper)
 }
 
 func (b *Builder) buildCP() {
@@ -644,7 +636,7 @@ func (b *Builder) buildCP() {
 	spec.Freq = b.freq
 
 	spec.Driver = b.driverPort
-	spec.DMAEngine = b.dmaEngine.Ports.ToCP.AsRemote()
+	spec.HostMover = b.hostMover.Ports.Top.AsRemote()
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
 	for _, sa := range b.sas {
 		for _, c := range sa.CUs {
@@ -673,7 +665,7 @@ func (b *Builder) buildCP() {
 		Build(b.name + ".CommandProcessor")
 
 	b.buildPort(b.cp, "ToDriver", cpPortBufSize)
-	b.buildPort(b.cp, "ToDMA", cpPortBufSize)
+	b.buildPort(b.cp, "ToHostMover", cpPortBufSize)
 	b.buildPort(b.cp, "ToCUs", cpPortBufSize)
 	b.buildPort(b.cp, "ToCaches", cpPortBufSize)
 	b.buildPort(b.cp, "ToRDMA", cpPortBufSize)
@@ -689,7 +681,7 @@ func (b *Builder) buildCP() {
 func (b *Builder) buildDataMover() {
 	b.dataMover = gpubuilder.BuildDataMover(b.simulation,
 		b.name, b.freq, 1<<b.log2CacheLineSize,
-		*b.dmaLocalDataSource, b.pageMigration)
+		*b.lowerMemory, b.pageMigration)
 }
 
 // connectCPWithMigrationPeers connects the Control ports of the address

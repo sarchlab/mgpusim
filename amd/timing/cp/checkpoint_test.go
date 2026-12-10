@@ -44,7 +44,7 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 	spec.ConstantKernelOverhead = 3
 	spec.WavefrontDispatchCycles = 20
 	spec.Driver = "Driver.ToGPU"
-	spec.DMAEngine = "DMA.ToCP"
+	spec.HostMover = "DMA.ToCP"
 	spec.RDMA = "RDMA.Ctrl"
 	for i := 0; i < 4; i++ {
 		spec.CUs = append(spec.CUs, CUConfig{Port: messaging.RemotePort(fmt.Sprintf("CU%d.Top", i)),
@@ -57,7 +57,7 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 		change(&spec)
 	}
 	cpBuilder := MakeBuilder().WithSimulation(s).WithSpec(spec).WithMonitor(monitor)
-	names := []string{"ToDriver", "ToCUs", "ToDMA", "ToCaches", "ToRDMA", "ToTranslation", "ToDataMover", "PageMigration"}
+	names := []string{"ToDriver", "ToCUs", "ToHostMover", "ToCaches", "ToRDMA", "ToTranslation", "ToDataMover", "PageMigration"}
 	if spec.WritebackL2OnKernelCompletion {
 		d := xcd.NewDirectory(s, "Directory", spec.NumDies, 128, 128)
 		for die := range spec.NumDies {
@@ -227,7 +227,7 @@ func TestCPCheckpointRetainsConfiguredWiring(t *testing.T) {
 	}
 	for _, change := range []func(*Spec){
 		func(s *Spec) { s.Driver = "Other.ToGPU" },
-		func(s *Spec) { s.DMAEngine = "OtherDMA.ToCP" },
+		func(s *Spec) { s.HostMover = "OtherDMA.ToCP" },
 		func(s *Spec) { s.CUs[0].Port = "OtherCU.Top" },
 		func(s *Spec) { s.CUs[0], s.CUs[1] = s.CUs[1], s.CUs[0] },
 		func(s *Spec) { s.CUs[0].VectorCounts[0] = 512 },

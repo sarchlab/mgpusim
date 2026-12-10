@@ -327,6 +327,9 @@ func (m *ctrlMiddleware) execStep() int {
 
 	switch state.CtrlSeq {
 	case ctrlSeqFlush:
+		if req := state.CurrFlushReq.Payload.(protocol.FlushReq); req.ByteSize != 0 {
+			return m.execCopyStep(state.CtrlStep, req)
+		}
 		return m.execFlushStep(state.CtrlStep)
 	case ctrlSeqKernelRelease:
 		return m.execReleaseStep(state.CtrlStep)
@@ -548,3 +551,42 @@ func (m *ctrlMiddleware) enqueueCtrlReqs(
 }
 
 func (m *ctrlMiddleware) Handle(timing.Event) bool { return m.Tick() }
+
+// execCopyStep cleans dirty bytes before either direction. Only a host write
+// discards lines. L1 and MALL are write-through, so maintenance there only
+// invalidates; the L2 flush reaches DRAM before a partial-line overwrite.
+func (m *ctrlMiddleware) execCopyStep(step int, copyReq protocol.FlushReq) int {
+	s := &m.comp.State
+	span := memcontrolprotocol.AddressRange{Start: copyReq.Address, End: copyReq.Address + copyReq.ByteSize}
+	issue := func(dsts []messaging.RemotePort, command memcontrolprotocol.Command) int {
+		for _, dst := range dsts {
+			s.PendingCacheReqs = append(s.PendingCacheReqs, messaging.Msg{ID: m.comp.NewID(), Src: m.toCaches().AsRemote(), Dst: dst, Payload: memcontrolprotocol.Req{Command: command, HasRange: true, Range: span}})
+		}
+		return len(dsts)
+	}
+	switch step {
+	case 0:
+		if !copyReq.ReadOnly {
+			return issue(m.l1Caches(), memcontrolprotocol.CmdInvalidate)
+		}
+	case 1:
+		return issue(m.comp.Spec.L2Caches, memcontrolprotocol.CmdFlush)
+	case 2:
+		if !copyReq.ReadOnly {
+			return issue(m.comp.Spec.L2Caches, memcontrolprotocol.CmdInvalidate)
+		}
+	case 3:
+		if !copyReq.ReadOnly {
+			if d := m.comp.Resources.XCDDirectory; d != nil {
+				d.Invalidated(span.Start, span.End)
+			}
+			return issue(m.comp.Spec.MALLCaches, memcontrolprotocol.CmdInvalidate)
+		}
+	case 4:
+		s.PendingDriverRsps = append(s.PendingDriverRsps, driverRspFlushDone)
+		s.CtrlSeq = ctrlSeqNone
+	default:
+		panic("invalid copy maintenance step")
+	}
+	return 0
+}

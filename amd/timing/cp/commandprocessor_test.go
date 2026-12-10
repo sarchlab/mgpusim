@@ -43,10 +43,10 @@ var _ = Describe("CommandProcessor", func() {
 		cp         *Comp
 		dispatcher *MockDispatcher
 
-		toDriver messaging.Port
-		toDMA    messaging.Port
-		toCaches messaging.Port
-		toRDMA   messaging.Port
+		toDriver    messaging.Port
+		toHostMover messaging.Port
+		toCaches    messaging.Port
+		toRDMA      messaging.Port
 
 		toTranslation messaging.Port
 		toDataMover   messaging.Port
@@ -124,7 +124,7 @@ var _ = Describe("CommandProcessor", func() {
 	BeforeEach(func() {
 		spec = DefaultSpec()
 		spec.Driver = driverPort
-		spec.DMAEngine = dmaPort
+		spec.HostMover = dmaPort
 		spec.RDMA = rdmaPort
 		spec.L1ICaches = remoteList("L1I", 2)
 		spec.L1SCaches = remoteList("L1S", 2)
@@ -156,7 +156,7 @@ var _ = Describe("CommandProcessor", func() {
 		}
 
 		toDriver = assign("ToDriver")
-		toDMA = assign("ToDMA")
+		toHostMover = assign("ToHostMover")
 		assign("ToCUs")
 		toCaches = assign("ToCaches")
 		toRDMA = assign("ToRDMA")
@@ -240,32 +240,32 @@ var _ = Describe("CommandProcessor", func() {
 		Expect(toDriver.IncomingBuf().Size()).To(BeNumerically(">", 0))
 	})
 
-	It("should forward memory copies to the DMA engine and respond "+
+	It("should forward memory copies to the host copy mover and respond "+
 		"to the driver", func() {
 		req := messaging.Msg{ID: cp.NewID(),
 			Src: driverPort,
-			Dst: toDriver.AsRemote(), Payload: protocol.MemCopyH2DReq{SrcBuffer: make([]byte, 128),
-				DstAddress: 0x1000}}
+			Dst: toDriver.AsRemote(), Payload: protocol.HostCopyReq{Direction: protocol.HostToDevice, ByteSize: 128,
+				DeviceAddress: 0x1000}}
 
 		toDriver.Deliver(req)
 
 		tickUntilQuiet()
 
-		cloned, ok := toDMA.RetrieveOutgoing()
+		cloned, ok := toHostMover.RetrieveOutgoing()
 		Expect(ok).To(BeTrue())
 		Expect(cloned.Dst).To(Equal(dmaPort))
 		Expect(
-			cloned.Payload.(protocol.MemCopyH2DReq).DstAddress,
-		).To(Equal(req.Payload.(protocol.MemCopyH2DReq).DstAddress))
+			cloned.Payload.(datamoverprotocol.Req).DstAddress,
+		).To(Equal(req.Payload.(protocol.HostCopyReq).DeviceAddress))
 		Expect(cloned.ID).NotTo(Equal(req.ID))
-		Expect(cp.State.BottomMemCopyH2DToTop).To(HaveKey(cloned.ID))
+		Expect(cp.State.HostCopies).To(HaveKey(cloned.ID))
 
 		dmaRsp := messaging.Msg{ID: cp.NewID(),
 			Src:   dmaPort,
-			Dst:   toDMA.AsRemote(),
-			RspTo: cloned.ID, Payload: protocol.GeneralRsp{}}
+			Dst:   toHostMover.AsRemote(),
+			RspTo: cloned.ID, Payload: datamoverprotocol.Rsp{}}
 
-		toDMA.Deliver(dmaRsp)
+		toHostMover.Deliver(dmaRsp)
 
 		tickUntilQuiet()
 
@@ -274,32 +274,32 @@ var _ = Describe("CommandProcessor", func() {
 		Expect(rsp.RspTo).To(Equal(req.ID))
 		Expect(rsp.Dst).To(Equal(driverPort))
 		Expect(rsp.TrafficBytes).To(Equal(4))
-		Expect(cp.State.BottomMemCopyH2DToTop).To(BeEmpty())
+		Expect(cp.State.HostCopies).To(BeEmpty())
 	})
 
-	It("should size a device-to-host copy response by its data", func() {
+	It("should return a fixed size acknowledgement for device-to-host copies", func() {
 		req := messaging.Msg{ID: cp.NewID(),
 			Src: driverPort,
-			Dst: toDriver.AsRemote(), Payload: protocol.MemCopyD2HReq{SrcAddress: 0x1000, ByteSize: 128}}
+			Dst: toDriver.AsRemote(), Payload: protocol.HostCopyReq{Direction: protocol.DeviceToHost, DeviceAddress: 0x1000, ByteSize: 128}}
 
 		toDriver.Deliver(req)
 
 		tickUntilQuiet()
 
-		cloned, ok := toDMA.RetrieveOutgoing()
+		cloned, ok := toHostMover.RetrieveOutgoing()
 		Expect(ok).To(BeTrue())
 
-		toDMA.Deliver(messaging.Msg{ID: cp.NewID(),
+		toHostMover.Deliver(messaging.Msg{ID: cp.NewID(),
 			Src:   dmaPort,
-			Dst:   toDMA.AsRemote(),
-			RspTo: cloned.ID, Payload: protocol.MemCopyD2HRsp{Data: make([]byte, 128)}})
+			Dst:   toHostMover.AsRemote(),
+			RspTo: cloned.ID, Payload: datamoverprotocol.Rsp{}})
 
 		tickUntilQuiet()
 
 		rsp, ok := toDriver.RetrieveOutgoing()
 		Expect(ok).To(BeTrue())
 		Expect(rsp.RspTo).To(Equal(req.ID))
-		Expect(rsp.TrafficBytes).To(Equal(132))
+		Expect(rsp.TrafficBytes).To(Equal(4))
 	})
 
 	It("should handle a driver flush request", func() {
