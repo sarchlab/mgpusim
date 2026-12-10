@@ -24,7 +24,7 @@ def build(rows):
         duration = int(r["duration_ns"])
         key = condition, n, repetition
         if (condition not in CONDITIONS or n not in SIZES or repetition not in range(1, 8)
-                or int(r["num_dwords"]) != n // 4 or duration <= 0 or key in samples):
+                or int(r["num_dwords"]) != n // 128 or duration <= 0 or key in samples):
             raise ValueError(f"invalid or duplicate sequential scan measurement: {key}")
         samples[key] = duration
 

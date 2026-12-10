@@ -1,4 +1,4 @@
-// Package sequentialscan measures one lane reading consecutive dwords after
+// Package sequentialscan measures one lane reading one dword per 128-byte line after
 // three different access histories.
 package sequentialscan
 
@@ -20,6 +20,8 @@ var readImage []byte
 //go:embed sequential_scan_write.hsaco
 var writeImage []byte
 
+const lineBytes = 128
+
 // Parameters controls the scan length and the operations preceding its timed read.
 type Parameters struct {
 	ArrayBytes uint64
@@ -27,8 +29,8 @@ type Parameters struct {
 }
 
 func (p Parameters) Validate() error {
-	if p.ArrayBytes < 4 || p.ArrayBytes > 1<<32 || p.ArrayBytes%4 != 0 {
-		return fmt.Errorf("array-bytes must be a dword multiple from 4 B through 4 GiB")
+	if p.ArrayBytes < lineBytes || p.ArrayBytes > 1<<32 || p.ArrayBytes%lineBytes != 0 {
+		return fmt.Errorf("array-bytes must be a multiple of 128 B from 128 B through 4 GiB")
 	}
 	switch p.Condition {
 	case "after_h2d", "after_read", "after_read_write":
@@ -137,7 +139,7 @@ func (b *Benchmark) verify() error {
 	if err := benchmarks.Read(b.runtime, b.Readback, result[:]); err != nil {
 		return err
 	}
-	words := uint32(b.ArrayBytes / 4)
+	words := uint32(b.ArrayBytes / lineBytes)
 	want := [2]uint32{words, words}
 	if b.Condition == "after_h2d" {
 		want[0] = math.MaxUint32

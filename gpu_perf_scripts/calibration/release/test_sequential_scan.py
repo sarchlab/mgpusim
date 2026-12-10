@@ -48,12 +48,14 @@ class SequentialScanTest(unittest.TestCase):
         self.assertEqual(output.getvalue().strip(), "series 1, x=4096: complete")
 
     def test_only_seven_repetitions_form_a_reference(self):
-        rows = [dict(condition="after_h2d", size_bytes=4096, num_dwords=1024, repetition=i, duration_ns=i)
+        rows = [dict(condition="after_h2d", size_bytes=4096, num_dwords=32, repetition=i, duration_ns=i)
                 for i in range(1, 8)]
         self.assertIsNone(build(rows[:-1])[0]["cases"][0]["launches"][0][-1])
         self.assertEqual(build(rows)[0]["cases"][0]["launches"][0][-1], 4)
         with self.assertRaises(ValueError):
             build(rows + rows[:1])
+        with self.assertRaises(ValueError):
+            build([dict(rows[0], num_dwords=1024)])
 
     def test_checked_in_reference_rebuilds(self):
         directory = Path(__file__).parent

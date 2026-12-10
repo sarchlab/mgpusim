@@ -668,10 +668,10 @@ python3 build_h2d_overwrite_reference.py mi300x-h2d-overwrite-dispatches.csv.gz 
 
 ### Sequential memory scan
 
-`sequential_memory_scan` walks the entire array in ascending 4-byte steps
-with one active lane. Each load waits for its data before the next load. The
+`sequential_memory_scan` uploads the entire buffer from pinned host memory.
+One lane reads the first dword of each 128-byte line in ascending order. Each load waits for its data before the next load. The
 three conditions time only the final read of A after an H2D initialization,
-a complete GPU read, or a complete GPU read followed by a full GPU write.
+a GPU scan, or a GPU scan followed by a write to the first dword of each line.
 The ordered setup launches and single-thread geometry must match before a
 simulation time is accepted.
 

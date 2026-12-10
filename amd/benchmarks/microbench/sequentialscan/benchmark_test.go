@@ -41,7 +41,7 @@ func TestSizeLimits(t *testing.T) {
 	for _, pair := range []struct {
 		size  uint64
 		valid bool
-	}{{0, false}, {7, false}, {4, true}, {1 << 32, true}, {math.MaxUint32 + 5, false}} {
+	}{{0, false}, {7, false}, {4, false}, {128, true}, {132, false}, {1 << 32, true}, {math.MaxUint32 + 129, false}} {
 		p := Parameters{pair.size, "after_read"}
 		if valid := p.Validate() == nil; valid != pair.valid {
 			t.Fatalf("size %d: valid %v", p.ArrayBytes, valid)

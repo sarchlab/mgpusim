@@ -12,7 +12,7 @@ import (
 
 func main() {
 	var p sequentialscan.Parameters
-	flag.Uint64Var(&p.ArrayBytes, "array-bytes", 4096, "Number of bytes scanned by one active lane.")
+	flag.Uint64Var(&p.ArrayBytes, "array-bytes", 4096, "Buffer size in bytes. Read one dword per 128-byte line.")
 	flag.StringVar(&p.Condition, "condition", "after_h2d",
 		"Access history: after_h2d, after_read, or after_read_write.")
 	flag.Parse()
