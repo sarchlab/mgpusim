@@ -18,6 +18,9 @@ type State struct {
 	NumBlocks int
 	// BlockSize is the number of work-items per work-group.
 	BlockSize        int
+	LaunchCount      int
+	SyncMode         string
+	ReleaseFence     string
 	UseUnifiedMemory bool
 }
 

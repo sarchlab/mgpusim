@@ -37,7 +37,7 @@ type Dispatcher interface {
 //
 // All mutable dispatch data belongs to its parent component State.
 type DispatcherImpl struct {
-	release  func(uint64, uint64) bool
+	release  func(messaging.Msg, uint64) bool
 	xcdPorts []messaging.Port
 	xcdBusy  func() []int
 	sampler  *sampling.SampledEngine
@@ -326,7 +326,7 @@ func (d *DispatcherImpl) completeKernel() (
 	req := d.state().Dispatching
 
 	port := d.getRespondingPort()
-	if !port.CanSend() || (d.release != nil && !d.release(req.ID, d.state().LaunchTaskID)) {
+	if !port.CanSend() || (d.release != nil && !d.release(req, d.state().LaunchTaskID)) {
 		return false
 	}
 

@@ -145,6 +145,55 @@ workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
 are seven independent ROCprofiler dispatch durations in nanoseconds, collected
 with the standard vector-add warmer and a 1680 MHz GPU clock cap.
 
+The default release plan also includes 272 three-dispatch sequences from
+`mi300x-empty-kernel-relaunch.json.gz`. It pairs every launch by ordinal,
+kernel and launch shape. It covers all 17 block sizes above and the original
+eight grid sizes from 1 through 262,144 workgroups. Each geometry has a host
+wait after each dispatch and one wait after all three were queued. The
+original single-dispatch series are unchanged.
+
+The simulator enqueues the same zero-work gfx942 kernel on one queue in both
+modes. The runner drains the queue between host phases, so each mode uses three
+submission phases and end mode uses one. Hardware runs use the vector-add warmer
+once per process to stabilize clocks. The fixed-frequency simulation keeps its
+existing start state. Calibration pairs kernel dispatch durations. Inter-dispatch
+gaps stay in the archived data.
+
+The normalized archive contains seven independent trace samples per launch.
+Where complete five-launch traces already covered a geometry and wait mode,
+the archive retains their first three dispatches. The lineage file records the
+original capture and launch count, trace path and SHA-256 for each repetition.
+
+To regenerate the reference:
+
+```sh
+python3 build_empty_kernel_relaunch_reference.py \
+  mi300x-empty-kernel-relaunch-dispatches.csv.gz mi300x-empty-kernel-relaunch.json.gz \
+  --launch-count 3 --lineage mi300x-empty-kernel-relaunch-lineage.csv.gz \
+  --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
+```
+
+The explicit AQL release-fence sweep adds six measured series at one workgroup
+of 128 threads with three dispatches on one queue. It crosses the two wait
+modes with release scopes none, agent and system. Each native packet sets
+the barrier bit and system acquire. The raw-input archive includes the
+submitted header and queue index in addition to the profiler timestamps.
+
+The simulator keeps its existing kernel-start acquire path. Explicit none
+skips the post-dispatch private-L2 release, while agent and system both use
+the same modeled private-L2 release. Their comparison tests that proxy.
+The simulator has no distinct system-scope release path. The none setting is
+for store-free diagnostics, as dirty writes can remain unpublished to other
+XCDs until a later release or flush. An omitted `-release-fence` keeps the
+existing packet and completion behavior.
+
+```sh
+python3 build_empty_kernel_relaunch_reference.py \
+  mi300x-empty-kernel-release-fence-dispatches.csv.gz mi300x-empty-kernel-release-fence.json.gz \
+  --launch-count 3 --fence-sweep \
+  --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
