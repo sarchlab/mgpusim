@@ -665,3 +665,45 @@ python3 build_h2d_overwrite_reference.py mi300x-h2d-overwrite-dispatches.csv.gz 
   --source-revision "$GPU_BENCHMARKS_SHA" \
   --machine "$MEASUREMENT_MACHINE" --rocm-version "$ROCM_VERSION"
 ```
+
+### Sequential memory scan
+
+`sequential_memory_scan` uploads the entire buffer from pinned host memory.
+One lane reads the first dword of each 128-byte line in ascending order.
+Each load waits for its data before the next load. All six conditions time
+only the last read of A. A contains ones initially. The two B conditions
+also initialize a disjoint 1 MiB B to ones before the first read of A.
+
+| Condition | Operations before the timed read, after initialization |
+| --- | --- |
+| `after_h2d` | None |
+| `after_read` | Read A |
+| `after_read_write` | Read A, GPU write A |
+| `after_read_write_b` | Read A, GPU write B |
+| `after_read_h2d_a` | Read A, host copy to A |
+| `after_read_h2d_b` | Read A, host copy to B |
+
+GPU writes change the first dword of each line to two. Host copies change
+every dword to two. Verification checks both scan checksums and, when
+present, every word of B after the timed read. The simulator uses DMA for
+host copies even when ROCm launches a copy kernel for small buffers.
+The ordered setup launches and single-thread geometry must match before a
+simulation time is accepted.
+
+The default plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
+Hardware values appear after seven verified, vec-add-warmed kernel traces per
+configuration. A blank hardware reference permits reporting the simulated
+duration independently. Larger sizes have independent CI job budgets.
+To refresh the reference from the verified individual timings, run this in
+the release calibration directory. Each capture retains its own GPU Benchmarks
+revision and executable hash.
+
+```sh
+python build_sequential_scan_reference.py mi300x-sequential-scan.json.gz \
+  --samples mi300x-sequential-scan-dispatches.csv.gz \
+  --source-revision "$GPU_BENCHMARK_REVISION" --executable-sha256 "$MEASURED_BINARY_SHA256"
+
+python build_sequential_scan_reference.py mi300x-sequential-scan-controls.json.gz --controls \
+  --samples mi300x-sequential-scan-controls-dispatches.csv.gz \
+  --source-revision "$CONTROLS_REVISION" --executable-sha256 "$CONTROLS_BINARY_SHA256"
+```

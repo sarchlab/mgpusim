@@ -27,6 +27,7 @@ type Builder struct {
 	simulation   *simulation.Simulation
 	numGPUs      int
 	log2PageSize uint64
+	memoryBytes  uint64
 	debugISA     bool
 	archType     arch.Type
 }
@@ -35,6 +36,7 @@ type Builder struct {
 func MakeBuilder() Builder {
 	return Builder{
 		numGPUs:      4,
+		memoryBytes:  4 * mem.GB,
 		log2PageSize: 12,
 	}
 }
@@ -48,6 +50,14 @@ func (b Builder) WithSimulation(s *simulation.Simulation) Builder {
 // WithNumGPUs sets the number of GPUs to use.
 func (b Builder) WithNumGPUs(n int) Builder {
 	b.numGPUs = n
+	return b
+}
+
+// WithMemoryBytes sets the address range per host and GPU. Zero keeps the default.
+func (b Builder) WithMemoryBytes(size uint64) Builder {
+	if size != 0 {
+		b.memoryBytes = size
+	}
 	return b
 }
 
@@ -75,12 +85,13 @@ func (b Builder) WithArchitecture(archType arch.Type) Builder {
 // GPUs, and all the connections register themselves with the simulation.
 func (b Builder) Build() *gpuruntime.Runtime {
 	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).
-		WithCapacity(uint64(b.numGPUs+1) * 4 * mem.GB).Build("GlobalStorage")
+		WithCapacity(uint64(b.numGPUs+1) * b.memoryBytes).Build("GlobalStorage")
 	pageTable := vm.MakePageTableBuilder().WithSimulation(b.simulation).
 		WithLog2PageSize(b.log2PageSize).Build("PageTable")
 	spec := driver.DefaultSpec()
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
 	runtimeSpec.Log2PageSize = b.log2PageSize
+	runtimeSpec.HostMemoryBytes = b.memoryBytes
 	// The emulated GPUs have no address translation and no caches: they read
 	// and write the storage that the driver copies to and from, so every copy
 	// of the driver is magic, the runtime's own included, there are no page
@@ -95,7 +106,7 @@ func (b Builder) Build() *gpuruntime.Runtime {
 		gpu := gpuBuilder.Build(fmt.Sprintf("GPU[%d]", i+1))
 		ports = append(ports, gpu.CommandProcessorPort)
 		spec.GPUs = append(spec.GPUs, gpu.CommandProcessorPort.AsRemote())
-		runtimeSpec.Devices = append(runtimeSpec.Devices, gpuruntime.DeviceProperties{DRAMSize: 4 * mem.GB, CUCount: 64})
+		runtimeSpec.Devices = append(runtimeSpec.Devices, gpuruntime.DeviceProperties{DRAMSize: b.memoryBytes, CUCount: 64})
 	}
 	runtime := gpuruntime.NewRuntime(b.simulation, "Runtime", runtimeSpec, pageTable, storage)
 	comp := driver.MakeBuilder().WithSimulation(b.simulation).WithSpec(spec).
