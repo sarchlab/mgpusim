@@ -1,6 +1,6 @@
 // Package cachelatencyvector runs the gfx942 vector byte-offset pointer chase
-// from GPU Benchmarks. A single wave primes the chain, then a second dispatch
-// repeats the chase from the same starting node using the same lane count.
+// from GPU Benchmarks. Two dispatches follow the chain from the same node.
+// The ordinary mode primes the chain. Overwrite mode measures both probes.
 package cachelatencyvector
 
 import (
@@ -46,7 +46,8 @@ func (p Parameters) validate() error {
 		return fmt.Errorf("require positive uint32 measure-laps and uint32 num-accesses and seed")
 	}
 	if p.InitialState != "" || p.CopyTarget != "" {
-		if (p.InitialState != "gpu_written" && p.InitialState != "swept") || (p.CopyTarget != "same" && p.CopyTarget != "other") {
+		if (p.InitialState != "gpu_written" && p.InitialState != "swept") ||
+			(p.CopyTarget != "same" && p.CopyTarget != "other") {
 			return fmt.Errorf("overwrite requires initial-state gpu_written or swept and copy-target same or other")
 		}
 		if p.ActiveLanes != 1 || p.CachelineBytes != 128 || p.ArrayBytes%(256*128) != 0 || p.NumAccesses < 1 {
@@ -90,7 +91,7 @@ type State struct {
 	Readback         gpuruntime.HostBuffer
 }
 
-// Benchmark runs the primer and measured dispatch in one in-order queue.
+// Benchmark runs preparation and both probes in one in-order queue.
 type Benchmark struct {
 	*State
 	benchmarks.Checkpoint[State]

@@ -4,12 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/internal/pointerchase"
 	"path/filepath"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/internal/pointerchase"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/emusystem"
 )
@@ -86,7 +86,8 @@ func TestOverwriteChainMatchesHIP(t *testing.T) {
 		binary.LittleEndian.PutUint32(packed[int(node)*4:], order[(i+1)%count]*128)
 	}
 	// GNU libstdc++ std::shuffle(mt19937(42)), as used by the measured HIP executable.
-	if got := fmt.Sprintf("%x", sha256.Sum256(packed)); got != "3dd388e4ab9749502f2ddcce03e0a07e22eaf5a97cf26b7d5d64b14b52969cf8" {
+	const want = "3dd388e4ab9749502f2ddcce03e0a07e22eaf5a97cf26b7d5d64b14b52969cf8"
+	if got := fmt.Sprintf("%x", sha256.Sum256(packed)); got != want {
 		t.Fatalf("successor table SHA-256 = %s", got)
 	}
 }
