@@ -771,3 +771,30 @@ from the target kernel rows, retaining the case fields and raw timestamps.
 Pass the measured ROCm code object to `--code-object` so the reference
 retains its digest. The default plan runs the byte-identical object to match
 the target entry, geometry and hop count in MGPUSim.
+
+### Instruction startup and code-region pressure
+
+`instruction_startup` contributes three one-wave target timings. The
+launch preceding the target uses the same PC, a cache line 2 KiB away in the
+same 4 KiB code region, or an entry 2 MiB away. The two launches share
+one linked executable image with preserved entry offsets. Release
+pairing validates the conditioner and target before it compares
+the target duration. The target's first and only instruction is
+`s_endpgm`.
+
+`instruction_page_chase` contributes 96 timings. Its one wave traverses
+64 linked instruction blocks at 12 region counts and two spacings
+(4 KiB or 64 KiB), for one, two, four, or eight passes. The region
+count describes layout. The number of distinct mapped pages depends
+on the page size and the image address.
+
+To build the combined reference, supply verified target-only dispatch
+rows to `build_instruction_startup_reference.py` with `--startup-timings`
+and `--page-timings`. The CSV columns are the case fields
+(conditioner or code_regions/region_spacing_bytes/passes), rep,
+Kernel_Name, Grid_Size_X/Y/Z, Workgroup_Size_X/Y/Z, Start_Timestamp,
+and End_Timestamp. Pass the two measured ROCm binaries to
+`--startup-code-object` and `--page-code-object`; their hashes must
+match the embedded images. Capture timing with kernel trace and hold
+ATT for a separate diagnostic pass. Use `-trace-vis` and
+`-report-workgroup-placement` for the simulation-side diagnostic.

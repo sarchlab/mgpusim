@@ -15,6 +15,8 @@ type State struct {
 	Arch             arch.Type
 	TargetBlocks     int
 	TargetOrder      string
+	CodeRegions      int
+	RegionSpacing    int
 	Passes           int
 	UseUnifiedMemory bool
 	Output           gpuruntime.Ptr

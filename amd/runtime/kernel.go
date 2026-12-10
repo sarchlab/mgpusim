@@ -22,7 +22,7 @@ func (r *Runtime) EnqueueLaunchKernel(
 	group [3]uint16,
 	args any,
 ) CommandID {
-	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, 0))
+	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, dispatchOptions{}))
 }
 
 // EnqueueLaunchKernelWithReleaseFence stages an ordered AQL dispatch with
@@ -40,11 +40,37 @@ func (r *Runtime) EnqueueLaunchKernelWithReleaseFence(
 	release kernels.FenceScope,
 ) CommandID {
 	header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, release)
-	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, header))
+	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args,
+		dispatchOptions{header: header}))
+}
+
+// EnqueueLaunchKernelWithSharedImage launches an entry point in a linked image.
+// The code object must contain the full image in Data, with the entry given by
+// KernelCodeEntryByteOffset. Equal image bytes share a GPU allocation within a
+// queue even when the entry point and its metadata differ.
+func (r *Runtime) EnqueueLaunchKernelWithSharedImage(
+	q CommandQueue,
+	co *insts.KernelCodeObject,
+	grid [3]uint32,
+	group [3]uint16,
+	args any,
+	acquire, release kernels.FenceScope,
+) CommandID {
+	start := co.KernelCodeEntryByteOffset
+	if start >= uint64(len(co.Data)) || start%4 != 0 || uint64(len(co.Data))-start < 4 {
+		panic("runtime: invalid shared image kernel entry")
+	}
+	opts := dispatchOptions{header: kernels.OrderedDispatchHeader(acquire, release), shareImage: true}
+	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, opts))
+}
+
+type dispatchOptions struct {
+	header     uint16
+	shareImage bool
 }
 
 func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelCodeObject,
-	grid [3]uint32, group [3]uint16, args any, header uint16) Command {
+	grid [3]uint32, group [3]uint16, args any, opts dispatchOptions) Command {
 	if co.KernargSegmentByteSize == 0 && args != nil {
 		panic("runtime: zero-argument kernel requires nil arguments")
 	}
@@ -58,13 +84,17 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 		gpus = append([]int(nil), dev.UnifiedGPUIDs...)
 	}
 	cmd.Code, cmd.GPUs = insts.CodeObjectSnapshot(co), gpus
-	codeHash := hashCode(cmd.Code)
+	image := cmd.Code
+	if opts.shareImage {
+		image = insts.CodeObjectValue{Present: true, Data: cmd.Code.Data}
+	}
+	codeHash := hashCode(image)
 	for _, device := range gpus {
 		ctx.GPU = device
 		key := codeKey{Queue: q, PID: ctx.PID, GPU: device, Hash: codeHash}
-		code := r.enqueueCodeUpload(key, cmd.Code, co.Data, h)
+		code := r.enqueueCodeUpload(key, image, co.Data, h)
 		packet := kernels.HsaKernelDispatchPacket{
-			Header:           header,
+			Header:           opts.header,
 			GridSizeX:        grid[0],
 			GridSizeY:        grid[1],
 			GridSizeZ:        grid[2],
@@ -74,7 +104,7 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 			KernelObject:     uint64(code),
 			GroupSegmentSize: co.GroupSegmentByteSize,
 		}
-		if header != 0 {
+		if opts.header != 0 {
 			packet.Setup = 1
 			for axis := 1; axis < len(grid); axis++ {
 				if grid[axis] > 1 || group[axis] > 1 {
