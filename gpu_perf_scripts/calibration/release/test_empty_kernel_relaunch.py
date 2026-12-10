@@ -16,8 +16,8 @@ import workflow
 class EmptyKernelRelaunchTest(unittest.TestCase):
     def test_default_release_plan_matches_all_recorded_relaunches(self):
         paths = workflow.REFERENCES
-        source = paths[-1]
-        self.assertEqual(source.name, "mi300x-empty-kernel-relaunch.json.gz")
+        sources = [path for path in paths if path.name == "mi300x-empty-kernel-relaunch.json.gz"]
+        source, = sources
         with gzip.open(source, "rt") as stream:
             archive = json.load(stream)
         sample_file = source.with_name(archive["raw_input"]["name"])
