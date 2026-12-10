@@ -145,6 +145,28 @@ workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
 are seven independent ROCprofiler dispatch durations in nanoseconds, collected
 with the standard vector-add warmer and a 1680 MHz GPU clock cap.
 
+The default release plan also includes four five-dispatch sequences from
+`mi300x-empty-kernel-relaunch.json.gz`. It pairs every launch by ordinal,
+kernel and launch shape. Each of 1 workgroup × 128 threads and 2 workgroups ×
+256 threads is tested with a host wait after each dispatch and with one wait
+after all five were queued. The original single-dispatch series are unchanged.
+
+The simulator enqueues the same zero-work gfx942 kernel on one queue in both
+modes. The runner drains the queue between host phases, so each mode uses five
+submission phases and end mode uses one. The MI300X runs use the suite warmer
+once before the sequence to stabilize clocks. No clock warmer executes in the
+fixed-frequency simulation. The paired values are kernel dispatch intervals,
+not elapsed host or queue time. Inter-dispatch gaps stay in the archived data
+and are not included in the reference medians.
+
+To regenerate the reference from the archived per-dispatch CSV:
+
+```sh
+python3 build_empty_kernel_relaunch_reference.py \
+  mi300x-empty-kernel-relaunch-dispatches.csv.gz mi300x-empty-kernel-relaunch.json.gz \
+  --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts

@@ -12,6 +12,7 @@ package emptykernel
 import (
 	// embed hsaco files
 	_ "embed"
+	"fmt"
 	"log"
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
@@ -35,7 +36,7 @@ var cdna3HSACOBytes []byte
 // NewBenchmark returns a new empty_kernel benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
-	b.State = &State{}
+	b.State = &State{LaunchCount: 1, SyncMode: "each"}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
 
 	b.rt = rt
@@ -108,18 +109,33 @@ func (b *Benchmark) Step() error {
 		return err
 	}
 
-	switch b.Phase {
-	case 0:
-		b.setup()
-		b.exec()
-		b.Phase = 1
-	case 1:
-		if b.Verification {
-			if err := b.verify(); err != nil {
-				return err
-			}
+	if b.Phase == 0 {
+		if b.LaunchCount < 1 {
+			return fmt.Errorf("launch-count must be positive")
 		}
-		b.Ended = true
+		if b.SyncMode != "each" && b.SyncMode != "end" {
+			return fmt.Errorf("sync-mode must be each or end")
+		}
+		b.setup()
 	}
+	if b.Phase < b.LaunchCount {
+		// Between host phases, the runner drains the queue. In end mode,
+		// enqueue the entire sequence in one phase so no drain interrupts it.
+		submissions := 1
+		if b.SyncMode == "end" {
+			submissions = b.LaunchCount
+		}
+		for range submissions {
+			b.exec()
+		}
+		b.Phase += submissions
+		return nil
+	}
+	if b.Verification {
+		if err := b.verify(); err != nil {
+			return err
+		}
+	}
+	b.Ended = true
 	return nil
 }
