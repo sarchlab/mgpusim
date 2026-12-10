@@ -173,6 +173,25 @@ python3 build_empty_kernel_relaunch_reference.py \
   --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
 ```
 
+The explicit AQL release-fence sweep adds six measured series at one workgroup
+of 128 threads with three dispatches on one queue. It crosses the two wait
+modes with release scopes none, agent and system. Each native packet sets
+the barrier bit and system acquire. The raw-input archive includes the
+submitted header and queue index in addition to the profiler timestamps.
+
+The simulator keeps its existing kernel-start acquire path. Explicit none
+skips the post-dispatch private-L2 release, while agent and system both use
+the same modeled private-L2 release. Their comparison tests that proxy.
+The simulator has no distinct system-scope release path. An omitted
+`-release-fence` keeps the existing packet and completion behavior.
+
+```sh
+python3 build_empty_kernel_relaunch_reference.py \
+  mi300x-empty-kernel-release-fence-dispatches.csv.gz mi300x-empty-kernel-release-fence.json.gz \
+  --launch-count 3 --fence-sweep \
+  --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts

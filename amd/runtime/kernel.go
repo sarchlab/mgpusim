@@ -22,11 +22,26 @@ func (r *Runtime) EnqueueLaunchKernel(
 	group [3]uint16,
 	args any,
 ) CommandID {
-	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args))
+	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, 0))
+}
+
+// EnqueueLaunchKernelWithReleaseFence stages an ordered AQL dispatch with
+// system acquire and the requested release field. Timing platforms decide
+// which fence behavior they model.
+func (r *Runtime) EnqueueLaunchKernelWithReleaseFence(
+	q CommandQueue,
+	co *insts.KernelCodeObject,
+	grid [3]uint32,
+	group [3]uint16,
+	args any,
+	release kernels.FenceScope,
+) CommandID {
+	header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, release)
+	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, header))
 }
 
 func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelCodeObject,
-	grid [3]uint32, group [3]uint16, args any) Command {
+	grid [3]uint32, group [3]uint16, args any, header uint16) Command {
 	if co.KernargSegmentByteSize == 0 && args != nil {
 		panic("runtime: zero-argument kernel requires nil arguments")
 	}
@@ -46,6 +61,7 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 		key := codeKey{Queue: q, PID: ctx.PID, GPU: device, Hash: codeHash}
 		code := r.enqueueCodeUpload(key, cmd.Code, co.Data, h)
 		packet := kernels.HsaKernelDispatchPacket{
+			Header:           header,
 			GridSizeX:        grid[0],
 			GridSizeY:        grid[1],
 			GridSizeZ:        grid[2],
@@ -54,6 +70,14 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 			WorkgroupSizeZ:   group[2],
 			KernelObject:     uint64(code),
 			GroupSegmentSize: co.GroupSegmentByteSize,
+		}
+		if header != 0 {
+			packet.Setup = 1
+			for axis := 1; axis < len(grid); axis++ {
+				if grid[axis] > 1 || group[axis] > 1 {
+					packet.Setup = uint16(axis + 1)
+				}
+			}
 		}
 		if co.KernargSegmentByteSize > 0 {
 			captured := prepareLocalMemory(co, args, &packet)

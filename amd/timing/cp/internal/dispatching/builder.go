@@ -11,7 +11,7 @@ import (
 
 // A Builder can build dispatchers
 type Builder struct {
-	release func(uint64, uint64) bool
+	release func(messaging.Msg, uint64) bool
 
 	xcdPorts                       []messaging.Port
 	xcdBusy                        func() []int
@@ -84,7 +84,7 @@ func (b Builder) WithXCDDispatchPorts(ports []messaging.Port, busy func() []int)
 }
 
 // WithRelease gates the kernel response on the CP's acknowledged release.
-func (b Builder) WithRelease(f func(uint64, uint64) bool) Builder { b.release = f; return b }
+func (b Builder) WithRelease(f func(messaging.Msg, uint64) bool) Builder { b.release = f; return b }
 
 // WithRespondingPortName sets the name of the port that the dispatcher sends
 // kernel-completion responses through.

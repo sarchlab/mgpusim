@@ -19,6 +19,8 @@ BLOCK_SIZES = [32, *range(64, 1025, 64)]
 GRID_SIZES = [1, 8, 64, 512, 4096, 32768, 100000, 262144]
 CONFIGURATIONS = [(blocks, size, mode) for size in BLOCK_SIZES for mode in ["each", "end"]
                   for blocks in GRID_SIZES]
+FENCE_HEADERS = {"none": 0x502, "agent": 0xD02, "system": 0x1502}
+FENCE_CONFIGURATIONS = [(1, 128, mode, scope) for mode in ["each", "end"] for scope in FENCE_HEADERS]
 LAUNCHES = 3
 PILOT_LAUNCHES = 5
 REPETITIONS = 7
@@ -58,12 +60,16 @@ def validate_lineage(rows, launch_count):
     }
 
 
-def build(rows, launch_count=PILOT_LAUNCHES):
-    configs = configurations(launch_count)
+def build(rows, launch_count=PILOT_LAUNCHES, *, fence_sweep=False):
+    if fence_sweep and launch_count != LAUNCHES:
+        raise ValueError("the release-fence sweep uses three launches")
+    configs = FENCE_CONFIGURATIONS if fence_sweep else configurations(launch_count)
     config_set = set(configs)
     groups = defaultdict(dict)
     for row in rows:
         config = config_key(row)
+        if fence_sweep:
+            config += (row["release_fence"],)
         rep, launch = int(row["repetition"]), int(row["launch"])
         if (config not in config_set or int(row["launch_count"]) != launch_count
                 or not 1 <= rep <= REPETITIONS or not 1 <= launch <= launch_count
@@ -73,7 +79,8 @@ def build(rows, launch_count=PILOT_LAUNCHES):
 
     series = {}
     for index, config in enumerate(configs):
-        blocks, size, mode = config
+        blocks, size, mode = config[:3]
+        scope = config[3] if fence_sweep else None
         timings = [[] for _ in range(launch_count)]
         for rep in range(1, REPETITIONS + 1):
             samples = groups.get((config, rep), {})
@@ -91,20 +98,25 @@ def build(rows, launch_count=PILOT_LAUNCHES):
                         or (previous_end is None and row["gap_ns"])
                         or (previous_end is not None and int(row["gap_ns"]) != start - previous_end)):
                     raise ValueError(f"inconsistent empty-kernel trace: {config}, {rep}, {launch}")
+                if scope is not None and (int(row["header"]) != FENCE_HEADERS[scope]
+                                          or int(row["setup"]) != 1 or int(row["queue_index"]) != launch - 1):
+                    raise ValueError(f"inconsistent AQL packet: {config}, {rep}, {launch}")
                 timings[launch - 1].append(end - start)
                 previous_end, previous_id = end, dispatch_id
 
         geometry = [blocks * size, 1, 1, size, 1, 1]
         launches = [["empty_kernel()", *geometry, median(samples)] for samples in timings]
-        case = dict(case=1_900_001 + index, x=blocks, repetitions=REPETITIONS,
-                    args=[f"-num-blocks={blocks}", f"-block-size={size}",
-                          f"-launch-count={launch_count}", f"-sync-mode={mode}"],
-                    launches=launches)
+        args = [f"-num-blocks={blocks}", f"-block-size={size}", f"-launch-count={launch_count}", f"-sync-mode={mode}"]
+        parameters = dict(block_size=size, launch_count=launch_count, sync_mode=mode)
+        first_case = 1_900_001
+        if scope is not None:
+            args.append(f"-release-fence={scope}")
+            parameters["release_fence"] = scope
+            first_case = 1_901_001
+        case = dict(case=first_case + index, x=blocks, repetitions=REPETITIONS, args=args, launches=launches)
         row = series.setdefault(
-            (size, mode),
-            dict(benchmark=BENCHMARK, sample=BENCHMARK, kind="micro", axis="num_blocks",
-                 parameters=dict(block_size=size, launch_count=launch_count, sync_mode=mode),
-                 cases=[]),
+            config[1:],
+            dict(benchmark=BENCHMARK, sample=BENCHMARK, kind="micro", axis="num_blocks", parameters=parameters, cases=[]),
         )
         row["cases"].append(case)
     return list(series.values())
@@ -118,11 +130,12 @@ if __name__ == "__main__":
     parser.add_argument("--executable-sha256", required=True)
     parser.add_argument("--launch-count", type=int, choices=[LAUNCHES, PILOT_LAUNCHES], default=PILOT_LAUNCHES)
     parser.add_argument("--lineage", type=Path, help="per-repetition trace provenance CSV (.gz)")
+    parser.add_argument("--fence-sweep", action="store_true", help="build the six explicit AQL release-fence cases")
     args = parser.parse_args()
-    if bool(args.lineage) != (args.launch_count == LAUNCHES):
-        parser.error("--lineage is required for the three-launch reference only")
+    if bool(args.lineage) != (args.launch_count == LAUNCHES and not args.fence_sweep):
+        parser.error("--lineage is required only for the ordinary three-launch reference")
     with gzip.open(args.samples, "rt") as file:
-        series = build(csv.DictReader(file), args.launch_count)
+        series = build(csv.DictReader(file), args.launch_count, fence_sweep=args.fence_sweep)
     reference = {
         "series": series,
         "source_revision": args.source_revision,

@@ -18,6 +18,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
@@ -84,14 +85,20 @@ func (b *Benchmark) exec() {
 		b.BlockSize = 256
 	}
 
-	globalX := uint32(b.NumBlocks * b.BlockSize)
-	b.rt.EnqueueLaunchKernel(
-		b.Queue,
-		b.hsaco,
-		[3]uint32{globalX, 1, 1},
-		[3]uint16{uint16(b.BlockSize), 1, 1},
-		nil,
-	)
+	grid := [3]uint32{uint32(b.NumBlocks * b.BlockSize), 1, 1}
+	group := [3]uint16{uint16(b.BlockSize), 1, 1}
+	if b.ReleaseFence == "" {
+		b.rt.EnqueueLaunchKernel(b.Queue, b.hsaco, grid, group, nil)
+		return
+	}
+	scope := kernels.FenceScopeNone
+	switch b.ReleaseFence {
+	case "agent":
+		scope = kernels.FenceScopeAgent
+	case "system":
+		scope = kernels.FenceScopeSystem
+	}
+	b.rt.EnqueueLaunchKernelWithReleaseFence(b.Queue, b.hsaco, grid, group, nil, scope)
 }
 
 // Verify is a no-op: the empty kernel produces no output to check.
@@ -115,6 +122,11 @@ func (b *Benchmark) Step() error {
 		}
 		if b.SyncMode != "each" && b.SyncMode != "end" {
 			return fmt.Errorf("sync-mode must be each or end")
+		}
+		switch b.ReleaseFence {
+		case "", "none", "agent", "system":
+		default:
+			return fmt.Errorf("release-fence must be none, agent, or system")
 		}
 		b.setup()
 	}

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from build_empty_kernel_relaunch_reference import (
-    BENCHMARK, BLOCK_SIZES, CONFIGURATIONS, GRID_SIZES, LAUNCHES, PILOT_LAUNCHES,
+    BENCHMARK, BLOCK_SIZES, CONFIGURATIONS, FENCE_CONFIGURATIONS, GRID_SIZES, LAUNCHES, PILOT_LAUNCHES,
     REPETITIONS, build, validate_lineage,
 )
 import workflow
@@ -44,7 +44,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         self.assertEqual(sink.call_args.args[2][BENCHMARK]["scaling_param"], "num_blocks")
         plan = json.loads(next(line.removeprefix("batches=") for line in output.getvalue().splitlines()
                                if line.startswith("batches=")))
-        seen, legacy = [], []
+        seen, legacy, fences = [], [], []
         for bucket in plan:
             for job in bucket["jobs"]:
                 if job["sample"] != BENCHMARK:
@@ -52,7 +52,18 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
                 for series_id in job["series"].split():
                     series = reference["series"][int(series_id)]
                     for case in series["cases"]:
-                        if series["parameters"].get("launch_count") != LAUNCHES:
+                        parameters = series["parameters"]
+                        if "release_fence" in parameters:
+                            blocks = case["x"]
+                            size, mode = parameters["block_size"], parameters["sync_mode"]
+                            scope = parameters["release_fence"]
+                            fences.append((blocks, size, mode, scope))
+                            self.assertEqual(case["args"], ["-num-blocks=1", "-block-size=128",
+                                                            "-launch-count=3", f"-sync-mode={mode}",
+                                                            f"-release-fence={scope}"])
+                            self.assertEqual(len(case["launches"]), LAUNCHES)
+                            continue
+                        if parameters.get("launch_count") != LAUNCHES:
                             self.assertEqual(len(case["launches"]), 1)
                             legacy.append((case["x"], series["parameters"]["block_size"]))
                             continue
@@ -73,8 +84,29 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         self.assertCountEqual(seen, [(blocks, size, mode)
                                      for blocks in GRID_SIZES for size in BLOCK_SIZES for mode in ["each", "end"]])
         self.assertEqual(len(seen), 272)
+        self.assertCountEqual(fences, FENCE_CONFIGURATIONS)
         self.assertCountEqual(legacy, [(blocks, size)
                                        for blocks in [*GRID_SIZES, 500000, 1000000, 2097152] for size in BLOCK_SIZES])
+
+    def test_explicit_fence_reference_matches_packet_trace(self):
+        source, = [path for path in workflow.REFERENCES if path.name == "mi300x-empty-kernel-release-fence.json.gz"]
+        with gzip.open(source, "rt") as stream:
+            archive = json.load(stream)
+        sample_file = source.with_name(archive["raw_input"]["name"])
+        self.assertEqual(hashlib.sha256(sample_file.read_bytes()).hexdigest(), archive["raw_input"]["sha256"])
+        with gzip.open(sample_file, "rt") as stream:
+            samples = list(csv.DictReader(stream))
+        self.assertEqual(len(samples), len(FENCE_CONFIGURATIONS) * LAUNCHES * REPETITIONS)
+        self.assertEqual(build(samples, LAUNCHES, fence_sweep=True), archive["series"])
+        for row in archive["series"]:
+            case, = row["cases"]
+            simulated = [("empty_kernel", *hw[1:-1], 20 + i) for i, hw in enumerate(case["launches"])]
+            points = workflow.case_points(row, case, dict(status="complete", launches=simulated))
+            self.assertEqual([p["values"]["mgpusim"] for p in points], [20, 21, 22])
+            self.assertEqual([p["values"]["mi300x"] for p in points], [r[-1] for r in case["launches"]])
+        samples[0] = {**samples[0], "header": "0"}
+        with self.assertRaisesRegex(ValueError, "inconsistent AQL packet"):
+            build(samples, LAUNCHES, fence_sweep=True)
 
     def test_prior_five_launch_input_can_still_be_read(self):
         rows = []

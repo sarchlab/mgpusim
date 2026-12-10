@@ -20,6 +20,7 @@ type State struct {
 	BlockSize        int
 	LaunchCount      int
 	SyncMode         string
+	ReleaseFence     string
 	UseUnifiedMemory bool
 }
 
