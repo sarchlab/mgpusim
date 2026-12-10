@@ -37,7 +37,7 @@ def build(rows):
                               args=[f"-array-bytes={n}", f"-condition={condition}"],
                               setup_launches=[[k, *GEOMETRY] for k in prep],
                               launches=[[READ, *GEOMETRY, median(ns) if len(ns) == 7 else None]]))
-        # A single-lane 4 GiB scan executes over a billion serialized loads.
+        # A single-lane 4 GiB scan executes 33,554,432 serialized loads.
         # Large cases receive their own CI budget so later sizes can start.
         small = [case for case in cases if case["x"] <= 1 << 20]
         batches = [small] + [[case] for case in cases[len(small):]]
