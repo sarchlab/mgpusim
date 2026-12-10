@@ -9,7 +9,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from build_empty_kernel_relaunch_reference import BENCHMARK, CONFIGURATIONS, LAUNCHES, REPETITIONS, build
+from build_empty_kernel_relaunch_reference import BENCHMARK, REPETITIONS, build
+from build_empty_kernel_relaunch_reference import PILOT_CONFIGURATIONS as CONFIGURATIONS
+from build_empty_kernel_relaunch_reference import PILOT_LAUNCHES as LAUNCHES
 import workflow
 
 
