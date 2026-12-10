@@ -9,9 +9,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from build_empty_kernel_relaunch_reference import BENCHMARK, REPETITIONS, build
-from build_empty_kernel_relaunch_reference import PILOT_CONFIGURATIONS as CONFIGURATIONS
-from build_empty_kernel_relaunch_reference import PILOT_LAUNCHES as LAUNCHES
+from build_empty_kernel_relaunch_reference import (
+    BENCHMARK, BLOCK_SIZES, CONFIGURATIONS, GRID_SIZES, LAUNCHES, PILOT_LAUNCHES,
+    REPETITIONS, build, validate_lineage,
+)
 import workflow
 
 
@@ -27,7 +28,14 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         with gzip.open(sample_file, "rt") as stream:
             samples = list(csv.DictReader(stream))
         self.assertEqual(len(samples), len(CONFIGURATIONS) * LAUNCHES * REPETITIONS)
-        self.assertEqual(build(samples), archive["series"])
+        self.assertEqual(build(samples, LAUNCHES), archive["series"])
+        lineage = archive["lineage"]
+        lineage_file = source.with_name(lineage["name"])
+        self.assertEqual(hashlib.sha256(lineage_file.read_bytes()).hexdigest(), lineage["sha256"])
+        with gzip.open(lineage_file, "rt") as stream:
+            counts = validate_lineage(csv.DictReader(stream), LAUNCHES)
+        self.assertEqual(counts, {k: lineage[k] for k in counts})
+        self.assertGreater(counts["prefix_repetitions"], 0)
         reference = workflow.read_reference(paths)
         args = argparse.Namespace(benchmark=None, tag="", run_id="test-empty-relaunch", version="test", revision="test")
         with patch.object(workflow.report_db, "dsn"), patch.object(workflow.report_db, "open_run") as sink:
@@ -36,7 +44,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         self.assertEqual(sink.call_args.args[2][BENCHMARK]["scaling_param"], "num_blocks")
         plan = json.loads(next(line.removeprefix("batches=") for line in output.getvalue().splitlines()
                                if line.startswith("batches=")))
-        seen = []
+        seen, legacy = [], []
         for bucket in plan:
             for job in bucket["jobs"]:
                 if job["sample"] != BENCHMARK:
@@ -46,14 +54,42 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
                     for case in series["cases"]:
                         if series["parameters"].get("launch_count") != LAUNCHES:
                             self.assertEqual(len(case["launches"]), 1)
+                            legacy.append((case["x"], series["parameters"]["block_size"]))
                             continue
-                        seen.append((case["x"], series["parameters"]["block_size"], series["parameters"]["sync_mode"]))
+                        blocks, size, mode = case["x"], series["parameters"]["block_size"], series["parameters"]["sync_mode"]
+                        seen.append((blocks, size, mode))
+                        self.assertEqual(case["args"], [f"-num-blocks={blocks}", f"-block-size={size}",
+                                                       "-launch-count=3", f"-sync-mode={mode}"])
                         self.assertEqual(len(case["launches"]), LAUNCHES)
+                        self.assertTrue(all(r[:-1] == ["empty_kernel()", blocks * size, 1, 1, size, 1, 1]
+                                            for r in case["launches"]))
                         simulated = [("empty_kernel", *hw[1:-1], 20 + i)
                                      for i, hw in enumerate(case["launches"])]
                         points = workflow.case_points(series, case, dict(status="complete", launches=simulated))
-                        self.assertEqual([p["values"]["mgpusim"] for p in points], list(range(20, 25)))
+                        self.assertEqual([p["values"]["mgpusim"] for p in points], list(range(20, 20 + LAUNCHES)))
                         self.assertEqual([p["values"]["mi300x"] for p in points], [r[-1] for r in case["launches"]])
                         incomplete = workflow.case_points(series, case, dict(status="complete", launches=simulated[:-1]))
                         self.assertTrue(all(p["values"]["mgpusim"] is None for p in incomplete))
-        self.assertCountEqual(seen, CONFIGURATIONS)
+        self.assertCountEqual(seen, [(blocks, size, mode)
+                                     for blocks in GRID_SIZES for size in BLOCK_SIZES for mode in ["each", "end"]])
+        self.assertEqual(len(seen), 272)
+        self.assertCountEqual(legacy, [(blocks, size)
+                                       for blocks in [*GRID_SIZES, 500000, 1000000, 2097152] for size in BLOCK_SIZES])
+
+    def test_prior_five_launch_input_can_still_be_read(self):
+        rows = []
+        for blocks, size in [(1, 128), (2, 256)]:
+            for mode in ["each", "end"]:
+                for rep in range(1, REPETITIONS + 1):
+                    for launch in range(1, PILOT_LAUNCHES + 1):
+                        start = launch * 100
+                        rows.append(dict(num_blocks=blocks, block_size=size, sync_mode=mode,
+                                         repetition=rep, launch_count=PILOT_LAUNCHES, launch=launch,
+                                         start_ns=start, end_ns=start + 20, duration_ns=20,
+                                         gap_ns="" if launch == 1 else 80, dispatch_id=launch,
+                                         queue_id="queue", agent_id="device"))
+        series = build(rows)
+        self.assertEqual(len(series), 4)
+        self.assertTrue(all(len(s["cases"]) == 1 and len(s["cases"][0]["launches"]) == 5 for s in series))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            build(rows[:-1])
