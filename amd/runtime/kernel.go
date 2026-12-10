@@ -48,6 +48,8 @@ func (r *Runtime) EnqueueLaunchKernelWithReleaseFence(
 // The code object must contain the full image in Data, with the entry given by
 // KernelCodeEntryByteOffset. Equal image bytes share a GPU allocation within a
 // queue even when the entry point and its metadata differ.
+// The AQL header records both fence scopes. The timing platform decides which
+// fence effects to model.
 func (r *Runtime) EnqueueLaunchKernelWithSharedImage(
 	q CommandQueue,
 	co *insts.KernelCodeObject,

@@ -226,3 +226,26 @@ objects. The 88 read-instruction bytes have SHA-256
 `e3a7759a202daec1ec68169106ec6d728f3cd6149c18b0b8c2b4c89dd5b8d547`,
 and the 64 write-instruction bytes have SHA-256
 `549c13142aa085d938f08ec17d916bf0816053eeee8e10a61c73de5d217548c4`.
+
+### Instruction startup and code-region chase
+
+Use a separate checkout of [GPU Benchmarks at 13614de](https://github.com/sarchlab/gpu_benchmarks/tree/13614de293eb4c044995b8d6af3ccefd38d8f68f).
+From the MGPUSim root, rebuild both linked images with ROCm 10.2.0 and
+compare them with the embedded copies used to pair against the MI300X traces.
+
+```sh
+git -C "$GPU_BENCHMARKS" rev-parse HEAD # 13614de293eb4c044995b8d6af3ccefd38d8f68f
+for sample in instruction_startup instruction_page_chase; do
+  make -B -C "$GPU_BENCHMARKS/tier1/$sample/hip" PLATFORM=rocm \
+    ROCM_PATH=/opt/rocm/core-10.2 "$sample.hsaco" check-isa
+done
+
+cmp "$GPU_BENCHMARKS/tier1/instruction_startup/hip/instruction_startup.hsaco" \
+  amd/benchmarks/microbench/instructionstartup/instruction_startup.hsaco
+cmp "$GPU_BENCHMARKS/tier1/instruction_page_chase/hip/instruction_page_chase.hsaco" \
+  amd/benchmarks/microbench/instructionpointerchase/instruction_page_chase.hsaco
+sha256sum -c - <<'HASHES'
+9d4e9e82d328d9b85458a00cc68bea9aa11e7275970820ad1cb6eabc93fe93cf  amd/benchmarks/microbench/instructionstartup/instruction_startup.hsaco
+caee234638429b66efaa7608e4b6fb089fadcaaaef762b577b6e9c2ebea1433f  amd/benchmarks/microbench/instructionpointerchase/instruction_page_chase.hsaco
+HASHES
+```
