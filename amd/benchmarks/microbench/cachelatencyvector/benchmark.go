@@ -24,6 +24,7 @@ type Parameters struct {
 	ArrayBytes, CachelineBytes int
 	MeasureLaps, NumAccesses   int // zero NumAccesses derives the timed length
 	ActiveLanes, Seed          int
+	InitialState, CopyTarget   string
 }
 
 // DefaultParameters matches an upstream run without parameter overrides.
@@ -43,6 +44,14 @@ func (p Parameters) validate() error {
 	if p.MeasureLaps < 1 || uint64(p.MeasureLaps) > math.MaxUint32 ||
 		p.NumAccesses < 0 || uint64(p.NumAccesses) > math.MaxUint32 || p.Seed < 0 || uint64(p.Seed) > math.MaxUint32 {
 		return fmt.Errorf("require positive uint32 measure-laps and uint32 num-accesses and seed")
+	}
+	if p.InitialState != "" || p.CopyTarget != "" {
+		if (p.InitialState != "gpu_written" && p.InitialState != "swept") || (p.CopyTarget != "same" && p.CopyTarget != "other") {
+			return fmt.Errorf("overwrite requires initial-state gpu_written or swept and copy-target same or other")
+		}
+		if p.ActiveLanes != 1 || p.CachelineBytes != 128 || p.ArrayBytes%(256*128) != 0 || p.NumAccesses < 1 {
+			return fmt.Errorf("overwrite requires one lane, 128-byte spacing, a multiple of 32 KiB, and explicit num-accesses")
+		}
 	}
 	return nil
 }
@@ -121,15 +130,16 @@ func (b *Benchmark) submit() error {
 		chain[ordinal*spacing/4] = order[(i+1)%nodes] * spacing
 	}
 	chainAddr := alloc(b.Context, uint64(b.ArrayBytes))
-	b.Upload(b.rt, b.Queue, chainAddr, chain)
-	output := make([]uint32, 2*b.ActiveLanes)
-	for i := range output {
-		output[i] = math.MaxUint32
-	}
-	b.Result = alloc(b.Context, uint64(len(output)*4))
-	b.Upload(b.rt, b.Queue, b.Result, output)
-
 	primer, timed := b.lengths(nodes)
+	if b.InitialState == "" {
+		b.Upload(b.rt, b.Queue, chainAddr, chain)
+		b.initOutput(alloc)
+	} else {
+		if err := b.prepareOverwrite(alloc, chainAddr, chain); err != nil {
+			return err
+		}
+		primer = timed
+	}
 	for i, count := range [2]uint32{primer, timed} {
 		b.Expected[i] = order[count%uint32(nodes)] * spacing
 		args := kernelArgs{chainAddr, order[0] * spacing, count, b.Result + gpuruntime.Ptr(i*b.ActiveLanes*4)}
@@ -137,6 +147,15 @@ func (b *Benchmark) submit() error {
 			[3]uint16{uint16(b.ActiveLanes), 1, 1}, &args)
 	}
 	return nil
+}
+
+func (b *Benchmark) initOutput(alloc func(gpuruntime.Context, uint64) gpuruntime.Ptr) {
+	output := make([]uint32, 2*b.ActiveLanes)
+	for i := range output {
+		output[i] = math.MaxUint32
+	}
+	b.Result = alloc(b.Context, uint64(len(output)*4))
+	b.Upload(b.rt, b.Queue, b.Result, output)
 }
 
 func (b *Benchmark) verify() error {
@@ -147,11 +166,11 @@ func (b *Benchmark) verify() error {
 	for lane := 0; lane < b.ActiveLanes; lane++ {
 		primer, measured := output[lane], output[b.ActiveLanes+lane]
 		if primer != b.Expected[0] || measured != b.Expected[1] {
-			return fmt.Errorf("lane %d terminal offset mismatch: primer %d (want %d), measured %d (want %d)",
+			return fmt.Errorf("lane %d terminal offset mismatch: first %d (want %d), second %d (want %d)",
 				lane, primer, b.Expected[0], measured, b.Expected[1])
 		}
 	}
-	log.Printf("Passed! %d lane(s), primer offset %d, measured offset %d", b.ActiveLanes, b.Expected[0], b.Expected[1])
+	log.Printf("Passed! %d lane(s), first offset %d, second offset %d", b.ActiveLanes, b.Expected[0], b.Expected[1])
 	return nil
 }
 

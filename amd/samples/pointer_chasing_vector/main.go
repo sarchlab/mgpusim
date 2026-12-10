@@ -25,6 +25,8 @@ func main() {
 		p.NumAccesses = int(n)
 		return nil
 	})
+	flag.StringVar(&p.InitialState, "initial-state", "", "Overwrite preparation: gpu_written or swept.")
+	flag.StringVar(&p.CopyTarget, "copy-target", "", "Overwrite A (same) or B (other); both probes read A.")
 	flag.Parse()
 
 	config := sample.ParseConfig()

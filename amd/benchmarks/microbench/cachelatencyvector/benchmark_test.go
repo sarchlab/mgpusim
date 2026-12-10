@@ -1,6 +1,10 @@
 package cachelatencyvector
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/internal/pointerchase"
 	"path/filepath"
 	"testing"
 
@@ -71,5 +75,48 @@ func TestRestoreSubmittedVectorChase(t *testing.T) {
 	}
 	if b.Expected != [2]uint32{3456, 1472} || !b.IsEnded() {
 		t.Fatalf("terminal offsets %v, ended %v", b.Expected, b.IsEnded())
+	}
+}
+
+func TestOverwriteChainMatchesHIP(t *testing.T) {
+	const count = (80 << 20) / 128
+	order := pointerchase.ShuffledOrdinals(count, 42)
+	packed := make([]byte, count*4)
+	for i, node := range order {
+		binary.LittleEndian.PutUint32(packed[int(node)*4:], order[(i+1)%count]*128)
+	}
+	// GNU libstdc++ std::shuffle(mt19937(42)), as used by the measured HIP executable.
+	if got := fmt.Sprintf("%x", sha256.Sum256(packed)); got != "3dd388e4ab9749502f2ddcce03e0a07e22eaf5a97cf26b7d5d64b14b52969cf8" {
+		t.Fatalf("successor table SHA-256 = %s", got)
+	}
+}
+
+func TestOverwriteProbesFollowPreparedRing(t *testing.T) {
+	for _, target := range []string{"same", "other"} {
+		t.Run(target, func(t *testing.T) {
+			s := sim.MakeBuilder().Build()
+			rt := emusystem.MakeBuilder().WithSimulation(s).WithNumGPUs(1).WithArchitecture(arch.CDNA3).Build()
+			b := NewBenchmark(rt)
+			b.Arch, b.ArrayBytes, b.CachelineBytes, b.NumAccesses = arch.CDNA3, 32768, 128, 31
+			b.InitialState, b.CopyTarget = "gpu_written", target
+			b.SelectGPU([]int{1})
+			b.SetVerification(true)
+			r := runner.New(s, rt)
+			r.AddBenchmark(b)
+			if err := s.Initialize(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := s.Terminate(); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := r.Run(); err != nil {
+				t.Fatal(err)
+			}
+			if b.Expected != [2]uint32{9216, 9216} {
+				t.Fatal(b.Expected)
+			}
+		})
 	}
 }

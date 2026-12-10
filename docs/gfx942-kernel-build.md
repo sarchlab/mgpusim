@@ -206,3 +206,23 @@ The bytes between each ELF symbol pair `_binary_<name>_hsaco_start` and
 checked-in object byte for byte, including the previously embedded read.
 The [measurement manifest](../gpu_perf_scripts/calibration/release/mi300x-h2d-overwrite-measured-elf.json)
 records the source executable digest, individual sizes and digests.
+
+### Single-lane vector pointer chase after H2D overwrite
+
+The overwrite variant runs the existing vector chase twice. Its setup kernel
+writes one 128-byte node per work-item. Both gfx942 objects are built using
+ROCm 10.2. Rebuild the setup from [the GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/476dd471ec24eb971f70b2f57382077ce5b24809/tier1/pointer_chasing_vector_overwrite/hip).
+
+```sh
+make -B -C "$GPU_BENCHMARKS/tier1/pointer_chasing_vector_overwrite/hip" \
+  PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 pointer_chase_prepare.hsaco
+cmp "$GPU_BENCHMARKS/tier1/pointer_chasing_vector_overwrite/hip/pointer_chase_prepare.hsaco" \
+  amd/benchmarks/microbench/cachelatencyvector/pointer_chase_prepare.hsaco
+```
+
+The measured host program was compiled with ROCm 7.2.4. The simulator-loaded
+instruction bytes and all parsed dispatch metadata fields match the hardware
+build for each symbol. The setup's 140 instruction bytes hash to
+`885ffd780ce1c83ba83ae0172a87992873ce0152a9f5ccf7eaaf78af53a60a0a`
+and the chase's 68 bytes to
+`8d0f37e32440513c87850d8209aab3548590007acc8e6c72867a4240b97cb7a1`.
