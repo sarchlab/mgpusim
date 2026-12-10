@@ -456,7 +456,7 @@ def case_points(series, case, result):
             point["statuses"] = {"mgpusim": status}
         if real[-1] is None:
             point.setdefault("statuses", {})["mi300x"] = {
-                "state": "unsupported", "reason": "Awaiting seven verified MI300X hardware repetitions."
+                "state": "unsupported", "reason": "No verified MI300X hardware median."
             }
         points.append(point)
     return points
@@ -473,7 +473,8 @@ def report_case(series_id, case, result, points, log):
     """Print the status of a case and, unless it is complete, why."""
     line = f"series {series_id}, x={case['x']}: {result['status']}"
     reason = result.get("reason") or next(
-        (point["statuses"]["mgpusim"]["reason"] for point in points if "statuses" in point), None
+        (status["mgpusim"]["reason"] for point in points
+         if "mgpusim" in (status := point.get("statuses", {}))), None
     )
     print(f"{line}: {reason}" if reason else line, flush=True)
     if reason and log.is_file():

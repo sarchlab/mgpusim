@@ -1,11 +1,13 @@
+from contextlib import redirect_stdout
 import csv
+import io
 import gzip
 import json
 from pathlib import Path
 import unittest
 
 from build_sequential_scan_reference import CONDITIONS, GEOMETRY, READ, SIZES, SAMPLE, build
-from workflow import REFERENCES, case_points, matrix_jobs, read_reference
+from workflow import REFERENCES, case_points, matrix_jobs, read_reference, report_case
 
 
 class SequentialScanTest(unittest.TestCase):
@@ -35,6 +37,15 @@ class SequentialScanTest(unittest.TestCase):
                     self.assertIsNone(missing["values"]["mgpusim"])
         self.assertEqual(seen, {(c, n) for c in CONDITIONS for n in SIZES})
         self.assertEqual(len(seen), 78)
+
+    def test_completed_simulation_reports_when_hardware_median_is_missing(self):
+        series = build([])[0]
+        case = series["cases"][0]
+        result = dict(status="complete", launches=[[READ, *GEOMETRY, 333]])
+        points = case_points(series, case, result)
+        with redirect_stdout(io.StringIO()) as output:
+            report_case(1, case, result, points, Path("unused.log"))
+        self.assertEqual(output.getvalue().strip(), "series 1, x=4096: complete")
 
     def test_only_seven_repetitions_form_a_reference(self):
         rows = [dict(condition="after_h2d", size_bytes=4096, num_dwords=1024, repetition=i, duration_ns=i)
