@@ -218,7 +218,9 @@ make -B PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 sequential_scan_read.hsaco s
 ```
 
 MGPUSim loads the two objects in `amd/benchmarks/microbench/sequentialscan`.
-The hardware measurement executable contains a ROCm 7.2.4 build. The
+The [overwrite controls](https://github.com/sarchlab/gpu_benchmarks/tree/c426ca2ca97e0dd408bdce49ddc7a8d69ce781a3/tier1/sequential_memory_scan/hip)
+use these byte-identical objects on hardware. The original three conditions
+were measured with a ROCm 7.2.4 build. The
 instruction bytes and all parsed dispatch descriptors match the ROCm 10.2
 objects. The 88 read-instruction bytes have SHA-256
 `e3a7759a202daec1ec68169106ec6d728f3cd6149c18b0b8c2b4c89dd5b8d547`,
