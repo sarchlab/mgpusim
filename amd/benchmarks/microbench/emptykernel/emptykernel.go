@@ -18,6 +18,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
@@ -32,6 +33,12 @@ type Benchmark struct {
 
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
+
+var releaseFences = map[string]kernels.FenceScope{
+	"none":   kernels.FenceScopeNone,
+	"agent":  kernels.FenceScopeAgent,
+	"system": kernels.FenceScopeSystem,
+}
 
 // NewBenchmark returns a new empty_kernel benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
@@ -84,14 +91,13 @@ func (b *Benchmark) exec() {
 		b.BlockSize = 256
 	}
 
-	globalX := uint32(b.NumBlocks * b.BlockSize)
-	b.rt.EnqueueLaunchKernel(
-		b.Queue,
-		b.hsaco,
-		[3]uint32{globalX, 1, 1},
-		[3]uint16{uint16(b.BlockSize), 1, 1},
-		nil,
-	)
+	grid := [3]uint32{uint32(b.NumBlocks * b.BlockSize), 1, 1}
+	group := [3]uint16{uint16(b.BlockSize), 1, 1}
+	if b.ReleaseFence == "" {
+		b.rt.EnqueueLaunchKernel(b.Queue, b.hsaco, grid, group, nil)
+		return
+	}
+	b.rt.EnqueueLaunchKernelWithReleaseFence(b.Queue, b.hsaco, grid, group, nil, releaseFences[b.ReleaseFence])
 }
 
 // Verify is a no-op: the empty kernel produces no output to check.
@@ -115,6 +121,9 @@ func (b *Benchmark) Step() error {
 		}
 		if b.SyncMode != "each" && b.SyncMode != "end" {
 			return fmt.Errorf("sync-mode must be each or end")
+		}
+		if _, ok := releaseFences[b.ReleaseFence]; b.ReleaseFence != "" && !ok {
+			return fmt.Errorf("release-fence must be none, agent, or system")
 		}
 		b.setup()
 	}

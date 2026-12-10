@@ -7,6 +7,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
+	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
@@ -116,7 +117,9 @@ func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
 		WithWGScalingThreshold(comp.Spec.WGScalingThreshold)
 
 	if comp.Spec.WritebackL2OnKernelCompletion {
-		builder = builder.WithRelease(func(id, task uint64) bool { return comp.Middlewares.Control.releaseKernel(id, task) })
+		builder = builder.WithRelease(func(req messaging.Msg, task uint64) bool {
+			return comp.Middlewares.Control.releaseDispatch(req, task)
+		})
 	}
 	if comp.Spec.ConstantKernelOverhead > 0 {
 		builder = builder.WithConstantKernelOverhead(
