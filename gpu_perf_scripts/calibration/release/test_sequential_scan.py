@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import csv
+import hashlib
 import io
 import gzip
 import json
@@ -14,7 +15,7 @@ class SequentialScanTest(unittest.TestCase):
     def test_default_release_runs_all_sizes_histories_and_final_read(self):
         ref = read_reference(REFERENCES)
         jobs = [job for job in matrix_jobs(ref, "") if job["sample"] == SAMPLE]
-        seen = set()
+        seen, case_ids = set(), set()
         for job in jobs:
             ids = job["series"].split()
             self.assertEqual(len(ids), 1)
@@ -24,6 +25,9 @@ class SequentialScanTest(unittest.TestCase):
                 key = condition, case["x"]
                 self.assertNotIn(key, seen)
                 seen.add(key)
+                self.assertNotIn(case["case"], case_ids)
+                case_ids.add(case["case"])
+                self.assertEqual(case["args"], [f"-array-bytes={case['x']}", f"-condition={condition}"])
                 prep = [[k, *GEOMETRY, 100] for k in CONDITIONS[condition]]
                 target = [READ, *GEOMETRY, 333]
                 point, = case_points(series, case, dict(status="complete", launches=prep + [target]))
@@ -36,7 +40,7 @@ class SequentialScanTest(unittest.TestCase):
                     missing, = case_points(series, case, dict(status="complete", launches=[target]))
                     self.assertIsNone(missing["values"]["mgpusim"])
         self.assertEqual(seen, {(c, n) for c in CONDITIONS for n in SIZES})
-        self.assertEqual(len(seen), 78)
+        self.assertEqual(len(seen), 156)
 
     def test_completed_simulation_reports_when_hardware_median_is_missing(self):
         series = build([])[0]
@@ -59,10 +63,13 @@ class SequentialScanTest(unittest.TestCase):
 
     def test_checked_in_reference_rebuilds(self):
         directory = Path(__file__).parent
-        with gzip.open(directory / "mi300x-sequential-scan.json.gz", "rt") as f:
-            archive = json.load(f)
-        rows = []
-        if "raw_input" in archive:
-            with gzip.open(directory / archive["raw_input"]["name"], "rt") as f:
-                rows = list(csv.DictReader(f))
-        self.assertEqual(build(rows), archive["series"])
+        for suffix in ("", "-controls"):
+            with gzip.open(directory / f"mi300x-sequential-scan{suffix}.json.gz", "rt") as f:
+                archive = json.load(f)
+            rows = []
+            if "raw_input" in archive:
+                path = directory / archive["raw_input"]["name"]
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), archive["raw_input"]["sha256"])
+                with gzip.open(path, "rt") as f:
+                    rows = list(csv.DictReader(f))
+            self.assertEqual(build(rows, controls=bool(suffix)), archive["series"])
