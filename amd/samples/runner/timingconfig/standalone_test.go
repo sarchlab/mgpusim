@@ -121,12 +121,14 @@ func buildStandaloneGPU(
 
 	conn := directconnection.NewConnection("InterDeviceConn", s, timing.GHz)
 	conn.BindPort(mmuComp.Ports.Top)
-	memory := modeling.MakeBuilder[*simplebankedmemory.Comp](R9NanoHostMemorySpec().bankedSpec()).WithSimulation(s).WithResources(simplebankedmemory.Resources{Storage: storage}).Build("CPU.Memory")
+	memory := modeling.MakeBuilder[*simplebankedmemory.Comp](R9NanoHostMemorySpec().bankedSpec()).
+		WithSimulation(s).WithResources(simplebankedmemory.Resources{Storage: storage}).
+		Build("CPU.Memory")
 	conn.BindPort(port(memory, "Top"))
 	port(memory, "Control")
 
 	// A caller connects either every port that the GPU hands out, or only
-	// the ports that a GPU had before page migration.
+	// the required ports for user copies and kernels.
 	external := gpu.ExternalPorts()
 	if basePortsOnly {
 		external = append([]messaging.Port{
@@ -214,7 +216,7 @@ func copyKernel(
 // own, with the configuration that they needed before page migration and no
 // WithPageMigration: such a GPU has nothing to copy pages from, so it has no
 // migration mover, and every port that it hands out is a port. Whether the caller
-// connects all of them or only the ports that a GPU had before, a host
+// connects all of them or only the required ports, a host
 // uploads to the GPU, a kernel runs on it, and the host downloads the result.
 func TestAGPUBuiltOnItsOwnNeedsNoPageMigrationConfiguration(t *testing.T) {
 	for _, g := range gpuTypes {

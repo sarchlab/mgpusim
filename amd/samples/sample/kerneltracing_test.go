@@ -142,3 +142,14 @@ func TestWorkgroupReportSelectsOnlyReceivingCURequests(t *testing.T) {
 		t.Fatal("an outgoing request was selected")
 	}
 }
+
+func TestInternalCopiesAreExcludedFromKernelTiming(t *testing.T) {
+	g := gomega.NewWithT(t)
+	selection := tasks.Selection{PortBuffer: kernelTimingBuffer, Start: kernelTimingTask}
+	s, _, processor := buildKernelTimingSystem(t, selection)
+	port := processor.Ports.ToDriver
+	internal := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{InternalCopy: true}}
+	g.Expect(selection.PortBuffer(port, internal, true)).To(gomega.BeFalse())
+	g.Expect(s.TaskTracker().StartReqIn(processor, internal)).To(gomega.BeZero())
+	g.Expect(isApplicationLaunch(tasks.Task{What: launchKernelRequest, Detail: internal})).To(gomega.BeFalse())
+}

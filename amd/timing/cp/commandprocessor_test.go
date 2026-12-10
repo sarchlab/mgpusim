@@ -280,7 +280,8 @@ var _ = Describe("CommandProcessor", func() {
 	It("should return a fixed size acknowledgement for device-to-host copies", func() {
 		req := messaging.Msg{ID: cp.NewID(),
 			Src: driverPort,
-			Dst: toDriver.AsRemote(), Payload: protocol.HostCopyReq{Direction: protocol.DeviceToHost, DeviceAddress: 0x1000, ByteSize: 128}}
+			Dst: toDriver.AsRemote(), Payload: protocol.HostCopyReq{
+				Direction: protocol.DeviceToHost, DeviceAddress: 0x1000, ByteSize: 128}}
 
 		toDriver.Deliver(req)
 

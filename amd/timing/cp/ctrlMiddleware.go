@@ -560,7 +560,9 @@ func (m *ctrlMiddleware) execCopyStep(step int, copyReq protocol.FlushReq) int {
 	span := memcontrolprotocol.AddressRange{Start: copyReq.Address, End: copyReq.Address + copyReq.ByteSize}
 	issue := func(dsts []messaging.RemotePort, command memcontrolprotocol.Command) int {
 		for _, dst := range dsts {
-			s.PendingCacheReqs = append(s.PendingCacheReqs, messaging.Msg{ID: m.comp.NewID(), Src: m.toCaches().AsRemote(), Dst: dst, Payload: memcontrolprotocol.Req{Command: command, HasRange: true, Range: span}})
+			s.PendingCacheReqs = append(s.PendingCacheReqs, messaging.Msg{
+				ID: m.comp.NewID(), Src: m.toCaches().AsRemote(), Dst: dst,
+				Payload: memcontrolprotocol.Req{Command: command, HasRange: true, Range: span}})
 		}
 		return len(dsts)
 	}

@@ -40,9 +40,6 @@ func (m *executionMW) Tick() bool {
 		m.startTask(e)
 		switch cmd.Kind {
 		case gpuruntime.LaunchKernel:
-			if len(c.Spec.PageTables) != 0 {
-				c.State.PageTables.Dispatched[r.QueuePID(q)] = true
-			}
 			m.launch(e)
 		case gpuruntime.CopyH2D, gpuruntime.CopyD2H:
 			m.copyUnlessMigrating(len(c.State.Executing) - 1)
@@ -117,6 +114,9 @@ func (m *executionMW) launch(e *Execution) {
 	r := c.Resources.Runtime
 	pid := r.QueuePID(e.Queue)
 	cmd := &e.Command
+	if len(c.Spec.PageTables) != 0 {
+		c.State.PageTables.Dispatched[pid] = true
+	}
 	totalCU := 0
 	for _, gpu := range cmd.GPUs {
 		totalCU += r.DeviceCUCount(gpu)
@@ -128,7 +128,7 @@ func (m *executionMW) launch(e *Execution) {
 		uint64((p.GridSizeZ-1)/uint32(p.WorkgroupSizeZ)+1)
 	for i, gpu := range cmd.GPUs {
 		req := protocol.LaunchKernelReq{
-			PID:           pid,
+			PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
 			CodeObject:    cmd.Code.Metadata(),
 			Packet:        cmd.Packets[i].Packet,
 			PacketAddress: uint64(cmd.PacketAddresses[i]),

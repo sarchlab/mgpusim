@@ -17,7 +17,8 @@ type FlushReq struct {
 // Executable bytes live at Packet.KernelObject in the PID address space; only
 // launch metadata crosses the driver boundary.
 type LaunchKernelReq struct {
-	PID vm.PID
+	InternalCopy bool // Driver dispatch, excluded from application kernel timing.
+	PID          vm.PID
 
 	Packet        kernels.HsaKernelDispatchPacket
 	PacketAddress uint64

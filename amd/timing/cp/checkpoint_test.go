@@ -57,7 +57,8 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 		change(&spec)
 	}
 	cpBuilder := MakeBuilder().WithSimulation(s).WithSpec(spec).WithMonitor(monitor)
-	names := []string{"ToDriver", "ToCUs", "ToHostMover", "ToCaches", "ToRDMA", "ToTranslation", "ToDataMover", "PageMigration"}
+	names := []string{"ToDriver", "ToCUs", "ToHostMover", "ToCaches", "ToRDMA",
+		"ToTranslation", "ToDataMover", "PageMigration"}
 	if spec.WritebackL2OnKernelCompletion {
 		d := xcd.NewDirectory(s, "Directory", spec.NumDies, 128, 128)
 		for die := range spec.NumDies {

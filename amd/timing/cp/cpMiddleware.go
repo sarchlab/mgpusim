@@ -31,7 +31,7 @@ func (m *cpMiddleware) Tick() bool {
 
 	madeProgress = m.tickDispatchers() || madeProgress
 	madeProgress = m.processReqFromDriver() || madeProgress
-	madeProgress = m.processRspFromDMA() || madeProgress
+	madeProgress = m.processRspFromHostMover() || madeProgress
 
 	return madeProgress
 }
@@ -75,7 +75,7 @@ func (m *cpMiddleware) processReqFromDriver() bool {
 	return false
 }
 
-func (m *cpMiddleware) processRspFromDMA() bool {
+func (m *cpMiddleware) processRspFromHostMover() bool {
 	msg, ok := m.toHostMover().PeekIncoming()
 	if !ok {
 		return false
@@ -101,12 +101,11 @@ func (m *cpMiddleware) processMemCopyRsp(rsp messaging.Msg) bool {
 		panic("cp: unknown host move response")
 	}
 	delete(m.comp.State.HostCopies, rsp.RspTo)
-	originalMeta := originalReq
 
 	rspToDriver := messaging.Msg{ID: m.comp.NewID(),
 		Src:   m.toDriver().AsRemote(),
-		Dst:   originalMeta.Src,
-		RspTo: originalMeta.ID, Payload: protocol.GeneralRsp{},
+		Dst:   originalReq.Src,
+		RspTo: originalReq.ID, Payload: protocol.GeneralRsp{},
 		TrafficBytes: 4}
 
 	m.toDriver().Send(rspToDriver)

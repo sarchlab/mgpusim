@@ -352,7 +352,7 @@ func (b Builder) WithDriverPort(
 
 // WithPageMigration sets how the GPU takes part in page migration: the
 // access counters of its RDMA engine and its data mover. It is optional: a
-// GPU that is built without it counts nothing and has no data mover.
+// GPU that is built without it counts nothing and has no migration mover.
 func (b Builder) WithPageMigration(
 	cfg gpubuilder.PageMigrationConfig,
 ) gpubuilder.GPUBuilder {
@@ -578,8 +578,8 @@ func (b *Builder) connectL2AndMALL() {
 
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
 
-	// Page copies go around the L2 on both ends but, like every other
-	// memory access, through the MALL: the data mover of this GPU writes
+	// Page copies go around the L2 on both ends but still go
+	// through the MALL: the data mover of this GPU writes
 	// the MALL, and those of the other GPUs read it through the RDMA
 	// engine. The MALL stays coherent with DRAM (write-through).
 	if b.dataMover != nil {
@@ -927,7 +927,8 @@ func (b *Builder) buildHostMover() {
 	for _, channel := range b.drams {
 		dram.Destinations = append(dram.Destinations, channel.Ports.Top.AsRemote())
 	}
-	b.hostMover = gpubuilder.BuildHostMover(b.simulation, b.name, b.freq, 1<<b.log2CacheLineSize, dram, b.rdmaAddressMapper)
+	b.hostMover = gpubuilder.BuildHostMover(b.simulation, b.name, b.freq,
+		1<<b.log2CacheLineSize, dram, b.rdmaAddressMapper)
 }
 
 // setKernelRelease makes a kernel end with the release of the private L2s.
@@ -979,25 +980,10 @@ func (b *Builder) buildCP() {
 	spec.MinWorkGroupDispatchCycles = 10
 
 	spec.Driver = b.driverPort
-	for _, mall := range b.malls {
-		spec.MALLCaches = append(spec.MALLCaches, mall.Ports.Control.AsRemote())
-	}
+	spec.MALLCaches = b.mallControlPorts()
 	spec.HostMover = b.hostMover.Ports.Top.AsRemote()
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
-	for _, sa := range b.sas {
-		for _, c := range sa.CUs {
-			spec.CUs = append(spec.CUs, cp.DescribeCU(cu.DispatcherView{CU: c}))
-		}
-		for i := range sa.CUs {
-			_, _, ctrl := sa.VectorCachePorts(i)
-			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
-		}
-		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
-		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())
-	}
-	for _, c := range b.l2Caches {
-		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())
-	}
+	b.setComputePeers(&spec)
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
 	spec.AddressTranslators = gpubuilder.RemotePorts(ats)
 	spec.TLBs = gpubuilder.RemotePorts(tlbs)
@@ -1069,4 +1055,29 @@ func (b *Builder) buildL2TLB() {
 	b.l2TLBs = append(b.l2TLBs, l2TLB)
 
 	b.l1TLBAddressMapper.Destinations = []messaging.RemotePort{l2TLB.Ports.Top.AsRemote()}
+}
+
+func (b *Builder) mallControlPorts() []messaging.RemotePort {
+	var ports []messaging.RemotePort
+	for _, mall := range b.malls {
+		ports = append(ports, mall.Ports.Control.AsRemote())
+	}
+	return ports
+}
+
+func (b *Builder) setComputePeers(spec *cp.Spec) {
+	for _, sa := range b.sas {
+		for _, c := range sa.CUs {
+			spec.CUs = append(spec.CUs, cp.DescribeCU(cu.DispatcherView{CU: c}))
+		}
+		for i := range sa.CUs {
+			_, _, ctrl := sa.VectorCachePorts(i)
+			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
+		}
+		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
+		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())
+	}
+	for _, c := range b.l2Caches {
+		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())
+	}
 }

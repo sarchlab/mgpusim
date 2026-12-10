@@ -15,6 +15,9 @@ type DeviceProperties struct {
 
 // RuntimeSpec owns allocation and device properties independently of Driver timing.
 type RuntimeSpec struct {
+	// HostCopyKernelMaxBytes selects GPU dispatch for small user copies.
+	// Zero disables dispatch. Bootstrap uploads always use the host mover.
+	HostCopyKernelMaxBytes uint64 `json:"host_copy_kernel_max_bytes,omitempty"`
 	// HostMemoryBytes is the physical address space before the first GPU. Zero uses 4 GiB.
 	HostMemoryBytes uint64 `json:"host_memory_bytes,omitempty"`
 	Log2PageSize    uint64 `json:"log2_page_size"`

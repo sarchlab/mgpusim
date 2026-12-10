@@ -4,7 +4,7 @@ MGPUSim builds its simulation through Akita's `simulation.Simulation`, which is
 the registrar for every component and port. `RegisterComponent` auto-attaches
 the vis `DBTracer` (`CollectTrace`) and `RegisterPort` auto-attaches the
 incoming- and outgoing-buffer tracers. So every timing component — the CU, the
-Command Processor, the DMA engine, the dispatchers, the RDMA engine — and the
+Command Processor, the host data mover, the dispatchers, the RDMA engine — and the
 reused Akita `mem/` hierarchy (caches, TLBs, address translators, ROBs, DRAM)
 are traced when `-trace-vis` is on, and every port gets free buffer-queueing
 tasks. This document covers the **MGPUSim-authored** instrumentation; the
@@ -19,8 +19,8 @@ and `MilestoneKindWork`).
 | Component | req_in | req_out | internal tasks |
 |---|---|---|---|
 | CU | MapWGReq (per work-group) | inst fetch, scalar/vector mem | `wavefront`, `inst`, `fetch`, SIMD `pipeline` |
-| Command Processor | LaunchKernelReq, MemCopy, FlushReq | cloned MemCopy → DMA | — |
-| DMA | MemCopy | per-unit Read/Write → mem | — |
+| Command Processor | LaunchKernelReq, HostCopyReq, FlushReq | data move → HostMover | — |
+| HostMover | data move | per-unit Read/Write → mem | — |
 | Dispatcher | — | MapWGReq → CU | — |
 | RDMA | forwarded request | forwarded clone | — |
 
@@ -55,10 +55,8 @@ reason. Admission waits hang on the port's incoming-buffer task (via
 
 | Component | Milestone | Kind | Marks |
 |---|---|---|---|
-| DMA | `processing slot` | hardware_resource | waited for a concurrency slot (buffer task) |
-| DMA | `ToMem` | data | waited for the memory round trip (req_in) |
 | CP | `dispatcher` | hardware_resource | waited for a free dispatcher (buffer task) |
-| CP | `ToDMA` | network_busy | waited for the downstream DMA port (buffer task) |
+| CP | `ToHostMover` | network_busy | waited for the downstream host mover port (buffer task) |
 | RDMA | `remote` | data | waited for the round trip to the other side (req_in) |
 | CU | `vmem-inflight` | hardware_resource | waited for an in-flight vector-mem slot (inst) |
 | CU | `coalesce` | work | coalescing/transaction-issue, until the first vector-mem transaction is ready to send, backed by a `pipeline` subtask (inst) |

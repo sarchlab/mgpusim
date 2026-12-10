@@ -218,7 +218,7 @@ func (b Builder) WithDriverPort(
 
 // WithPageMigration sets how the GPU takes part in page migration: the
 // access counters of its RDMA engine and its data mover. It is optional: a
-// GPU that is built without it counts nothing and has no data mover.
+// GPU that is built without it counts nothing and has no migration mover.
 func (b Builder) WithPageMigration(
 	cfg gpubuilder.PageMigrationConfig,
 ) gpubuilder.GPUBuilder {
@@ -628,7 +628,8 @@ func (b *Builder) buildHostMover() {
 	for _, channel := range b.drams {
 		dram.Destinations = append(dram.Destinations, channel.Ports.Top.AsRemote())
 	}
-	b.hostMover = gpubuilder.BuildHostMover(b.simulation, b.name, b.freq, 1<<b.log2CacheLineSize, dram, b.rdmaAddressMapper)
+	b.hostMover = gpubuilder.BuildHostMover(b.simulation, b.name, b.freq,
+		1<<b.log2CacheLineSize, dram, b.rdmaAddressMapper)
 }
 
 func (b *Builder) buildCP() {

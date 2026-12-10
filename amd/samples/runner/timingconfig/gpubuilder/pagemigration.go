@@ -65,11 +65,13 @@ func BuildDataMover(
 }
 
 // BuildHostMover connects device DRAM to host memory independently of page migration.
-func BuildHostMover(sim modeling.Simulation, gpuName string, freq timing.Freq, lineBytes uint64, dram, remote mem.AddressMapper) *datamover.Comp {
+func BuildHostMover(sim modeling.Simulation, gpuName string, freq timing.Freq,
+	lineBytes uint64, dram, remote mem.AddressMapper) *datamover.Comp {
 	return buildMover(sim, gpuName+".HostMover", freq, min(lineBytes, 64), dram, remote, 64)
 }
 
-func buildMover(sim modeling.Simulation, name string, freq timing.Freq, lineBytes uint64, localMemory, outside mem.AddressMapper, transactions int) *datamover.Comp {
+func buildMover(sim modeling.Simulation, name string, freq timing.Freq,
+	lineBytes uint64, localMemory, outside mem.AddressMapper, transactions int) *datamover.Comp {
 	spec := datamover.DefaultSpec()
 	spec.Freq = freq
 	spec.MaxTransactions = transactions

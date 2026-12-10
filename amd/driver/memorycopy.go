@@ -67,6 +67,14 @@ func (m *executionMW) copy(i int) {
 	e := &c.State.Executing[i]
 	r := c.Resources.Runtime
 	pieces := m.hostCopyPieces(e)
+	if len(e.Command.Packets) != 0 {
+		// GPU accesses use the original virtual addresses. Only a local GPU
+		// dispatch can resolve every mapped device page through its private L2.
+		if len(e.Command.GPUs) == 1 && localCopy(pieces, e.Command.GPUs[0]) {
+			m.launch(e)
+			return
+		}
+	}
 
 	start, size, _ := copyRange(e.Command)
 	flush := (!c.Spec.UseMagicMemoryCopy || e.Command.Internal && !c.Spec.UncachedGPUs) &&
@@ -93,7 +101,8 @@ func (m *executionMW) copy(i int) {
 				pieces = pieces[1:]
 			}
 			for gpu := range c.Spec.GPUs {
-				m.request(e, gpu+1, protocol.FlushReq{Address: first.DeviceAddress, ByteSize: n, ReadOnly: first.Direction == protocol.DeviceToHost})
+				m.request(e, gpu+1, protocol.FlushReq{
+					Address: first.DeviceAddress, ByteSize: n, ReadOnly: first.Direction == protocol.DeviceToHost})
 			}
 		}
 		return
@@ -198,4 +207,13 @@ func (m *executionMW) copyPage(pid vm.PID, direction protocol.HostCopyDirection,
 	}
 
 	return page
+}
+
+func localCopy(pieces []hostCopyPiece, gpu int) bool {
+	for _, piece := range pieces {
+		if piece.GPU != gpu {
+			return false
+		}
+	}
+	return true
 }
