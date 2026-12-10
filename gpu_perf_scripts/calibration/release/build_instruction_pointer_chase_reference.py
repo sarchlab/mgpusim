@@ -60,13 +60,15 @@ def build(rows, repetitions):
         missing = expected_reps - samples.keys()
         if missing:
             raise ValueError(f"incomplete collection: {cell} is missing repetitions {sorted(missing)}")
+        durations = [samples[rep] for rep in sorted(samples)]
         groups[order, passes].append(
             {
                 "case": index,
                 "x": blocks,
                 "args": [f"-target-blocks={blocks}", f"-target-order={order}", f"-passes={passes}"],
                 "repetitions": repetitions,
-                "launches": [[f"{BENCHMARK}_{blocks}_{order}", *GEOMETRY, median(samples.values())]],
+                "measured_ns": durations,
+                "launches": [[f"{BENCHMARK}_{blocks}_{order}", *GEOMETRY, median(durations)]],
             }
         )
 
@@ -90,6 +92,7 @@ def main():
     for name in ("benchmark-revision", "machine", "provider", "rocm-version", "collected-at"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--code-object", type=Path, required=True)
+    parser.add_argument("--clock-limit-mhz", type=int, required=True)
     parser.add_argument("--repetitions", type=int, default=7)
     args = parser.parse_args()
 
@@ -99,6 +102,7 @@ def main():
         "benchmark_revision": args.benchmark_revision,
         "collection_finished_at": args.collected_at,
         "machine": args.machine,
+        "configured_gfx_clock_limit_mhz": args.clock_limit_mhz,
         "provider": args.provider,
         "rocm_version": args.rocm_version,
         "timing_source": "rocprofv3 --kernel-trace dispatch duration",

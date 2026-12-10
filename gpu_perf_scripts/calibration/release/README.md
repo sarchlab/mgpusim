@@ -707,3 +707,18 @@ python build_sequential_scan_reference.py mi300x-sequential-scan-controls.json.g
   --samples mi300x-sequential-scan-controls-dispatches.csv.gz \
   --source-revision "$CONTROLS_REVISION" --executable-sha256 "$CONTROLS_BINARY_SHA256"
 ```
+
+### Instruction pointer chase
+
+The default plan includes 128 configurations for the gfx942 instruction
+pointer chase. A single wave visits 16–4,096 distinct 64-byte-spaced
+targets in sequential or shuffled order. Each case measures one, two,
+four, or eight full passes. Each reference duration is the median of
+seven verified ROCm kernel traces collected after the vector-add clock
+warmer, with 1,680 MHz configured as the GFX clock minimum and maximum.
+
+Build the reference with `build_instruction_pointer_chase_reference.py`
+from the target kernel rows, retaining the case fields and raw timestamps.
+Pass the measured ROCm code object to `--code-object` so the reference
+retains its digest. The default plan runs the byte-identical object to match
+the target entry, geometry and hop count in MGPUSim.
