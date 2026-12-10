@@ -27,7 +27,10 @@ func (r *Runtime) EnqueueLaunchKernel(
 
 // EnqueueLaunchKernelWithReleaseFence stages an ordered AQL dispatch with
 // system acquire and the requested release field. Timing platforms decide
-// which fence behavior they model.
+// which fence behavior they model. On MI300X, FenceScopeNone is intended for
+// diagnostics with store-free kernels. It skips the private-L2 release, so
+// dirty writes may remain unpublished to other XCDs until a later release or
+// flush.
 func (r *Runtime) EnqueueLaunchKernelWithReleaseFence(
 	q CommandQueue,
 	co *insts.KernelCodeObject,

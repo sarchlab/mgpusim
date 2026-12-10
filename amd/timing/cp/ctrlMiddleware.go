@@ -398,6 +398,8 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 
 // releaseDispatch uses the platform's private-L2 fence for both agent and
 // system requests. There is no distinct system-scope completion path.
+// Explicit none supports store-free diagnostics: skipping the fence can
+// leave dirty writes unpublished to other XCDs until a later release or flush.
 func (m *ctrlMiddleware) releaseDispatch(req messaging.Msg, task uint64) bool {
 	packet := req.Payload.(protocol.LaunchKernelReq).Packet
 	if scope, explicit := packet.ReleaseFence(); explicit && scope == kernels.FenceScopeNone {

@@ -182,8 +182,10 @@ submitted header and queue index in addition to the profiler timestamps.
 The simulator keeps its existing kernel-start acquire path. Explicit none
 skips the post-dispatch private-L2 release, while agent and system both use
 the same modeled private-L2 release. Their comparison tests that proxy.
-The simulator has no distinct system-scope release path. An omitted
-`-release-fence` keeps the existing packet and completion behavior.
+The simulator has no distinct system-scope release path. The none setting is
+for store-free diagnostics, as dirty writes can remain unpublished to other
+XCDs until a later release or flush. An omitted `-release-fence` keeps the
+existing packet and completion behavior.
 
 ```sh
 python3 build_empty_kernel_relaunch_reference.py \

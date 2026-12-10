@@ -34,6 +34,12 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+var releaseFences = map[string]kernels.FenceScope{
+	"none":   kernels.FenceScopeNone,
+	"agent":  kernels.FenceScopeAgent,
+	"system": kernels.FenceScopeSystem,
+}
+
 // NewBenchmark returns a new empty_kernel benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -91,14 +97,7 @@ func (b *Benchmark) exec() {
 		b.rt.EnqueueLaunchKernel(b.Queue, b.hsaco, grid, group, nil)
 		return
 	}
-	scope := kernels.FenceScopeNone
-	switch b.ReleaseFence {
-	case "agent":
-		scope = kernels.FenceScopeAgent
-	case "system":
-		scope = kernels.FenceScopeSystem
-	}
-	b.rt.EnqueueLaunchKernelWithReleaseFence(b.Queue, b.hsaco, grid, group, nil, scope)
+	b.rt.EnqueueLaunchKernelWithReleaseFence(b.Queue, b.hsaco, grid, group, nil, releaseFences[b.ReleaseFence])
 }
 
 // Verify is a no-op: the empty kernel produces no output to check.
@@ -123,9 +122,7 @@ func (b *Benchmark) Step() error {
 		if b.SyncMode != "each" && b.SyncMode != "end" {
 			return fmt.Errorf("sync-mode must be each or end")
 		}
-		switch b.ReleaseFence {
-		case "", "none", "agent", "system":
-		default:
+		if _, ok := releaseFences[b.ReleaseFence]; b.ReleaseFence != "" && !ok {
 			return fmt.Errorf("release-fence must be none, agent, or system")
 		}
 		b.setup()
