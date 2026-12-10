@@ -138,7 +138,7 @@ func (b *Benchmark) verify() error {
 
 	want := uint32(b.TargetBlocks * b.Passes)
 	if result[0] != want {
-		return fmt.Errorf("instruction pointer chase visited %d nodes, expected %d", result[0], want)
+		return fmt.Errorf("instruction pointer chase visit count: expected %d, got %d", want, result[0])
 	}
 	return nil
 }

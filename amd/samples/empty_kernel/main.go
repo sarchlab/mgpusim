@@ -13,6 +13,12 @@ var numBlocks = flag.Int("num-blocks", 1,
 var blockSize = flag.Int("block-size", 256,
 	"Work-items per work-group.")
 
+var launchCount = flag.Int("launch-count", 1, "Number of launches on the same queue.")
+var syncMode = flag.String("sync-mode", "each", "Drain after each launch (each) or after the sequence (end).")
+
+var releaseFence = flag.String("release-fence", "",
+	"Explicit AQL release fence (none, agent, system). Empty uses the runtime default.")
+
 func main() {
 	flag.Parse()
 
@@ -23,6 +29,9 @@ func main() {
 	benchmark := emptykernel.NewBenchmark(runtime)
 	benchmark.NumBlocks = *numBlocks
 	benchmark.BlockSize = *blockSize
+	benchmark.LaunchCount = *launchCount
+	benchmark.SyncMode = *syncMode
+	benchmark.ReleaseFence = *releaseFence
 	benchmark.Arch = config.ArchType
 
 	config.Configure(benchmark)

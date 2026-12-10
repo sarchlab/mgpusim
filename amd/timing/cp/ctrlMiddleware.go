@@ -8,6 +8,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
@@ -393,6 +394,18 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 		state.CtrlSeq = ctrlSeqNone
 		return 0
 	}
+}
+
+// releaseDispatch uses the platform's private-L2 fence for both agent and
+// system requests. There is no distinct system-scope completion path.
+// Explicit none supports store-free diagnostics: skipping the fence can
+// leave dirty writes unpublished to other XCDs until a later release or flush.
+func (m *ctrlMiddleware) releaseDispatch(req messaging.Msg, task uint64) bool {
+	packet := req.Payload.(protocol.LaunchKernelReq).Packet
+	if scope, explicit := packet.ReleaseFence(); explicit && scope == kernels.FenceScopeNone {
+		return true
+	}
+	return m.releaseKernel(req.ID, task)
 }
 
 // releaseKernel is called after the last WG completes and the return port can

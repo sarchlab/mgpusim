@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 )
 
 func TestConsecutiveLaunchMetadata(t *testing.T) {
@@ -130,5 +131,45 @@ func TestRecycledLaunchMetadataStillNeedsFlush(t *testing.T) {
 	}
 	if !f.r.NeedsFlush(f.ctx, dst, 4) {
 		t.Fatal("launch upload could see stale data from recycled frame")
+	}
+}
+
+func TestLaunchStagesExplicitAQLReleaseFence(t *testing.T) {
+	f := newRuntimeFixture(t)
+	kernel := &insts.KernelCodeObject{Data: []byte{0, 0, 0x81, 0xbf},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{}}
+	grid, group := [3]uint32{128, 1, 1}, [3]uint16{128, 1, 1}
+	f.r.EnqueueLaunchKernel(f.q, kernel, grid, group, nil)
+	for _, scope := range []kernels.FenceScope{kernels.FenceScopeNone, kernels.FenceScopeAgent, kernels.FenceScopeSystem} {
+		f.r.EnqueueLaunchKernelWithReleaseFence(f.q, kernel, grid, group, nil, scope)
+	}
+	code, _ := f.r.TakeCommand(f.q)
+	f.r.CompleteCommand(f.q, code, 0)
+
+	for i, header := range []uint16{0, 0x502, 0xd02, 0x1502} {
+		upload, _ := f.r.TakeCommand(f.q)
+		var staged [64]byte
+		if upload.Kind != CopyH2D || upload.ByteSize != len(staged) {
+			t.Fatalf("expected a packet upload, got %+v", upload)
+		}
+		if err := f.r.ReadHost(HostBuffer{f.ctx, upload.Src, upload.ByteSize}, &staged); err != nil {
+			t.Fatal(err)
+		}
+		f.r.CompleteCommand(f.q, upload, 0)
+		dispatch, _ := f.r.TakeCommand(f.q)
+		if dispatch.Kind != LaunchKernel || len(dispatch.Packets) != 1 {
+			t.Fatalf("expected a single dispatch packet, got %+v", dispatch)
+		}
+		packet := dispatch.Packets[0].Packet
+		var setup uint16
+		if i > 0 {
+			setup = 1
+		}
+		if packet.Header != header || packet.Setup != setup ||
+			binary.LittleEndian.Uint16(staged[0:2]) != header || binary.LittleEndian.Uint16(staged[2:4]) != setup {
+			t.Fatalf("dispatch %d got header=%#x setup=%d and staged bytes=%x, want %#x/%d",
+				i, packet.Header, packet.Setup, staged[:4], header, setup)
+		}
+		f.r.CompleteCommand(f.q, dispatch, 0)
 	}
 }

@@ -43,11 +43,16 @@ func (r fenceRig) tick() {
 }
 
 func (r fenceRig) launch() uint64 {
+	return r.launchWithHeader(0)
+}
+
+func (r fenceRig) launchWithHeader(header uint16) uint64 {
 	id := r.cp.NewID()
 	r.cp.Ports.ToDriver.Deliver(messaging.Msg{ID: id, Src: r.cp.Spec.Driver, Dst: r.cp.Ports.ToDriver.AsRemote(),
 		Payload: protocol.LaunchKernelReq{CodeObject: insts.CodeObjectMetadataSnapshot(&insts.KernelCodeObject{
 			KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{WFSgprCount: 16, WIVgprCount: 4}}),
 			Packet: kernels.HsaKernelDispatchPacket{
+				Header:    header,
 				GridSizeX: 64, GridSizeY: 1, GridSizeZ: 1, WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1}}})
 	return id
 }
@@ -468,4 +473,79 @@ func TestKernelReleaseRejectsMissingPrivateL2ControlPort(t *testing.T) {
 		}
 	}()
 	c.State.Initialize(c)
+}
+
+func TestExplicitNoReleaseSkipsPrivateL2Fence(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		header uint16
+		skip   bool
+	}{
+		{"legacy", 0, false},
+		{"none", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone), true},
+		{"agent", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeAgent), false},
+		{"system", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeSystem), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newFenceRig(t)
+			cp := r.cp
+			req := messaging.Msg{ID: cp.NewID(), Payload: protocol.LaunchKernelReq{
+				Packet: kernels.HsaKernelDispatchPacket{Header: test.header},
+			}}
+			complete := cp.Middlewares.Control.releaseDispatch(req, 0)
+			if complete != test.skip {
+				t.Fatalf("release completed immediately = %t, want %t", complete, test.skip)
+			}
+			if test.skip {
+				if cp.State.ReleaseKernelID != 0 || cp.State.CtrlSeq != ctrlSeqNone {
+					t.Fatal("release=none scheduled L2 maintenance")
+				}
+				return
+			}
+			if cp.State.ReleaseKernelID != req.ID || cp.State.CtrlSeq != ctrlSeqKernelRelease {
+				t.Fatal("release did not wait for the platform's L2 maintenance")
+			}
+		})
+	}
+}
+
+func TestExplicitNoReleaseResumesWithInFlightDispatch(t *testing.T) {
+	r := newFenceRig(t)
+	header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone)
+	id := r.launchWithHeader(header)
+	port := r.cp.Ports.XCDDispatch[0]
+	r.await(func() bool { _, ok := port.PeekOutgoing(); return ok })
+	workgroup, _ := port.RetrieveOutgoing()
+	path := filepath.Join(t.TempDir(), "no-release.zip")
+	if err := r.s.SaveCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+
+	finish := func(run fenceRig) dispatchObservation {
+		dispatch := run.cp.Ports.XCDDispatch[0]
+		dispatch.Deliver(messaging.Msg{ID: run.cp.NewID(), Src: workgroup.Dst, Dst: workgroup.Src,
+			Payload: protocol.WGCompletionMsg{RspToIDs: []uint64{workgroup.ID}}})
+		driver := run.cp.Ports.ToDriver
+		run.await(func() bool {
+			if _, sent := run.cp.Ports.ToCaches.PeekOutgoing(); sent {
+				t.Fatal("explicit no-release dispatch issued private-L2 maintenance")
+			}
+			_, ready := driver.PeekOutgoing()
+			return ready
+		})
+		response, _ := driver.RetrieveOutgoing()
+		if response.RspTo != id {
+			t.Fatalf("response refers to %d, want dispatch %d", response.RspTo, id)
+		}
+		return dispatchObservation{run.cp.CurrentTime(), response}
+	}
+
+	want := finish(r)
+	replay := newFenceRig(t)
+	if err := replay.s.LoadCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := finish(replay); !reflect.DeepEqual(got, want) {
+		t.Fatalf("response diverged after restore: got %v, want %v", got, want)
+	}
 }

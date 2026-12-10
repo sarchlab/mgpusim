@@ -52,7 +52,7 @@ func (r *Runtime) enqueueHostCopy(q CommandQueue, cmd Command) CommandID {
 			kernel, items = vectorCopyKernel, cmd.ByteSize/16
 		}
 		args := struct{ Src, Dst Ptr }{cmd.Src, cmd.Dst}
-		cmd = r.prepareDispatch(q, cmd, kernel(), [3]uint32{uint32(items), 1, 1}, [3]uint16{512, 1, 1}, &args)
+		cmd = r.prepareDispatch(q, cmd, kernel(), [3]uint32{uint32(items), 1, 1}, [3]uint16{512, 1, 1}, &args, 0)
 	}
 	return r.enqueue(q, cmd)
 }
