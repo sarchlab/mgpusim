@@ -756,3 +756,68 @@ python build_sequential_scan_reference.py mi300x-sequential-scan-controls.json.g
   --samples mi300x-sequential-scan-controls-dispatches.csv.gz \
   --source-revision "$CONTROLS_REVISION" --executable-sha256 "$CONTROLS_BINARY_SHA256"
 ```
+
+### Memory-level bandwidth
+
+`memory_level_bandwidth` launches four-wave workgroups that each declare the
+full 64 KiB of LDS, so every active CU runs one workgroup. The working set is
+split into 1 KiB slabs across all waves. Each wave streams dwordx4 loads or
+stores over its own contiguous range and waits for its outstanding accesses
+after every 8 or 32 instructions (`burst`). The `default` cache policy issues
+the payload accesses without cache bits, so loads may hit the CU's vector L1;
+`device_scope` sets sc1, so loads miss the vector L1 and stores write through
+L2. One pass is `ceil(128 MiB / working set)` sweeps of every range, so a
+pass moves at least 128 MiB, and `passes` is 1, 2 or 4. The sweep covers 1,
+8, 32, 64, 96, 128, 160, 224 and 304 workgroups and working sets from 2 MiB
+to 512 MiB, chosen to straddle the expected L2, MALL and HBM capacity
+transitions. Which level serves a configuration depends on the configuration,
+not on the working set alone. Hardware counters place the L2 transition: reads
+by one workgroup hit L2 98% of the time at 4 MiB and 0% at 8 MiB, and reads by
+304 workgroups hit 72% at 32 MiB and under 1% at 64 MiB, so 32 MiB is served
+by a mix of levels. MALL and HBM can be told apart only from timing, because
+the measured VF has no counter that separates MALL hits from HBM reads.
+`write` with `device_scope` writes through L2 at every working set, so it does
+not measure L2 bandwidth. The counter check and its caveats are in the
+benchmark's README in GPU Benchmarks. Verification
+checks every data word, each lane's load checksum and the guard words.
+
+The collection ran `scripts/collect_rocm.py` from GPU Benchmarks `dbfa40e`
+on an AMD Instinct MI300X VF with ROCm 10.2.0 and the vector-add warmer on.
+That revision named the sc1 policy `bypass_l1`. The embedded objects come from
+`a72fca3` (sarchlab/gpu_benchmarks#241), which renamed it `device_scope`; all
+eight `.text` sections are byte-identical, and
+`memory-level-bandwidth/dispatches.csv.gz` records the new policy and symbol
+names. Both GFX clock limits were 1680 MHz. The collector samples the clock
+between repetitions, and those samples peaked at 1391 MHz, so they do not
+show the clock during a dispatch. Each of the 3,240 configurations has seven
+verified rocprofv3 kernel traces. A marginal logical bandwidth can be derived
+as `W × k × 2 / (t(4) − t(2))`, where `W` is the working set and `k` the
+sweeps per pass. It cancels costs common to both pass counts, such as the
+launch and the cold first sweep, only to the extent they are equal.
+
+All 3,240 configurations are in the release plan: 1,080 series of three pass
+counts, pooled into 19 jobs of 56 or 57 series. Plan position `p` goes to job
+`p mod 19`, and each job runs its series in plan order until its budget
+expires and records the rest as unstarted. The builder therefore orders the
+series by priority. Tier 1 is the headline variants, `read` with
+`device_scope` and `write` with `default` at burst 32, over every working set
+at 1, 8, 64 and 304 workgroups (120 series). Tier 2 is the same variants at
+the other five workgroup counts. Tiers 3 and 4 repeat this for `read` with
+`default` and `write` with `device_scope`, and tier 5 holds every burst-8
+series. Within a tier, the series are dealt most expensive first to the job
+with the least work so far, and each job runs its share cheapest first. The
+cost of a case is the MiB it moves, `passes × k × W + 2 × W` for the kernel,
+the upload and the download, at 1.455 s/MiB, a least-squares fit to four
+simulations on a laptop that is accurate within a factor of 1.8. At that rate
+tier 1 takes 5.5 to 6.3 hours per job, so every tier-1 series is expected to
+finish its 1- and 2-pass cases, 19 of its 4-pass cases at 320 MiB and above
+miss the budget, and later tiers run only on faster runners. Case numbers start at 2000001.
+To rebuild the reference, run this in this directory:
+
+```sh
+python build_memory_level_bandwidth_reference.py \
+  --dispatches memory-level-bandwidth/dispatches.csv.gz \
+  --revision a72fca34bf82ac7164be13ab5838f7fb9ffefccf \
+  --collection-revision dbfa40e723bc28bf91cbc4e65515540f69af3989 \
+  --output mi300x-memory-level-bandwidth.json.gz
+```
