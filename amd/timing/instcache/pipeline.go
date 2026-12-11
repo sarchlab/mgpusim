@@ -116,13 +116,10 @@ func (m *pipeline) take(now uint64) bool {
 		if m.holds(&r) {
 			break // the control command in progress goes first
 		}
-		set, way, found := c.Spec.Lines.Lookup(&c.State.Directory, r.PID, r.Line)
-		if !found && Victim(&c.State.Directory, set) < 0 {
-			break // every way of the set is being read; wait for one
-		}
 		c.Ports.Top.RetrieveIncoming()
 		c.State.Counts.BlockReads++
 		r.Task = c.TaskTracker().StartReqIn(c, msg)
+		set, way, found := c.Spec.Lines.Lookup(&c.State.Directory, r.PID, r.Line)
 		m.lookup(&r, set, way, found, now)
 		m.readAhead(&r, now)
 		c.State.Requests = append(c.State.Requests, r)
@@ -160,8 +157,7 @@ func (m *pipeline) lookup(r *request, set, way int, found bool, now uint64) {
 }
 
 // readAhead keeps the lines after the request's line resident: it refreshes
-// the ones that are there and starts reading the ones that are not. A line
-// whose set has no way to give is left for the next fetch that reaches it.
+// the ones that are there and starts reading the ones that are not.
 func (m *pipeline) readAhead(r *request, now uint64) {
 	lines := m.c.Spec.Lines
 	d := &m.c.State.Directory
@@ -171,14 +167,20 @@ func (m *pipeline) readAhead(r *request, now uint64) {
 			cache.DirectoryVisit(d, set, way)
 			continue
 		}
-		if way = Victim(d, set); way >= 0 {
-			m.startFill(r.PID, line, set, way, false, r.Task, now)
-		}
+		m.startFill(r.PID, line, set, Victim(d, set), false, r.Task, now)
 	}
 }
 
+// startFill gives the line the way and starts reading it. A line that was
+// still being read into the way loses it: it is read all the same, as a
+// request that the level below has taken, reaches the requests that wait for
+// it and is not kept.
 func (m *pipeline) startFill(pid vm.PID, line uint64, set, way int, fetched bool, parent, now uint64) {
 	c := m.c
+	if c.State.Directory.Sets[set].Blocks[way].IsLocked {
+		i := slices.IndexFunc(c.State.Fills, func(f fill) bool { return !f.Dropped && f.Set == set && f.Way == way })
+		c.State.Fills[i].Dropped = true
+	}
 	Install(&c.State.Directory, set, way, pid, line)
 	c.State.Directory.Sets[set].Blocks[way].IsLocked = true
 	f := fill{PID: pid, Line: line, Set: set, Way: way, Fetched: fetched, Parent: parent,

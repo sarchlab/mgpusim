@@ -86,7 +86,8 @@ type request struct {
 }
 
 // fill is a line that the cache reads from the level below. It owns its way
-// from the cycle the line is asked for, so later lookups find the line.
+// from the cycle the line is asked for, so later lookups find the line, until
+// the line arrives or another line takes the way.
 type fill struct {
 	PID  vm.PID
 	Line uint64
@@ -102,8 +103,9 @@ type fill struct {
 	Task    uint64
 	// Parent is the task of the request that asked for the line.
 	Parent uint64
-	// Dropped marks a line invalidated while it was read: the requests that
-	// wait for it still get it, the cache does not keep it.
+	// Dropped marks a line that lost its way while it was read, to another
+	// line or to an invalidation: the requests that wait for it still get
+	// it, the cache does not keep it.
 	Dropped bool
 }
 

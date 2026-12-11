@@ -122,24 +122,17 @@ func (o Organization) Lookup(d *cache.DirectoryState, pid vm.PID, line uint64) (
 }
 
 // Victim returns the way of set that the next line replaces: a free way if
-// there is one, else the least recently used. A way whose line is still being
-// read is not replaced; Victim returns -1 when every way is.
+// there is one, else the least recently used, whether or not its line has
+// arrived. What the cache holds then depends on the order of the fetches
+// alone, as the MI300X counters do.
 func Victim(d *cache.DirectoryState, set int) int {
-	lru := -1
 	for _, way := range d.Sets[set].LRUOrder {
-		block := &d.Sets[set].Blocks[way]
-		if block.IsLocked {
-			continue
-		}
-		if !block.IsValid {
+		if !d.Sets[set].Blocks[way].IsValid {
 			return way
-		}
-		if lru < 0 {
-			lru = way
 		}
 	}
 
-	return lru
+	return d.Sets[set].LRUOrder[0]
 }
 
 // Install puts the line of the process in the way of set, as the most

@@ -265,39 +265,75 @@ func TestBlockReadJoinsALineInFlight(t *testing.T) {
 	}
 }
 
-// Driven slowly enough for every line to arrive before the next fetch, the
-// component counts what the untimed replay of its organization counts.
+// serve answers the line reads whose data is due: latency cycles after the
+// rig first saw each of them, in the order they were sent.
+func (r *rig) serve(due map[uint64]uint64, latency int) {
+	for _, msg := range r.lower {
+		if _, seen := due[msg.ID]; !seen {
+			due[msg.ID] = r.cycle + uint64(latency)
+		}
+	}
+	for len(r.lower) > 0 && due[r.lower[0].ID] <= r.cycle {
+		r.answer()
+	}
+}
+
+// runFetches fetches the addresses one after another against a level below
+// that takes latency cycles per line. With no latency it lets every line
+// arrive before the next fetch; otherwise the next fetch follows each
+// response at once. It ends when no line is left to read.
+func (r *rig) runFetches(fetches []uint64, latency int) {
+	r.t.Helper()
+	due := map[uint64]uint64{}
+	for _, addr := range fetches {
+		id := r.read(addr)
+		for range 5000 {
+			r.step(1)
+			r.serve(due, latency)
+			if _, done := r.done[id]; done && (latency > 0 || len(r.c.State.Fills) == 0) {
+				break
+			}
+		}
+		if _, ok := r.done[id]; !ok {
+			r.t.Fatalf("fetch of %#x did not finish", addr)
+		}
+	}
+	for range 100000 {
+		if len(r.c.State.Fills) == 0 {
+			return
+		}
+		r.step(1)
+		r.serve(due, latency)
+	}
+	r.t.Fatal("lines left to read")
+}
+
+// The component counts what the untimed replay of its organization counts,
+// whatever the level below takes: when every line arrives before the next
+// fetch, and when lines take 300 cycles and queue behind the in-flight limit.
 func TestComponentCountsMatchTheReplay(t *testing.T) {
 	for _, tc := range []struct {
-		kernel string
-		passes int
+		kernel  string
+		passes  int
+		latency int
 	}{
-		{"instruction_page_chase_8_65536", 8},
-		{"instruction_page_chase_32_4096", 2},
-		{"instruction_pointer_chase_1024_sequential", 3},
+		{"instruction_page_chase_8_65536", 8, 0},
+		{"instruction_page_chase_32_4096", 2, 0},
+		{"instruction_pointer_chase_1024_sequential", 3, 0},
+		{"instruction_page_chase_8_65536", 8, 300},
+		{"instruction_page_chase_32_4096", 2, 300},
+		{"instruction_page_chase_16_65536", 3, 300},
 	} {
 		cfg := DefaultSpec()
 		r := newRig(t, cfg)
 		fetches := chaseKernel(t, tc.kernel).fetches(tc.passes)
-		for _, addr := range fetches {
-			id := r.read(addr)
-			for range 400 {
-				r.step(1)
-				for len(r.lower) > 0 {
-					r.answer()
-				}
-				if _, ok := r.done[id]; ok && len(r.c.State.Fills) == 0 {
-					break
-				}
-			}
-			if _, ok := r.done[id]; !ok || len(r.c.State.Fills) != 0 {
-				t.Fatalf("%s: fetch of %#x did not finish", tc.kernel, addr)
-			}
-		}
+		r.runFetches(fetches, tc.latency)
 		want := replay(cfg.Lines, fetches)
 		got := r.c.State.Counts
-		if int(got.Misses) != want.misses || int(got.LineReads) != want.requests || got.MissesInFlight != 0 {
-			t.Errorf("%s x%d: component %+v, replay %+v", tc.kernel, tc.passes, got, want)
+		if int(got.Misses) != want.misses || int(got.LineReads) != want.requests ||
+			(tc.latency == 0 && got.MissesInFlight != 0) {
+			t.Errorf("%s x%d, lines after %d cycles: component %+v, replay %+v",
+				tc.kernel, tc.passes, tc.latency, got, want)
 		}
 	}
 }
@@ -438,5 +474,53 @@ func TestRunningCacheInvalidatesAddressedLines(t *testing.T) {
 	r.step(1 + cfg.FillLatency)
 	if _, ok := r.done[after]; !ok {
 		t.Fatal("the request after the invalidation got no data")
+	}
+}
+
+// A line takes the least recently used way of its set even when that way's
+// line has not arrived: what the cache holds follows the order of the fetches,
+// whatever the level below takes. The line that lost its way is still read,
+// reaches the request that waits for it, and is not kept.
+func TestALineInFlightCanLoseItsWay(t *testing.T) {
+	cfg := DefaultSpec()
+	cfg.Lines.ReadAheadLines = 0
+	cfg.Lines.IndexFoldShift = 0
+	r := newRig(t, cfg)
+	// Five lines of one set, 256 lines apart; none of them arrives meanwhile.
+	set := func(i int) uint64 { return uint64(i) * 256 * 64 }
+	var ids []uint64
+	for i := range 5 {
+		ids = append(ids, r.read(set(i)))
+		r.step(1)
+	}
+	r.step(cfg.MissLatency)
+	if got := r.lowerLines(); len(got) != 5 {
+		t.Fatalf("lines below %#x, want all five", got)
+	}
+	if _, _, found := cfg.Lines.Lookup(&r.c.State.Directory, 1, set(0)); found {
+		t.Fatal("the first line kept its way against four later lines")
+	}
+	for range 5 {
+		r.answer()
+		r.step(1)
+	}
+	r.step(cfg.FillLatency)
+	for i, id := range ids {
+		msg, ok := r.done[id]
+		if !ok || !bytes.Equal(msg.Payload.(memprotocol.DataReadyRsp).Data, lineData(set(i))[:4]) {
+			t.Fatalf("request %d: %+v", i, msg)
+		}
+	}
+	for i := range 5 {
+		if _, _, found := cfg.Lines.Lookup(&r.c.State.Directory, 1, set(i)); found != (i > 0) {
+			t.Fatalf("line %d resident: %v", i, found)
+		}
+	}
+	// The line that lost its way is read again when it is fetched again.
+	before := r.c.State.Counts
+	r.read(set(0))
+	r.step(1 + cfg.MissLatency)
+	if c := r.c.State.Counts; c.Misses != before.Misses+1 || c.LineReads != before.LineReads+1 {
+		t.Fatalf("counts %+v after %+v", c, before)
 	}
 }
