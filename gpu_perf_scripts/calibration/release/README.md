@@ -194,6 +194,52 @@ python3 build_empty_kernel_relaunch_reference.py \
   --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
 ```
 
+### Empty kernel entry-point sequences
+
+The sequence reference covers eight grids, 17 block sizes, two synchronization
+modes, and agent/agent and system/system HIP fence scopes. Each case launches
+three times in order AAA, ABA, or BAA. A (`empty_kernel`) and B
+(`empty_kernel_b`) are distinct entry symbols whose bodies are one `s_endpgm`.
+The explicit AAA control uses the same executable and fence scope as ABA/BAA.
+The separate historical direct-AQL and HIP relaunch references remain available.
+
+Run the simulation sample with `-launch-sequence=AAA|ABA|BAA` and
+`-fence-scope=agent|system`. The sequence sets the number of launches;
+`launch_count` is only a parameter of the historical reference. MGPUSim encodes
+both AQL fence fields. Its MI300X timing model currently uses the same cache
+release path for agent and system scopes.
+
+From a GPU Benchmarks checkout on the ROCm collection host:
+
+```sh
+make -C tier1/empty_kernel/hip PLATFORM=rocm
+llvm-objdump --offloading tier1/empty_kernel/hip/empty_kernel
+python3 scripts/collect_empty_kernel_relaunch.py --launch-sequences --output hip-sequences
+```
+
+Use the emitted `empty_kernel.0.hip-amdgcn-amd-amdhsa--gfx942` as
+`amd/benchmarks/microbench/emptykernel/kernels_sequence_gfx942.hsaco` in
+MGPUSim. The native runtime loads each symbol on a separate code page in
+simulation, whereas A and B are 256 B apart in the HIP image. The simulation
+also omits the hardware clock warmer. Code placement and the warmer can affect
+this duration comparison even when the dispatch symbols and instruction bodies match.
+
+Gzip the per-dispatch CSV, lineage CSV and
+`fence-packet-check/verified.json` from the collection. The reference records
+the host executable and extracted object hashes separately. A captured
+unscoped Agent pass can be used only when the identical binary's separate
+packet proof verifies Agent/Agent both with and without the runtime setting;
+label those rows `verified_default_agent` in lineage.
+
+```sh
+python3 build_empty_kernel_relaunch_reference.py \
+  mi300x-empty-kernel-sequences-dispatches.csv.gz mi300x-empty-kernel-sequences.json.gz \
+  --sequence-sweep --lineage mi300x-empty-kernel-sequences-lineage.csv.gz \
+  --scope-packet-check mi300x-empty-kernel-sequences-packets.json.gz \
+  --source-revision "$GPU_BENCHMARKS_REVISION" \
+  --executable-sha256 "$HIP_EXECUTABLE_SHA256" --code-object-sha256 "$GFX942_OBJECT_SHA256"
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts

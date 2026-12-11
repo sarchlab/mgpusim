@@ -66,7 +66,7 @@ BASELINE_SOURCES = {
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
     + ("mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz", "mi300x-h2d-overwrite.json.gz",
        "mi300x-sequential-scan.json.gz", "mi300x-sequential-scan-controls.json.gz", "mi300x-empty-kernel-relaunch.json.gz",
-       "mi300x-empty-kernel-release-fence.json.gz"),
+       "mi300x-empty-kernel-release-fence.json.gz", "mi300x-empty-kernel-sequences.json.gz"),
 }
 
 
@@ -429,6 +429,10 @@ def case_points(series, case, result):
     hardware = case["launches"]
     simulated = result.get("launches", [])
     paired = paired_timings(bench, hardware, simulated, kernel_names(simulated), case.get("setup_launches", ()))
+    # A mismatched earlier dispatch can change the cache state of every later
+    # launch, even when a later symbol and its geometry still match.
+    if bench == "empty_kernel" and "launch_sequence" in fixed and any(value is None for value in paired):
+        paired = [None] * len(hardware)
     points = []
     # Each point is one dispatch: the k-th call of its kernel in this case.
     calls = {}
