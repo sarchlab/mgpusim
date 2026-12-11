@@ -211,6 +211,25 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	if m.comp.Resources.Sampler != nil && !m.comp.Resources.Sampler.IfDisable() {
 		m.comp.Resources.Sampler.Reset()
 	}
+	m.scheduleLaunch(index)
+	state.Admission = admissionState{}
+	d.StartDispatching(req)
+
+	// A dispatcher was free, so the kernel launch is admitted now. If it had to
+	// wait in the incoming buffer for a free dispatcher, this marks the
+	// resolution of that wait on the buffer task.
+	m.toDriver().AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindHardwareResource, m.comp.Name()+".dispatcher"))
+
+	m.toDriver().RetrieveIncoming()
+
+	return true
+}
+
+// scheduleLaunch gives the dispatcher the idle exit of a kernel that arrived
+// at an idle device and, when the kernel-start sequence left the L1
+// instruction caches paused, schedules their restart.
+func (m *cpMiddleware) scheduleLaunch(index int) {
+	state := &m.comp.State
 	launchDelay := 0
 	if state.Admission.IdleArrival {
 		launchDelay = m.comp.Spec.IdleExitCycles
@@ -224,17 +243,6 @@ func (m *cpMiddleware) processLaunchKernelReq(
 			At: m.comp.Spec.Freq.NCyclesLater(wait, m.comp.CurrentTime())}
 		m.comp.TickAt(state.L1IResume.At)
 	}
-	state.Admission = admissionState{}
-	d.StartDispatching(req)
-
-	// A dispatcher was free, so the kernel launch is admitted now. If it had to
-	// wait in the incoming buffer for a free dispatcher, this marks the
-	// resolution of that wait on the buffer task.
-	m.toDriver().AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindHardwareResource, m.comp.Name()+".dispatcher"))
-
-	m.toDriver().RetrieveIncoming()
-
-	return true
 }
 
 // findAvailableDispatcher returns the index of a free dispatcher, or -1.
