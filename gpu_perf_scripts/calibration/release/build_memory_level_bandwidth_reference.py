@@ -172,8 +172,9 @@ def provenance(path, revision, collection_revision):
         "rocm_version": "10.2.0",
         "requested_core_clock_mhz": 1680,
         "clock_note": (
-            "The minimum and maximum GFX clock limits were both 1680 MHz. The collector samples the clock "
-            "between repetitions; those samples peaked at 1391 MHz and do not show the clock during a dispatch."
+            "The minimum and maximum GFX clock limits were both 1680 MHz. The collector samples the clock every "
+            "5 s while a collection runs, not synchronized to dispatches; those samples peaked at 1391 MHz and "
+            "most likely fell in idle gaps, so they do not show the clock during a dispatch."
         ),
         "vector_add_warmup": True,
         "timer": "Median of seven counter-free rocprofv3 --kernel-trace dispatch durations",

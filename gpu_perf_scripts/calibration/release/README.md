@@ -788,7 +788,8 @@ That revision named the sc1 policy `bypass_l1`. The embedded objects come from
 eight `.text` sections are byte-identical, and
 `memory-level-bandwidth/dispatches.csv.gz` records the new policy and symbol
 names. Both GFX clock limits were 1680 MHz. The collector samples the clock
-between repetitions, and those samples peaked at 1391 MHz, so they do not
+every 5 s while a collection runs, not synchronized to dispatches. Those
+samples peaked at 1391 MHz and most likely fell in idle gaps, so they do not
 show the clock during a dispatch. Each of the 3,240 configurations has seven
 verified rocprofv3 kernel traces. A marginal logical bandwidth can be derived
 as `W × k × 2 / (t(4) − t(2))`, where `W` is the working set and `k` the
