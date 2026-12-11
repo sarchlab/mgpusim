@@ -128,6 +128,7 @@ type Builder struct {
 	valuIssueOverlap          bool
 	uniformVALUCycles         bool
 	sccToBranchCycles         int
+	indirectJumpFetchCycles   int
 	instBlockByteSize         int
 	instBlocks                int
 	instBlockFetchCycles      int
@@ -392,6 +393,14 @@ func (b Builder) WithSCCToBranchCycles(n int) Builder {
 	return b
 }
 
+// WithIndirectJumpFetchCycles sets the number of cycles an indirect jump waits
+// after its redirect before its target block is requested. It requires
+// WithInstBlockFetch.
+func (b Builder) WithIndirectJumpFetchCycles(n int) Builder {
+	b.indirectJumpFetchCycles = n
+	return b
+}
+
 // WithInstBlockFetch makes each wavefront fetch its instructions in blocks of
 // blockBytes, into an instruction buffer of the given number of blocks, with
 // at least the given number of cycles between two block requests.
@@ -639,6 +648,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	// example, is rejected there rather than quietly dropped here.
 	spec.InstBlockByteSize = b.instBlockByteSize
 	spec.InstBlockFetchCycles = b.instBlockFetchCycles
+	spec.IndirectJumpFetchCycles = b.indirectJumpFetchCycles
 	spec.InstPrefetchLines = b.instPrefetchLines
 	if b.instBlockByteSize > 0 {
 		spec.InstBufByteSize = b.instBlockByteSize * b.instBlocks

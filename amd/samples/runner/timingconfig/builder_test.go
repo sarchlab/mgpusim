@@ -122,7 +122,7 @@ func checkRouting(t *testing.T, s *simulation.Simulation, c any, numGPUs int) {
 // instructions issue.
 type issueTiming struct {
 	rotation, valuOverlap, uniformVALU bool
-	sccToBranch                        int
+	sccToBranch, indirectJump          int
 	instBlock, instBuf, blockCycles    int
 	prefetchLines                      int
 }
@@ -130,8 +130,9 @@ type issueTiming struct {
 // checkIssueTiming verifies that only the MI300X preset uses the measured
 // issue cadence: one SIMD served per cycle, overlapped VALU issue, f64 at the
 // same cost, an 8-cycle wait from a scalar ALU instruction to a branch on
-// SCC, and two 32-byte instruction blocks per wavefront. Its instruction cache
-// reads ahead, so its compute units do not.
+// SCC, one issue turn before the target of an indirect jump is requested, and
+// two 32-byte instruction blocks per wavefront. Its instruction cache reads
+// ahead, so its compute units do not.
 func checkIssueTiming(t *testing.T, unit *cu.Comp, measured bool) {
 	t.Helper()
 
@@ -141,6 +142,7 @@ func checkIssueTiming(t *testing.T, unit *cu.Comp, measured bool) {
 		valuOverlap:   spec.VALUIssueOverlap,
 		uniformVALU:   spec.UniformVALUCycles,
 		sccToBranch:   spec.SCCToBranchCycles,
+		indirectJump:  spec.IndirectJumpFetchCycles,
 		instBlock:     spec.InstBlockByteSize,
 		blockCycles:   spec.InstBlockFetchCycles,
 		prefetchLines: spec.InstPrefetchLines,
@@ -152,7 +154,7 @@ func checkIssueTiming(t *testing.T, unit *cu.Comp, measured bool) {
 	want := issueTiming{}
 	if measured {
 		want = issueTiming{rotation: true, valuOverlap: true, uniformVALU: true, sccToBranch: 8,
-			instBlock: 32, instBuf: 64, blockCycles: 16, prefetchLines: 0}
+			indirectJump: 4, instBlock: 32, instBuf: 64, blockCycles: 16, prefetchLines: 0}
 	}
 
 	if got != want {

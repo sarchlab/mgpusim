@@ -711,7 +711,17 @@ func (b *Builder) buildSAs() {
 		// compute its target; instruction_pointer_chase hops (three scalar ALU
 		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
 		// every footprint, against 32 without the wait.
-		WithSCCToBranchCycles(8)
+		WithSCCToBranchCycles(8).
+		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
+		// turns in which instruction_cost shows MI300X to issue (36, 40 and
+		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every
+		// taken s_branch). The large sequential chases converge to 40.0 to
+		// 40.3 cycles a hop: ten turns. The scalar ALU instructions and the
+		// direct branch are fitted elsewhere, which leaves the turn to the
+		// indirect jump, whose target comes from SGPRs when it executes and
+		// not from the instruction. Which of its stages takes the turn is not
+		// measured; the model requests the target block one turn later.
+		WithIndirectJumpFetchCycles(4)
 
 	for i := 0; i < b.numShaderArray; i++ {
 		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)

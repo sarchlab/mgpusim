@@ -212,11 +212,17 @@ func isSCCBranch(inst *insts.Inst) bool {
 		(inst.InstName == "s_cbranch_scc0" || inst.InstName == "s_cbranch_scc1")
 }
 
+// isIndirectJump reports whether the instruction jumps to an address held in
+// SGPRs.
+func isIndirectJump(inst *insts.Inst) bool {
+	return inst.FormatType == insts.SOP1 && inst.InstName == "s_setpc_b64"
+}
+
 // readsScalarALUResult reports whether the branch unit reads a result of the
 // scalar ALU to resolve the instruction: SCC for a conditional branch on SCC,
 // or the SGPR pair that holds the target of s_setpc_b64.
 func readsScalarALUResult(inst *insts.Inst) bool {
-	return isSCCBranch(inst) || (inst.FormatType == insts.SOP1 && inst.InstName == "s_setpc_b64")
+	return isSCCBranch(inst) || isIndirectJump(inst)
 }
 
 // isScalarALU reports whether the instruction runs on the scalar ALU, which
