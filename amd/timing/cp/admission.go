@@ -159,8 +159,9 @@ func (m *cpMiddleware) translateKernelObject(req messaging.Msg) bool {
 			return false
 		}
 		a.TranslationID = m.comp.NewID()
+		page := m.comp.Spec.KernelObjectLog2PageSize
 		port.Send(messaging.Msg{ID: a.TranslationID, Src: port.AsRemote(), Dst: m.comp.Spec.KernelObjectTLB,
-			Payload: addrtransprotocol.Req{VAddr: launch.Packet.KernelObject, PID: launch.PID,
+			Payload: addrtransprotocol.Req{VAddr: launch.Packet.KernelObject >> page << page, PID: launch.PID,
 				DeviceID: m.comp.Spec.DeviceID}})
 
 		return false

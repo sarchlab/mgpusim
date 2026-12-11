@@ -34,6 +34,12 @@ type RuntimeSpec struct {
 	// means 256 bytes, which covers the stock platforms. With lines of a page
 	// or more, every allocation has whole pages of its own.
 	CacheLineBytes uint64 `json:"cache_line_bytes,omitempty"`
+	// CodeAtImageOffset places a kernel's code at the offset in a page that
+	// it has in its code object image, the address a loader gives it that
+	// maps the whole image at a page boundary. Caches that index by address
+	// bits above the line number then see the layout of the image. Without
+	// it the code starts its first page.
+	CodeAtImageOffset bool `json:"code_at_image_offset,omitempty"`
 }
 
 func DefaultRuntimeSpec() RuntimeSpec { return RuntimeSpec{Log2PageSize: 12} }

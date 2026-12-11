@@ -21,6 +21,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
@@ -61,10 +62,25 @@ type ShaderArray struct {
 	L1SCache *writethroughcache.Comp
 	L1STLB   *tlb.Comp
 
-	L1IROB   *rob.Comp
-	L1IAT    *addresstranslator.Comp
-	L1ICache *writethroughcache.Comp
-	L1ITLB   *tlb.Comp
+	L1IROB *rob.Comp
+	L1IAT  *addresstranslator.Comp
+	// L1ICache is the instruction cache, unless the builder was given an
+	// instruction cache of its own (WithInstructionCache): then InstCache is.
+	L1ICache  *writethroughcache.Comp
+	InstCache *instcache.Comp
+	L1ITLB    *tlb.Comp
+}
+
+// InstructionCachePorts returns the Top, Bottom and Control ports of the
+// instruction cache.
+func (sa *ShaderArray) InstructionCachePorts() (top, bottom, control messaging.Port) {
+	if sa.InstCache != nil {
+		p := sa.InstCache.Ports
+		return p.Top, p.Bottom, p.Control
+	}
+	p := sa.L1ICache.Ports
+
+	return p.Top, p.Bottom, p.Control
 }
 
 // VectorCachePorts returns the selected vector cache's Top, Bottom and Control ports.
@@ -119,6 +135,7 @@ type Builder struct {
 	l1iCacheSize              uint64
 	l1iNumWays                int
 	l1iBankLatency            int
+	instCache                 *instcache.Spec
 	l1AddressMapper           *mem.AddressMapper
 	l1TLBAddressMapper        *mem.AddressMapper
 	aluBuilder                func() emu.ALU
@@ -402,6 +419,16 @@ func (b Builder) WithL1IGeometry(bytes uint64, ways int) Builder {
 	return b
 }
 
+// WithInstructionCache replaces the L1 instruction cache with an
+// instcache.Comp of the given configuration, which holds its lines in its own
+// organization and reads ahead by itself. Its Freq and Bottom are set by the
+// builder. It excludes WithInstPrefetchLines: the compute units then request
+// only the blocks they execute.
+func (b Builder) WithInstructionCache(spec instcache.Spec) Builder {
+	b.instCache = &spec
+	return b
+}
+
 // WithL1IBankLatency sets the bank latency, in cycles, of the L1 instruction
 // cache. Zero keeps the default of one cycle.
 func (b Builder) WithL1IBankLatency(n int) Builder {
@@ -527,17 +554,17 @@ func (b *Builder) connectInstMem() {
 	robComp := b.sa.L1IROB
 	atComp := b.sa.L1IAT
 	tlbComp := b.sa.L1ITLB
-	l1i := b.sa.L1ICache
+	l1iTopPort, l1iBottomPort, _ := b.sa.InstructionCachePorts()
 
 	// Instruction prefetches go to the L1I directly: their responses are
 	// dropped, so they do not wait in the reorder buffer behind fetches.
-	l1iTop := []messaging.Port{robComp.Ports.Bottom, l1i.Ports.Top}
+	l1iTop := []messaging.Port{robComp.Ports.Bottom, l1iTopPort}
 	for _, cuComp := range b.sa.CUs {
 		l1iTop = append(l1iTop, cuComp.Ports.InstPrefetch...)
 	}
 	b.connectWithDirectConnection(l1iTop...)
 	b.connectWithDirectConnection(
-		l1i.Ports.Bottom, atComp.Ports.Top)
+		l1iBottomPort, atComp.Ports.Top)
 	b.connectWithDirectConnection(
 		atComp.Ports.Translation, tlbComp.Ports.Top)
 
@@ -624,7 +651,8 @@ func (b *Builder) buildCUs() {
 	spec := b.cuSpec()
 	spec.InstMem = b.sa.L1IROB.Ports.Top.AsRemote()
 	if spec.InstPrefetchLines > 0 {
-		spec.InstPrefetchMem = b.sa.L1ICache.Ports.Top.AsRemote()
+		top, _, _ := b.sa.InstructionCachePorts()
+		spec.InstPrefetchMem = top.AsRemote()
 	}
 	spec.ScalarMem = b.sa.L1SROB.Ports.Top.AsRemote()
 
@@ -977,8 +1005,8 @@ func (b *Builder) buildL1SCache() {
 
 func (b *Builder) buildL1IReorderBuffer() {
 	name := fmt.Sprintf("%s.L1IROB", b.name)
-	b.sa.L1IROB = b.buildROB(name, 128, 4,
-		b.sa.L1ICache.Ports.Top.AsRemote())
+	top, _, _ := b.sa.InstructionCachePorts()
+	b.sa.L1IROB = b.buildROB(name, 128, 4, top.AsRemote())
 }
 
 func (b *Builder) buildL1IAddressTranslator() {
@@ -994,6 +1022,12 @@ func (b *Builder) buildL1ITLB() {
 }
 
 func (b *Builder) buildL1ICache() {
+	name := fmt.Sprintf("%s.L1ICache", b.name)
+	if b.instCache != nil {
+		b.sa.InstCache = b.buildInstructionCache(name, *b.instCache)
+		return
+	}
+
 	spec := writethroughcache.DefaultSpec()
 	spec.Freq = b.freq
 	spec.WritePolicy = "write-through" // v4: writethrough package
@@ -1015,7 +1049,24 @@ func (b *Builder) buildL1ICache() {
 	// items), so this adds one cycle of directory latency vs v4.
 	spec.DirLatency = 1
 
-	name := fmt.Sprintf("%s.L1ICache", b.name)
 	b.sa.L1ICache = b.buildL1Cache(name, spec,
 		&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1IAT.Ports.Top.AsRemote()}})
+}
+
+func (b *Builder) buildInstructionCache(name string, spec instcache.Spec) *instcache.Comp {
+	if b.instPrefetchLines > 0 {
+		panic("shaderarray: an instruction cache that reads ahead excludes compute-unit prefetch")
+	}
+	spec.Freq = b.freq
+	spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1IAT.Ports.Top.AsRemote()}}
+	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).
+		WithCapacity(spec.Lines.ByteSize()).Build(name + ".Storage")
+	l1i := modeling.MakeBuilder[*instcache.Comp](spec).WithSimulation(b.simulation).
+		WithResources(instcache.Resources{Storage: storage}).Build(name)
+	// The lower port holds a whole read-ahead window with its fetched line.
+	b.buildPort(l1i, "Top", spec.NumReqPerCycle)
+	b.buildPort(l1i, "Bottom", max(spec.NumReqPerCycle, spec.Lines.ReadAheadLines+1))
+	b.buildPort(l1i, "Control", spec.NumReqPerCycle)
+
+	return l1i
 }

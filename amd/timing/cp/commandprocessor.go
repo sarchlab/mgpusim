@@ -141,6 +141,10 @@ type Spec struct {
 	// admits the kernel, as device DeviceID. Empty means no translation.
 	KernelObjectTLB messaging.RemotePort `json:"kernel_object_tlb,omitempty"`
 	DeviceID        uint64               `json:"device_id"`
+	// KernelObjectLog2PageSize is the log2 of the page size of that TLB. The
+	// request names the page that holds the kernel object, which need not
+	// start it.
+	KernelObjectLog2PageSize uint64 `json:"kernel_object_log2_page_size,omitempty"`
 
 	// PerDieCursorStride makes the cursor of each die of the "per-die"
 	// algorithm continue across kernels: a kernel starts on the group of

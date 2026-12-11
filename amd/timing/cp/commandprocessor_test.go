@@ -359,6 +359,16 @@ var _ = Describe("CommandProcessor", func() {
 			Expect(toDriver.IncomingBuf().Size()).To(BeZero())
 		})
 
+		It("should ask for the page of a code object that does not start its page", func() {
+			cp.Spec.KernelObjectLog2PageSize = 21
+			launch(protocol.LaunchKernelReq{PID: 7,
+				Packet: kernels.HsaKernelDispatchPacket{KernelObject: 0x4020_0040}})
+
+			req, ok := toKernelObjectTLB.RetrieveOutgoing()
+			Expect(ok).To(BeTrue())
+			Expect(req.Payload).To(Equal(addrtransprotocol.Req{VAddr: 0x4020_0000, PID: 7, DeviceID: 3}))
+		})
+
 		It("should not translate for a copy kernel of the driver or a kernel without a code object", func() {
 			launch(protocol.LaunchKernelReq{InternalCopy: true,
 				Packet: kernels.HsaKernelDispatchPacket{KernelObject: 0x4020_0040}})

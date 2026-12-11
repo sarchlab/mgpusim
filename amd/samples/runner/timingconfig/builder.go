@@ -197,6 +197,9 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	if b.gpuType == "mi300x" && !b.useMagicMemoryCopy {
 		runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
 	}
+	// The MI300X instruction cache indexes its lines by page number, so a
+	// kernel has to sit where its image puts it.
+	runtimeSpec.CodeAtImageOffset = b.gpuType == "mi300x"
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
