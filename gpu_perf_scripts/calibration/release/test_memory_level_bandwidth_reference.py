@@ -35,7 +35,8 @@ class MemoryLevelBandwidthReferenceTests(unittest.TestCase):
             rebuilt = Path(directory) / REFERENCE.name
             write(rebuilt, {**provenance(path, reference["benchmark_revision"], reference["collection_revision"]),
                             "series": build_series(readings(path))})
-            self.assertEqual(rebuilt.read_bytes(), REFERENCE.read_bytes())
+            # Compare the JSON, not the archive: gzip.compress(mtime=0) writes a different OS byte on 3.11-3.12.
+            self.assertEqual(gzip.decompress(rebuilt.read_bytes()), gzip.decompress(REFERENCE.read_bytes()))
 
     def test_rejects_invalid_repetitions(self):
         key = next(configurations())
