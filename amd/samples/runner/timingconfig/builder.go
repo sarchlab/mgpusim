@@ -56,6 +56,7 @@ type Builder struct {
 
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
+	mi300xProfilerPass     bool
 
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
@@ -146,6 +147,14 @@ func (b Builder) WithMI300XMemoryBytes(size uint64) Builder {
 // Zero uses the preset. Other GPU types ignore it.
 func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
 	b.mi300xL2DirIssueWindow = window
+	return b
+}
+
+// WithMI300XProfilerPass makes each MI300X kernel start as it does between
+// two dispatches of a rocprofv3 PMC or ATT pass (see mi300x.Builder).
+// Other GPU types ignore it.
+func (b Builder) WithMI300XProfilerPass(on bool) Builder {
+	b.mi300xProfilerPass = on
 	return b
 }
 
@@ -370,6 +379,7 @@ func (b *Builder) createGPUBuilder(
 		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
+			WithProfilerPass(b.mi300xProfilerPass).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)

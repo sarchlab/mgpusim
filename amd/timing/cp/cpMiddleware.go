@@ -43,11 +43,39 @@ func (m *cpMiddleware) tickDispatchers() (madeProgress bool) {
 			madeProgress = true
 		}
 	}
-	for _, d := range m.dispatchers {
+	track := m.tracksKernels()
+	for i, d := range m.dispatchers {
+		busy := track && d.IsDispatching() && !m.isCopyKernel(i)
 		madeProgress = d.Tick() || madeProgress
+		if busy && !d.IsDispatching() {
+			m.comp.State.KernelsDone++
+			m.comp.State.LastWavesDone, m.comp.State.LastKernelWaves = m.kernelWaves(i)
+		}
 	}
 
 	return madeProgress
+}
+
+// isCopyKernel reports whether dispatcher i runs a copy kernel of the driver,
+// which is a memory copy and not a kernel of the workload.
+func (m *cpMiddleware) isCopyKernel(i int) bool {
+	if i >= len(m.comp.State.Dispatchers) {
+		return false
+	}
+	req, ok := m.comp.State.Dispatchers[i].Dispatching.Payload.(protocol.LaunchKernelReq)
+
+	return ok && req.InternalCopy
+}
+
+// kernelWaves tells when the work-groups of the kernel that dispatcher i
+// served last ended, and how long they ran.
+func (m *cpMiddleware) kernelWaves(i int) (done, ran timing.VTimeInPicoSec) {
+	if i >= len(m.comp.State.Dispatchers) {
+		return m.comp.CurrentTime(), 0
+	}
+	d := &m.comp.State.Dispatchers[i]
+
+	return d.WavesDone, d.WavesDone - d.WavesFrom
 }
 
 func (m *cpMiddleware) processReqFromDriver() bool {
@@ -142,9 +170,16 @@ func (m *cpMiddleware) processLaunchKernelReq(
 		return false
 	}
 
-	d := m.findAvailableDispatcher()
-	if d == nil {
+	index := m.findAvailableDispatcher()
+	if index < 0 {
 		return false
+	}
+	d := m.dispatchers[index]
+
+	// The request is admitted first (see admission.go).
+	ready, progress := m.admit(req)
+	if !ready {
+		return progress
 	}
 
 	// The L1 caches are not coherent, so they must drop the lines that
@@ -176,6 +211,20 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	if m.comp.Resources.Sampler != nil && !m.comp.Resources.Sampler.IfDisable() {
 		m.comp.Resources.Sampler.Reset()
 	}
+	launchDelay := 0
+	if state.Admission.IdleArrival {
+		launchDelay = m.comp.Spec.IdleExitCycles
+		state.Dispatchers[index].LaunchDelay = launchDelay
+	}
+	if m.ctrlMW().holdsL1I() {
+		// Counted from the first work-group, which the dispatcher issues
+		// after this kernel's launch overhead.
+		wait := launchDelay + m.comp.Spec.SubsequentKernelLaunchOverhead + m.comp.Spec.InstructionResumeCycles
+		state.L1IResume = l1iResumeState{Pending: true,
+			At: m.comp.Spec.Freq.NCyclesLater(wait, m.comp.CurrentTime())}
+		m.comp.TickAt(state.L1IResume.At)
+	}
+	state.Admission = admissionState{}
 	d.StartDispatching(req)
 
 	// A dispatcher was free, so the kernel launch is admitted now. If it had to
@@ -188,14 +237,15 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	return true
 }
 
-func (m *cpMiddleware) findAvailableDispatcher() dispatching.Dispatcher {
-	for _, d := range m.dispatchers {
+// findAvailableDispatcher returns the index of a free dispatcher, or -1.
+func (m *cpMiddleware) findAvailableDispatcher() int {
+	for i, d := range m.dispatchers {
 		if !d.IsDispatching() {
-			return d
+			return i
 		}
 	}
 
-	return nil
+	return -1
 }
 
 // processFlushReq starts the cache-flush control sequence. See

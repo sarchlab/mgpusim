@@ -3,6 +3,7 @@ package dispatching
 import (
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
@@ -32,6 +33,9 @@ type Builder struct {
 	wavefrontDispatchCycles        int
 	wavefrontsPerDispatchPeriod    int
 	minWorkGroupDispatchCycles     int
+	cursorStride                   int
+	kernelFloorCycles              int
+	cyclePeriod                    timing.VTimeInPicoSec
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
@@ -131,6 +135,28 @@ func (b Builder) WithPerDieDispatchRate(cycles, wavefronts, minWorkGroupCycles i
 	return b
 }
 
+// WithPerDieCursorStride makes each die's cursor continue across kernels in
+// steps of stride CUs (see perDieAlgorithm). Zero starts every kernel on the
+// die's first CU.
+func (b Builder) WithPerDieCursorStride(stride int) Builder {
+	if stride < 0 {
+		panic("dispatching: the per-die cursor stride must be non-negative")
+	}
+	b.cursorStride = stride
+	return b
+}
+
+// WithKernelFloor keeps a kernel from completing earlier than cycles of the
+// given period after it started dispatching. Zero cycles disables the floor.
+func (b Builder) WithKernelFloor(cycles int, period timing.VTimeInPicoSec) Builder {
+	if cycles < 0 || cycles > 0 && period == 0 {
+		panic("dispatching: the kernel floor needs non-negative cycles and a cycle period")
+	}
+	b.kernelFloorCycles = cycles
+	b.cyclePeriod = period
+	return b
+}
+
 // WithMonitor sets the monitor that manages progress bars.
 func (b Builder) WithMonitor(monitor *monitoring2.Monitor) Builder {
 	b.monitor = monitor
@@ -196,6 +222,8 @@ func (b Builder) Build(name string) Dispatcher {
 		wavefrontDispatchCycles:        b.wavefrontDispatchCycles,
 		wavefrontsPerDispatchPeriod:    b.wavefrontsPerDispatchPeriod,
 		minWorkGroupDispatchCycles:     b.minWorkGroupDispatchCycles,
+		kernelFloorCycles:              b.kernelFloorCycles,
+		cyclePeriod:                    b.cyclePeriod,
 	}
 
 	b.setAlgorithm(d)
@@ -224,10 +252,11 @@ func (b Builder) setAlgorithm(d *DispatcherImpl) {
 		}
 	case "per-die":
 		d.alg = &perDieAlgorithm{
-			ids:     b.cp,
-			state:   func() *AlgorithmState { return &b.state().Algorithm },
-			cuPool:  b.cuResourcePool,
-			numDies: b.numDies,
+			ids:          b.cp,
+			state:        func() *AlgorithmState { return &b.state().Algorithm },
+			cuPool:       b.cuResourcePool,
+			numDies:      b.numDies,
+			cursorStride: b.cursorStride,
 		}
 	default:
 		panic("unknown dispatching algorithm " + b.alg)

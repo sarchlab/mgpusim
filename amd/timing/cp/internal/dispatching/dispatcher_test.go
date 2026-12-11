@@ -339,7 +339,7 @@ var _ = Describe("Dispatcher", func() {
 
 		Expect(madeProgress).To(BeTrue())
 		Expect(dispatcher.state().Inflight).NotTo(HaveKey(mapWGReq.ID))
-		Expect(dispatcher.state().CycleLeft).
+		Expect(dispatcher.state().CompletionLeft).
 			To(Equal(dispatcher.constantKernelOverhead))
 	})
 

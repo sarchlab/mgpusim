@@ -41,6 +41,7 @@ func (m *ctrlMiddleware) Tick() bool {
 	madeProgress := false
 
 	madeProgress = m.resumeWaitingSeq() || madeProgress
+	madeProgress = m.resumeL1I() || madeProgress
 	madeProgress = m.sendPendingReqs() || madeProgress
 	madeProgress = m.sendMigrationMsgs() || madeProgress
 	madeProgress = m.sendPendingDriverRsps() || madeProgress
@@ -382,6 +383,21 @@ func (m *ctrlMiddleware) kernelStartCaches() []messaging.RemotePort {
 	return l1s
 }
 
+// kernelStartEnables returns the caches that the kernel-start sequence
+// enables again: all that it invalidated, except the L1 instruction caches
+// when they stay paused until Spec.InstructionResumeCycles after the dispatch.
+func (m *ctrlMiddleware) kernelStartEnables() []messaging.RemotePort {
+	if !m.holdsL1I() {
+		return m.kernelStartCaches()
+	}
+
+	l1s := make([]messaging.RemotePort, 0, len(m.comp.Spec.L1SCaches)+len(m.comp.Spec.L1VCaches))
+	l1s = append(l1s, m.comp.Spec.L1SCaches...)
+	l1s = append(l1s, m.comp.Spec.L1VCaches...)
+
+	return l1s
+}
+
 // invalidateL2Code drops the lines of the code ranges from every L2 cache,
 // which keep running. It returns the number of ACKs to wait for.
 func (m *ctrlMiddleware) invalidateL2Code(code []memcontrolprotocol.AddressRange) int {
@@ -414,7 +430,7 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 			m.kernelStartCaches(), memcontrolprotocol.CmdInvalidate, nil, 0)
 	case 2:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.kernelStartCaches(), memcontrolprotocol.CmdEnable, nil, 0)
+			m.kernelStartEnables(), memcontrolprotocol.CmdEnable, nil, 0)
 	case kernelStartCodeStep:
 		return m.invalidateL2Code(state.KernelStartCode)
 	default:

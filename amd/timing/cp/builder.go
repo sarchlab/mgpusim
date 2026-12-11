@@ -114,7 +114,9 @@ func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
 		WithConstantKernelLaunchOverhead(comp.Spec.ConstantKernelLaunchOverhead).
 		WithSubsequentKernelLaunchOverhead(
 			comp.Spec.SubsequentKernelLaunchOverhead).
-		WithWGScalingThreshold(comp.Spec.WGScalingThreshold)
+		WithWGScalingThreshold(comp.Spec.WGScalingThreshold).
+		WithPerDieCursorStride(comp.Spec.PerDieCursorStride).
+		WithKernelFloor(comp.Spec.KernelFloorCycles, comp.Spec.Freq.Period())
 
 	if comp.Spec.WritebackL2OnKernelCompletion {
 		builder = builder.WithRelease(func(req messaging.Msg, task uint64) bool {

@@ -10,11 +10,13 @@ import (
 	"github.com/sarchlab/akita/v5/mem/datamoverprotocol"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm"
+	"github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/hooking"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
@@ -51,6 +53,8 @@ var _ = Describe("CommandProcessor", func() {
 		toTranslation messaging.Port
 		toDataMover   messaging.Port
 		pmPort        messaging.Port
+
+		toKernelObjectTLB messaging.Port // only with Spec.KernelObjectTLB
 	)
 
 	const driverPort = messaging.RemotePort("Driver.ToGPU")
@@ -163,6 +167,9 @@ var _ = Describe("CommandProcessor", func() {
 		toTranslation = assign("ToTranslation")
 		toDataMover = assign("ToDataMover")
 		pmPort = assign("PageMigration")
+		if spec.KernelObjectTLB != "" {
+			toKernelObjectTLB = assign("ToKernelObjectTLB[0]")
+		}
 
 		Expect(reg.Initialize()).To(Succeed())
 
@@ -313,6 +320,182 @@ var _ = Describe("CommandProcessor", func() {
 
 			Expect(collectCtrlReqs(toCaches)).To(BeEmpty())
 			Expect(cp.State.CtrlSeq).To(Equal(ctrlSeqNone))
+		})
+	})
+
+	When("the kernel's code object is translated before the kernel is admitted", func() {
+		BeforeEach(func() {
+			spec.KernelObjectTLB = "L2TLB.Top"
+			spec.DeviceID = 3
+		})
+
+		launch := func(payload protocol.LaunchKernelReq) {
+			useMockDispatcher()
+			dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+			toDriver.Deliver(messaging.Msg{ID: cp.NewID(), Src: driverPort, Dst: toDriver.AsRemote(), Payload: payload})
+			tickUntilQuiet()
+		}
+
+		It("should start the kernel-start sequence only after the translation returns", func() {
+			launch(protocol.LaunchKernelReq{PID: 7,
+				Packet: kernels.HsaKernelDispatchPacket{KernelObject: 0x4020_0040}})
+
+			req, ok := toKernelObjectTLB.RetrieveOutgoing()
+			Expect(ok).To(BeTrue())
+			Expect(req.Dst).To(Equal(messaging.RemotePort("L2TLB.Top")))
+			Expect(req.Payload).To(Equal(addrtransprotocol.Req{VAddr: 0x4020_0040, PID: 7, DeviceID: 3}))
+			Expect(collectCtrlReqs(toCaches)).To(BeEmpty())
+			Expect(toDriver.IncomingBuf().Size()).To(BeNumerically(">", 0))
+
+			toKernelObjectTLB.Deliver(messaging.Msg{ID: cp.NewID(), Src: req.Dst, Dst: req.Src, RspTo: req.ID,
+				Payload: addrtransprotocol.Rsp{}})
+			tickUntilQuiet()
+
+			l1DataDsts := append(append([]messaging.RemotePort{}, cp.Spec.L1SCaches...), cp.Spec.L1VCaches...)
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, l1DataDsts)
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, l1DataDsts)
+			dispatcher.EXPECT().StartDispatching(gomock.Any())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1DataDsts)
+			Expect(toDriver.IncomingBuf().Size()).To(BeZero())
+		})
+
+		It("should not translate for a copy kernel of the driver or a kernel without a code object", func() {
+			launch(protocol.LaunchKernelReq{InternalCopy: true,
+				Packet: kernels.HsaKernelDispatchPacket{KernelObject: 0x4020_0040}})
+
+			_, sent := toKernelObjectTLB.RetrieveOutgoing()
+			Expect(sent).To(BeFalse())
+			Expect(collectCtrlReqs(toCaches)).NotTo(BeEmpty())
+		})
+	})
+
+	When("a kernel pays for arriving at an idle Command Processor", func() {
+		BeforeEach(func() {
+			spec.IdleExitCycles = 7
+			spec.IdleHoldRatio = 2
+		})
+
+		start := func() {
+			useMockDispatcher()
+			dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+			toDriver.Deliver(messaging.Msg{ID: cp.NewID(), Src: driverPort, Dst: toDriver.AsRemote(),
+				Payload: protocol.LaunchKernelReq{}})
+			tickUntilQuiet()
+
+			l1DataDsts := append(append([]messaging.RemotePort{}, cp.Spec.L1SCaches...), cp.Spec.L1VCaches...)
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, l1DataDsts)
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, l1DataDsts)
+			dispatcher.EXPECT().StartDispatching(gomock.Any())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1DataDsts)
+		}
+
+		It("should not delay the first kernel of a run", func() {
+			start()
+
+			Expect(cp.State.Dispatchers[0].LaunchDelay).To(BeZero())
+		})
+
+		It("should add the idle exit to the launch of a kernel that follows a completed one", func() {
+			cp.State.KernelsDone = 1
+			start()
+
+			Expect(cp.State.Dispatchers[0].LaunchDelay).To(Equal(7))
+		})
+
+		It("should not delay a kernel that arrives soon after one whose work-groups ran long", func() {
+			cp.State.KernelsDone = 1
+			cp.State.LastKernelWaves = 1000
+			start()
+
+			Expect(cp.State.Dispatchers[0].LaunchDelay).To(BeZero())
+		})
+
+		It("should note when the work-groups of a completed kernel ended and how long they ran", func() {
+			busy := true
+			cp.State.Dispatchers[0].WavesFrom = 40
+			cp.State.Dispatchers[0].WavesDone = 100
+			cp.Middlewares.Data.dispatchers = []dispatching.Dispatcher{dispatcher}
+			dispatcher.EXPECT().IsDispatching().DoAndReturn(func() bool { return busy }).AnyTimes()
+			dispatcher.EXPECT().Tick().DoAndReturn(func() bool { busy = false; return true })
+			dispatcher.EXPECT().Tick().Return(false).AnyTimes()
+
+			tickUntilQuiet()
+
+			Expect(cp.State.LastWavesDone).To(Equal(timing.VTimeInPicoSec(100)))
+			Expect(cp.State.LastKernelWaves).To(Equal(timing.VTimeInPicoSec(60)))
+		})
+
+		It("should count a kernel as completed when its dispatcher stops dispatching", func() {
+			busy := true
+			cp.Middlewares.Data.dispatchers = []dispatching.Dispatcher{dispatcher}
+			dispatcher.EXPECT().IsDispatching().DoAndReturn(func() bool { return busy }).AnyTimes()
+			dispatcher.EXPECT().Tick().DoAndReturn(func() bool { busy = false; return true })
+			dispatcher.EXPECT().Tick().Return(false).AnyTimes()
+
+			tickUntilQuiet()
+
+			Expect(cp.State.KernelsDone).To(Equal(uint64(1)))
+		})
+	})
+
+	When("every kernel starts as between two dispatches of a profiler pass", func() {
+		BeforeEach(func() {
+			spec.InvalidateL1IOnKernelStart = true
+			spec.FlushTLBsOnKernelStart = true
+			spec.InstructionResumeCycles = 5
+			spec.SubsequentKernelLaunchOverhead = 2
+		})
+
+		deliver := func() {
+			useMockDispatcher()
+			dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+			toDriver.Deliver(messaging.Msg{ID: cp.NewID(), Src: driverPort, Dst: toDriver.AsRemote(),
+				Payload: protocol.LaunchKernelReq{}})
+			tickUntilQuiet()
+		}
+
+		It("should leave the TLBs and the instruction caches of the first kernel alone", func() {
+			deliver()
+
+			Expect(collectCtrlReqs(toTranslation)).To(BeEmpty())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, l1Dsts())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, l1Dsts())
+			dispatcher.EXPECT().StartDispatching(gomock.Any())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1Dsts())
+			Expect(cp.State.L1IResume.Pending).To(BeFalse())
+		})
+
+		It("should empty the TLBs first and restart the instruction caches after the first work-group", func() {
+			cp.State.KernelsDone = 1
+			deliver()
+
+			// The TLBs are paused, emptied and enabled before any cache hears of the kernel.
+			Expect(collectCtrlReqs(toCaches)).To(BeEmpty())
+			for _, cmd := range []memcontrolprotocol.Command{
+				memcontrolprotocol.CmdPause, memcontrolprotocol.CmdInvalidate, memcontrolprotocol.CmdEnable} {
+				reqs := collectCtrlReqs(toTranslation)
+				Expect(reqs).To(HaveLen(len(cp.Spec.TLBs)))
+				for _, req := range reqs {
+					Expect(req.Payload.(memcontrolprotocol.Req)).To(Equal(memcontrolprotocol.Req{Command: cmd}))
+				}
+				ackCtrlReqs(toTranslation, reqs)
+			}
+
+			l1DataDsts := append(append([]messaging.RemotePort{}, cp.Spec.L1SCaches...), cp.Spec.L1VCaches...)
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, l1Dsts())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, l1Dsts())
+			dispatcher.EXPECT().StartDispatching(gomock.Any())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1DataDsts)
+
+			// 2 cycles of launch overhead and 5 more, at 1 GHz.
+			Expect(cp.State.L1IResume).To(Equal(l1iResumeState{Pending: true, At: 7000}))
+			Expect(collectCtrlReqs(toCaches)).To(BeEmpty())
+
+			cp.State.L1IResume.At = 0 // the time has come
+			tickUntilQuiet()
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, cp.Spec.L1ICaches)
+			Expect(cp.State.L1IResume.Pending).To(BeFalse())
+			Expect(cp.State.CtrlWaits).To(BeEmpty())
 		})
 	})
 

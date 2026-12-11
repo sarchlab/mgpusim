@@ -62,6 +62,8 @@ type DispatcherImpl struct {
 	constantKernelLaunchOverhead   int
 	subsequentKernelLaunchOverhead int
 	wgScalingThreshold             int
+	kernelFloorCycles              int
+	cyclePeriod                    timing.VTimeInPicoSec
 
 	monitor     *monitoring2.Monitor
 	progressBar *daisen2.ProgressBar
@@ -99,7 +101,8 @@ func (d *DispatcherImpl) IsDispatching() bool {
 	return d.state().IsDispatching
 }
 
-// StartDispatching lets the dispatcher to start dispatch another kernel.
+// StartDispatching lets the dispatcher to start dispatch another kernel. A
+// State.LaunchDelay that the parent set adds to the kernel's launch overhead.
 func (d *DispatcherImpl) StartDispatching(req messaging.Msg) {
 	d.mustNotBeDispatchingAnotherKernel()
 
@@ -113,6 +116,7 @@ func (d *DispatcherImpl) StartDispatching(req messaging.Msg) {
 		},
 	)
 	d.state().LaunchTaskID = d.cp.TaskTracker().StartReqIn(d.cp, req)
+	d.state().Started = d.cp.CurrentTime()
 
 	d.state().Dispatching = req
 	d.state().IsDispatching = true
@@ -133,6 +137,9 @@ func (d *DispatcherImpl) StartDispatching(req messaging.Msg) {
 			d.state().CycleLeft = d.subsequentKernelLaunchOverhead
 		}
 	}
+
+	d.state().CycleLeft += d.state().LaunchDelay
+	d.state().LaunchDelay = 0
 
 	d.initializeProgressBar(req.ID)
 }
@@ -197,7 +204,7 @@ func (d *DispatcherImpl) Tick() (madeProgress bool) {
 
 	if d.state().IsDispatching {
 		if d.kernelCompleted() {
-			madeProgress = d.completeKernel() || madeProgress
+			madeProgress = d.advanceCompletion() || madeProgress
 		} else if d.dieAware != nil {
 			madeProgress = d.tickPerDie() || madeProgress
 		} else {
@@ -282,7 +289,8 @@ func (d *DispatcherImpl) processCompletionPort(port messaging.Port) bool {
 				delete(d.state().Inflight, rspToID)
 				d.state().NumCompletedWGs++
 				if d.state().NumCompletedWGs == d.alg.NumWG() {
-					d.state().CycleLeft = d.constantKernelOverhead
+					d.state().WavesDone = d.cp.CurrentTime()
+					d.state().CompletionLeft = d.completionCycles()
 				}
 
 				d.cp.TaskTracker().EndReqOut(d.state().WgTaskIDs[rspToID])
@@ -302,6 +310,48 @@ func (d *DispatcherImpl) processCompletionPort(port messaging.Port) bool {
 	}
 
 	return madeProgress
+}
+
+// countDispatchedWG counts one more dispatched work-group, and notes when the
+// kernel's first one went out.
+func (d *DispatcherImpl) countDispatchedWG() {
+	if d.state().NumDispatchedWGs == 0 {
+		d.state().WavesFrom = d.cp.CurrentTime()
+	}
+	d.state().NumDispatchedWGs++
+}
+
+// advanceCompletion runs the end of a kernel whose work-groups are done. The
+// release starts at once and runs while the completion overhead counts down;
+// the kernel completes when both are over.
+func (d *DispatcherImpl) advanceCompletion() bool {
+	if d.state().CompletionLeft == 0 {
+		return d.completeKernel()
+	}
+
+	d.state().CompletionLeft--
+	if d.release != nil && !d.state().Released && d.getRespondingPort().CanSend() {
+		d.state().Released = d.release(d.state().Dispatching, d.state().LaunchTaskID)
+	}
+
+	return true
+}
+
+// completionCycles is how long the kernel takes to complete after its last
+// work-group: the constant overhead, or longer if the floor from the kernel's
+// start has not passed by then.
+func (d *DispatcherImpl) completionCycles() int {
+	cycles := d.constantKernelOverhead
+	if d.kernelFloorCycles == 0 {
+		return cycles
+	}
+
+	floor := d.state().Started + timing.VTimeInPicoSec(d.kernelFloorCycles)*d.cyclePeriod
+	if now := d.cp.CurrentTime(); floor > now {
+		cycles = max(cycles, int((floor-now+d.cyclePeriod-1)/d.cyclePeriod))
+	}
+
+	return cycles
 }
 
 func (d *DispatcherImpl) kernelCompleted() bool {
@@ -326,9 +376,13 @@ func (d *DispatcherImpl) completeKernel() (
 	req := d.state().Dispatching
 
 	port := d.getRespondingPort()
-	if !port.CanSend() || (d.release != nil && !d.release(req, d.state().LaunchTaskID)) {
+	if !port.CanSend() {
 		return false
 	}
+	if d.release != nil && !d.state().Released && !d.release(req, d.state().LaunchTaskID) {
+		return false
+	}
+	d.state().Released = false
 
 	rsp := messaging.Msg{ID: d.cp.NewID(),
 		Src:   port.AsRemote(),
@@ -378,7 +432,7 @@ func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {
 	port.Send(req)
 
 	d.state().Current.Valid = false
-	d.state().NumDispatchedWGs++
+	d.countDispatchedWG()
 	d.state().Inflight[req.ID] = d.state().Current
 	d.state().CycleLeft = d.latencyTable[len(d.state().Current.Locations)]
 
@@ -447,7 +501,7 @@ func (d *DispatcherImpl) dispatchNextWGForDie(die int) (madeProgress bool) {
 	d.state().WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, d.state().LaunchTaskID)
 	port.Send(req)
 
-	d.state().NumDispatchedWGs++
+	d.countDispatchedWG()
 	d.state().Inflight[req.ID] = saveLocation(loc)
 	// A work-group occupies a dispatch slot and consumes wavefront throughput.
 	// Charge the slower of the two rates. This dispatch consumes the first cycle.
