@@ -697,7 +697,11 @@ func (b *Builder) buildSAs() {
 		WithL1IGeometry(64*mem.KB, 8).
 		WithL1IBankLatency(7).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the
-		// scalar ALU instruction before it: one idle turn after s_cmp.
+		// scalar ALU instruction before it: one idle turn after s_cmp. The
+		// same wait holds s_setpc_b64 after the scalar ALU instructions that
+		// compute its target; instruction_pointer_chase hops (three scalar ALU
+		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
+		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
 		// code_fetch_latency on MI300X: the first pass over cold code costs
 		// 11 to 16 ns per 64-byte line on top of executing it, far less than
@@ -974,6 +978,11 @@ func (b *Builder) buildCP() {
 	// for one- and sixteen-wave work-groups.
 	spec.Alg = "per-die"
 	b.setKernelRelease(&spec)
+	// instruction_startup on MI300X: the target dispatch misses the
+	// instruction cache once (SQC_ICACHE_MISSES = 1) even when the launch
+	// before it ran the same code on the same CU, so the kernel-start acquire
+	// leaves the instruction cache cold.
+	spec.InvalidateL1IOnKernelStart = true
 	spec.NumDies = NumXCD
 	spec.WavefrontDispatchCycles = 21
 	spec.WavefrontsPerDispatchPeriod = 16

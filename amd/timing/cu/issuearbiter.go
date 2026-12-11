@@ -210,7 +210,7 @@ func isOneVReg(o *insts.Operand) bool {
 // and the wake-ups for issue turns both ask it.
 func (cu *ComputeUnit) sccBranchWaits(wf *Wavefront, next *insts.Inst) bool {
 	notBefore := wf.execution().SCCBranchNotBefore
-	if !isSCCBranch(next) || cu.CurrentTime() >= notBefore {
+	if !readsScalarALUResult(next) || cu.CurrentTime() >= notBefore {
 		return false
 	}
 

@@ -95,6 +95,11 @@ type Spec struct {
 	// kernel ran. Held-line and new-line sectors share the limit, and the
 	// held-line sectors count first. Zero means no limit.
 	WriterEvictionSectorLimit int `json:"writer_eviction_sector_limit"`
+
+	// InvalidateL1IOnKernelStart adds the L1 instruction caches to the
+	// kernel-start acquire, so that every kernel starts with cold instruction
+	// caches. Otherwise the acquire covers the L1 data caches only.
+	InvalidateL1IOnKernelStart bool `json:"invalidate_l1i_on_kernel_start"`
 }
 
 // Control sequences that the Command Processor can be running. The Command

@@ -17,9 +17,10 @@ import (
 // ctrlMiddleware runs cache flush, kernel-start L1 invalidation, RDMA
 // drain/restart, and the page-migration commands (see migration.go). Driver
 // flush drains, flushes, and invalidates L1 before L2, then enables all
-// caches. Kernel start drains, invalidates, and enables L1S/L1V so an earlier
-// kernel cannot leave stale private cache lines. Each step waits for all
-// acknowledgements before advancing.
+// caches. Kernel start drains, invalidates, and enables L1S/L1V, and the L1I
+// with Spec.InvalidateL1IOnKernelStart, so an earlier kernel cannot leave
+// stale private cache lines. Each step waits for all acknowledgements before
+// advancing.
 type ctrlMiddleware struct {
 	comp *Comp
 }
@@ -355,10 +356,15 @@ func (m *ctrlMiddleware) allCaches() []messaging.RemotePort {
 	return append(m.l1Caches(), m.comp.Spec.L2Caches...)
 }
 
-// l1DataCaches returns the scalar and vector L1 caches, which can hold data
-// written by an earlier kernel or copy. The instruction caches are left
-// alone because code objects are not rewritten while they run.
-func (m *ctrlMiddleware) l1DataCaches() []messaging.RemotePort {
+// kernelStartCaches returns the L1 caches that the kernel-start acquire
+// invalidates: the scalar and vector L1 caches, which can hold data written
+// by an earlier kernel or copy, and, with Spec.InvalidateL1IOnKernelStart, the
+// instruction caches.
+func (m *ctrlMiddleware) kernelStartCaches() []messaging.RemotePort {
+	if m.comp.Spec.InvalidateL1IOnKernelStart {
+		return m.l1Caches()
+	}
+
 	l1s := make([]messaging.RemotePort, 0,
 		len(m.comp.Spec.L1SCaches)+len(m.comp.Spec.L1VCaches))
 	l1s = append(l1s, m.comp.Spec.L1SCaches...)
@@ -367,7 +373,7 @@ func (m *ctrlMiddleware) l1DataCaches() []messaging.RemotePort {
 	return l1s
 }
 
-// execKernelStartStep invalidates the L1 data caches before a kernel is
+// execKernelStartStep invalidates the L1 caches before a kernel is
 // dispatched. The L1s are write-through, so draining them leaves no dirty
 // data and no Flush is needed. cpMiddleware dispatches the kernel once the
 // sequence finishes.
@@ -377,13 +383,13 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 	switch step {
 	case 0:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.l1DataCaches(), memcontrolprotocol.CmdDrain, nil, 0)
+			m.kernelStartCaches(), memcontrolprotocol.CmdDrain, nil, 0)
 	case 1:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.l1DataCaches(), memcontrolprotocol.CmdInvalidate, nil, 0)
+			m.kernelStartCaches(), memcontrolprotocol.CmdInvalidate, nil, 0)
 	case 2:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.l1DataCaches(), memcontrolprotocol.CmdEnable, nil, 0)
+			m.kernelStartCaches(), memcontrolprotocol.CmdEnable, nil, 0)
 	default:
 		if state.AcquireRemoteWrites {
 			if step < kernelStartL2Step+4 {

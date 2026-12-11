@@ -223,6 +223,37 @@ var _ = Describe("CommandProcessor", func() {
 		Expect(cp.State.KernelStartReqID).To(BeZero())
 	})
 
+	When("the kernel-start acquire covers the instruction caches", func() {
+		BeforeEach(func() {
+			spec.InvalidateL1IOnKernelStart = true
+		})
+
+		It("should invalidate every L1 cache before the kernel starts", func() {
+			useMockDispatcher()
+
+			req := messaging.Msg{ID: cp.NewID(),
+				Src: driverPort,
+				Dst: toDriver.AsRemote(), Payload: protocol.LaunchKernelReq{}}
+
+			toDriver.Deliver(req)
+
+			dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+
+			tickUntilQuiet()
+
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, l1Dsts())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, l1Dsts())
+			Expect(toDriver.IncomingBuf().Size()).To(BeNumerically(">", 0))
+
+			dispatcher.EXPECT().StartDispatching(gomock.Any())
+
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1Dsts())
+
+			Expect(toDriver.IncomingBuf().Size()).To(BeZero())
+			Expect(cp.State.CtrlSeq).To(Equal(ctrlSeqNone))
+		})
+	})
+
 	It("should wait if there is no dispatcher available", func() {
 		useMockDispatcher()
 
