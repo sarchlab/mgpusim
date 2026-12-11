@@ -39,7 +39,21 @@ func (r *Runtime) EnqueueLaunchKernelWithReleaseFence(
 	args any,
 	release kernels.FenceScope,
 ) CommandID {
-	header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, release)
+	return r.EnqueueLaunchKernelWithFenceScopes(q, co, grid, group, args, kernels.FenceScopeSystem, release)
+}
+
+// EnqueueLaunchKernelWithFenceScopes stages an ordered AQL dispatch with
+// the requested acquire and release fields. The timing platform determines
+// which fence behavior it models.
+func (r *Runtime) EnqueueLaunchKernelWithFenceScopes(
+	q CommandQueue,
+	co *insts.KernelCodeObject,
+	grid [3]uint32,
+	group [3]uint16,
+	args any,
+	acquire, release kernels.FenceScope,
+) CommandID {
+	header := kernels.OrderedDispatchHeader(acquire, release)
 	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, header))
 }
 
