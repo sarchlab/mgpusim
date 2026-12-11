@@ -983,6 +983,12 @@ func (b *Builder) buildCP() {
 	// before it ran the same code on the same CU, so the kernel-start acquire
 	// leaves the instruction cache cold.
 	spec.InvalidateL1IOnKernelStart = true
+	// It also reads all 17 of its lines from memory (TCC_EA0_RDREQ_DRAM =
+	// TCC_EA0_RDREQ = 17), though a 4096-work-group launch before it had just
+	// read them into every XCD's L2. Within a kernel the code stays in L2
+	// (instruction_pointer_chase: one memory read per code line), so the
+	// acquire drops the code lines from the L2s.
+	spec.InvalidateL2CodeOnKernelStart = true
 	spec.NumDies = NumXCD
 	spec.WavefrontDispatchCycles = 21
 	spec.WavefrontsPerDispatchPeriod = 16

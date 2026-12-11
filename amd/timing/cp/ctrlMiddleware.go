@@ -238,12 +238,21 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 	}
 }
 
-const kernelStartL2Step = 3 // after L1 Drain, Invalidate and Enable
+const (
+	kernelStartCodeStep = 3 // after L1 Drain, Invalidate and Enable
+	kernelStartL2Step   = 4 // after the L2 code invalidation
+)
 
+// inXCDFence reports whether the sequence waits for the L2 caches of every
+// die, which answer independently, so that their ACKs are collected together.
 func (m *ctrlMiddleware) inXCDFence() bool {
 	s := &m.comp.State
-	return s.CtrlSeq == ctrlSeqKernelRelease ||
-		(s.CtrlSeq == ctrlSeqKernelStart && s.AcquireRemoteWrites && s.CtrlStep >= kernelStartL2Step)
+	if s.CtrlSeq == ctrlSeqKernelRelease {
+		return true
+	}
+
+	return s.CtrlSeq == ctrlSeqKernelStart &&
+		(s.CtrlStep == kernelStartCodeStep || s.AcquireRemoteWrites && s.CtrlStep >= kernelStartL2Step)
 }
 
 func mustBeSuccessfulCtrlRsp(msg messaging.Msg) {
@@ -373,10 +382,26 @@ func (m *ctrlMiddleware) kernelStartCaches() []messaging.RemotePort {
 	return l1s
 }
 
+// invalidateL2Code drops the lines of the code ranges from every L2 cache,
+// which keep running. It returns the number of ACKs to wait for.
+func (m *ctrlMiddleware) invalidateL2Code(code []memcontrolprotocol.AddressRange) int {
+	s := &m.comp.State
+	for _, r := range code {
+		for _, dst := range m.comp.Spec.L2Caches {
+			s.PendingCacheReqs = append(s.PendingCacheReqs, messaging.Msg{
+				ID: m.comp.NewID(), Src: m.toCaches().AsRemote(), Dst: dst,
+				Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdInvalidate, HasRange: true, Range: r}})
+		}
+	}
+
+	return len(code) * len(m.comp.Spec.L2Caches)
+}
+
 // execKernelStartStep invalidates the L1 caches before a kernel is
 // dispatched. The L1s are write-through, so draining them leaves no dirty
-// data and no Flush is needed. cpMiddleware dispatches the kernel once the
-// sequence finishes.
+// data and no Flush is needed. With Spec.InvalidateL2CodeOnKernelStart the
+// L2 caches then drop the kernel's code lines. cpMiddleware dispatches the
+// kernel once the sequence finishes.
 func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 	state := &m.comp.State
 
@@ -390,6 +415,8 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 	case 2:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.kernelStartCaches(), memcontrolprotocol.CmdEnable, nil, 0)
+	case kernelStartCodeStep:
+		return m.invalidateL2Code(state.KernelStartCode)
 	default:
 		if state.AcquireRemoteWrites {
 			if step < kernelStartL2Step+4 {

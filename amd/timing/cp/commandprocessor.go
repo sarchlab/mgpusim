@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
@@ -100,6 +101,12 @@ type Spec struct {
 	// kernel-start acquire, so that every kernel starts with cold instruction
 	// caches. Otherwise the acquire covers the L1 data caches only.
 	InvalidateL1IOnKernelStart bool `json:"invalidate_l1i_on_kernel_start"`
+
+	// InvalidateL2CodeOnKernelStart makes the kernel-start acquire also drop
+	// the lines of the kernel's code image (LaunchKernelReq.CodeRanges) from
+	// every L2 cache, so that the kernel reads its code from below the L2.
+	// The L2 caches keep running, and they keep every other line.
+	InvalidateL2CodeOnKernelStart bool `json:"invalidate_l2_code_on_kernel_start"`
 }
 
 // Control sequences that the Command Processor can be running. The Command
@@ -151,6 +158,10 @@ type State struct {
 	// buffer until the sequence finishes; it is then dispatched and the ID
 	// is cleared.
 	KernelStartReqID uint64 `json:"kernel_start_req_id"`
+	// KernelStartCode is the code image of that kernel, which the
+	// kernel-start sequence drops from the L2 caches with
+	// Spec.InvalidateL2CodeOnKernelStart.
+	KernelStartCode []memcontrolprotocol.AddressRange `json:"kernel_start_code"`
 	// ReleaseKernelID reserves priority for the completed kernel while an
 	// earlier page operation or another control sequence is still finishing.
 	ReleaseKernelID     uint64 `json:"release_kernel_id"`

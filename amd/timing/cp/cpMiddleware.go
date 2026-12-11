@@ -159,6 +159,10 @@ func (m *cpMiddleware) processLaunchKernelReq(
 		}
 		state.AcquireRemoteWrites = needAcquire
 		state.KernelStartReqID = req.ID
+		state.KernelStartCode = nil
+		if m.comp.Spec.InvalidateL2CodeOnKernelStart {
+			state.KernelStartCode = req.Payload.(protocol.LaunchKernelReq).CodeRanges
+		}
 		m.ctrlMW().startSeq(ctrlSeqKernelStart)
 
 		if state.CtrlSeq != ctrlSeqNone {
@@ -167,6 +171,7 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	}
 
 	state.KernelStartReqID = 0
+	state.KernelStartCode = nil
 
 	if m.comp.Resources.Sampler != nil && !m.comp.Resources.Sampler.IfDisable() {
 		m.comp.Resources.Sampler.Reset()

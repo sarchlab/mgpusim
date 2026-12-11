@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
@@ -24,6 +25,11 @@ type LaunchKernelReq struct {
 	PacketAddress uint64
 	CodeObject    insts.CodeObjectMetadata
 	Selection     kernels.WGSelection
+
+	// CodeRanges are the physical byte ranges that hold the kernel's code
+	// image, one for each run of physically contiguous pages. Pages that are
+	// not mapped are left out.
+	CodeRanges []memcontrolprotocol.AddressRange
 }
 
 // LaunchKernelRsp is the response that is sent by the GPU to the driver when

@@ -254,6 +254,68 @@ var _ = Describe("CommandProcessor", func() {
 		})
 	})
 
+	When("the kernel-start acquire drops the kernel's code from the L2 caches", func() {
+		BeforeEach(func() {
+			spec.InvalidateL1IOnKernelStart = true
+			spec.InvalidateL2CodeOnKernelStart = true
+		})
+
+		launch := func(code []memcontrolprotocol.AddressRange) {
+			useMockDispatcher()
+			toDriver.Deliver(messaging.Msg{ID: cp.NewID(), Src: driverPort, Dst: toDriver.AsRemote(),
+				Payload: protocol.LaunchKernelReq{CodeRanges: code}})
+			dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+			tickUntilQuiet()
+
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, l1Dsts())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, l1Dsts())
+		}
+
+		It("should invalidate each code range in every L2 cache, and nothing else, before the kernel starts",
+			func() {
+				code := []memcontrolprotocol.AddressRange{{Start: 0x1000, End: 0x3000}, {Start: 0x8000, End: 0x9000}}
+				launch(code)
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1Dsts())
+
+				reqs := collectCtrlReqs(toCaches)
+				Expect(reqs).To(HaveLen(len(code) * len(cp.Spec.L2Caches)))
+				type sent struct {
+					dst messaging.RemotePort
+					rng memcontrolprotocol.AddressRange
+				}
+				var got []sent
+				for _, req := range reqs {
+					cmd := req.Payload.(memcontrolprotocol.Req)
+					Expect(cmd.Command).To(Equal(memcontrolprotocol.CmdInvalidate))
+					Expect(cmd.HasRange).To(BeTrue())
+					Expect(cmd.Addresses).To(BeEmpty())
+					got = append(got, sent{req.Dst, cmd.Range})
+				}
+				for _, r := range code {
+					for _, l2 := range cp.Spec.L2Caches {
+						Expect(got).To(ContainElement(sent{l2, r}))
+					}
+				}
+				Expect(toDriver.IncomingBuf().Size()).To(BeNumerically(">", 0))
+
+				dispatcher.EXPECT().StartDispatching(gomock.Any())
+				ackCtrlReqs(toCaches, reqs)
+
+				Expect(toDriver.IncomingBuf().Size()).To(BeZero())
+				Expect(cp.State.CtrlSeq).To(Equal(ctrlSeqNone))
+				Expect(cp.State.KernelStartCode).To(BeNil())
+			})
+
+		It("should start a kernel without code ranges after the L1 caches", func() {
+			launch(nil)
+			dispatcher.EXPECT().StartDispatching(gomock.Any())
+			expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, l1Dsts())
+
+			Expect(collectCtrlReqs(toCaches)).To(BeEmpty())
+			Expect(cp.State.CtrlSeq).To(Equal(ctrlSeqNone))
+		})
+	})
+
 	It("should wait if there is no dispatcher available", func() {
 		useMockDispatcher()
 

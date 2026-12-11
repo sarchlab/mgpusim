@@ -3,9 +3,11 @@ package driver
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/hooking"
@@ -296,6 +298,33 @@ func TestCopyWaitsForTheFlushOfEveryGPU(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A launch names the physical ranges of its code image: one for each run of
+// physically contiguous pages, from the kernel object to the end of the image,
+// leaving out the pages that are not mapped.
+func TestKernelLaunchNamesThePhysicalCodeRanges(t *testing.T) {
+	f := newFixture(t, false)
+	const pid, base = vm.PID(7), uint64(0x7000_0000)
+	for i, pAddr := range []uint64{0x10_0000, 0x10_1000, 0x30_0000, 0, 0x40_0000} {
+		if pAddr == 0 {
+			continue
+		}
+		f.p.Insert(vm.Page{PID: pid, VAddr: base + uint64(i)*0x1000, PAddr: pAddr, PageSize: 0x1000, Valid: true})
+	}
+
+	got := f.c.Middlewares.Execute.codeRanges(pid, base+0x800, 0x4000)
+	want := []memcontrolprotocol.AddressRange{
+		{Start: 0x10_0800, End: 0x10_2000},
+		{Start: 0x30_0000, End: 0x30_1000},
+		{Start: 0x40_0000, End: 0x40_0800},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("code ranges %+v, want %+v", got, want)
+	}
+	if got := f.c.Middlewares.Execute.codeRanges(pid+1, base, 0x1000); len(got) != 0 {
+		t.Fatalf("another process's code ranges %+v, want none", got)
 	}
 }
 

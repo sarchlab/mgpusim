@@ -3,6 +3,8 @@ package driver
 import (
 	"fmt"
 
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
+	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
@@ -132,6 +134,7 @@ func (m *executionMW) launch(e *Execution) {
 			CodeObject:    cmd.Code.Metadata(),
 			Packet:        cmd.Packets[i].Packet,
 			PacketAddress: uint64(cmd.PacketAddresses[i]),
+			CodeRanges:    m.codeRanges(pid, cmd.Packets[i].Packet.KernelObject, uint64(len(cmd.Code.Data))),
 		}
 		if len(cmd.GPUs) > 1 {
 			end := min(totalWG, first+((totalWG-1)/uint64(totalCU)+1)*uint64(r.DeviceCUCount(gpu)))
@@ -214,3 +217,29 @@ func (m *executionMW) finish(i int) {
 }
 
 func (m *executionMW) Handle(timing.Event) bool { return m.Tick() }
+
+// codeRanges returns the physical byte ranges of the size bytes of code at the
+// virtual address in the address space of the process, one range for each run
+// of physically contiguous pages. Pages that are not mapped are left out.
+func (m *executionMW) codeRanges(pid vm.PID, addr, size uint64) []memcontrolprotocol.AddressRange {
+	pageTable := m.comp.Resources.PageTable
+	var ranges []memcontrolprotocol.AddressRange
+	for end := addr + size; addr < end; {
+		page, ok := pageTable.Find(pid, addr)
+		if !ok {
+			addr = (addr | (1<<pageTable.Log2PageSize() - 1)) + 1
+			continue
+		}
+
+		start := page.PAddr + addr - page.VAddr
+		n := min(page.VAddr+page.PageSize, end) - addr
+		if last := len(ranges) - 1; last >= 0 && ranges[last].End == start {
+			ranges[last].End += n
+		} else {
+			ranges = append(ranges, memcontrolprotocol.AddressRange{Start: start, End: start + n})
+		}
+		addr += n
+	}
+
+	return ranges
+}
