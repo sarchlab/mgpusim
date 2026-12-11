@@ -133,7 +133,7 @@ func (m *pipeline) lookup(r *request, set, way int, found bool, now uint64) {
 	d := &c.State.Directory
 	switch {
 	case !found:
-		m.startFill(r.PID, r.Line, set, Victim(d, set), true, r.Task, now)
+		m.startFill(r, r.Line, set, true, now)
 		r.Waiting = true
 		c.State.Counts.Misses++
 		m.tag(r, "read-miss")
@@ -167,36 +167,40 @@ func (m *pipeline) readAhead(r *request, now uint64) {
 			cache.DirectoryVisit(d, set, way)
 			continue
 		}
-		m.startFill(r.PID, line, set, Victim(d, set), false, r.Task, now)
+		m.startFill(r, line, set, false, now)
 	}
 }
 
-// startFill gives the line the way and starts reading it. A line that was
-// still being read into the way loses it: it is read all the same, as a
-// request that the level below has taken, reaches the requests that wait for
-// it and is not kept.
-func (m *pipeline) startFill(pid vm.PID, line uint64, set, way int, fetched bool, parent, now uint64) {
+// startFill gives the line of the request's process the way that the set
+// replaces next and starts reading it; fetched tells whether the request
+// waits for the line. A line that was still being read into the way loses it:
+// it is read all the same, as a request that the level below has taken,
+// reaches the requests that wait for it and is not kept.
+func (m *pipeline) startFill(r *request, line uint64, set int, fetched bool, now uint64) {
 	c := m.c
+	way := Victim(&c.State.Directory, set)
 	if c.State.Directory.Sets[set].Blocks[way].IsLocked {
 		i := slices.IndexFunc(c.State.Fills, func(f fill) bool { return !f.Dropped && f.Set == set && f.Way == way })
 		c.State.Fills[i].Dropped = true
 	}
-	Install(&c.State.Directory, set, way, pid, line)
+	Install(&c.State.Directory, set, way, r.PID, line)
 	c.State.Directory.Sets[set].Blocks[way].IsLocked = true
-	f := fill{PID: pid, Line: line, Set: set, Way: way, Fetched: fetched, Parent: parent,
+	f := fill{PID: r.PID, Line: line, Set: set, Way: way, Fetched: fetched, Parent: r.Task,
 		IssueAt: now + uint64(c.Spec.MissLatency)}
 	c.State.Fills = append(c.State.Fills, f)
 	m.wake(f.IssueAt)
 }
 
-// issue sends lines to the lower port: first the ones that requests wait for,
-// then, while fewer than MaxFillsInFlight are below, the ones read ahead.
+// issue sends lines to the lower port, NumReqPerCycle a cycle: first the ones
+// that requests wait for, then the ones read ahead, each in the order they
+// were asked for. A line read ahead waits while MaxFillsInFlight lines of its
+// read-ahead page are below; a drain sends only what requests wait for.
 func (m *pipeline) issue(now uint64) bool {
 	c := m.c
-	below := 0
+	below := map[stream]int{}
 	for _, f := range c.State.Fills {
 		if f.LowerID != 0 {
-			below++
+			below[m.streamOf(&f)]++
 		}
 	}
 	draining := m.draining()
@@ -204,20 +208,38 @@ func (m *pipeline) issue(now uint64) bool {
 	for _, fetched := range []bool{true, false} {
 		for i := range c.State.Fills {
 			f := &c.State.Fills[i]
-			if f.LowerID != 0 || f.Fetched != fetched || f.IssueAt > now {
+			if f.LowerID != 0 || f.Fetched != fetched || f.IssueAt > now || (draining && !fetched) {
 				continue
 			}
-			held := draining || (c.Spec.MaxFillsInFlight > 0 && below >= c.Spec.MaxFillsInFlight)
-			if sent == c.Spec.NumReqPerCycle || !c.Ports.Bottom.CanSend() || (!fetched && held) {
+			if sent == c.Spec.NumReqPerCycle || !c.Ports.Bottom.CanSend() {
 				return sent > 0
 			}
+			s := m.streamOf(f)
+			if !fetched && c.Spec.MaxFillsInFlight > 0 && below[s] >= c.Spec.MaxFillsInFlight {
+				continue
+			}
 			m.send(f)
-			below++
+			below[s]++
 			sent++
 		}
 	}
 
 	return sent > 0
+}
+
+// stream identifies the lines that share an in-flight limit: the lines of one
+// process in one read-ahead page.
+type stream struct {
+	pid  vm.PID
+	page uint64
+}
+
+func (m *pipeline) streamOf(f *fill) stream {
+	if page := m.c.Spec.Lines.ReadAheadPageBytes; page > 0 {
+		return stream{f.PID, f.Line / page}
+	}
+
+	return stream{}
 }
 
 func (m *pipeline) send(f *fill) {

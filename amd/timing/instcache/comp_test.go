@@ -168,8 +168,9 @@ func equal(a, b []uint64) bool {
 }
 
 // A miss reads its line and the 16 lines after it, the fetched line first,
-// with at most MaxFillsInFlight lines below at once. Its response follows the
-// line's arrival by FillLatency, and a later read of the line by HitLatency.
+// with at most MaxFillsInFlight lines of the page below at once. Its response
+// follows the line's arrival by FillLatency, and a later read of the line by
+// HitLatency.
 func TestMissReadsAheadAndHitsAfterwards(t *testing.T) {
 	cfg := DefaultSpec()
 	r := newRig(t, cfg)
@@ -214,9 +215,11 @@ func TestMissReadsAheadAndHitsAfterwards(t *testing.T) {
 	}
 }
 
-// The read-ahead stops at the end of the 4 KiB page, and a line that a block
-// read waits for passes the lines read ahead that have not gone down.
-func TestReadAheadStopsAtThePageAndFetchedLinesGoFirst(t *testing.T) {
+// The read-ahead stops at the end of the 4 KiB page, and the in-flight limit
+// holds the lines of one page: a read in another page sends its line and its
+// own read-ahead while the first page waits, and an arrival frees a slot of
+// its own page.
+func TestReadAheadStopsAtThePageAndPagesDoNotWaitForEachOther(t *testing.T) {
 	cfg := DefaultSpec()
 	cfg.MaxFillsInFlight = 2
 	r := newRig(t, cfg)
@@ -225,9 +228,9 @@ func TestReadAheadStopsAtThePageAndFetchedLinesGoFirst(t *testing.T) {
 	if want := sequence(0x1F40, 2); !equal(r.lowerLines(), want) {
 		t.Fatalf("lines below %#x, want %#x", r.lowerLines(), want)
 	}
-	other := r.read(0x5000) // another page; its line must not wait for 0x1FC0
+	other := r.read(0x5000) // another page
 	r.step(1 + cfg.MissLatency)
-	if want := []uint64{0x1F40, 0x1F80, 0x5000}; !equal(r.lowerLines(), want) {
+	if want := []uint64{0x1F40, 0x1F80, 0x5000, 0x5040}; !equal(r.lowerLines(), want) {
 		t.Fatalf("lines below %#x, want %#x", r.lowerLines(), want)
 	}
 	for range 3 {
@@ -238,8 +241,9 @@ func TestReadAheadStopsAtThePageAndFetchedLinesGoFirst(t *testing.T) {
 	if _, ok := r.done[other]; !ok {
 		t.Fatal("no response to the second read")
 	}
-	if got := r.lowerLines(); len(got) != 2 || got[0] != 0x1FC0 || got[1] != 0x5040 {
-		t.Fatalf("lines below after three arrivals %#x, want [0x1fc0 0x5040]", got)
+	// 0x1F40 and 0x1F80 arrived: 0x1FC0 went. 0x5000 arrived: 0x5080 went.
+	if want := []uint64{0x5040, 0x1FC0, 0x5080}; !equal(r.lowerLines(), want) {
+		t.Fatalf("lines below after three arrivals %#x, want %#x", r.lowerLines(), want)
 	}
 }
 
@@ -310,7 +314,8 @@ func (r *rig) runFetches(fetches []uint64, latency int) {
 
 // The component counts what the untimed replay of its organization counts,
 // whatever the level below takes: when every line arrives before the next
-// fetch, and when lines take 300 cycles and queue behind the in-flight limit.
+// fetch, and when lines take 300 cycles and queue behind the in-flight limit
+// of their page.
 func TestComponentCountsMatchTheReplay(t *testing.T) {
 	for _, tc := range []struct {
 		kernel  string

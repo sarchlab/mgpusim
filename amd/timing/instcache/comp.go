@@ -31,9 +31,9 @@ type Spec struct {
 	// FillLatency is the number of cycles from the arrival of a line to the
 	// responses of the requests that waited for it.
 	FillLatency int `json:"fill_latency"`
-	// MaxFillsInFlight holds back the lines read ahead while this many lines
-	// are on the lower port. A line that a request waits for always goes.
-	// Zero sets no limit.
+	// MaxFillsInFlight holds back the lines read ahead in one read-ahead
+	// page while this many lines of that page are on the lower port. A line
+	// that a request waits for always goes. Zero sets no limit.
 	MaxFillsInFlight int `json:"max_fills_in_flight"`
 }
 

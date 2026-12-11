@@ -738,8 +738,11 @@ func (b *Builder) buildSAs() {
 // 16 lines ahead within the page. A block that hits answers 11 cycles after
 // the cache takes it and reaches the CU 16 cycles after its request, as with
 // the cache this replaces; a miss adds the read below and 10 cycles. At most
-// 10 lines are read below at once: cold code streams at about 30 ns per line
-// on MI300X (code_fetch_latency and the first pass of a sequential chase).
+// 10 lines of a 4 KiB page are read below at once: cold sequential code
+// streams at 31 to 32 ns per line on MI300X (code_fetch_latency and the first
+// pass of a sequential chase), while the first pass of a page chase takes 0.3
+// us for every fetch that misses, however many lines the fetches read ahead
+// in other pages.
 func (b *Builder) instructionCacheSpec() instcache.Spec {
 	const pageLog2 = 12
 	spec := instcache.DefaultSpec()
