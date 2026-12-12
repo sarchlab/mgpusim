@@ -986,6 +986,7 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
 		StoreTarget: b.l1vStoreTarget, ThroughMemory: b.l1vThroughMemory,
+		PackStoreLines:     b.l1vStoreTarget != "" && spec.Log2BlockSize == 7,
 		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
 		StoreAcksPerCycle:  b.texture.StoreAcksPerCycle,
 		SetPortStoreCycles: b.texture.SetPortStoreCycles, SetPortReadCycles: b.texture.SetPortReadCycles,

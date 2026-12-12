@@ -786,6 +786,9 @@ func (b *Builder) instructionCacheSpec() instcache.Spec {
 func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
 	spec.Freq, spec.Width, spec.LowerMemory = b.freq, 1, l2
+	// A complete L2 overwrite needs no read for ownership. Still charge
+	// one beat per 64 B, including the second beat of a packed line.
+	spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
 	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name + ".StoreLink")
 	b.buildPort(link, "Top", 8)
 	b.buildPort(link, "Bottom", 8)
