@@ -30,7 +30,8 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 	t.Helper()
 	r := xcdReleaseRig{p: buildStandaloneGPU(t, "mi300x", 21, false, nil)}
 	for _, component := range r.p.sim.Components() {
-		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil {
+		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil &&
+			a.Resources.XCDDirectory != nil {
 			r.memorySide = a.Ports.Top
 		}
 		if c, ok := component.(*cp.Comp); ok {

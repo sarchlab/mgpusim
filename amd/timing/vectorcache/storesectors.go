@@ -246,7 +246,11 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 			}
 			c.State.StoreIssueAt[w.Store] = now + uint64(1+len(w.Members))
 		}
-		msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom.Find(w.Write.Address),
+		dst := c.Spec.StoreTarget
+		if dst == "" {
+			dst = c.Spec.Bottom.Find(w.Write.Address)
+		}
+		msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst,
 			Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
 		w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
 		c.Ports.Bottom.Send(msg)

@@ -128,6 +128,7 @@ type Builder struct {
 	l2Caches           []*writeback.Comp
 	malls              []*writethroughcache.Comp
 	lineAdapters       []*lineadapter.Comp
+	storeLinks         []*lineadapter.Comp
 	l2TLBs             []*tlb.Comp
 	drams              []*simplebankedmemory.Comp
 	internalConn       *directconnection.Connection
@@ -550,6 +551,10 @@ func (b *Builder) connectL1ToL2() {
 		l1ToL2Conn.BindPort(b.walker.Ports.Memory)
 	}
 	l1ToL2Conn.BindPort(b.rdmaEngine.Ports.RDMARequestInside)
+	for _, link := range b.storeLinks {
+		l1ToL2Conn.BindPort(link.Ports.Top)
+		l1ToL2Conn.BindPort(link.Ports.Bottom)
+	}
 
 	for _, l2 := range b.l2Caches {
 		l1ToL2Conn.BindPort(l2.Ports.Top)
@@ -730,7 +735,11 @@ func (b *Builder) buildSAs() {
 	for i := 0; i < b.numShaderArray; i++ {
 		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
 		die := i / (b.numShaderArray / NumXCD)
-		sa := saBuilder.WithL1AddressMapper(&b.xcdL2[die]).Build(saName)
+		array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
+		if b.texture != (cu.TextureSpec{}) {
+			array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die]))
+		}
+		sa := array.Build(saName)
 
 		b.sas = append(b.sas, sa)
 	}
@@ -755,6 +764,19 @@ func (b *Builder) instructionCacheSpec() instcache.Spec {
 	spec.Lines.IndexFoldShift = pageLog2 - b.log2CacheLineSize
 
 	return spec
+}
+
+// One 64 B store beat per shader array per cycle. This is a hypothesis
+// from the change in per-CU throughput from 107 GB/s on an independent CU
+// to 54 GB/s with both CUs active. Reads still use their own return paths.
+func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.RemotePort {
+	spec := lineadapter.DefaultSpec()
+	spec.Freq, spec.Width, spec.LowerMemory = b.freq, 1, l2
+	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name + ".StoreLink")
+	b.buildPort(link, "Top", 8)
+	b.buildPort(link, "Bottom", 8)
+	b.storeLinks = append(b.storeLinks, link)
+	return link.Ports.Top.AsRemote()
 }
 
 func (b *Builder) buildL2Caches() {
