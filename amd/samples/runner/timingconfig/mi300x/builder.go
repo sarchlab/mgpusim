@@ -756,15 +756,10 @@ func (b *Builder) instructionCacheSpec() instcache.Spec {
 func (b *Builder) buildL2Caches() {
 	byteSize := b.l2CacheSize / l2SlicesPerXCD
 
+	// Keep the writeback cache's physical line hash within each slice.
+	// A second modulo after slice selection maps 32 KiB strides to just
+	// eight sets, evicting a 256-thread group's lines before they are reused.
 	spec := writeback.DefaultSpec()
-	// With one line per stripe, consecutive lines within a slice are
-	// l2SlicesPerXCD global lines apart. Wider stripes keep the default hash.
-	if b.log2MemoryBankInterleavingSize == b.log2DataCacheLineSize {
-		spec.SetIndexing = cache.SetIndexing{
-			Mapping:    cache.SetMappingModulo,
-			LineStride: l2SlicesPerXCD,
-		}
-	}
 	spec.Freq = b.freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16

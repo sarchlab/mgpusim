@@ -183,6 +183,46 @@ func TestKernelReleaseLastsUntilTheSlowestXCDHasEvictedItsCopies(t *testing.T) {
 	}
 }
 
+const xcdSliceStride = 16 * 128 // successive lines in slice zero
+
+func (r xcdReleaseRig) replaceLine(t *testing.T, die int, addr uint64) {
+	t.Helper()
+	c := r.cache[die]
+	// Find actual conflicts in this slice under its configured indexing.
+	set := func(a uint64) int {
+		return c.Spec.SetIndexing.SetID(a, 1<<c.Spec.Log2BlockSize, c.Spec.NumSets)
+	}
+	want := set(addr)
+	for next, n := addr+xcdSliceStride, 0; n < c.Spec.NumWays; next += xcdSliceStride {
+		if next >= 2*deviceBytes {
+			t.Fatalf("not enough lines in L2 set %d", want)
+		}
+		if set(next) == want {
+			r.read(t, die, next)
+			n++
+		}
+	}
+	if r.resident(die, addr) {
+		t.Fatalf("XCD %d kept %#x in a full set", die, addr)
+	}
+}
+
+// A group reading one dword per row reuses each line for 32 iterations.
+// At a 32 KiB stride all 256 rows route to slice zero. Its 16 ways and
+// 128 sets should retain the lines until the next column.
+func TestMI300XL2RetainsStridedRows(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	const rows, stride = 256, 32 << 10
+	for i := range rows {
+		r.read(t, 0, deviceBytes+uint64(i)*stride)
+	}
+	for i := range rows {
+		if !r.resident(0, deviceBytes+uint64(i)*stride) {
+			t.Fatalf("row %d was evicted before reuse", i)
+		}
+	}
+}
+
 // An L2 replaces a line when one of its sets overflows: seventeen lines of one
 // set of one slice, with the XCD far below its 4 MiB. The memory side sees
 // neither the replacement of a clean line nor the difference between the
@@ -192,18 +232,8 @@ func TestKernelReleaseLastsUntilTheSlowestXCDHasEvictedItsCopies(t *testing.T) {
 // 0.43 ns on its writer, 0.665 ns on a peer.
 func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 	r := newXCDReleaseRig(t)
-	p, c := r.processor, r.cache[0]
-	stride := uint64(16*c.Spec.NumSets) << c.Spec.Log2BlockSize
-	line := func(set int) uint64 { return deviceBytes + uint64(set)*16*128 }
-	replace := func(die int, addr uint64) {
-		t.Helper()
-		for way := 1; way <= c.Spec.NumWays; way++ {
-			r.read(t, die, addr+uint64(way)*stride)
-		}
-		if r.resident(die, addr) {
-			t.Fatalf("XCD %d kept %#x in a full set", die, addr)
-		}
-	}
+	p := r.processor
+	line := func(i int) uint64 { return deviceBytes + uint64(i)*xcdSliceStride }
 	release := func(what string, want timing.VTimeInPicoSec) {
 		t.Helper()
 		r.fence(t)
@@ -217,7 +247,7 @@ func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 	// holds, which the 0.665 ns of XCD 1 covers.
 	r.read(t, 1, line(0))
 	r.write(t, 0, line(0), 0xa1)
-	replace(0, line(0))
+	r.replaceLine(t, 0, line(0))
 	if !r.resident(1, line(0)) {
 		t.Fatal("did not create a dirty victim with a stale peer")
 	}
@@ -229,20 +259,20 @@ func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 	// Without a peer copy no L2 holds the written line at the release, and
 	// the 0.105 ns of the writer show: a line first held in this kernel.
 	r.write(t, 0, line(1), 0xb2)
-	replace(0, line(1))
+	r.replaceLine(t, 0, line(1))
 	release("dirty victim, line new to its writer", 105)
 
 	// The same for a line the writer held when the kernel started: 0.43 ns.
 	r.read(t, 0, line(2))
 	release("no write", 0)
 	r.write(t, 0, line(2), 0xc3)
-	replace(0, line(2))
+	r.replaceLine(t, 0, line(2))
 	release("dirty victim, line held by its writer", 430)
 
 	// XCD 1 reads a line and replaces it; XCD 0 then writes the line. Only
 	// XCD 0 holds it (0.105 ns), but XCD 1 is still charged 0.665 ns.
 	r.read(t, 1, line(3))
-	replace(1, line(3))
+	r.replaceLine(t, 1, line(3))
 	r.write(t, 0, line(3), 0xd4)
 	release("clean copy replaced on a peer", 665)
 	for die := range r.cache {
