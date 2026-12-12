@@ -299,3 +299,8 @@ cp tier1/l2_index_probe/hip/l2_index_probe.hsaco "$MGPUSIM/amd/benchmarks/microb
 Set `MGPUSIM` to the simulator checkout. Use the same ROCm installation as
 the hardware sweep. Check the SHA-256 of the whole object before comparing
 the simulated kernel to the measured dispatches.
+
+The embedded object was built with ROCm 10.2.0 at GPU Benchmarks commit
+[`424bb319fe79cc37856cf74529cd93ad38131de5`](https://github.com/sarchlab/gpu_benchmarks/tree/424bb319fe79cc37856cf74529cd93ad38131de5/tier1/l2_index_probe/hip)
+by [run 48986292464](https://github.com/sarchlab/gpu_benchmarks/actions/runs/48986292464).
+Its SHA-256 is `632aa2bb47155b7b8595a61681f169027d7f3b07514c8ca119561d193d3d3871`.
