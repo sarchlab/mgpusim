@@ -528,9 +528,9 @@ func checkPrivateL2(t *testing.T, c *writeback.Comp) {
 	if tags := c.Spec.TagBanks; tags.NumBanks != 1 || tags.PortsPerBank != 1 {
 		t.Errorf("%s: expected one L2 lookup port", c.Name())
 	}
-	if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 1 {
-		t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 1 cycles",
-			c.Name(), c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
+	if c.Spec.Freq != 1344*timing.MHz || c.Spec.BankLatency != 80 || c.Spec.SameLineWriteHitInterval != 1 {
+		t.Errorf("%s: L2 rate %d, bank latency %d, same-line write-hit interval %d",
+			c.Name(), c.Spec.Freq, c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
 	}
 	if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
 		t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
