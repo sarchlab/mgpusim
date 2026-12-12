@@ -149,7 +149,7 @@ func MakeBuilder() Builder {
 	return Builder{
 		// The MI300X reference measurements ran with the core clock capped at 1680 MHz.
 		// CUs, caches and command dispatch share this clock. The independent
-		// DRAM controllers run at 1 GHz (see buildDRAMControllers).
+		// DRAM channels have their own transfer clock (see buildDRAMControllers).
 		freq:                1680 * timing.MHz,
 		numCUPerShaderArray: NumCUPerShaderArray,
 		numShaderArray:      NumShaderArray,
@@ -777,6 +777,9 @@ func (b *Builder) buildL2Caches() {
 	spec.NumReqPerCycle = 64
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
+	// One tag lookup per slice per cycle. Keep the bank pipeline and
+	// outstanding evictions independent of the demand lookup bandwidth.
+	spec.TagBanks = cache.TagBanks{NumBanks: 1, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}
 	spec.DirIssueWindow = b.l2DirIssueWindow
 	if spec.DirIssueWindow == 0 {
 		// The Gaussian calibration compared all windows in the 64-entry output queue.
@@ -826,7 +829,11 @@ func (b *Builder) buildPrivateL2(die int, spec writeback.Spec) {
 
 func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
-	spec.Freq = b.freq
+	// One 64 B transfer per interface beat in each direction. 128
+	// interfaces at an effective 700 MHz give 5.73 TB/s before imbalance.
+	// The beat rate models link service, independent of the GFX clock.
+	spec.Freq = 700 * timing.MHz
+	spec.Width = 1
 	spec.LowerLineBytes = 1 << b.log2CacheLineSize
 	spec.LowerMemory = *b.lowerMemory
 	// Several XCDs write back the same line at a kernel release. The MALL
@@ -863,6 +870,12 @@ func (b *Builder) buildMALL() {
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
 	spec.NumBanks = 16
+	// With two sectors per stripe, both use the same set in the channel.
+	// Index the following stripes locally so a contiguous footprint can
+	// use the full cache without random hash collisions near capacity.
+	if b.log2MemoryBankInterleavingSize == b.log2CacheLineSize+1 {
+		spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: uint64(2 * b.numMemoryBank)}
+	}
 	spec.BankLatency = b.mallBankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightRequests = 512
@@ -897,28 +910,17 @@ func (b *Builder) buildDRAMControllers() {
 		// Storage is global: all HBM channels share one mem.Storage and
 		// read/write it at the request's address (no storage conversion).
 		//
-		// The L2->DRAM mapper interleaves addresses across the HBM channels
-		// at log2MemoryBankInterleavingSize (128 B), so each controller sees a
-		// strided address. The bank selector is a contiguous-bit modulo, so to
-		// stripe finely across all 16 banks we first strip the inter-controller
-		// interleave with the bank-selection conversion (BankAddrConv*);
-		// BankSelectorLog2InterleaveSize=6 then stripes the resulting
-		// controller-local address at 64 B granularity. The conversion affects
-		// bank selection only — storage stays global.
+		// Represent the shared HBM data bus as a single pipelined service
+		// lane per channel. Independent bank lanes would multiply the data
+		// bandwidth by the bank count. A 64 B beat at 580 MHz across 128
+		// channels gives 4.75 TB/s. 56 stages retain the ~96 ns round trip.
 		spec := simplebankedmemory.DefaultSpec()
-		spec.Freq = 1 * timing.GHz
-		spec.NumBanks = 16
+		spec.Freq = 580 * timing.MHz
+		spec.NumBanks = 1
 		spec.BankPipelineWidth = 1
-		// Model the extra round trip beyond MALL on a dependent HBM read.
-		// The pipeline can still accept one request per bank per nanosecond.
-		spec.BankPipelineDepth = 96
+		spec.BankPipelineDepth = 56
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
-		spec.PostPipelineBufSize = 128
-		spec.BankAddressConversion.Kind = "interleaving"
-		spec.BankAddressConversion.InterleavingSize = 1 << b.log2MemoryBankInterleavingSize
-		spec.BankAddressConversion.NumElements = b.numMemoryBank
-		spec.BankAddressConversion.ElementIndex = i
 
 		dramComp := modeling.MakeBuilder[*simplebankedmemory.Comp](spec).WithSimulation(b.simulation).
 			WithResources(simplebankedmemory.Resources{
