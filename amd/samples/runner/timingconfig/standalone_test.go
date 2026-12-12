@@ -503,8 +503,8 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 				t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 1 cycles",
 					c.Name(), c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
 			}
-			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
-				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
+			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingHash || got.LineStride != 0 {
+				t.Errorf("%s: want hashed L2 sets, got %+v", c.Name(), got)
 			}
 			for channel := range 128 {
 				want := fmt.Sprintf("%s.IOD[%d].HBM[%d].MALL[%d].MALLInterface.Top",

@@ -380,6 +380,16 @@ across I/O dies first. Each channel has its own memory-controller path. The
 stripe order is a model choice. The XCD and I/O die capacities and channel
 counts follow the [AMD CDNA 3 white paper, pp. 10–11](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf#page=10).
 
+Within a private L2 slice the model uses Akita's default hash of the
+physical line number to select one of 128 sets. Slice selection still uses
+the line number modulo sixteen. Using the next seven bits as the set index
+would send rows 32 KiB apart to just eight sets of that slice. With sixteen
+ways, only 128 rows could survive until the next column. This caused a sharp
+slowdown for a 256-thread group in ATAX and BiCG that the MI300X timings
+did not show. The hash approximates how the hardware spreads accesses.
+The hardware set function remains unknown, and the channel conflicts
+described above still differ from those of the model.
+
 At a simulated kernel's completion, the CP drains admissions to all private
 L2s and orders dirty data written through the MALL. It waits for memory-side
 acknowledgements before invalidating every private copy of the modified
