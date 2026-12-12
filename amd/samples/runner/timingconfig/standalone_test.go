@@ -321,6 +321,9 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 	if c.Spec.BankLatency != 13 {
 		t.Errorf("%s: vector L1 bank latency = %d cycles, want 13", c.Name(), c.Spec.BankLatency)
 	}
+	if s := c.Spec; s.MaxInFlightRequests != 512 || s.NumMSHREntries != 256 {
+		t.Errorf("%s: vector request slots %d, fills %d", c.Name(), s.MaxInFlightRequests, s.NumMSHREntries)
+	}
 	if s := c.Spec; s.StoreBufferEntries != 256 || s.SectorIssueInterval != 1 || s.StoreAcksPerCycle != 2 {
 		t.Errorf("%s: unexpected store buffer %d, sector interval %d, acks %d",
 			c.Name(), s.StoreBufferEntries, s.SectorIssueInterval, s.StoreAcksPerCycle)
@@ -491,6 +494,9 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		switch c := component.(type) {
 		case *lineadapter.Comp:
 			adapters++
+			if c.Spec.Width != 1 || c.Spec.Freq != 700*timing.MHz {
+				t.Errorf("%s: unexpected MALL transfer rate", c.Name())
+			}
 			if c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 128 {
 				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
 			}
@@ -499,6 +505,9 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		case *writeback.Comp:
 			banks++
+			if tags := c.Spec.TagBanks; tags.NumBanks != 1 || tags.PortsPerBank != 1 {
+				t.Errorf("%s: expected one L2 lookup port", c.Name())
+			}
 			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 1 {
 				t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 1 cycles",
 					c.Name(), c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
