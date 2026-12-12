@@ -117,6 +117,7 @@ type Builder struct {
 	l1vTLBSets, l1vTLBWays    int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
+	l1vReadSlots, l1vMSHRs    int
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
@@ -158,6 +159,8 @@ func MakeBuilder() Builder {
 		log2CacheLineSize:       6,
 		log2VectorCacheLineSize: 6,
 		l1vNumWays:              4,
+		l1vReadSlots:            128,
+		l1vMSHRs:                128,
 		l1vTLBSets:              4,
 		l1vTLBWays:              64,
 		l1iCacheSize:            32 * mem.KB,
@@ -328,6 +331,15 @@ func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Bui
 	b.l1vTagBanks = banks
 	b.l1vTagWindow = window
 	b.l1vTagCapacity = capacity
+	return b
+}
+
+// WithL1VReadCapacity sets the vector request slots and outstanding line fills.
+func (b Builder) WithL1VReadCapacity(slots, fills int) Builder {
+	if slots < 1 || fills < 1 {
+		panic("nonpositive vector cache capacity")
+	}
+	b.l1vReadSlots, b.l1vMSHRs = slots, fills
 	return b
 }
 
@@ -925,7 +937,7 @@ func (b *Builder) buildL1VCaches() {
 	if b.l1vSetIndexing != (cache.SetIndexing{}) {
 		spec.SetIndexing = b.l1vSetIndexing
 	}
-	spec.NumMSHREntries = 128
+	spec.NumMSHREntries = b.l1vMSHRs
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	if b.l1vTagBanks.Enabled() && b.texture == (cu.TextureSpec{}) {
@@ -935,7 +947,7 @@ func (b *Builder) buildL1VCaches() {
 		spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
 	}
 	spec.BankWidth = spec.NumReqPerCycle
-	spec.MaxInFlightRequests = 128
+	spec.MaxInFlightRequests = b.l1vReadSlots
 	spec.NumSets = int((l1vSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
 	spec.DirLatency = 2 // v4 writearound default
 
