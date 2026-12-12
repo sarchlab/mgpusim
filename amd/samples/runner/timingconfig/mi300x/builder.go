@@ -32,6 +32,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
@@ -519,7 +520,7 @@ func (b *Builder) connectCPWithCaches() {
 		l1sCtrlPort := sa.L1SCache.Ports.Control
 		b.internalConn.BindPort(l1sCtrlPort)
 
-		l1iCtrlPort := sa.L1ICache.Ports.Control
+		_, _, l1iCtrlPort := sa.InstructionCachePorts()
 		b.internalConn.BindPort(l1iCtrlPort)
 	}
 
@@ -703,8 +704,7 @@ func (b *Builder) buildSAs() {
 		// 1024 threads per block): of the CU's one block request per cycle, a
 		// branch target goes before the blocks that wavefronts read ahead.
 		WithInstBlockFetch(32, 2, 16).
-		WithL1IGeometry(64*mem.KB, 8).
-		WithL1IBankLatency(7).
+		WithInstructionCache(b.instructionCacheSpec()).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the
 		// scalar ALU instruction before it: one idle turn after s_cmp. The
 		// same wait holds s_setpc_b64 after the scalar ALU instructions that
@@ -712,12 +712,16 @@ func (b *Builder) buildSAs() {
 		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
 		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
-		// code_fetch_latency on MI300X: the first pass over cold code costs
-		// 11 to 16 ns per 64-byte line on top of executing it, far less than
-		// one L2 and MALL round trip per line. The CU reads eight lines ahead
-		// of a wavefront's block fetches into the L1 instruction cache, which
-		// gives 13 to 14 ns per line; the depth is fitted to this benchmark.
-		WithInstPrefetchLines(8)
+		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
+		// turns in which instruction_cost shows MI300X to issue (36, 40 and
+		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every
+		// taken s_branch). The large sequential chases converge to 40.0 to
+		// 40.3 cycles a hop: ten turns. The scalar ALU instructions and the
+		// direct branch are fitted elsewhere, which leaves the turn to the
+		// indirect jump, whose target comes from SGPRs when it executes and
+		// not from the instruction. Which of its stages takes the turn is not
+		// measured; the model requests the target block one turn later.
+		WithIndirectJumpFetchCycles(4)
 
 	for i := 0; i < b.numShaderArray; i++ {
 		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
@@ -726,6 +730,27 @@ func (b *Builder) buildSAs() {
 
 		b.sas = append(b.sas, sa)
 	}
+}
+
+// instructionCacheSpec is the measured MI300X instruction cache (see
+// instcache.Organization) in lines of the configured size: 64 KiB in four
+// ways, indexed by the line number folded with the 4 KiB page number, reading
+// 16 lines ahead within the page. A block that hits answers 11 cycles after
+// the cache takes it and reaches the CU 16 cycles after its request, as with
+// the cache this replaces; a miss adds the read below and 10 cycles. At most
+// 10 lines of a 4 KiB page are read below at once: cold sequential code
+// streams at 31 to 32 ns per line on MI300X (code_fetch_latency and the first
+// pass of a sequential chase), while the first pass of a page chase takes 0.3
+// us for every fetch that misses, however many lines the fetches read ahead
+// in other pages.
+func (b *Builder) instructionCacheSpec() instcache.Spec {
+	const pageLog2 = 12
+	spec := instcache.DefaultSpec()
+	spec.Lines.Log2BlockSize = b.log2CacheLineSize
+	spec.Lines.NumSets = int(64 * mem.KB >> b.log2CacheLineSize / uint64(spec.Lines.NumWays))
+	spec.Lines.IndexFoldShift = pageLog2 - b.log2CacheLineSize
+
+	return spec
 }
 
 func (b *Builder) buildL2Caches() {
@@ -1047,6 +1072,7 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	spec.IdleHoldRatio = idleHoldRatio
 	spec.PerDieCursorStride = b.numCUPerShaderArray
 	spec.KernelObjectTLB = b.l2TLBs[0].Ports.Top.AsRemote()
+	spec.KernelObjectLog2PageSize = b.log2PageSize
 	spec.DeviceID = b.gpuID
 
 	if b.profilerPass {
@@ -1177,7 +1203,8 @@ func (b *Builder) setComputePeers(spec *cp.Spec) {
 			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
 		}
 		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
-		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())
+		_, _, l1iCtrl := sa.InstructionCachePorts()
+		spec.L1ICaches = append(spec.L1ICaches, l1iCtrl.AsRemote())
 	}
 	for _, c := range b.l2Caches {
 		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())

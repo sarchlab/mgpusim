@@ -191,6 +191,13 @@ type Spec struct {
 	// however recently the fall-through block was.
 	InstBlockFetchCycles int `json:"inst_block_fetch_cycles"`
 
+	// IndirectJumpFetchCycles is, with block fetch, the number of cycles an
+	// indirect jump (s_setpc_b64) waits after its redirect before its target
+	// block is requested. A direct branch names its target in the instruction
+	// and requests it at once; an indirect jump reads it from SGPRs. Zero
+	// adds no wait.
+	IndirectJumpFetchCycles int `json:"indirect_jump_fetch_cycles"`
+
 	// InstPrefetchLines is, with block fetch, the number of cache lines
 	// (Log2CachelineSize) past the next block a wavefront requests that the
 	// compute unit reads ahead into the instruction cache for it. The
