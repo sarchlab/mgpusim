@@ -208,7 +208,9 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 	case memprotocol.ReadReq:
 		p.PID, p.Address = 0, pa
 		req.Payload = p
-		if s.NonTemporal {
+		if s.ScopeInst != 0 {
+			req.Payload = vectorcacheprotocol.ScopeReadReq{Read: p, Inst: s.ScopeInst}
+		} else if s.NonTemporal {
 			req.Payload = vectorcacheprotocol.NTReadReq(p)
 		}
 	case memprotocol.WriteReq:
@@ -216,7 +218,7 @@ func (m *pipeline) sendMemory(s *slot, q *lookup) {
 		req.Payload = p
 		if len(s.Sectors) > 0 && singleCache(c.Spec.Bottom) {
 			req.Payload = vectorcacheprotocol.SectorWriteReq{Write: p, Sectors: s.Sectors, Flush: s.FlushStore,
-				NonTemporal: s.NonTemporal}
+				NonTemporal: s.NonTemporal, ScopeInst: s.ScopeInst}
 		} else if s.NonTemporal {
 			req.Payload = vectorcacheprotocol.NTWriteReq(p)
 		}

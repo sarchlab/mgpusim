@@ -13,6 +13,8 @@ import (
 // issue. A pressure flush closes this packet; later members start another.
 type sectorWrite struct {
 	Group, OutID, Task, ParentTask uint64
+	ThroughID, ThroughTask         uint64
+	WriteThrough, LocalDone        bool
 	Store                          uint64 // the instruction this packet gathers for
 	Write                          memprotocol.WriteReq
 	Members                        []uint64
@@ -111,7 +113,7 @@ func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSe
 	follows := false
 	for i := len(s.SectorWrites) - 1; i >= 0; i-- {
 		w := &s.SectorWrites[i]
-		if w.Write.Address != addr || w.Write.PID != t.PID {
+		if addr-w.Write.Address >= uint64(len(w.Write.Data)) || w.Write.PID != t.PID {
 			continue
 		}
 		if w.Group == sector.ID && !w.Ready {
@@ -124,7 +126,7 @@ func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSe
 		break
 	}
 	s.SectorWrites = append(s.SectorWrites, sectorWrite{Group: sector.ID, Store: sector.Store, ParentTask: t.InTask,
-		Follows: follows,
+		Follows: follows, WriteThrough: t.ScopeInst != 0 && m.localThrough(addr),
 		Write: memprotocol.WriteReq{
 			Address: addr, PID: t.PID, Data: make([]byte, end-lo), DirtyMask: make([]bool, end-lo),
 		}})
@@ -221,43 +223,53 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 			delete(c.State.StoreIssueAt, store)
 		}
 	}
-	for i := range c.State.SectorWrites {
+	for i := 0; i < len(c.State.SectorWrites); i++ {
 		w := &c.State.SectorWrites[i]
 		if !w.Ready || w.OutID != 0 || m.hasOlderUnsentSector(i) {
 			continue
 		}
-		if n == credits || !c.Ports.Bottom.CanSend() {
+		if n == credits || !c.Ports.Bottom.CanSend() || w.WriteThrough && !m.throughReady() {
 			break
 		}
 		if at := c.State.StoreIssueAt[w.Store]; at > now {
 			m.wake(at)
 			continue
 		}
-		if c.Spec.SectorIssueInterval > 0 {
-			if c.State.SectorIssueAt > now {
-				m.wake(c.State.SectorIssueAt)
-				break
-			}
-			c.State.SectorIssueAt = now + uint64(c.Spec.SectorIssueInterval)
+		if c.Spec.SectorIssueInterval > 0 && c.State.SectorIssueAt > now {
+			m.wake(c.State.SectorIssueAt)
+			break
 		}
+		beats := m.packStoreLine(i)
+		c.State.SectorIssueAt = now + uint64(beats*c.Spec.SectorIssueInterval)
 		if m.storeBuffer() && w.Store != 0 {
 			if c.State.StoreIssueAt == nil {
 				c.State.StoreIssueAt = make(map[uint64]uint64)
 			}
-			c.State.StoreIssueAt[w.Store] = now + uint64(1+len(w.Members))
+			c.State.StoreIssueAt[w.Store] = now + uint64(beats+len(w.Members))
 		}
-		msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom.Find(w.Write.Address),
-			Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
-		w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
-		c.Ports.Bottom.Send(msg)
-		for j := range c.State.Active {
-			if t := &c.State.Active[j]; slices.Contains(w.Members, t.Request.ID) {
-				t.UnsentSectors--
-			}
-		}
+		m.sendSector(w)
 		n++
 	}
 	return n > 0
+}
+
+func (m *pipeline) sendSector(w *sectorWrite) {
+	c := m.c
+	dst := c.Spec.StoreTarget
+	if dst == "" {
+		dst = c.Spec.Bottom.Find(w.Write.Address)
+	}
+	msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst,
+		Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
+	w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
+	c.Ports.Bottom.Send(msg)
+	if w.WriteThrough {
+		m.sendThrough(w)
+	}
+	for j := range c.State.Active {
+		t := &c.State.Active[j]
+		t.UnsentSectors -= w.memberSectors(t.Request.ID)
+	}
 }
 
 // A throttled store may be passed only by packets for other sectors.
@@ -274,25 +286,37 @@ func (m *pipeline) hasOlderUnsentSector(index int) bool {
 
 func (m *pipeline) receiveSector(msg messaging.Msg) bool {
 	c := m.c
-	for i, w := range c.State.SectorWrites {
-		if w.OutID == 0 || w.OutID != msg.RspTo {
+	for i := range c.State.SectorWrites {
+		w := &c.State.SectorWrites[i]
+		if msg.RspTo == 0 || w.OutID != msg.RspTo && w.ThroughID != msg.RspTo {
 			continue
 		}
 		if _, ok := msg.Payload.(memprotocol.WriteDoneRsp); !ok {
 			panic("vector L1 expected sector write acknowledgement")
 		}
+		if w.ThroughID == msg.RspTo {
+			c.TaskTracker().EndReqOut(w.ThroughTask)
+			w.ThroughID = 0
+			c.State.ThroughInFlight--
+		} else {
+			c.TaskTracker().EndReqOut(w.Task)
+			w.LocalDone = true
+		}
+		if !w.LocalDone || w.ThroughID != 0 {
+			return true
+		}
 		for j := range c.State.Active {
 			t := &c.State.Active[j]
-			if !slices.Contains(w.Members, t.Request.ID) {
+			count := w.memberSectors(t.Request.ID)
+			if count == 0 {
 				continue
 			}
 			m.milestone(t, tasks.MilestoneKindDependency, ".Bottom")
-			t.PendingSectors--
+			t.PendingSectors -= count
 			if t.PendingSectors == 0 && t.Phase == waitingLower {
 				t.Phase = complete
 			}
 		}
-		c.TaskTracker().EndReqOut(w.Task)
 		c.State.SectorWrites = slices.Delete(c.State.SectorWrites, i, i+1)
 		return true
 	}

@@ -76,12 +76,26 @@ the same resident page hit this TLB. The cache handles physical data accesses
 with modulo set indexing and a 13-cycle bank latency on the TA/TD path.
 The virtual tag-bank arbitration cost has already been paid at the AT.
 
-The L2 data bank takes 100 cycles per pipeline visit. Read hits traverse
-it. On a clean read miss, L2 sends the fetch directly to the lower cache;
-the returning line traverses the same L2 bank pipeline before the waiting
-readers receive their data. A dirty victim requires another bank visit for
-eviction. The L2 calibration therefore also affects dependent reads served
-by MALL or HBM.
+The streaming calibration uses one tag lookup per L2 slice per service
+beat. The effective rate is 1470 MHz. The data bank takes 88 of these
+cycles per visit, about 60 ns as in the earlier 100-cycle model at
+1680 MHz. Read hits traverse the bank. On a clean read miss, L2 sends
+the fetch directly to the lower cache. The returning line traverses the
+same L2 bank pipeline before the waiting readers receive their data.
+A dirty victim requires another bank visit for eviction. The L2
+calibration therefore also affects dependent reads served by MALL or HBM.
+
+The vector L1 allows 512 outstanding read members and 256 line fills.
+On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
+reuse. Quads of that same dynamic instruction can share a pending line
+request. A device-scope store updates the private L2 and publishes its
+bytes to the shared memory path. Both must acknowledge before the CU
+receives the store reply. Each vector L1 can have up to 80 shared writes
+awaiting acknowledgement. A shared reply frees a slot even if the private
+update is pending. The local update can still dirty a line, so
+eviction or release may publish the data again. See the
+[streaming calibration](mi300x-streaming-calibration.md) for measurements
+and remaining limitations.
 
 Stores from different lanes that race on the same byte have no guaranteed winner.
 Indexed BUFFER dword loads use the descriptor's address swizzle and record bounds.
@@ -96,13 +110,15 @@ path. The CU labels the original line members of one store by
 their aligned 64-byte sectors. Its batches, tag arbitration, and translation
 lookups use the original addresses. At L1 directory issue each member
 contributes only its dirty bytes to the store buffer, which holds 256 members.
-Once every member of the instruction has arrived, the buffer streams its
-sectors to L2 as masked writes, one sector at a time per instruction: a beat
-for each member with bytes in the sector and one closing beat. Instructions
-stream independently, and the L1's write port to L2 takes one sector per
-cycle. A member leaves the buffer when its last sector has been sent, and
-holds no entry after that. It then
-waits for all its sector ACKs, for the port of its set (see
+After the instruction has arrived, the buffer charges a beat for each
+member with bytes in a sector and one closing beat per sector. Two adjacent,
+complete 64-byte sectors of the same instruction can leave together as an
+aligned full-line overwrite. This avoids fetching the old L2 line. Partial
+writes retain their masks. Instructions stream independently. Each L1 and
+the shared shader-array link to L2 transfer one sector per cycle, so a
+packed line occupies two beats on both ports. A member leaves the buffer
+when its last sector has been sent. It then waits for all its sector ACKs,
+for the port of its set (see
 [The port of an L1 set](#the-port-of-an-l1-set)) and for its own local bank
 work. A sector that follows another store's write of the same bytes, one L2
 has not acknowledged yet, is acknowledged at two per cycle, the oldest first
@@ -128,8 +144,9 @@ local bank update.
 A change of policy on a busy line waits for the older operation. Independent
 NT reads can overlap. Both policies use the ordinary grouped path back through
 the AT and TD, including read-return bank arbitration and VGPR writeback.
-This policy models the wave-scope T/NT comparison; additional scope-specific
-coherence and L2 replacement hints are outside this model.
+This policy models the wave-scope T/NT comparison. The SC1 path above
+adds device-scope traffic. Cross-XCD coherence within a kernel and L2
+replacement hints remain unvalidated.
 
 Cache swizzle is address-neutral and uses the configured L1 tag-bank mapping.
 The scalar and instruction paths use their existing memory protocol. A
@@ -171,7 +188,8 @@ TD wait and the 24-cycle notice; the 16-wave throughput gives one sector per
 cycle on the write port, two acknowledgements per cycle for the sectors that
 follow another wave's write and 16 payload cycles per wave. The per-member stream beat, the whole-instruction
 release and the buffer size are the structures that best reproduce the round
-time; hardware has not confirmed them directly. L2 keeps its 100-cycle bank.
+time. Hardware has not confirmed these structures directly. These
+measurements originally used a 100-cycle L2 bank at the core clock.
 
 Those counters were collected for temporal stores. Non-temporal stores take
 the same path because their round times are the same: over the byte strides
@@ -191,8 +209,10 @@ wave makes four. A wave makes 16 accesses with the four lanes `4i` to `4i+3`
 in one line, 32 with two of them per line and 64 with a line per lane. The
 model issues those four lanes together, a quad, at every stride (`WideQuads`):
 16 batches and at least 16 cycles of the texture path per wave, 64 B per cycle
-for dwordx4. The simulated L1 accesses, L2 sector writes and TA busy cycles
-match the counters at 8, 16, 32, 64 and 128 B (TA busy within four cycles).
+for dwordx4. In the original calibration, simulated L1 accesses, L2 sector
+writes and TA busy cycles matched the counters at 8, 16, 32, 64 and 128 B
+(TA busy within four cycles). With full-line packing, count 64-byte sectors
+before packing. A single L2 transaction can now carry two sectors.
 
 **Loads.** The lines of a quad return through one port: one quad at a time,
 in the order their data arrive, with one cycle for each of its lines that
@@ -393,9 +413,14 @@ this release. The CP issues a given control phase to all private L2 slices
 and collects ready acknowledgements in parallel. The last slice to
 acknowledge determines when it can proceed.
 
-Each MALL channel has an interface between the private L2s and the MALL,
-which splits a 128-byte L2 line into its two 64-byte MALL lines. The
-interface has one write in flight to a MALL line at a time. A write that
+Each MALL channel has an interface between the private L2s and the MALL.
+It splits a 128-byte L2 line into two 64-byte MALL lines. The channel
+uses a local set index for each pair of sectors. Its interface serves
+one sector per 700 MHz beat. The HBM model uses one pipelined lane per
+channel at 580 MHz with 56 stages. These rates represent bandwidth
+limits. The single lane cannot reproduce independent bank conflicts.
+
+The interface has one write in flight to a MALL line at a time. A write that
 arrives while an earlier write to its MALL line is unanswered waits at the
 interface, and the writes that wait for one line leave as a single write when
 that answer arrives: later bytes replace earlier ones and the dirty-byte

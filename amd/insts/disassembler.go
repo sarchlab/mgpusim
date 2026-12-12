@@ -452,6 +452,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 	if d.IsCDNA3 {
 		inst.Segment = extractBits(bytesLo, 14, 15)
+		inst.SC1 = bytesLo&(1<<25) != 0
 	}
 	// CDNA3 SEG=0 is FLAT, SEG=1 is SCRATCH, and SEG=2 is GLOBAL.
 	// AMD MI300 ISA section 10.1: FLAT has a 12-bit unsigned offset and

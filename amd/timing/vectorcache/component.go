@@ -25,9 +25,13 @@ type Spec struct {
 	SetIndexing                                         cache.SetIndexing
 	// Store egress. The zero values release each sector when its last
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
-	StoreBufferEntries  int // members of whole store instructions buffered before they drain
-	SectorIssueInterval int // cycles between sector writes on the lower port
-	StoreAcksPerCycle   int // acknowledgements per cycle for sectors that follow another store's write
+	ThroughMemory       mem.AddressMapper    // optional device-scope sector destination
+	ThroughEntries      int                  // pending publications per L1, zero leaves the link unbounded
+	PackStoreLines      bool                 // join complete adjacent sectors before sending them to L2
+	StoreTarget         messaging.RemotePort // optional shared egress for gathered writes
+	StoreBufferEntries  int                  // members of whole store instructions buffered before they drain
+	SectorIssueInterval int                  // cycles between sector writes on the lower port
+	StoreAcksPerCycle   int                  // acknowledgements per cycle for sectors that follow another store's write
 	// Each set has one port for the lines it does not serve from a resident
 	// copy. It takes them in arrival order while the lower cache works on them:
 	// SetPortStoreCycles for a line of a store instruction and SetPortReadCycles
@@ -47,6 +51,8 @@ func DefaultSpec() Spec {
 
 type Resources struct{ Storage *mem.Storage }
 type Ports struct {
+	Through []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+
 	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol.responder"`
 	Bottom  messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	Control messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
@@ -65,6 +71,7 @@ const (
 
 type transaction struct {
 	Request                         messaging.Msg
+	ScopeInst                       uint64
 	PID                             vm.PID
 	Address, Line, Size             uint64
 	Write, NT, Deferred, LookupDone bool
@@ -91,6 +98,7 @@ type State struct {
 	Directory         cache.DirectoryState
 	BankQueued        []int
 	SectorWrites      []sectorWrite
+	ThroughInFlight   int
 	SectorIssueAt     uint64               // next cycle a sector may leave on the lower write port
 	SetPortFreeAt     []uint64             // cycle each set's port has finished the accesses it has taken
 	StorePorts        map[uint64]storePort // port turns of the store instructions whose members still arrive
@@ -113,7 +121,7 @@ func (s *State) Initialize(c *Comp) {
 	if v.Freq <= 0 || v.NumSets < 1 || v.NumWays < 1 || v.NumBanks < 1 ||
 		v.NumReqPerCycle < 1 || v.NumMSHREntries < 1 || v.MaxInFlightRequests < 1 ||
 		v.DirLatency < 1 || v.BankLatency < 0 || v.Log2BlockSize >= 63 ||
-		v.StoreBufferEntries < 0 || v.SectorIssueInterval < 0 || v.StoreAcksPerCycle < 0 ||
+		v.ThroughEntries < 0 || v.StoreBufferEntries < 0 || v.SectorIssueInterval < 0 || v.StoreAcksPerCycle < 0 ||
 		v.SetPortStoreCycles < 0 || v.SetPortReadCycles < 0 {
 		panic("invalid vector L1 configuration")
 	}
@@ -125,6 +133,14 @@ func (s *State) Initialize(c *Comp) {
 	}
 	if err := v.Bottom.Validate(); err != nil {
 		panic(err)
+	}
+	if len(v.ThroughMemory.Destinations) > 0 {
+		if err := v.ThroughMemory.Validate(); err != nil {
+			panic(err)
+		}
+		if len(c.Ports.Through) != 1 {
+			panic("device-scope stores require one through port")
+		}
 	}
 	s.BankQueued = make([]int, v.NumBanks)
 	s.SetPortFreeAt = make([]uint64, v.NumSets)
@@ -142,13 +158,16 @@ func decode(msg messaging.Msg, log2 uint64) transaction {
 	switch p := msg.Payload.(type) {
 	case memprotocol.ReadReq:
 		t.PID, t.Address, t.Size = p.PID, p.Address, p.AccessByteSize
+	case vectorcacheprotocol.ScopeReadReq:
+		t.PID, t.Address, t.Size = p.Read.PID, p.Read.Address, p.Read.AccessByteSize
+		t.NT, t.ScopeInst = true, p.Inst
 	case vectorcacheprotocol.NTReadReq:
 		t.PID, t.Address, t.Size, t.NT = p.PID, p.Address, p.AccessByteSize, true
 	case memprotocol.WriteReq:
 		t.PID, t.Address, t.Size, t.Write = p.PID, p.Address, uint64(len(p.Data)), true
 	case vectorcacheprotocol.SectorWriteReq:
 		t.PID, t.Address, t.Size, t.Write = p.Write.PID, p.Write.Address, uint64(len(p.Write.Data)), true
-		t.FlushSectors, t.NT = p.Flush, p.NonTemporal
+		t.FlushSectors, t.NT, t.ScopeInst = p.Flush, p.NonTemporal || p.ScopeInst != 0, p.ScopeInst
 	case vectorcacheprotocol.NTWriteReq:
 		t.PID, t.Address, t.Size, t.Write, t.NT = p.PID, p.Address, uint64(len(p.Data)), true, true
 	default:

@@ -100,6 +100,7 @@ type Builder struct {
 	numShaderArray                 int
 	l2CacheSize                    uint64
 	l2BankLatency                  int
+	l2Freq                         timing.Freq
 	l2DirIssueWindow               int
 	profilerPass                   bool
 	mallCacheSize                  uint64
@@ -128,6 +129,7 @@ type Builder struct {
 	l2Caches           []*writeback.Comp
 	malls              []*writethroughcache.Comp
 	lineAdapters       []*lineadapter.Comp
+	storeLinks         []*lineadapter.Comp
 	l2TLBs             []*tlb.Comp
 	drams              []*simplebankedmemory.Comp
 	internalConn       *directconnection.Connection
@@ -148,8 +150,8 @@ func (b Builder) WithSampler(s *sampling.SampledEngine) Builder { b.sampler = s;
 func MakeBuilder() Builder {
 	return Builder{
 		// The MI300X reference measurements ran with the core clock capped at 1680 MHz.
-		// CUs, caches and command dispatch share this clock. The independent
-		// DRAM controllers run at 1 GHz (see buildDRAMControllers).
+		// CUs, L1s and command dispatch share this clock. The independent
+		// DRAM channels have their own transfer clock (see buildDRAMControllers).
 		freq:                1680 * timing.MHz,
 		numCUPerShaderArray: NumCUPerShaderArray,
 		numShaderArray:      NumShaderArray,
@@ -157,8 +159,12 @@ func MakeBuilder() Builder {
 		// single work-item touches only its own XCD's L2, so the cache_latency
 		// pointer chase sees 4 MB here, not the device-wide aggregate.
 		l2CacheSize: 4 * mem.MB,
-		// Fitted with the vector read return path against the L2 pointer-chase plateau.
-		l2BankLatency: 100,
+		// One 128 B lookup per effective service beat per slice. At 7/8 of
+		// GFX rate the 128 slices can serve 24 TB/s, close to the sustained
+		// SC1 read plateau. This is an effective rate, not a clock reading.
+		// 88 beats keep dependent bank latency within 1% of 59.5 ns.
+		l2Freq:        1470 * timing.MHz,
+		l2BankLatency: 88,
 		// MI300X adds a 256 MB MALL (Memory-Attached Last-Level / Infinity
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
@@ -289,7 +295,7 @@ func (b Builder) WithL2DirIssueWindow(window int) Builder {
 	return b
 }
 
-// WithL2BankLatency sets the L2 cache bank latency in cycles.
+// WithL2BankLatency sets the L2 cache bank latency in L2 cycles.
 func (b Builder) WithL2BankLatency(latency int) Builder {
 	b.l2BankLatency = latency
 	return b
@@ -550,6 +556,10 @@ func (b *Builder) connectL1ToL2() {
 		l1ToL2Conn.BindPort(b.walker.Ports.Memory)
 	}
 	l1ToL2Conn.BindPort(b.rdmaEngine.Ports.RDMARequestInside)
+	for _, link := range b.storeLinks {
+		l1ToL2Conn.BindPort(link.Ports.Top)
+		l1ToL2Conn.BindPort(link.Ports.Bottom)
+	}
 
 	for _, l2 := range b.l2Caches {
 		l1ToL2Conn.BindPort(l2.Ports.Top)
@@ -573,6 +583,14 @@ func (b *Builder) connectL2AndMALL() {
 
 	for _, l2 := range b.l2Caches {
 		b.l2ToMALLConnection.BindPort(l2.Ports.Bottom)
+	}
+
+	for _, sa := range b.sas {
+		for _, l1 := range sa.TextureCaches {
+			for _, port := range l1.Ports.Through {
+				b.l2ToMALLConnection.BindPort(port)
+			}
+		}
 	}
 
 	for _, adapter := range b.lineAdapters {
@@ -670,6 +688,10 @@ func (b *Builder) buildSAs() {
 		WithCUMemPipelineBufferSize(64).
 		WithMaxCoalescingPenalty(3).
 		WithL1VCacheSize(32*mem.KB).
+		// A packed wide read contributes two 64 B quad requests per 128 B
+		// fill. Allow one outstanding fill per line and both readers, up to
+		// the 512 member slots of the vector ROB. These are model capacities.
+		WithL1VReadCapacity(512, 256).
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
@@ -724,11 +746,7 @@ func (b *Builder) buildSAs() {
 		WithIndirectJumpFetchCycles(4)
 
 	for i := 0; i < b.numShaderArray; i++ {
-		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
-		die := i / (b.numShaderArray / NumXCD)
-		sa := saBuilder.WithL1AddressMapper(&b.xcdL2[die]).Build(saName)
-
-		b.sas = append(b.sas, sa)
+		b.buildSA(saBuilder, i)
 	}
 }
 
@@ -752,6 +770,42 @@ func (b *Builder) instructionCacheSpec() instcache.Spec {
 
 	return spec
 }
+func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
+	saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
+	die := i / (b.numShaderArray / NumXCD)
+	array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
+	if b.texture != (cu.TextureSpec{}) {
+		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
+			// Limit concurrent publications independently of the local L2.
+			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
+			// corresponds to about 80 full lines. The depth is inferred.
+			WithL1VThroughMemory(b.sharedMemory, 80)
+	}
+	sa := array.Build(saName)
+	for _, l1 := range sa.TextureCaches {
+		for _, port := range l1.Ports.Through {
+			b.writeDirectory.AddWriter(die, port.AsRemote())
+		}
+	}
+
+	b.sas = append(b.sas, sa)
+}
+
+// One 64 B store beat per shader array per cycle. This is a hypothesis
+// from the change in per-CU throughput from 107 GB/s on an independent CU
+// to 54 GB/s with both CUs active. Reads still use their own return paths.
+func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.RemotePort {
+	spec := lineadapter.DefaultSpec()
+	spec.Freq, spec.Width, spec.LowerMemory = b.freq, 1, l2
+	// A complete L2 overwrite needs no read for ownership. Still charge
+	// one beat per 64 B, including the second beat of a packed line.
+	spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
+	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name + ".StoreLink")
+	b.buildPort(link, "Top", 8)
+	b.buildPort(link, "Bottom", 8)
+	b.storeLinks = append(b.storeLinks, link)
+	return link.Ports.Top.AsRemote()
+}
 
 func (b *Builder) buildL2Caches() {
 	byteSize := b.l2CacheSize / l2SlicesPerXCD
@@ -765,7 +819,7 @@ func (b *Builder) buildL2Caches() {
 			LineStride: l2SlicesPerXCD,
 		}
 	}
-	spec.Freq = b.freq
+	spec.Freq = b.l2Freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
@@ -773,6 +827,9 @@ func (b *Builder) buildL2Caches() {
 	spec.NumReqPerCycle = 64
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
+	// One tag lookup per slice per cycle. Keep the bank pipeline and
+	// outstanding evictions independent of the demand lookup bandwidth.
+	spec.TagBanks = cache.TagBanks{NumBanks: 1, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}
 	spec.DirIssueWindow = b.l2DirIssueWindow
 	if spec.DirIssueWindow == 0 {
 		// The Gaussian calibration compared all windows in the 64-entry output queue.
@@ -822,7 +879,11 @@ func (b *Builder) buildPrivateL2(die int, spec writeback.Spec) {
 
 func (b *Builder) buildLineAdapter(name string) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
-	spec.Freq = b.freq
+	// One 64 B transfer per interface beat in each direction. 128
+	// interfaces at an effective 700 MHz give 5.73 TB/s before imbalance.
+	// The beat rate models link service, independent of the GFX clock.
+	spec.Freq = 700 * timing.MHz
+	spec.Width = 1
 	spec.LowerLineBytes = 1 << b.log2CacheLineSize
 	spec.LowerMemory = *b.lowerMemory
 	// Several XCDs write back the same line at a kernel release. The MALL
@@ -859,6 +920,12 @@ func (b *Builder) buildMALL() {
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
 	spec.NumBanks = 16
+	// With two sectors per stripe, both use the same set in the channel.
+	// Index the following stripes locally so a contiguous footprint can
+	// use the full cache without random hash collisions near capacity.
+	if b.log2MemoryBankInterleavingSize == b.log2CacheLineSize+1 {
+		spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: uint64(2 * b.numMemoryBank)}
+	}
 	spec.BankLatency = b.mallBankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightRequests = 512
@@ -893,28 +960,17 @@ func (b *Builder) buildDRAMControllers() {
 		// Storage is global: all HBM channels share one mem.Storage and
 		// read/write it at the request's address (no storage conversion).
 		//
-		// The L2->DRAM mapper interleaves addresses across the HBM channels
-		// at log2MemoryBankInterleavingSize (128 B), so each controller sees a
-		// strided address. The bank selector is a contiguous-bit modulo, so to
-		// stripe finely across all 16 banks we first strip the inter-controller
-		// interleave with the bank-selection conversion (BankAddrConv*);
-		// BankSelectorLog2InterleaveSize=6 then stripes the resulting
-		// controller-local address at 64 B granularity. The conversion affects
-		// bank selection only — storage stays global.
+		// Represent the shared HBM data bus as a single pipelined service
+		// lane per channel. Independent bank lanes would multiply the data
+		// bandwidth by the bank count. A 64 B beat at 580 MHz across 128
+		// channels gives 4.75 TB/s. 56 stages retain the ~96 ns round trip.
 		spec := simplebankedmemory.DefaultSpec()
-		spec.Freq = 1 * timing.GHz
-		spec.NumBanks = 16
+		spec.Freq = 580 * timing.MHz
+		spec.NumBanks = 1
 		spec.BankPipelineWidth = 1
-		// Model the extra round trip beyond MALL on a dependent HBM read.
-		// The pipeline can still accept one request per bank per nanosecond.
-		spec.BankPipelineDepth = 96
+		spec.BankPipelineDepth = 56
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
-		spec.PostPipelineBufSize = 128
-		spec.BankAddressConversion.Kind = "interleaving"
-		spec.BankAddressConversion.InterleavingSize = 1 << b.log2MemoryBankInterleavingSize
-		spec.BankAddressConversion.NumElements = b.numMemoryBank
-		spec.BankAddressConversion.ElementIndex = i
 
 		dramComp := modeling.MakeBuilder[*simplebankedmemory.Comp](spec).WithSimulation(b.simulation).
 			WithResources(simplebankedmemory.Resources{

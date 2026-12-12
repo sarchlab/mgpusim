@@ -121,7 +121,7 @@ func watchMALLWrites(p standaloneGPU) *mallWrites {
 		inFlight: map[uint64]int{},
 	}
 	for _, component := range p.sim.Components() {
-		if adapter, ok := component.(*lineadapter.Comp); ok {
+		if adapter, ok := component.(*lineadapter.Comp); ok && adapter.Resources.XCDDirectory != nil {
 			adapter.Ports.Top.AcceptHook(&fenceProbe{w.upperPort})
 			adapter.Ports.Bottom.AcceptHook(&fenceProbe{w.lowerPort})
 		}

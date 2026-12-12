@@ -321,6 +321,9 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 	if c.Spec.BankLatency != 13 {
 		t.Errorf("%s: vector L1 bank latency = %d cycles, want 13", c.Name(), c.Spec.BankLatency)
 	}
+	if s := c.Spec; s.MaxInFlightRequests != 512 || s.NumMSHREntries != 256 {
+		t.Errorf("%s: vector request slots %d, fills %d", c.Name(), s.MaxInFlightRequests, s.NumMSHREntries)
+	}
 	if s := c.Spec; s.StoreBufferEntries != 256 || s.SectorIssueInterval != 1 || s.StoreAcksPerCycle != 2 {
 		t.Errorf("%s: unexpected store buffer %d, sector interval %d, acks %d",
 			c.Name(), s.StoreBufferEntries, s.SectorIssueInterval, s.StoreAcksPerCycle)
@@ -486,11 +489,22 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		{"L1ICache", 6, 4, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
-	var adapters, banks int
+	var adapters, banks, links int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
 		case *lineadapter.Comp:
+			if strings.HasSuffix(c.Name(), ".StoreLink") {
+				links++
+				if c.Spec.Width != 1 || c.Spec.LowerLineBytes != 128 || c.Spec.WriteBeatBytes != 64 ||
+					len(c.Spec.LowerMemory.Destinations) != 16 {
+					t.Errorf("%s: expected one sector per cycle to the private L2", c.Name())
+				}
+				continue
+			}
 			adapters++
+			if c.Spec.Width != 1 || c.Spec.Freq != 700*timing.MHz {
+				t.Errorf("%s: unexpected MALL transfer rate", c.Name())
+			}
 			if c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 128 {
 				t.Errorf("%s: incorrect fragment size or MALL destination: %+v", c.Name(), c.Spec)
 			}
@@ -499,24 +513,35 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			}
 		case *writeback.Comp:
 			banks++
-			if c.Spec.BankLatency != 100 || c.Spec.SameLineWriteHitInterval != 1 {
-				t.Errorf("%s: L2 bank latency %d, same-line write-hit interval %d; want 100 and 1 cycles",
-					c.Name(), c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
-			}
-			if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
-				t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
-			}
-			for channel := range 128 {
-				want := fmt.Sprintf("%s.IOD[%d].HBM[%d].MALL[%d].MALLInterface.Top",
-					strings.Split(c.Name(), ".XCD[")[0], channel%4, channel/64, channel/4%16)
-				if dst := c.Spec.Bottom.Find(uint64(channel * 128)); string(dst) != want {
-					t.Fatalf("%s: stripe %d maps to %s, want %s", c.Name(), channel, dst, want)
-				}
-			}
+			checkPrivateL2(t, c)
 		}
+	}
+	if links != 152 {
+		t.Errorf("%d store links, want one per shader array", links)
 	}
 	if adapters != 128 || banks != 128 {
 		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	}
+}
+
+func checkPrivateL2(t *testing.T, c *writeback.Comp) {
+	t.Helper()
+	if tags := c.Spec.TagBanks; tags.NumBanks != 1 || tags.PortsPerBank != 1 {
+		t.Errorf("%s: expected one L2 lookup port", c.Name())
+	}
+	if c.Spec.Freq != 1470*timing.MHz || c.Spec.BankLatency != 88 || c.Spec.SameLineWriteHitInterval != 1 {
+		t.Errorf("%s: L2 rate %d, bank latency %d, same-line write-hit interval %d",
+			c.Name(), c.Spec.Freq, c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
+	}
+	if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
+		t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
+	}
+	for channel := range 128 {
+		want := fmt.Sprintf("%s.IOD[%d].HBM[%d].MALL[%d].MALLInterface.Top",
+			strings.Split(c.Name(), ".XCD[")[0], channel%4, channel/64, channel/4%16)
+		if dst := c.Spec.Bottom.Find(uint64(channel * 128)); string(dst) != want {
+			t.Fatalf("%s: stripe %d maps to %s, want %s", c.Name(), channel, dst, want)
+		}
 	}
 }
 

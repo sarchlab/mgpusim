@@ -33,6 +33,11 @@ func newRig(t *testing.T) *rig {
 
 func newRigWithWays(t *testing.T, ways int) *rig {
 	t.Helper()
+	return newCacheRig(t, ways, false)
+}
+
+func newCacheRig(t *testing.T, ways int, through bool) *rig {
+	t.Helper()
 	s := sim.MakeBuilder().WithTaskTracking().Build()
 	t.Cleanup(func() {
 		if err := s.Terminate(); err != nil {
@@ -41,6 +46,13 @@ func newRigWithWays(t *testing.T, ways int) *rig {
 	})
 	cfg := DefaultSpec()
 	cfg.Bottom.Destinations = []messaging.RemotePort{"L2.Top"}
+	ports := []string{"Top", "Bottom", "Control"}
+	if through {
+		cfg.PackStoreLines = true
+		cfg.ThroughEntries = 1
+		cfg.ThroughMemory.Destinations = []messaging.RemotePort{"Shared.Top"}
+		ports = append(ports, "Through[0]")
+	}
 	cfg.BankLatency = 2
 	cfg.DirLatency = 2
 	cfg.NumReqPerCycle = 2
@@ -50,7 +62,7 @@ func newRigWithWays(t *testing.T, ways int) *rig {
 		WithResources(Resources{Storage: mem.MakeStorageBuilder().WithSimulation(s).
 			WithCapacity(cfg.ByteSize()).Build("L1.Storage")}).Build("L1")
 	link := direct.NewConnection("Link", s, cfg.Freq)
-	for _, n := range []string{"Top", "Bottom", "Control"} {
+	for _, n := range ports {
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).
 			WithSpec(twowaybuffered.Spec{IncomingCapacity: 16, OutgoingCapacity: 16}).Build()
 		c.BindPort(n, p)
@@ -440,4 +452,136 @@ func TestCPDrainInvalidateEnableWaitsForBypass(t *testing.T) {
 	line := bytes.Repeat([]byte{4}, 128)
 	r.data(fetch.ID, line)
 	r.dataIs(queued, line[:4])
+}
+
+func TestScopeReadCombinesOnlyWithinOneInstruction(t *testing.T) {
+	r := newRig(t)
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	scope := func(id, addr uint64) uint64 {
+		return r.send(top, vectorcacheprotocol.ScopeReadReq{Inst: id,
+			Read: memprotocol.ReadReq{Address: addr, AccessByteSize: 4}}, 0)
+	}
+	a, b, c := scope(1, 0), scope(1, 64), scope(2, 0)
+	first, second := r.take(bottom), r.take(bottom)
+	r.empty(bottom)
+	line := make([]byte, 128)
+	line[64] = 1
+	r.data(first.ID, line)
+	r.dataIs(a, line[:4])
+	r.dataIs(b, line[64:68])
+	r.data(second.ID, line)
+	r.dataIs(c, line[:4])
+	r.read(false, 0)
+	r.take(bottom)
+}
+
+func TestScopedWriteWaitsForBothCopiesAcrossRestore(t *testing.T) {
+	for _, sharedFirst := range []bool{false, true} {
+		r := newCacheRig(t, 4, true)
+		data, dirty := make([]byte, 128), make([]bool, 128)
+		data[74], dirty[74] = 9, true
+		id := r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{
+			Write: memprotocol.WriteReq{Data: data, DirtyMask: dirty}, ScopeInst: 7,
+			Sectors: []vectorcacheprotocol.StoreSector{{ID: 5, Offset: 64, Members: 1}},
+		}, 0)
+		local, shared := r.take(r.c.Ports.Bottom), r.take(r.c.Ports.Through[0])
+		for _, msg := range []messaging.Msg{local, shared} {
+			w := msg.Payload.(memprotocol.WriteReq)
+			if w.Address != 64 || len(w.Data) != 64 || w.Data[10] != 9 || !w.DirtyMask[10] || w.DirtyMask[11] {
+				t.Fatalf("wrong sector %+v", w)
+			}
+		}
+		ack := func(r *rig, through bool) {
+			if through {
+				r.send(r.c.Ports.Through[0], memprotocol.WriteDoneRsp{}, shared.ID)
+			} else {
+				r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, local.ID)
+			}
+		}
+		ack(r, sharedFirst)
+		r.step(4)
+		r.empty(r.c.Ports.Top)
+		path := filepath.Join(t.TempDir(), "through.zip")
+		if err := r.s.SaveCheckpoint(path); err != nil {
+			t.Fatal(err)
+		}
+		next := newCacheRig(t, 4, true)
+		if err := next.s.LoadCheckpoint(path); err != nil {
+			t.Fatal(err)
+		}
+		next.cycle = r.cycle
+		ack(next, !sharedFirst)
+		if next.take(next.c.Ports.Top).RspTo != id {
+			t.Fatal("wrong store acknowledgement")
+		}
+		next.empty(next.c.Ports.Bottom)
+		next.empty(next.c.Ports.Through[0])
+	}
+}
+
+func TestGatheredStorePacksOnlyCompleteOverwrites(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		r := newCacheRig(t, 4, true)
+		data, dirty := make([]byte, 128), make([]bool, 128)
+		for i := range data {
+			data[i], dirty[i] = byte(i), i != 90 || complete
+		}
+		id := r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{
+			Write: memprotocol.WriteReq{Data: data, DirtyMask: dirty},
+			Sectors: []vectorcacheprotocol.StoreSector{
+				{ID: 3, Store: 8, StoreMembers: 1, Offset: 0, Members: 1},
+				{ID: 4, Store: 8, StoreMembers: 1, Offset: 64, Members: 1},
+			},
+		}, 0)
+		first := r.take(r.c.Ports.Bottom)
+		w := first.Payload.(memprotocol.WriteReq)
+		if complete {
+			if !bytes.Equal(w.Data, data) || w.DirtyMask != nil {
+				t.Fatal("expected one full-line write")
+			}
+		} else {
+			second := r.take(r.c.Ports.Bottom)
+			other := second.Payload.(memprotocol.WriteReq)
+			if len(w.Data) != 64 || other.Address != 64 || other.DirtyMask[26] {
+				t.Fatal("a partial overwrite must keep its sector masks")
+			}
+			r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, second.ID)
+			r.step(2)
+			r.empty(r.c.Ports.Top)
+		}
+		r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, first.ID)
+		if r.take(r.c.Ports.Top).RspTo != id {
+			t.Fatal("wrong store completion")
+		}
+		r.empty(r.c.Ports.Bottom)
+	}
+}
+
+func TestThroughCreditSurvivesLocalCompletion(t *testing.T) {
+	r := newCacheRig(t, 4, true)
+	shared, local := r.c.Ports.Through[0], r.c.Ports.Bottom
+	for i := range uint64(2) {
+		r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{
+			Write: memprotocol.WriteReq{Address: i * 128, Data: make([]byte, 64)}, ScopeInst: i + 1,
+			Sectors: []vectorcacheprotocol.StoreSector{{ID: 3 + i, Members: 1}},
+		}, 0)
+	}
+	a, b := r.take(shared), r.take(local)
+	r.send(local, memprotocol.WriteDoneRsp{}, b.ID)
+	r.step(5)
+	r.empty(shared)
+	r.empty(local)
+	if r.c.State.ThroughInFlight != 1 {
+		t.Fatal("local response freed the shared credit")
+	}
+	r.send(shared, memprotocol.WriteDoneRsp{}, a.ID)
+	next := r.take(shared)
+	if next.Payload.(memprotocol.WriteReq).Address != 128 {
+		t.Fatal("shared response did not unblock second write")
+	}
+	r.send(shared, memprotocol.WriteDoneRsp{}, next.ID)
+	r.step(3)
+	if r.c.State.ThroughInFlight != 0 {
+		t.Fatal("publication credit leaked")
+	}
 }

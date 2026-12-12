@@ -180,13 +180,16 @@ func (m *pipeline) reset() {
 		c.TaskTracker().EndReqIn(t.InTask)
 	}
 	for _, w := range c.State.SectorWrites {
-		if w.OutID != 0 {
+		if w.ThroughID != 0 {
+			c.TaskTracker().EndReqOut(w.ThroughTask)
+		}
+		if w.OutID != 0 && !w.LocalDone {
 			c.TaskTracker().EndReqOut(w.Task)
 		}
 	}
 	c.State = State{}
 	c.State.Initialize(c)
-	for _, p := range []messaging.Port{c.Ports.Top, c.Ports.Bottom} {
+	for _, p := range append([]messaging.Port{c.Ports.Top, c.Ports.Bottom}, c.Ports.Through...) {
 		for {
 			if _, ok := p.RetrieveIncoming(); !ok {
 				break

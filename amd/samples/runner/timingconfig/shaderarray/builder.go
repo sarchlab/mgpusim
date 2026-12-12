@@ -117,6 +117,10 @@ type Builder struct {
 	l1vTLBSets, l1vTLBWays    int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
+	l1vReadSlots, l1vMSHRs    int
+	l1vStoreTarget            messaging.RemotePort
+	l1vThroughMemory          mem.AddressMapper
+	l1vThroughEntries         int
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
@@ -158,6 +162,8 @@ func MakeBuilder() Builder {
 		log2CacheLineSize:       6,
 		log2VectorCacheLineSize: 6,
 		l1vNumWays:              4,
+		l1vReadSlots:            128,
+		l1vMSHRs:                128,
 		l1vTLBSets:              4,
 		l1vTLBWays:              64,
 		l1iCacheSize:            32 * mem.KB,
@@ -328,6 +334,27 @@ func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Bui
 	b.l1vTagBanks = banks
 	b.l1vTagWindow = window
 	b.l1vTagCapacity = capacity
+	return b
+}
+
+// WithL1VThroughMemory connects device-scope stores to shared memory.
+func (b Builder) WithL1VThroughMemory(dst mem.AddressMapper, entries int) Builder {
+	b.l1vThroughMemory, b.l1vThroughEntries = dst, entries
+	return b
+}
+
+// WithL1VStoreTarget routes gathered store sectors through a common link.
+func (b Builder) WithL1VStoreTarget(target messaging.RemotePort) Builder {
+	b.l1vStoreTarget = target
+	return b
+}
+
+// WithL1VReadCapacity sets the vector request slots and outstanding line fills.
+func (b Builder) WithL1VReadCapacity(slots, fills int) Builder {
+	if slots < 1 || fills < 1 {
+		panic("nonpositive vector cache capacity")
+	}
+	b.l1vReadSlots, b.l1vMSHRs = slots, fills
 	return b
 }
 
@@ -925,7 +952,7 @@ func (b *Builder) buildL1VCaches() {
 	if b.l1vSetIndexing != (cache.SetIndexing{}) {
 		spec.SetIndexing = b.l1vSetIndexing
 	}
-	spec.NumMSHREntries = 128
+	spec.NumMSHREntries = b.l1vMSHRs
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	if b.l1vTagBanks.Enabled() && b.texture == (cu.TextureSpec{}) {
@@ -935,7 +962,7 @@ func (b *Builder) buildL1VCaches() {
 		spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
 	}
 	spec.BankWidth = spec.NumReqPerCycle
-	spec.MaxInFlightRequests = 128
+	spec.MaxInFlightRequests = b.l1vReadSlots
 	spec.NumSets = int((l1vSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
 	spec.DirLatency = 2 // v4 writearound default
 
@@ -959,6 +986,9 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		NumSets: spec.NumSets, NumWays: spec.NumWays, NumBanks: spec.NumBanks, SetIndexing: spec.SetIndexing,
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
+		StoreTarget: b.l1vStoreTarget, ThroughMemory: b.l1vThroughMemory,
+		ThroughEntries:     b.l1vThroughEntries,
+		PackStoreLines:     b.l1vStoreTarget != "" && spec.Log2BlockSize == 7,
 		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
 		StoreAcksPerCycle:  b.texture.StoreAcksPerCycle,
 		SetPortStoreCycles: b.texture.SetPortStoreCycles, SetPortReadCycles: b.texture.SetPortReadCycles,
@@ -968,6 +998,9 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		WithResources(vectorcache.Resources{Storage: storage}).Build(name)
 	for _, p := range []string{"Top", "Bottom", "Control"} {
 		b.buildPort(l1, p, cfg.NumReqPerCycle)
+	}
+	if len(cfg.ThroughMemory.Destinations) > 0 {
+		b.buildPort(l1, "Through[0]", cfg.NumReqPerCycle)
 	}
 	return l1
 }
