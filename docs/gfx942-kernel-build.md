@@ -285,3 +285,17 @@ For example:
 go run ./amd/samples/memory_level_bandwidth -arch cdna3 -gpu mi300x -timing -verify \
   -operation read -cache-policy device_scope -burst 32 -workgroups 64 -working-set-mib 128 -passes 1
 ```
+
+## L2 set-index probe
+
+The sample embeds the linked GPU Benchmarks assembly object without rebuilding
+it in Go. In a checkout of GPU Benchmarks at the reference revision, run
+
+```bash
+make -C tier1/l2_index_probe/hip PLATFORM=rocm l2_index_probe.hsaco check-isa
+cp tier1/l2_index_probe/hip/l2_index_probe.hsaco "$MGPUSIM/amd/benchmarks/microbench/l2indexprobe/"
+```
+
+Set `MGPUSIM` to the simulator checkout. Use the same ROCm installation as
+the hardware sweep. Check the SHA-256 of the whole object before comparing
+the simulated kernel to the measured dispatches.
