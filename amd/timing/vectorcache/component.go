@@ -25,6 +25,7 @@ type Spec struct {
 	SetIndexing                                         cache.SetIndexing
 	// Store egress. The zero values release each sector when its last
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
+	ThroughMemory       mem.AddressMapper    // optional device-scope sector destination
 	StoreTarget         messaging.RemotePort // optional shared egress for gathered writes
 	StoreBufferEntries  int                  // members of whole store instructions buffered before they drain
 	SectorIssueInterval int                  // cycles between sector writes on the lower port
@@ -48,6 +49,8 @@ func DefaultSpec() Spec {
 
 type Resources struct{ Storage *mem.Storage }
 type Ports struct {
+	Through []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+
 	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol.responder"`
 	Bottom  messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	Control messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
@@ -127,6 +130,14 @@ func (s *State) Initialize(c *Comp) {
 	}
 	if err := v.Bottom.Validate(); err != nil {
 		panic(err)
+	}
+	if len(v.ThroughMemory.Destinations) > 0 {
+		if err := v.ThroughMemory.Validate(); err != nil {
+			panic(err)
+		}
+		if len(c.Ports.Through) != 1 {
+			panic("device-scope stores require one through port")
+		}
 	}
 	s.BankQueued = make([]int, v.NumBanks)
 	s.SetPortFreeAt = make([]uint64, v.NumSets)

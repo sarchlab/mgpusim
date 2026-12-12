@@ -119,6 +119,7 @@ type Builder struct {
 	l1vBankLatency            int
 	l1vReadSlots, l1vMSHRs    int
 	l1vStoreTarget            messaging.RemotePort
+	l1vThroughMemory          mem.AddressMapper
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
@@ -332,6 +333,12 @@ func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Bui
 	b.l1vTagBanks = banks
 	b.l1vTagWindow = window
 	b.l1vTagCapacity = capacity
+	return b
+}
+
+// WithL1VThroughMemory connects device-scope stores to shared memory.
+func (b Builder) WithL1VThroughMemory(dst mem.AddressMapper) Builder {
+	b.l1vThroughMemory = dst
 	return b
 }
 
@@ -978,7 +985,7 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		NumSets: spec.NumSets, NumWays: spec.NumWays, NumBanks: spec.NumBanks, SetIndexing: spec.SetIndexing,
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
-		StoreTarget:        b.l1vStoreTarget,
+		StoreTarget: b.l1vStoreTarget, ThroughMemory: b.l1vThroughMemory,
 		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
 		StoreAcksPerCycle:  b.texture.StoreAcksPerCycle,
 		SetPortStoreCycles: b.texture.SetPortStoreCycles, SetPortReadCycles: b.texture.SetPortReadCycles,
@@ -988,6 +995,9 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		WithResources(vectorcache.Resources{Storage: storage}).Build(name)
 	for _, p := range []string{"Top", "Bottom", "Control"} {
 		b.buildPort(l1, p, cfg.NumReqPerCycle)
+	}
+	if len(cfg.ThroughMemory.Destinations) > 0 {
+		b.buildPort(l1, "Through[0]", cfg.NumReqPerCycle)
 	}
 	return l1
 }
