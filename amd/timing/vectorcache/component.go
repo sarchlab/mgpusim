@@ -26,6 +26,7 @@ type Spec struct {
 	// Store egress. The zero values release each sector when its last
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
 	ThroughMemory       mem.AddressMapper    // optional device-scope sector destination
+	PackStoreLines      bool                 // join complete adjacent sectors before sending them to L2
 	StoreTarget         messaging.RemotePort // optional shared egress for gathered writes
 	StoreBufferEntries  int                  // members of whole store instructions buffered before they drain
 	SectorIssueInterval int                  // cycles between sector writes on the lower port

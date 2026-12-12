@@ -495,7 +495,8 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		case *lineadapter.Comp:
 			if strings.HasSuffix(c.Name(), ".StoreLink") {
 				links++
-				if c.Spec.Width != 1 || c.Spec.LowerLineBytes != 64 || len(c.Spec.LowerMemory.Destinations) != 16 {
+				if c.Spec.Width != 1 || c.Spec.LowerLineBytes != 128 || c.Spec.WriteBeatBytes != 64 ||
+					len(c.Spec.LowerMemory.Destinations) != 16 {
 					t.Errorf("%s: expected one sector per cycle to the private L2", c.Name())
 				}
 				continue

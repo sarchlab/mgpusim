@@ -113,7 +113,7 @@ func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSe
 	follows := false
 	for i := len(s.SectorWrites) - 1; i >= 0; i-- {
 		w := &s.SectorWrites[i]
-		if w.Write.Address != addr || w.Write.PID != t.PID {
+		if addr-w.Write.Address >= uint64(len(w.Write.Data)) || w.Write.PID != t.PID {
 			continue
 		}
 		if w.Group == sector.ID && !w.Ready {
@@ -223,7 +223,7 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 			delete(c.State.StoreIssueAt, store)
 		}
 	}
-	for i := range c.State.SectorWrites {
+	for i := 0; i < len(c.State.SectorWrites); i++ {
 		w := &c.State.SectorWrites[i]
 		if !w.Ready || w.OutID != 0 || m.hasOlderUnsentSector(i) {
 			continue
@@ -235,18 +235,17 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 			m.wake(at)
 			continue
 		}
-		if c.Spec.SectorIssueInterval > 0 {
-			if c.State.SectorIssueAt > now {
-				m.wake(c.State.SectorIssueAt)
-				break
-			}
-			c.State.SectorIssueAt = now + uint64(c.Spec.SectorIssueInterval)
+		if c.Spec.SectorIssueInterval > 0 && c.State.SectorIssueAt > now {
+			m.wake(c.State.SectorIssueAt)
+			break
 		}
+		beats := m.packStoreLine(i)
+		c.State.SectorIssueAt = now + uint64(beats*c.Spec.SectorIssueInterval)
 		if m.storeBuffer() && w.Store != 0 {
 			if c.State.StoreIssueAt == nil {
 				c.State.StoreIssueAt = make(map[uint64]uint64)
 			}
-			c.State.StoreIssueAt[w.Store] = now + uint64(1+len(w.Members))
+			c.State.StoreIssueAt[w.Store] = now + uint64(beats+len(w.Members))
 		}
 		m.sendSector(w)
 		n++
@@ -268,9 +267,8 @@ func (m *pipeline) sendSector(w *sectorWrite) {
 		m.sendThrough(w)
 	}
 	for j := range c.State.Active {
-		if t := &c.State.Active[j]; slices.Contains(w.Members, t.Request.ID) {
-			t.UnsentSectors--
-		}
+		t := &c.State.Active[j]
+		t.UnsentSectors -= w.memberSectors(t.Request.ID)
 	}
 }
 
@@ -308,11 +306,12 @@ func (m *pipeline) receiveSector(msg messaging.Msg) bool {
 		}
 		for j := range c.State.Active {
 			t := &c.State.Active[j]
-			if !slices.Contains(w.Members, t.Request.ID) {
+			count := w.memberSectors(t.Request.ID)
+			if count == 0 {
 				continue
 			}
 			m.milestone(t, tasks.MilestoneKindDependency, ".Bottom")
-			t.PendingSectors--
+			t.PendingSectors -= count
 			if t.PendingSectors == 0 && t.Phase == waitingLower {
 				t.Phase = complete
 			}

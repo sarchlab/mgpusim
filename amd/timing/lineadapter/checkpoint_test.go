@@ -139,3 +139,29 @@ func TestCheckpointWritebackWaitsForBothFragments(t *testing.T) {
 	g.Expect(ok).To(gomega.BeTrue())
 	g.Expect(next.Payload).To(gomega.Equal(memprotocol.ReadReq{Address: 256, AccessByteSize: 64, PID: 9}))
 }
+
+func TestCheckpointStoreLinkOccupancy(t *testing.T) {
+	g := gomega.NewWithT(t)
+	spec := DefaultSpec()
+	spec.Width, spec.LowerLineBytes, spec.WriteBeatBytes, spec.Destination = 1, 128, 64, "L2.Top"
+	s, a := newAdapterWithSpec(t, false, spec, nil)
+	for _, addr := range []uint64{0, 128} {
+		a.Ports.Top.Deliver(messaging.Msg{ID: a.NewID(), Src: "L1.Bottom",
+			Payload: memprotocol.WriteReq{Address: addr, Data: make([]byte, 128)}})
+	}
+	modelingtest.Tick(a)
+	first, ok := a.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(first.Payload.(memprotocol.WriteReq).Data).To(gomega.HaveLen(128))
+	path := filepath.Join(t.TempDir(), "beats.zip")
+	g.Expect(s.SaveCheckpoint(path)).To(gomega.Succeed())
+	replay, b := newAdapterWithSpec(t, false, spec, nil)
+	g.Expect(replay.LoadCheckpoint(path)).To(gomega.Succeed())
+	modelingtest.Tick(b)
+	_, ok = b.Ports.Bottom.PeekOutgoing()
+	g.Expect(ok).To(gomega.BeFalse())
+	modelingtest.Tick(b)
+	next, ok := b.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(ok).To(gomega.BeTrue())
+	g.Expect(next.Payload.(memprotocol.WriteReq).Address).To(gomega.Equal(uint64(128)))
+}

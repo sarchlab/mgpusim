@@ -33,6 +33,8 @@ type Spec struct {
 	// forwarded as without the option. A combined write that leaves counts
 	// against Width like a fragment taken from Top in that cycle.
 	CombineWrites bool `json:"combine_writes"`
+	// A nonzero beat size serializes a write on a single-lane link.
+	WriteBeatBytes int `json:"write_beat_bytes"`
 }
 
 func DefaultSpec() Spec {
@@ -77,9 +79,10 @@ type combinedGroup struct {
 
 type State struct {
 	// The partially issued request stays at Top until its final fragment is sent.
-	NextOffset int
-	Parents    map[uint64]parentRequest
-	Fragments  map[uint64]fragment
+	NextOffset     int
+	WriteBeatsLeft int
+	Parents        map[uint64]parentRequest
+	Fragments      map[uint64]fragment
 
 	// The fields below are used with Spec.CombineWrites. WriteInFlight maps a
 	// lower line to the unanswered write that was sent to it. Waiting holds
@@ -104,6 +107,9 @@ type Middlewares struct{ Forward *forwarder }
 type forwarder struct{ c *Comp }
 
 func (m *Middlewares) Initialize(c *Comp) {
+	if c.Spec.WriteBeatBytes < 0 || (c.Spec.WriteBeatBytes > 0 && (c.Spec.Width != 1 || c.Spec.CombineWrites)) {
+		panic("write beats require a single non-combining link")
+	}
 	if c.Spec.LowerLineBytes <= 0 || c.Spec.Width <= 0 || c.Spec.MaxOutstanding <= 0 {
 		panic("invalid line adapter configuration")
 	}
@@ -135,6 +141,10 @@ func (m *forwarder) Tick() bool {
 	progress := false
 	for i := 0; i < m.c.Spec.Width && m.respond(); i++ {
 		progress = true
+	}
+	if m.c.State.WriteBeatsLeft > 0 {
+		m.c.State.WriteBeatsLeft--
+		return true
 	}
 	// Combined writes and the fragments of the requests at Top share Width. A
 	// combined write leaves before the requests still at Top, so a fill at
@@ -177,6 +187,9 @@ func (m *forwarder) issue() bool {
 		m.combine(write, f)
 	} else {
 		m.send(piece, f)
+		if n := c.Spec.WriteBeatBytes; isWrite && n > 0 {
+			s.WriteBeatsLeft = (bytes - 1) / n
+		}
 	}
 	s.NextOffset = offset + bytes
 	if s.NextOffset == total {

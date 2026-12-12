@@ -48,6 +48,7 @@ func newCacheRig(t *testing.T, ways int, through bool) *rig {
 	cfg.Bottom.Destinations = []messaging.RemotePort{"L2.Top"}
 	ports := []string{"Top", "Bottom", "Control"}
 	if through {
+		cfg.PackStoreLines = true
 		cfg.ThroughMemory.Destinations = []messaging.RemotePort{"Shared.Top"}
 		ports = append(ports, "Through[0]")
 	}
@@ -514,5 +515,43 @@ func TestScopedWriteWaitsForBothCopiesAcrossRestore(t *testing.T) {
 		}
 		next.empty(next.c.Ports.Bottom)
 		next.empty(next.c.Ports.Through[0])
+	}
+}
+
+func TestGatheredStorePacksOnlyCompleteOverwrites(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		r := newCacheRig(t, 4, true)
+		data, dirty := make([]byte, 128), make([]bool, 128)
+		for i := range data {
+			data[i], dirty[i] = byte(i), i != 90 || complete
+		}
+		id := r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{
+			Write: memprotocol.WriteReq{Data: data, DirtyMask: dirty},
+			Sectors: []vectorcacheprotocol.StoreSector{
+				{ID: 3, Store: 8, StoreMembers: 1, Offset: 0, Members: 1},
+				{ID: 4, Store: 8, StoreMembers: 1, Offset: 64, Members: 1},
+			},
+		}, 0)
+		first := r.take(r.c.Ports.Bottom)
+		w := first.Payload.(memprotocol.WriteReq)
+		if complete {
+			if !bytes.Equal(w.Data, data) || w.DirtyMask != nil {
+				t.Fatal("expected one full-line write")
+			}
+		} else {
+			second := r.take(r.c.Ports.Bottom)
+			other := second.Payload.(memprotocol.WriteReq)
+			if len(w.Data) != 64 || other.Address != 64 || other.DirtyMask[26] {
+				t.Fatal("a partial overwrite must keep its sector masks")
+			}
+			r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, second.ID)
+			r.step(2)
+			r.empty(r.c.Ports.Top)
+		}
+		r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, first.ID)
+		if r.take(r.c.Ports.Top).RspTo != id {
+			t.Fatal("wrong store completion")
+		}
+		r.empty(r.c.Ports.Bottom)
 	}
 }
