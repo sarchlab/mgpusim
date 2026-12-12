@@ -1,11 +1,22 @@
-"""Validate the L2 probe reference builder against the benchmark geometry."""
+"""The L2 probe's hardware reference, embedded kernel and default release plan agree."""
 
+import gzip
+import json
+from statistics import median
 import unittest
 
-from build_l2_index_probe_reference import SAMPLE, build_series, configurations, expected
+from build_l2_index_probe_reference import (
+    REFERENCE, ROOT, SAMPLE, build_reference, build_series, configurations, expected,
+)
+from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
 
 
 class ProbeTests(unittest.TestCase):
+    def test_checked_in_traces_rebuild_reference(self):
+        with gzip.open(REFERENCE, "rt") as source:
+            data = json.load(source)
+        self.assertEqual(build_reference(data["benchmark_revision"]), data)
+
     def test_reject_invalid_trace(self):
         row = dict(pattern="xor", layout="single", base_count=17, steps=2049, start=0, last=2377728,
                    checksum=28534784, kernel=SAMPLE, grid_x=1, workgroup_x=1, repetition=1,
@@ -19,23 +30,24 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(invalid), self.assertRaisesRegex(ValueError, problem):
                 build_series([dict(row, **invalid)])
 
-    def test_manifest(self):
-        traces = []
-        for p, layout, count in configurations():
-            steps, start, last, checksum = expected(p, layout, count)
-            traces.extend(dict(pattern=p, layout=layout, base_count=count, steps=steps, start=start, last=last,
-                               checksum=checksum, kernel=SAMPLE, grid_x=1, workgroup_x=1, repetition=i,
-                               start_ns=100, end_ns=100+i, ns=i) for i in range(1, 8))
-        series = build_series(reversed(traces))
-        self.assertEqual(len(series), 9)
+    def test_default_plan(self):
+        self.assertTrue((ROOT.parents[2] / "amd/samples" / SAMPLE / "main.go").is_file())
+        reference = read_reference(REFERENCES)
         seen = []
-        for row in series:
-            self.assertEqual((row["axis"], len(row["cases"])), ("base_count", 24))
-            p = row["parameters"]
-            for case in row["cases"]:
-                pattern, layout, count = p["pattern"], p["layout"], case["x"]
-                seen.append((pattern, layout, count))
-                self.assertEqual(case["args"], [f"-pattern={pattern}", f"-layout={layout}", f"-base-count={count}"])
-                self.assertEqual(case["measured_ns"], list(range(1, 8)))
-                self.assertEqual(case["launches"], [[SAMPLE, 1, 1, 1, 1, 1, 1, 4]])
-        self.assertEqual(seen, list(configurations()))
+        for batch in matrix_batches(matrix_jobs(reference, None)):
+            for job in batch["jobs"]:
+                if job["sample"] != SAMPLE:
+                    continue
+                for index in job["series"].split():
+                    row = reference["series"][int(index)]
+                    self.assertEqual((row["axis"], len(row["cases"])), ("base_count", 24))
+                    p = row["parameters"]
+                    for case in row["cases"]:
+                        pattern, layout, count = p["pattern"], p["layout"], case["x"]
+                        seen.append((pattern, layout, count))
+                        self.assertEqual(case["args"], [f"-pattern={pattern}", f"-layout={layout}",
+                                                        f"-base-count={count}"])
+                        times = case["measured_ns"]
+                        self.assertEqual(len(times), 7)
+                        self.assertEqual(case["launches"], [[SAMPLE, 1, 1, 1, 1, 1, 1, median(times)]])
+        self.assertCountEqual(seen, configurations())

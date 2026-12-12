@@ -68,7 +68,8 @@ BASELINE_SOURCES = {
        "mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz", "mi300x-h2d-overwrite.json.gz",
        "mi300x-sequential-scan.json.gz", "mi300x-sequential-scan-controls.json.gz", "mi300x-empty-kernel-relaunch.json.gz",
        "mi300x-empty-kernel-release-fence.json.gz", "mi300x-memory-level-bandwidth.json.gz",
-       "mi300x-instruction-pointer-chase.json.gz", "mi300x-instruction-startup.json.gz"),
+       "mi300x-instruction-pointer-chase.json.gz", "mi300x-instruction-startup.json.gz",
+       "mi300x-l2-index-probe.json.gz"),
 }
 
 
