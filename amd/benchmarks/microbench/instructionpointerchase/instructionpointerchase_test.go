@@ -25,3 +25,18 @@ func TestSweepCodeObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestPageSweepCodeObjects(t *testing.T) {
+	for _, spacing := range []int{4096, 65536} {
+		for _, regions := range pageRegionCounts {
+			name := pageKernelName(regions, spacing)
+			t.Run(name, func(t *testing.T) {
+				kernel := insts.LoadKernelCodeObjectFromBytes(pageChaseCodeObject, name)
+				if kernel == nil || kernel.Version != insts.CodeObjectV5 ||
+					kernel.KernargSegmentByteSize != uint64(binary.Size(kernelArgs{})) {
+					t.Fatal("missing or incompatible page-chase kernel")
+				}
+			})
+		}
+	}
+}

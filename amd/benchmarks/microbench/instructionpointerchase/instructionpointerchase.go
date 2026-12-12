@@ -69,6 +69,10 @@ func CheckParameters(blocks int, order string, passes int) error {
 	if order != "sequential" && order != "shuffled" {
 		return fmt.Errorf("unsupported target order %q; expected sequential or shuffled", order)
 	}
+	return checkPasses(passes)
+}
+
+func checkPasses(passes int) error {
 	switch passes {
 	case 1, 2, 4, 8:
 		return nil
@@ -78,12 +82,20 @@ func CheckParameters(blocks int, order string, passes int) error {
 }
 
 func (b *Benchmark) loadKernel() error {
-	if err := CheckParameters(b.TargetBlocks, b.TargetOrder, b.Passes); err != nil {
-		return err
+	image := codeObject
+	name := kernelName(b.TargetBlocks, b.TargetOrder)
+	if b.CodeRegions != 0 {
+		if err := CheckPageParameters(b.CodeRegions, b.RegionSpacing, b.Passes); err != nil {
+			return err
+		}
+		image, name = pageChaseCodeObject, pageKernelName(b.CodeRegions, b.RegionSpacing)
+	} else {
+		if err := CheckParameters(b.TargetBlocks, b.TargetOrder, b.Passes); err != nil {
+			return err
+		}
 	}
 
-	name := kernelName(b.TargetBlocks, b.TargetOrder)
-	kernel := insts.LoadKernelCodeObjectFromBytes(codeObject, name)
+	kernel := insts.LoadKernelCodeObjectFromBytes(image, name)
 	if kernel == nil {
 		return fmt.Errorf("failed to load kernel %s", name)
 	}
@@ -136,7 +148,11 @@ func (b *Benchmark) verify() error {
 	}
 	b.Readback = gpuruntime.HostBuffer{}
 
-	want := uint32(b.TargetBlocks * b.Passes)
+	blocks := b.TargetBlocks
+	if b.CodeRegions != 0 {
+		blocks = pageChaseTargetBlocks
+	}
+	want := uint32(blocks * b.Passes)
 	if result[0] != want {
 		return fmt.Errorf("instruction pointer chase visit count: expected %d, got %d", want, result[0])
 	}

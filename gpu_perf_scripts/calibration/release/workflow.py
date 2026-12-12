@@ -66,7 +66,8 @@ BASELINE_SOURCES = {
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
     + ("mi300x-wide-memory.json.gz", "mi300x-xcd-line-handoff-consumers.json.gz", "mi300x-h2d-overwrite.json.gz",
        "mi300x-sequential-scan.json.gz", "mi300x-sequential-scan-controls.json.gz", "mi300x-empty-kernel-relaunch.json.gz",
-       "mi300x-empty-kernel-release-fence.json.gz", "mi300x-instruction-pointer-chase.json.gz"),
+       "mi300x-empty-kernel-release-fence.json.gz", "mi300x-instruction-pointer-chase.json.gz",
+       "mi300x-instruction-startup.json.gz"),
 }
 
 
@@ -99,6 +100,7 @@ UNITS = {
     "payload_kib": "KiB",
     "payload_mib": "MiB",
     "instruction_stride_bytes": "B",
+    "region_spacing_bytes": "B",
     "group_stride_bytes": "B",
     "buffer_size_mb": "MiB",
     "cacheline_bytes": "B",
