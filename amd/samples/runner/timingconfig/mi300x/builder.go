@@ -159,12 +159,12 @@ func MakeBuilder() Builder {
 		// single work-item touches only its own XCD's L2, so the cache_latency
 		// pointer chase sees 4 MB here, not the device-wide aggregate.
 		l2CacheSize: 4 * mem.MB,
-		// One 128 B lookup per effective service beat per slice. At 80% of
-		// GFX rate the 128 slices can serve 22 TB/s, close to the sustained
+		// One 128 B lookup per effective service beat per slice. At 7/8 of
+		// GFX rate the 128 slices can serve 24 TB/s, close to the sustained
 		// SC1 read plateau. This is an effective rate, not a clock reading.
-		// 80 beats retain the 59.5 ns bank delay of dependent pointer chasing.
-		l2Freq:        1344 * timing.MHz,
-		l2BankLatency: 80,
+		// 88 beats keep dependent bank latency within 1% of 59.5 ns.
+		l2Freq:        1470 * timing.MHz,
+		l2BankLatency: 88,
 		// MI300X adds a 256 MB MALL (Memory-Attached Last-Level / Infinity
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).

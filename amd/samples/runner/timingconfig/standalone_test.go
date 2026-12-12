@@ -529,7 +529,7 @@ func checkPrivateL2(t *testing.T, c *writeback.Comp) {
 	if tags := c.Spec.TagBanks; tags.NumBanks != 1 || tags.PortsPerBank != 1 {
 		t.Errorf("%s: expected one L2 lookup port", c.Name())
 	}
-	if c.Spec.Freq != 1344*timing.MHz || c.Spec.BankLatency != 80 || c.Spec.SameLineWriteHitInterval != 1 {
+	if c.Spec.Freq != 1470*timing.MHz || c.Spec.BankLatency != 88 || c.Spec.SameLineWriteHitInterval != 1 {
 		t.Errorf("%s: L2 rate %d, bank latency %d, same-line write-hit interval %d",
 			c.Name(), c.Spec.Freq, c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
 	}
