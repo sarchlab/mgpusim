@@ -77,8 +77,17 @@ func (d *Directory) Name() string { return d.name }
 
 // AddSlice registers private L2 slices in address-interleave order within each XCD.
 func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
-	d.writers[writePort] = die
+	d.AddWriter(die, writePort)
 	d.control[die] = append(d.control[die], control)
+}
+
+// AddWriter associates a local publication port with the XCD whose private
+// L2 receives the same update. The port itself is not an L2 control endpoint.
+func (d *Directory) AddWriter(die int, port messaging.RemotePort) {
+	if die < 0 || die >= len(d.control) || port == "" {
+		panic("invalid XCD writer")
+	}
+	d.writers[port] = die
 }
 
 // ValidateControlPorts checks that the CP can release every registered slice

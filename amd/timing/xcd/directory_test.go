@@ -185,3 +185,21 @@ func TestControlPortsMustMatchRegisteredSlicesExactlyOnce(t *testing.T) {
 		t.Fatal("accepted duplicate control port in the directory")
 	}
 }
+
+func TestThroughWriterSharesSliceOwnership(t *testing.T) {
+	d := twoDies().WithPresence(64, 0)
+	d.AddWriter(1, "L1.Through")
+	d.RecordFill("X0.Bottom", 0)
+	d.Record("L1.Through", 64)
+	d.Record("X1.Bottom", 64)
+	if d.HasExternalWrites() {
+		t.Fatal("local SC1 publication must not trigger an RDMA acquire")
+	}
+	if err := d.ValidateControlPorts([]messaging.RemotePort{"X0.Control", "X1.Control"}); err != nil {
+		t.Fatal(err)
+	}
+	r := d.Take()
+	if !slices.Equal(r.New, []int{0, 1}) || !slices.Equal(r.Peer, []int{1, 0}) {
+		t.Fatalf("duplicate publication changed the sector counts: %+v", r)
+	}
+}
