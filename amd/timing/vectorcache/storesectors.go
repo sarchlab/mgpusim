@@ -157,7 +157,8 @@ func (m *pipeline) full(msg messaging.Msg) bool {
 	}
 	_, incomingStore := msg.Payload.(vectorcacheprotocol.SectorWriteReq)
 	used := 0
-	for _, t := range m.c.State.Active {
+	for i := range m.c.State.Active {
+		t := &m.c.State.Active[i]
 		_, bufferedStore := t.Request.Payload.(vectorcacheprotocol.SectorWriteReq)
 		if bufferedStore != incomingStore {
 			continue

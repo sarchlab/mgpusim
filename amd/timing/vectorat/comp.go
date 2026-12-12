@@ -112,6 +112,8 @@ func (g *group) translated() bool {
 }
 
 type State struct {
+	// All lookups in this prefix have issued. Replies and retirements still scan it.
+	IssuedPrefix   int
 	StoreIngress   storeIngress
 	Groups         []group
 	StoreFlushes   []messaging.Msg
