@@ -754,6 +754,11 @@ func (b *Builder) buildSAs() {
 				WithL1VThroughMemory(b.sharedMemory)
 		}
 		sa := array.Build(saName)
+		for _, l1 := range sa.TextureCaches {
+			for _, port := range l1.Ports.Through {
+				b.writeDirectory.AddWriter(die, port.AsRemote())
+			}
+		}
 
 		b.sas = append(b.sas, sa)
 	}
