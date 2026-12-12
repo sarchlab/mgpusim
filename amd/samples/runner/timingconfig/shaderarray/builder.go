@@ -120,6 +120,7 @@ type Builder struct {
 	l1vReadSlots, l1vMSHRs    int
 	l1vStoreTarget            messaging.RemotePort
 	l1vThroughMemory          mem.AddressMapper
+	l1vThroughEntries         int
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
@@ -337,8 +338,8 @@ func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Bui
 }
 
 // WithL1VThroughMemory connects device-scope stores to shared memory.
-func (b Builder) WithL1VThroughMemory(dst mem.AddressMapper) Builder {
-	b.l1vThroughMemory = dst
+func (b Builder) WithL1VThroughMemory(dst mem.AddressMapper, entries int) Builder {
+	b.l1vThroughMemory, b.l1vThroughEntries = dst, entries
 	return b
 }
 
@@ -986,6 +987,7 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
 		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
 		StoreTarget: b.l1vStoreTarget, ThroughMemory: b.l1vThroughMemory,
+		ThroughEntries:     b.l1vThroughEntries,
 		PackStoreLines:     b.l1vStoreTarget != "" && spec.Log2BlockSize == 7,
 		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
 		StoreAcksPerCycle:  b.texture.StoreAcksPerCycle,

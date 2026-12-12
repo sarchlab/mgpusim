@@ -49,6 +49,7 @@ func newCacheRig(t *testing.T, ways int, through bool) *rig {
 	ports := []string{"Top", "Bottom", "Control"}
 	if through {
 		cfg.PackStoreLines = true
+		cfg.ThroughEntries = 1
 		cfg.ThroughMemory.Destinations = []messaging.RemotePort{"Shared.Top"}
 		ports = append(ports, "Through[0]")
 	}
@@ -553,5 +554,34 @@ func TestGatheredStorePacksOnlyCompleteOverwrites(t *testing.T) {
 			t.Fatal("wrong store completion")
 		}
 		r.empty(r.c.Ports.Bottom)
+	}
+}
+
+func TestThroughCreditSurvivesLocalCompletion(t *testing.T) {
+	r := newCacheRig(t, 4, true)
+	shared, local := r.c.Ports.Through[0], r.c.Ports.Bottom
+	for i := range uint64(2) {
+		r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{
+			Write: memprotocol.WriteReq{Address: i * 128, Data: make([]byte, 64)}, ScopeInst: i + 1,
+			Sectors: []vectorcacheprotocol.StoreSector{{ID: 3 + i, Members: 1}},
+		}, 0)
+	}
+	a, b := r.take(shared), r.take(local)
+	r.send(local, memprotocol.WriteDoneRsp{}, b.ID)
+	r.step(5)
+	r.empty(shared)
+	r.empty(local)
+	if r.c.State.ThroughInFlight != 1 {
+		t.Fatal("local response freed the shared credit")
+	}
+	r.send(shared, memprotocol.WriteDoneRsp{}, a.ID)
+	next := r.take(shared)
+	if next.Payload.(memprotocol.WriteReq).Address != 128 {
+		t.Fatal("shared response did not unblock second write")
+	}
+	r.send(shared, memprotocol.WriteDoneRsp{}, next.ID)
+	r.step(3)
+	if r.c.State.ThroughInFlight != 0 {
+		t.Fatal("publication credit leaked")
 	}
 }

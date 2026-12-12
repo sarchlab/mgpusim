@@ -228,7 +228,7 @@ func (m *pipeline) issueSectors(credits int, now uint64) bool {
 		if !w.Ready || w.OutID != 0 || m.hasOlderUnsentSector(i) {
 			continue
 		}
-		if n == credits || !c.Ports.Bottom.CanSend() || w.WriteThrough && !c.Ports.Through[0].CanSend() {
+		if n == credits || !c.Ports.Bottom.CanSend() || w.WriteThrough && !m.throughReady() {
 			break
 		}
 		if at := c.State.StoreIssueAt[w.Store]; at > now {
@@ -297,6 +297,7 @@ func (m *pipeline) receiveSector(msg messaging.Msg) bool {
 		if w.ThroughID == msg.RspTo {
 			c.TaskTracker().EndReqOut(w.ThroughTask)
 			w.ThroughID = 0
+			c.State.ThroughInFlight--
 		} else {
 			c.TaskTracker().EndReqOut(w.Task)
 			w.LocalDone = true

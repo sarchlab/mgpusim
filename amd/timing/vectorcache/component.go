@@ -26,6 +26,7 @@ type Spec struct {
 	// Store egress. The zero values release each sector when its last
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
 	ThroughMemory       mem.AddressMapper    // optional device-scope sector destination
+	ThroughEntries      int                  // pending publications per L1, zero leaves the link unbounded
 	PackStoreLines      bool                 // join complete adjacent sectors before sending them to L2
 	StoreTarget         messaging.RemotePort // optional shared egress for gathered writes
 	StoreBufferEntries  int                  // members of whole store instructions buffered before they drain
@@ -97,6 +98,7 @@ type State struct {
 	Directory         cache.DirectoryState
 	BankQueued        []int
 	SectorWrites      []sectorWrite
+	ThroughInFlight   int
 	SectorIssueAt     uint64               // next cycle a sector may leave on the lower write port
 	SetPortFreeAt     []uint64             // cycle each set's port has finished the accesses it has taken
 	StorePorts        map[uint64]storePort // port turns of the store instructions whose members still arrive
@@ -119,7 +121,7 @@ func (s *State) Initialize(c *Comp) {
 	if v.Freq <= 0 || v.NumSets < 1 || v.NumWays < 1 || v.NumBanks < 1 ||
 		v.NumReqPerCycle < 1 || v.NumMSHREntries < 1 || v.MaxInFlightRequests < 1 ||
 		v.DirLatency < 1 || v.BankLatency < 0 || v.Log2BlockSize >= 63 ||
-		v.StoreBufferEntries < 0 || v.SectorIssueInterval < 0 || v.StoreAcksPerCycle < 0 ||
+		v.ThroughEntries < 0 || v.StoreBufferEntries < 0 || v.SectorIssueInterval < 0 || v.StoreAcksPerCycle < 0 ||
 		v.SetPortStoreCycles < 0 || v.SetPortReadCycles < 0 {
 		panic("invalid vector L1 configuration")
 	}
