@@ -10,8 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from build_empty_kernel_relaunch_reference import (
-    BENCHMARK, BLOCK_SIZES, CONFIGURATIONS, FENCE_CONFIGURATIONS, GRID_SIZES, LAUNCHES, PILOT_LAUNCHES,
-    REPETITIONS, build, validate_lineage,
+    BENCHMARK, BLOCK_SIZES, CONFIGURATIONS, FENCE_CONFIGURATIONS,
+    GRID_SIZES, LAUNCHES, PILOT_LAUNCHES,
+    REPETITIONS, SEQUENCE_CONFIGURATIONS, SEQUENCE_KERNELS, build, validate_lineage, validate_scope_packets,
 )
 import workflow
 
@@ -44,7 +45,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         self.assertEqual(sink.call_args.args[2][BENCHMARK]["scaling_param"], "num_blocks")
         plan = json.loads(next(line.removeprefix("batches=") for line in output.getvalue().splitlines()
                                if line.startswith("batches=")))
-        seen, legacy, fences = [], [], []
+        seen, legacy, fences, sequences = [], [], [], []
         for bucket in plan:
             for job in bucket["jobs"]:
                 if job["sample"] != BENCHMARK:
@@ -53,6 +54,27 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
                     series = reference["series"][int(series_id)]
                     for case in series["cases"]:
                         parameters = series["parameters"]
+                        if "launch_sequence" in parameters:
+                            sequence, mode = parameters["launch_sequence"], parameters["sync_mode"]
+                            blocks, size = case["x"], parameters["block_size"]
+                            scope = parameters["fence_scope"]
+                            sequences.append((blocks, size, mode, sequence, scope))
+                            self.assertNotIn("launch_count", parameters)
+                            self.assertEqual(case["args"], [f"-num-blocks={blocks}", f"-block-size={size}",
+                                                            f"-sync-mode={mode}", f"-launch-sequence={sequence}",
+                                                            f"-fence-scope={scope}"])
+                            self.assertEqual([row[:-1] for row in case["launches"]],
+                                             [[f"{SEQUENCE_KERNELS[letter]}()", blocks * size, 1, 1, size, 1, 1]
+                                              for letter in sequence])
+                            simulated = [(SEQUENCE_KERNELS[letter], *row[1:-1], 20 + i)
+                                         for i, (letter, row) in enumerate(zip(sequence, case["launches"], strict=True))]
+                            points = workflow.case_points(series, case, dict(status="complete", launches=simulated))
+                            self.assertEqual([p["values"]["mgpusim"] for p in points], [20, 21, 22])
+                            if sequence != "AAA":
+                                wrong_order = [simulated[1], simulated[0], simulated[2]]
+                                swapped = workflow.case_points(series, case, dict(status="complete", launches=wrong_order))
+                                self.assertTrue(all(p["values"]["mgpusim"] is None for p in swapped))
+                            continue
                         if "release_fence" in parameters:
                             blocks = case["x"]
                             size, mode = parameters["block_size"], parameters["sync_mode"]
@@ -85,6 +107,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
                                      for blocks in GRID_SIZES for size in BLOCK_SIZES for mode in ["each", "end"]])
         self.assertEqual(len(seen), 272)
         self.assertCountEqual(fences, FENCE_CONFIGURATIONS)
+        self.assertCountEqual(sequences, SEQUENCE_CONFIGURATIONS)
         self.assertCountEqual(legacy, [(blocks, size)
                                        for blocks in [*GRID_SIZES, 500000, 1000000, 2097152] for size in BLOCK_SIZES])
 
@@ -107,6 +130,40 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         samples[0] = {**samples[0], "header": "0"}
         with self.assertRaisesRegex(ValueError, "inconsistent AQL packet"):
             build(samples, LAUNCHES, fence_sweep=True)
+
+    def test_scoped_sequence_reference_matches_raw_dispatches(self):
+        source, = [path for path in workflow.REFERENCES if path.name == "mi300x-empty-kernel-sequences.json.gz"]
+        with gzip.open(source, "rt") as stream:
+            archive = json.load(stream)
+        sample_file = source.with_name(archive["raw_input"]["name"])
+        self.assertEqual(hashlib.sha256(sample_file.read_bytes()).hexdigest(), archive["raw_input"]["sha256"])
+        asset = source.parents[3] / "amd/benchmarks/microbench/emptykernel/kernels_sequence_gfx942.hsaco"
+        self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), archive["measured_code_object_sha256"])
+        packet_entry = archive["scope_packet_check"]
+        packet_file = source.with_name(packet_entry["name"])
+        self.assertEqual(hashlib.sha256(packet_file.read_bytes()).hexdigest(), packet_entry["sha256"])
+        with gzip.open(packet_file, "rt") as stream:
+            packets = json.load(stream)
+        validate_scope_packets(packets, archive["measured_executable_sha256"])
+        packets["checks"][0]["headers"][0] ^= 0x1000
+        with self.assertRaisesRegex(ValueError, "unexpected HIP scope"):
+            validate_scope_packets(packets, archive["measured_executable_sha256"])
+        with gzip.open(sample_file, "rt") as stream:
+            samples = list(csv.DictReader(stream))
+        self.assertEqual(len(samples), len(SEQUENCE_CONFIGURATIONS) * LAUNCHES * REPETITIONS)
+        self.assertEqual(build(samples, LAUNCHES, sequence_sweep=True), archive["series"])
+        lineage = archive["lineage"]
+        lineage_file = source.with_name(lineage["name"])
+        self.assertEqual(hashlib.sha256(lineage_file.read_bytes()).hexdigest(), lineage["sha256"])
+        with gzip.open(lineage_file, "rt") as stream:
+            counts = validate_lineage(csv.DictReader(stream), LAUNCHES, sequence_sweep=True)
+        self.assertEqual(counts["prefix_repetitions"], 0)
+        self.assertEqual(counts["direct_repetitions"], len(SEQUENCE_CONFIGURATIONS) * REPETITIONS)
+        self.assertEqual(counts, {k: lineage[k] for k in counts})
+        first = samples[0]
+        first["kernel"] = "empty_kernel_b" if first["kernel"] == "empty_kernel" else "empty_kernel"
+        with self.assertRaisesRegex(ValueError, "unexpected kernel for sequence"):
+            build(samples, LAUNCHES, sequence_sweep=True)
 
     def test_prior_five_launch_input_can_still_be_read(self):
         rows = []
