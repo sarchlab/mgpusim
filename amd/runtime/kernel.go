@@ -107,7 +107,11 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 	for _, device := range gpus {
 		ctx.GPU = device
 		key := codeKey{Queue: q, PID: ctx.PID, GPU: device, Hash: codeHash}
-		code := r.enqueueCodeUpload(key, image, co.Data, h)
+		offset := uint64(0)
+		if !opts.shareImage {
+			offset = r.codeImageOffset(co)
+		}
+		code := r.enqueueCodeUpload(key, image, co.Data, offset, h)
 		packet := kernels.HsaKernelDispatchPacket{
 			Header:           opts.header,
 			GridSizeX:        grid[0],
@@ -215,7 +219,9 @@ func (r *Runtime) recordFirstUpload(q CommandQueue, dst Ptr, upload CommandID) {
 	ctx.PendingMetadata[dst] = upload
 }
 
-func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue, data []byte, ctx Context) Ptr {
+func (r *Runtime) enqueueCodeUpload(
+	key codeKey, snapshot insts.CodeObjectValue, data []byte, offset uint64, ctx Context,
+) Ptr {
 	if r.codeIndex == nil {
 		r.rebuildCodeIndex()
 	}
@@ -232,13 +238,26 @@ func (r *Runtime) enqueueCodeUpload(key codeKey, snapshot insts.CodeObjectValue,
 	// the last slot of a shared page would be read past. In its own pages the
 	// code starts the first page, and those reads stay in the slack of its
 	// last page unless the code fills it to within the read-ahead, a limit of
-	// the fetch paths that predates the shared pages.
+	// the fetch paths that predates the shared pages. With an image offset
+	// the code starts that far into its first page instead.
 	c := r.context(ctx)
-	address := r.allocateWhole(c, c.GPU, uint64(len(data)))
+	allocation := r.allocateWhole(c, c.GPU, offset+uint64(len(data)))
+	address := allocation + Ptr(offset)
 	r.codeIndex[key] = append(r.codeIndex[key], len(r.state.Codes))
 	r.state.Codes = append(r.state.Codes, codeAddress{key.Queue, key.PID, key.GPU, snapshot, address})
-	r.stageFirstUpload(key.Queue, address, data)
+	r.recordFirstUpload(key.Queue, allocation, r.stageUpload(key.Queue, address, data))
 	return address
+}
+
+// codeImageOffset returns how far into its first page a kernel's code starts:
+// with Spec.CodeAtImageOffset, the offset in a page of the kernel's address
+// in its image. A code object that is not a symbol of an image starts its
+// page, and so does a shared image, which holds its kernels at their offsets.
+func (r *Runtime) codeImageOffset(co *insts.KernelCodeObject) uint64 {
+	if !r.config.CodeAtImageOffset || co.Symbol == nil {
+		return 0
+	}
+	return co.Symbol.Value % r.pageSize()
 }
 
 func prepareLocalMemory(co *insts.KernelCodeObject, args any, packet *kernels.HsaKernelDispatchPacket) any {

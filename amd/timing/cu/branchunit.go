@@ -105,11 +105,24 @@ func (u *BranchUnit) runWriteStage() bool {
 		wave.execution().InstBuffer = nil
 		u.setReadyAtNextPC(wave)
 		u.cu.redirectFetch(wave)
+		u.delayIndirectTarget(wave)
 	}
 
 	u.state().Write = 0
 	u.state().Idle = false
 	return true
+}
+
+// delayIndirectTarget holds the first block request of the fetch stream that
+// an indirect jump starts for Spec.IndirectJumpFetchCycles.
+func (u *BranchUnit) delayIndirectTarget(wave *Wavefront) {
+	n := u.cu.comp.Spec.IndirectJumpFetchCycles
+	if n == 0 || !isIndirectJump(wave.Inst()) {
+		return
+	}
+	at := u.cu.comp.Spec.Freq.NCyclesLater(n, u.cu.CurrentTime())
+	wave.execution().BlockFetchNotBefore = at
+	u.cu.comp.TickAt(at)
 }
 
 // setReadyAtNextPC readies the wavefront at the address it continues from.

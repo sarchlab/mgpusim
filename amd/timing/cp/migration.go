@@ -62,11 +62,16 @@ type pageJob struct {
 // page job Job, or the TLB shootdown round if Job is zero. A request of the
 // L2 maintenance of a job went to L2 bank Bank-1; Flush is set if it is the
 // Flush, which the Invalidate of that bank follows.
+//
+// Admission marks a request of the TLB flush of a kernel admission, and
+// Resume an Enable that restarts a paused L1 instruction cache (admission.go).
 type ctrlWait struct {
-	Task  uint64 `json:"task"`
-	Job   uint64 `json:"job"`
-	Bank  int    `json:"bank"`
-	Flush bool   `json:"flush"`
+	Task      uint64 `json:"task"`
+	Job       uint64 `json:"job"`
+	Bank      int    `json:"bank"`
+	Flush     bool   `json:"flush"`
+	Admission bool   `json:"admission,omitempty"`
+	Resume    bool   `json:"resume,omitempty"`
 }
 
 // l2Op is the L2 maintenance of a page job on the frame from Start to End:
@@ -337,7 +342,7 @@ func (m *ctrlMiddleware) l2Acked(wait ctrlWait) {
 // round is in progress.
 func (m *ctrlMiddleware) advanceShootdown() bool {
 	s := &m.comp.State.Shootdown
-	if s.Step != shootdownIdle || len(s.Waiting) == 0 {
+	if s.Step != shootdownIdle || len(s.Waiting) == 0 || m.comp.State.Admission.Phase == admitFlushTLBs {
 		return false
 	}
 
@@ -517,6 +522,9 @@ func (m *ctrlMiddleware) migrationAcked(reqID uint64) {
 	m.comp.TaskTracker().EndReqOut(wait.Task)
 
 	switch {
+	case wait.Admission:
+		m.comp.Middlewares.Data.admissionTLBAcked()
+	case wait.Resume:
 	case wait.Bank > 0:
 		m.l2Acked(wait)
 	case wait.Job == 0:

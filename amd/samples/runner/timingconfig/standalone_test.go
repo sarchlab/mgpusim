@@ -36,6 +36,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
@@ -453,6 +454,8 @@ func checkBuiltGeometry(t *testing.T, p standaloneGPU, vectorLog2 uint64, geomet
 			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
 		case *writethrough.Comp:
 			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
+		case *instcache.Comp:
+			log2, ways, bytes = c.Spec.Lines.Log2BlockSize, c.Spec.Lines.NumWays, c.Spec.Lines.ByteSize()
 		default:
 			continue
 		}
@@ -480,7 +483,7 @@ func checkBuiltGeometry(t *testing.T, p standaloneGPU, vectorLog2 uint64, geomet
 func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 	p := buildStandaloneGPU(t, "mi300x", 12, false, nil)
 	checkBuiltGeometry(t, p, 7, []cacheGeometry{
-		{"L1ICache", 6, 8, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
+		{"L1ICache", 6, 4, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
 	var adapters, banks int
@@ -661,26 +664,35 @@ func (p migrationPlatform) mustCopyAPageOfGPU1(t *testing.T) {
 	}
 }
 
-// checkInstPrefetch checks that every compute unit reads the given number of
-// lines ahead of its block fetches, in blocks of the given size. Instruction
-// fetches keep their own size, whatever the cache line size.
-func checkInstPrefetch(t *testing.T, s *simulation.Simulation, blockBytes, lines int) {
+// checkInstPrefetch checks that every compute unit fetches blocks of the given
+// size and leaves the read-ahead to its instruction cache: every instruction
+// cache reads the given number of lines ahead, in lines of the given size and
+// within a 4 KiB page, which its index folds in. Instruction fetches keep
+// their own size, whatever the cache line size. Zero lines means a platform
+// without block fetch or read-ahead.
+func checkInstPrefetch(t *testing.T, s *simulation.Simulation, blockBytes, lines int, log2Line uint64) {
 	t.Helper()
 
-	units := 0
+	units, caches := 0, 0
 	for _, c := range s.Components() {
-		unit, ok := c.(*cu.Comp)
-		if !ok {
-			continue
-		}
-		units++
-		if unit.Spec.InstBlockByteSize != blockBytes || unit.Spec.InstPrefetchLines != lines {
-			t.Fatalf("%s fetches %d-byte blocks and reads %d lines ahead, want %d and %d", unit.Name(),
-				unit.Spec.InstBlockByteSize, unit.Spec.InstPrefetchLines, blockBytes, lines)
+		switch unit := c.(type) {
+		case *cu.Comp:
+			units++
+			if unit.Spec.InstBlockByteSize != blockBytes || unit.Spec.InstPrefetchLines != 0 {
+				t.Fatalf("%s fetches %d-byte blocks and reads %d lines ahead, want %d and none", unit.Name(),
+					unit.Spec.InstBlockByteSize, unit.Spec.InstPrefetchLines, blockBytes)
+			}
+		case *instcache.Comp:
+			caches++
+			got := unit.Spec.Lines
+			if got.ReadAheadLines != lines || got.ReadAheadPageBytes != 4096 || got.Log2BlockSize != log2Line ||
+				got.IndexFoldShift != 12-log2Line || got.ByteSize() != 64*mem.KB || got.NumWays != 4 {
+				t.Fatalf("%s: %+v, want %d lines of %d bytes read ahead", unit.Name(), got, lines, 1<<log2Line)
+			}
 		}
 	}
-	if units == 0 {
-		t.Fatal("no compute unit was built")
+	if units == 0 || (lines > 0) != (caches > 0) {
+		t.Fatalf("%d compute units and %d instruction caches were built", units, caches)
 	}
 }
 
@@ -706,7 +718,7 @@ func TestStandaloneWalkerWithSmallL2Lines(t *testing.T) {
 			if g.name == "mi300x" {
 				b.pageTable.GPU.MaxZeroWriteSize = 16
 				wantSize = 16
-				wantBlock, wantPrefetch = 32, 8
+				wantBlock, wantPrefetch = 32, 16
 			}
 			builder := b.createGPUBuilder(nil, 1)
 			switch gpu := builder.(type) {
@@ -726,7 +738,7 @@ func TestStandaloneWalkerWithSmallL2Lines(t *testing.T) {
 			if walker.Spec.MaxZeroWriteSize != wantSize {
 				t.Fatalf("zero write limit %d, want %d", walker.Spec.MaxZeroWriteSize, wantSize)
 			}
-			checkInstPrefetch(t, s, wantBlock, wantPrefetch)
+			checkInstPrefetch(t, s, wantBlock, wantPrefetch, 5)
 			p := migrationPlatform{client: client, sim: s}
 			pageSize := uint64(1) << g.log2PageSize
 			page := vm.Page{PID: 1, VAddr: pageSize, PAddr: deviceBytes + 32<<20, PageSize: pageSize, DeviceID: 1, Valid: true}
@@ -769,6 +781,6 @@ func TestMI300XPrefetchesWithSmallCacheLines(t *testing.T) {
 	if err := p.sim.Initialize(); err != nil {
 		t.Fatal(err)
 	}
-	checkInstPrefetch(t, p.sim, 32, 8)
+	checkInstPrefetch(t, p.sim, 32, 16, 5)
 	p.mustRunAKernel(t, "mi300x")
 }

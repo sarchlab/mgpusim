@@ -500,9 +500,13 @@ func (r *Runtime) CompleteCommand(q CommandQueue, c Command, now timing.VTimeInP
 	}
 	queue.Unfinished--
 	if c.Kind == CopyH2D {
+		// The first upload of an allocation is recorded under the address of
+		// the allocation, which code at an image offset does not start.
 		pending := r.context(queue.Context).PendingMetadata
-		if pending[c.Dst] == c.ID {
-			delete(pending, c.Dst)
+		for allocation, upload := range pending {
+			if upload == c.ID {
+				delete(pending, allocation)
+			}
 		}
 	}
 	for _, ptr := range c.Owned {

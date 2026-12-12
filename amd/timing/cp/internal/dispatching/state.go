@@ -2,6 +2,7 @@ package dispatching
 
 import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
@@ -45,6 +46,9 @@ type AlgorithmState struct {
 	Current                                                             Location
 	NextCU, Dispatched, NextPartition, NumWG, WGPerPartition, CUsPerDie int
 	Partitions                                                          []PartitionState
+	// DieNextCU is, for each die, the CU offset where the next kernel starts
+	// when the per-die cursor continues across kernels.
+	DieNextCU []int
 }
 
 type State struct {
@@ -61,6 +65,18 @@ type State struct {
 	LaunchTaskID        uint64
 	FirstKernelLaunched bool
 	PrevKernelWGCount   int
+	// Started is when the kernel in service started dispatching. LaunchDelay
+	// is extra launch overhead, in cycles, that the parent sets for the next
+	// kernel before StartDispatching.
+	Started     timing.VTimeInPicoSec
+	LaunchDelay int
+	// CompletionLeft counts the cycles from the kernel's last work-group to
+	// its completion, and Released tells that its release finished meanwhile.
+	CompletionLeft int
+	Released       bool
+	// WavesFrom is when the kernel's first work-group was dispatched, and
+	// WavesDone when its last one completed.
+	WavesFrom, WavesDone timing.VTimeInPicoSec
 }
 
 func mustRestore(l Location) dispatchLocation {

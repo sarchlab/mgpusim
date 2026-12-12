@@ -145,10 +145,12 @@ type Spec struct {
 	UniformVALUCycles bool `json:"uniform_valu_cycles"`
 
 	// SCCToBranchCycles is the number of cycles from issuing a scalar ALU
-	// instruction, which writes SCC, to the earliest issue of a conditional
-	// branch on SCC (s_cbranch_scc0 and s_cbranch_scc1). Zero adds no wait.
-	// The issue arbiter holds the branch back, with or without
-	// RegisterScoreboard, and the compute unit wakes when the wait is over.
+	// instruction, which writes SCC, to the earliest issue of a branch that
+	// reads a scalar ALU result: a conditional branch on SCC (s_cbranch_scc0
+	// and s_cbranch_scc1) or s_setpc_b64, which reads its target from SGPRs.
+	// Zero adds no wait. The issue arbiter holds the branch back, with or
+	// without RegisterScoreboard, and the compute unit wakes when the wait is
+	// over.
 	SCCToBranchCycles int `json:"scc_to_branch_cycles"`
 
 	// InFlightVectorMemAccessLimit caps the number of outstanding vector
@@ -188,6 +190,13 @@ type Spec struct {
 	// branch starts a new stream, so the target block is requested at once,
 	// however recently the fall-through block was.
 	InstBlockFetchCycles int `json:"inst_block_fetch_cycles"`
+
+	// IndirectJumpFetchCycles is, with block fetch, the number of cycles an
+	// indirect jump (s_setpc_b64) waits after its redirect before its target
+	// block is requested. A direct branch names its target in the instruction
+	// and requests it at once; an indirect jump reads it from SGPRs. Zero
+	// adds no wait.
+	IndirectJumpFetchCycles int `json:"indirect_jump_fetch_cycles"`
 
 	// InstPrefetchLines is, with block fetch, the number of cache lines
 	// (Log2CachelineSize) past the next block a wavefront requests that the

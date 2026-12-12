@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
@@ -95,6 +96,61 @@ type Spec struct {
 	// kernel ran. Held-line and new-line sectors share the limit, and the
 	// held-line sectors count first. Zero means no limit.
 	WriterEvictionSectorLimit int `json:"writer_eviction_sector_limit"`
+
+	// The next four fields reproduce what a profiler pass (rocprofv3 PMC or
+	// ATT) does to the device between two instrumented dispatches. A kernel
+	// that is not instrumented keeps the instruction caches, the L2 contents
+	// and the translations of the kernels before it.
+	//
+	// InvalidateL1IOnKernelStart adds the L1 instruction caches to the
+	// kernel-start acquire, so that every kernel starts with cold instruction
+	// caches. Otherwise the acquire covers the L1 data caches only.
+	InvalidateL1IOnKernelStart bool `json:"invalidate_l1i_on_kernel_start"`
+
+	// InvalidateL2CodeOnKernelStart makes the kernel-start acquire also drop
+	// the lines of the kernel's code image (LaunchKernelReq.CodeRanges) from
+	// every L2 cache, so that the kernel reads its code from below the L2.
+	// The L2 caches keep running, and they keep every other line.
+	InvalidateL2CodeOnKernelStart bool `json:"invalidate_l2_code_on_kernel_start"`
+
+	// FlushTLBsOnKernelStart empties every TLB (Spec.TLBs) before a kernel
+	// that follows another kernel is admitted.
+	FlushTLBsOnKernelStart bool `json:"flush_tlbs_on_kernel_start"`
+
+	// InstructionResumeCycles is how long after the first work-group of a
+	// kernel that follows another kernel the invalidated L1 instruction
+	// caches take requests again. It needs InvalidateL1IOnKernelStart.
+	InstructionResumeCycles int `json:"instruction_resume_cycles"`
+
+	// KernelFloorCycles is the least time from the start of a kernel's
+	// dispatch to its completion. Zero means no floor. The release of a
+	// kernel runs during ConstantKernelOverhead and the floor, and the kernel
+	// completes when all three are over.
+	KernelFloorCycles int `json:"kernel_floor_cycles"`
+
+	// IdleExitCycles adds to the launch overhead of a kernel whose request
+	// finds the device idle: no kernel is in flight, and the work-groups of
+	// the last one ended at least IdleHoldRatio times as long ago as they
+	// ran, from the first one dispatched to the last one completed. The
+	// first kernel of a run does not pay it. Zero means no delay.
+	IdleExitCycles int `json:"idle_exit_cycles"`
+	IdleHoldRatio  int `json:"idle_hold_ratio"`
+
+	// KernelObjectTLB is the Top port of the TLB through which the Command
+	// Processor translates the address of a kernel's code object before it
+	// admits the kernel, as device DeviceID. Empty means no translation.
+	KernelObjectTLB messaging.RemotePort `json:"kernel_object_tlb,omitempty"`
+	DeviceID        uint64               `json:"device_id"`
+	// KernelObjectLog2PageSize is the log2 of the page size of that TLB. The
+	// request names the page that holds the kernel object, which need not
+	// start it.
+	KernelObjectLog2PageSize uint64 `json:"kernel_object_log2_page_size,omitempty"`
+
+	// PerDieCursorStride makes the cursor of each die of the "per-die"
+	// algorithm continue across kernels: a kernel starts on the group of
+	// PerDieCursorStride CUs after the one that took the die's last
+	// work-group. Zero starts every kernel on the die's first CU.
+	PerDieCursorStride int `json:"per_die_cursor_stride"`
 }
 
 // Control sequences that the Command Processor can be running. The Command
@@ -146,6 +202,10 @@ type State struct {
 	// buffer until the sequence finishes; it is then dispatched and the ID
 	// is cleared.
 	KernelStartReqID uint64 `json:"kernel_start_req_id"`
+	// KernelStartCode is the code image of that kernel, which the
+	// kernel-start sequence drops from the L2 caches with
+	// Spec.InvalidateL2CodeOnKernelStart.
+	KernelStartCode []memcontrolprotocol.AddressRange `json:"kernel_start_code"`
 	// ReleaseKernelID reserves priority for the completed kernel while an
 	// earlier page operation or another control sequence is still finishing.
 	ReleaseKernelID     uint64 `json:"release_kernel_id"`
@@ -153,6 +213,19 @@ type State struct {
 	ReleaseReady        bool   `json:"release_ready"`
 	WaitingForL2Acquire bool   `json:"waiting_for_l2_acquire"`
 	AcquireRemoteWrites bool   `json:"acquire_remote_writes"`
+
+	// Admission follows the launch request at the head of the driver port
+	// until the kernel-start sequence takes over (see admission.go).
+	// KernelsDone is how many kernels have completed. LastWavesDone is when
+	// the work-groups of the last one ended, and LastKernelWaves how long
+	// they ran.
+	Admission       admissionState        `json:"admission"`
+	KernelsDone     uint64                `json:"kernels_done"`
+	LastWavesDone   timing.VTimeInPicoSec `json:"last_waves_done"`
+	LastKernelWaves timing.VTimeInPicoSec `json:"last_kernel_waves"`
+	// L1IResume is the pending restart of the L1 instruction caches that a
+	// kernel start left paused (Spec.InstructionResumeCycles).
+	L1IResume l1iResumeState `json:"l1i_resume"`
 
 	// FenceStart is when the L2 fence in progress began, and EvictionEnd is
 	// when the slowest die has evicted its copies of the lines written before
@@ -200,6 +273,8 @@ type State struct {
 //     translators and the TLBs.
 //   - "ToDataMover": connects to the Top port of the data mover.
 //   - "PageMigration": receives the page-migration commands of the driver.
+//   - "ToKernelObjectTLB[0]": connects to the Top port of
+//     Spec.KernelObjectTLB; only present when that is set.
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 
 type Resources struct {
@@ -219,6 +294,9 @@ type Ports struct {
 	ToTranslation messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
 	ToDataMover   messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
 	PageMigration messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+
+	// ToKernelObjectTLB has one port when Spec.KernelObjectTLB is set.
+	ToKernelObjectTLB []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol.requester"`
 }
 type Middlewares struct {
 	Data    *cpMiddleware
@@ -267,6 +345,16 @@ func (s *State) Initialize(c *Comp) {
 	}
 	if c.Spec.NumDispatchers < 1 {
 		panic("cp: at least one dispatcher is required")
+	}
+	if c.Spec.InstructionResumeCycles > 0 && !c.Spec.InvalidateL1IOnKernelStart {
+		panic("cp: InstructionResumeCycles needs InvalidateL1IOnKernelStart")
+	}
+	if (c.Spec.KernelObjectTLB != "") != (len(c.Ports.ToKernelObjectTLB) == 1) {
+		panic("cp: the kernel-object translation needs Spec.KernelObjectTLB and one ToKernelObjectTLB port")
+	}
+	if c.Spec.KernelFloorCycles < 0 || c.Spec.IdleExitCycles < 0 || c.Spec.IdleHoldRatio < 0 ||
+		c.Spec.InstructionResumeCycles < 0 || c.Spec.PerDieCursorStride < 0 {
+		panic("cp: kernel timing settings must be non-negative")
 	}
 	if c.Spec.Alg == "per-die" && (c.Spec.NumDies < 1 ||
 		len(c.Spec.CUs) < c.Spec.NumDies || len(c.Spec.CUs)%c.Spec.NumDies != 0) {

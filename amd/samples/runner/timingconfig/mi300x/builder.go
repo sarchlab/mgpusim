@@ -32,6 +32,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 )
@@ -100,6 +101,7 @@ type Builder struct {
 	l2CacheSize                    uint64
 	l2BankLatency                  int
 	l2DirIssueWindow               int
+	profilerPass                   bool
 	mallCacheSize                  uint64
 	mallBankLatency                int
 	numMemoryBank                  int
@@ -270,6 +272,13 @@ func (b Builder) WithNumShaderArray(numShaderArray int) Builder {
 // WithL2CacheSize sets the total capacity of each XCD's private L2.
 func (b Builder) WithL2CacheSize(size uint64) Builder {
 	b.l2CacheSize = size
+	return b
+}
+
+// WithProfilerPass makes every kernel start as it does between two
+// instrumented dispatches of a rocprofv3 PMC or ATT pass (see buildCP).
+func (b Builder) WithProfilerPass(on bool) Builder {
+	b.profilerPass = on
 	return b
 }
 
@@ -511,7 +520,7 @@ func (b *Builder) connectCPWithCaches() {
 		l1sCtrlPort := sa.L1SCache.Ports.Control
 		b.internalConn.BindPort(l1sCtrlPort)
 
-		l1iCtrlPort := sa.L1ICache.Ports.Control
+		_, _, l1iCtrlPort := sa.InstructionCachePorts()
 		b.internalConn.BindPort(l1iCtrlPort)
 	}
 
@@ -611,6 +620,7 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	tlbConn := directconnection.NewConnection(b.name+".L1TLBToL2TLB", b.simulation, b.freq)
 
 	tlbConn.BindPort(b.l2TLBs[0].Ports.Top)
+	tlbConn.BindPort(b.cp.Ports.ToKernelObjectTLB[0])
 
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
@@ -694,17 +704,24 @@ func (b *Builder) buildSAs() {
 		// 1024 threads per block): of the CU's one block request per cycle, a
 		// branch target goes before the blocks that wavefronts read ahead.
 		WithInstBlockFetch(32, 2, 16).
-		WithL1IGeometry(64*mem.KB, 8).
-		WithL1IBankLatency(7).
+		WithInstructionCache(b.instructionCacheSpec()).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the
-		// scalar ALU instruction before it: one idle turn after s_cmp.
+		// scalar ALU instruction before it: one idle turn after s_cmp. The
+		// same wait holds s_setpc_b64 after the scalar ALU instructions that
+		// compute its target; instruction_pointer_chase hops (three scalar ALU
+		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
+		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
-		// code_fetch_latency on MI300X: the first pass over cold code costs
-		// 11 to 16 ns per 64-byte line on top of executing it, far less than
-		// one L2 and MALL round trip per line. The CU reads eight lines ahead
-		// of a wavefront's block fetches into the L1 instruction cache, which
-		// gives 13 to 14 ns per line; the depth is fitted to this benchmark.
-		WithInstPrefetchLines(8)
+		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
+		// turns in which instruction_cost shows MI300X to issue (36, 40 and
+		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every
+		// taken s_branch). The large sequential chases converge to 40.0 to
+		// 40.3 cycles a hop: ten turns. The scalar ALU instructions and the
+		// direct branch are fitted elsewhere, which leaves the turn to the
+		// indirect jump, whose target comes from SGPRs when it executes and
+		// not from the instruction. Which of its stages takes the turn is not
+		// measured; the model requests the target block one turn later.
+		WithIndirectJumpFetchCycles(4)
 
 	for i := 0; i < b.numShaderArray; i++ {
 		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
@@ -713,6 +730,27 @@ func (b *Builder) buildSAs() {
 
 		b.sas = append(b.sas, sa)
 	}
+}
+
+// instructionCacheSpec is the measured MI300X instruction cache (see
+// instcache.Organization) in lines of the configured size: 64 KiB in four
+// ways, indexed by the line number folded with the 4 KiB page number, reading
+// 16 lines ahead within the page. A block that hits answers 11 cycles after
+// the cache takes it and reaches the CU 16 cycles after its request, as with
+// the cache this replaces; a miss adds the read below and 10 cycles. At most
+// 10 lines of a 4 KiB page are read below at once: cold sequential code
+// streams at 31 to 32 ns per line on MI300X (code_fetch_latency and the first
+// pass of a sequential chase), while the first pass of a page chase takes 0.3
+// us for every fetch that misses, however many lines the fetches read ahead
+// in other pages.
+func (b *Builder) instructionCacheSpec() instcache.Spec {
+	const pageLog2 = 12
+	spec := instcache.DefaultSpec()
+	spec.Lines.Log2BlockSize = b.log2CacheLineSize
+	spec.Lines.NumSets = int(64 * mem.KB >> b.log2CacheLineSize / uint64(spec.Lines.NumWays))
+	spec.Lines.IndexFoldShift = pageLog2 - b.log2CacheLineSize
+
+	return spec
 }
 
 func (b *Builder) buildL2Caches() {
@@ -959,25 +997,114 @@ func (b *Builder) setKernelRelease(spec *cp.Spec) {
 	spec.WriterEvictionSectorLimit = int(2 * mem.MB >> b.log2CacheLineSize)
 }
 
+// The measured kernel interval of an MI300X dispatch (rocprofv3 kernel trace,
+// 1680 MHz) starts when the command processor admits the packet: a one-wave
+// dispatch queued behind a 7 us kernel reports 4.3 us. The model's interval
+// starts when the dispatch starts, after its kernel-start control sequence,
+// for which no time was measured, and holds the measured parts:
+//
+//   - The first wave starts 32 cycles after the dispatch (ATT dispatch token
+//     to wave start, 32 to 36 cycles in every decoded dispatch).
+//   - A dispatch starts at once while the device is still busy with, or
+//     warm from, the kernel before it: for about twice as long after that
+//     kernel's waves as they ran. An empty one-wave dispatch after a
+//     4096-work-group launch (waves for 2.46 us, ending 0.55 us before its
+//     end stamp) takes the 0.8 us floor when it starts up to 4.24 us after
+//     that stamp (40 of 56 launches) and not from 4.38 us on (1 of 79); after
+//     2048 work-groups up to 2 to 3 us, after 1024 below 1 us, and after 512
+//     or fewer at no gap (12 of 438). A relaunch after a synchronization (6
+//     to 19 us) is 260 to 300 ns slower at 4096 work-groups and no slower at
+//     32,768 or more. A dispatch that finds the device idle starts about
+//     360 ns later at the 2 to 5 us gaps of back-to-back host launches
+//     (290 to 460 ns; 460 to 640 ns after 17 us). The first dispatch of a
+//     run follows the benchmark suite's clock warmer and is not delayed.
+//   - The interval ends about 500 ns after the last wave. A one-wave kernel
+//     whose code is in the instruction cache loads its arguments (~300 ns),
+//     stores (~360 ns) and takes 1,210 ns; with 64 loop iterations (1,229 ns)
+//     in place of the store it takes 2,038 ns; 4,096 empty work-groups, the
+//     last issued 2.46 us in, take 3.05 us. The release of the kernel's L2
+//     lines runs within that time.
+//   - The interval is no shorter than about 822 ns: an empty one-wave launch
+//     with its code in the instruction cache takes 802 to 842 ns.
+//
+// The cycle counts below are those times at 1680 MHz.
+const (
+	kernelLaunchCycles     = 32
+	kernelCompletionCycles = 840  // 500 ns
+	kernelFloorCycles      = 1381 // 822 ns
+	idleExitCycles         = 605  // 360 ns
+	idleHoldRatio          = 2
+	// A profiler pass delays the first instruction read of a relaunched
+	// kernel: its fetch takes memory latency + ~300 cycles (first-level TLB
+	// hit) against memory latency + 110 to 130 cycles for a cold instruction
+	// miss later in a kernel.
+	profilerResumeCycles = 195
+)
+
+// setKernelBoundary sets what happens between two kernels.
+//
+// Kernels that only a kernel trace times keep the instruction caches, the L2
+// contents and the translations of the kernels before them: a one-wave walk
+// over 16 code pages takes 6.9 us cold, 2.4 us on another shader engine after
+// one earlier launch (L2 hits), and 1.08 us, the time of an empty launch,
+// after a launch on every CU (L1I hits), each across a synchronization.
+// Successive dispatches start on successive shader engines of an XCC (the
+// instruction counters of two one-wave dispatches are on engines 24 and 25),
+// so the per-XCD cursor continues at the next shader array.
+//
+// Every XCC's command processor translates one address per dispatch
+// (CPC_UTCL1_STALL_ON_TRANSLATION 150 cycles on each of the eight, and a
+// walk on each at the first launch from an image, outside the interval), and
+// the wave's own first translation near the kernel object is then cheap.
+//
+// A rocprofv3 PMC or ATT pass changes this between its instrumented
+// dispatches: the instruction caches are cold and the L2s have dropped the
+// code (1 miss, 17 line requests and 17 memory reads for the target of
+// instruction_startup; 1,088 memory reads for the relaunched 64-page walk
+// against none without the pass), the TLBs are busy 2,500 to 6,000 cycles
+// per XCC against 87, and the first instruction read comes late.
+func (b *Builder) setKernelBoundary(spec *cp.Spec) {
+	spec.ConstantKernelLaunchOverhead = kernelLaunchCycles
+	spec.SubsequentKernelLaunchOverhead = kernelLaunchCycles
+	spec.ConstantKernelOverhead = kernelCompletionCycles
+	spec.KernelFloorCycles = kernelFloorCycles
+	spec.IdleExitCycles = idleExitCycles
+	spec.IdleHoldRatio = idleHoldRatio
+	spec.PerDieCursorStride = b.numCUPerShaderArray
+	spec.KernelObjectTLB = b.l2TLBs[0].Ports.Top.AsRemote()
+	spec.KernelObjectLog2PageSize = b.log2PageSize
+	spec.DeviceID = b.gpuID
+
+	if b.profilerPass {
+		spec.InvalidateL1IOnKernelStart = true
+		spec.InvalidateL2CodeOnKernelStart = true
+		spec.FlushTLBsOnKernelStart = true
+		spec.InstructionResumeCycles = profilerResumeCycles
+	}
+}
+
 func (b *Builder) buildCP() {
 	spec := cp.DefaultSpec()
 	spec.Freq = b.freq
-	// This calibration changes the sustained dispatch rates only. The
-	// fixed launch and completion delays are separate from those rates.
-	spec.ConstantKernelLaunchOverhead = 0
-	spec.SubsequentKernelLaunchOverhead = 0
-	spec.ConstantKernelOverhead = 0
+	// The sustained dispatch rates are below; the fixed launch and completion
+	// delays are set with the kernel boundary.
 
-	// These per-XCD dispatch periods were calibrated in cycles using the
-	// empty-kernel sweep. At 1680 MHz across eight XCDs, 10 and 21 cycles
-	// correspond to about 0.74 and 1.56 ns, respectively, per work-group
-	// for one- and sixteen-wave work-groups.
+	// The per-XCD dispatch periods are in cycles. At 1680 MHz across eight
+	// XCDs, 8 and 20 cycles are about 0.60 and 1.49 ns per work-group for
+	// one- and sixteen-wave work-groups.
 	spec.Alg = "per-die"
 	b.setKernelRelease(&spec)
+	b.setKernelBoundary(&spec)
 	spec.NumDies = NumXCD
-	spec.WavefrontDispatchCycles = 21
+	// Every XCC issues one one-wave work-group per 8 cycles: 4,136 cycles
+	// from its dispatch token to its CS_PARTIAL_FLUSH for the 512
+	// work-groups of a 4096-work-group launch (ATT, 131 launches), and 7.97
+	// cycles per work-group and XCC in the kernel-trace durations from 32,768
+	// to 262,144 work-groups. With sixteen waves it is 20 cycles (4096
+	// work-groups: 6.3 to 7.0 us less the completion time).
+	spec.WavefrontDispatchCycles = 20
 	spec.WavefrontsPerDispatchPeriod = 16
-	spec.MinWorkGroupDispatchCycles = 10
+	spec.MinWorkGroupDispatchCycles = 8
 
 	spec.Driver = b.driverPort
 	spec.MALLCaches = b.mallControlPorts()
@@ -1008,6 +1135,7 @@ func (b *Builder) buildCP() {
 	b.buildPort(b.cp, "ToTranslation", cpPortBufSize)
 	b.buildPort(b.cp, "ToDataMover", cpPortBufSize)
 	b.buildPort(b.cp, "PageMigration", cpPortBufSize)
+	b.buildPort(b.cp, "ToKernelObjectTLB[0]", cpPortBufSize)
 }
 
 // buildDataMover builds the data mover, which pulls the pages that migrate
@@ -1075,7 +1203,8 @@ func (b *Builder) setComputePeers(spec *cp.Spec) {
 			spec.L1VCaches = append(spec.L1VCaches, ctrl.AsRemote())
 		}
 		spec.L1SCaches = append(spec.L1SCaches, sa.L1SCache.Ports.Control.AsRemote())
-		spec.L1ICaches = append(spec.L1ICaches, sa.L1ICache.Ports.Control.AsRemote())
+		_, _, l1iCtrl := sa.InstructionCachePorts()
+		spec.L1ICaches = append(spec.L1ICaches, l1iCtrl.AsRemote())
 	}
 	for _, c := range b.l2Caches {
 		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())

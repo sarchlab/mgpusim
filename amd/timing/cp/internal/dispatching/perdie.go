@@ -9,11 +9,16 @@ import (
 // perDieAlgorithm assigns successive work-groups of the selected grid to
 // successive XCDs. Each XCD maps its work-groups to its own contiguous group
 // of CUs independently, even if another XCD is waiting for resources.
+//
+// With cursorStride > 0 an XCD's cursor continues across kernels: the next
+// kernel starts on the group of cursorStride CUs after the one that took the
+// XCD's last work-group, instead of on the XCD's first CU again.
 type perDieAlgorithm struct {
-	gridForDie func(int) kernels.GridBuilder
-	ids        interface{ NewID() uint64 }
-	cuPool     resource.CUResourcePool
-	numDies    int
+	gridForDie   func(int) kernels.GridBuilder
+	ids          interface{ NewID() uint64 }
+	cuPool       resource.CUResourcePool
+	numDies      int
+	cursorStride int
 
 	state func() *AlgorithmState
 }
@@ -32,11 +37,17 @@ func (a *perDieAlgorithm) StartNewKernel(info kernels.KernelLaunchInfo) {
 	state.Dispatched = 0
 	state.CUsPerDie = a.cuPool.NumCU() / a.numDies
 	state.Partitions = make([]PartitionState, a.numDies)
+	if a.cursorStride > 0 && len(state.DieNextCU) != a.numDies {
+		state.DieNextCU = make([]int, a.numDies)
+	}
 	for die := range state.Partitions {
 		state.Partitions[die] = PartitionState{
 			Count:   (state.NumWG + a.numDies - 1 - die) / a.numDies,
 			FirstCU: die * state.CUsPerDie,
 			Grid:    gb.Snapshot(),
+		}
+		if a.cursorStride > 0 {
+			state.Partitions[die].NextCU = state.DieNextCU[die]
 		}
 	}
 }
@@ -108,6 +119,9 @@ func (a *perDieAlgorithm) NextForDie(die int) dispatchLocation {
 		ds.Current = Location{}
 		ds.Dispatched++
 		ds.NextCU = cuOffset + 1
+		if a.cursorStride > 0 {
+			a.state().DieNextCU[die] = (cuOffset/a.cursorStride + 1) * a.cursorStride % a.state().CUsPerDie
+		}
 		a.state().Dispatched++
 
 		return dispatch

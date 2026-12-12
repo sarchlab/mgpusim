@@ -56,6 +56,7 @@ type Builder struct {
 
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
+	mi300xProfilerPass     bool
 
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
@@ -149,6 +150,14 @@ func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
 	return b
 }
 
+// WithMI300XProfilerPass makes each MI300X kernel start as it does between
+// two dispatches of a rocprofv3 PMC or ATT pass (see mi300x.Builder).
+// Other GPU types ignore it.
+func (b Builder) WithMI300XProfilerPass(on bool) Builder {
+	b.mi300xProfilerPass = on
+	return b
+}
+
 // WithWaferScaleMesh sets the mesh shape of a wafer-scale GPU. The host takes
 // the centre position and every other position holds a GPU tile, so a
 // width x height mesh has width*height-1 GPUs. The default is
@@ -188,6 +197,9 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	if b.gpuType == "mi300x" && !b.useMagicMemoryCopy {
 		runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
 	}
+	// The MI300X instruction cache indexes its lines by page number, so a
+	// kernel has to sit where its image puts it.
+	runtimeSpec.CodeAtImageOffset = b.gpuType == "mi300x"
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
@@ -370,6 +382,7 @@ func (b *Builder) createGPUBuilder(
 		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
+			WithProfilerPass(b.mi300xProfilerPass).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)

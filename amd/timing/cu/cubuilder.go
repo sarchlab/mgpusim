@@ -111,6 +111,9 @@ func (b *Builder) validateBlockFetch() {
 	if block < 0 || b.spec.InstBlockFetchCycles < 0 || b.spec.InstPrefetchLines < 0 {
 		panic("cu: InstBlockByteSize, InstBlockFetchCycles, and InstPrefetchLines must be non-negative")
 	}
+	if b.spec.IndirectJumpFetchCycles < 0 || (block == 0 && b.spec.IndirectJumpFetchCycles != 0) {
+		panic("cu: IndirectJumpFetchCycles must be non-negative and requires InstBlockByteSize")
+	}
 	if b.spec.InstPrefetchLines > 0 && b.spec.InstPrefetchMem == "" {
 		panic("cu: InstPrefetchLines requires InstPrefetchMem")
 	}
