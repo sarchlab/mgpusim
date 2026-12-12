@@ -25,9 +25,10 @@ type Spec struct {
 	SetIndexing                                         cache.SetIndexing
 	// Store egress. The zero values release each sector when its last
 	// member arrives and issue and acknowledge NumReqPerCycle per cycle.
-	StoreBufferEntries  int // members of whole store instructions buffered before they drain
-	SectorIssueInterval int // cycles between sector writes on the lower port
-	StoreAcksPerCycle   int // acknowledgements per cycle for sectors that follow another store's write
+	StoreTarget         messaging.RemotePort // optional shared egress for gathered writes
+	StoreBufferEntries  int                  // members of whole store instructions buffered before they drain
+	SectorIssueInterval int                  // cycles between sector writes on the lower port
+	StoreAcksPerCycle   int                  // acknowledgements per cycle for sectors that follow another store's write
 	// Each set has one port for the lines it does not serve from a resident
 	// copy. It takes them in arrival order while the lower cache works on them:
 	// SetPortStoreCycles for a line of a store instruction and SetPortReadCycles
