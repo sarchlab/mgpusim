@@ -151,6 +151,7 @@ type textureBatch struct {
 	Wave           waveHandle
 	Members        []textureMember
 	NonTemporal    bool
+	SC1            bool
 	Quad           bool // four consecutive lanes of a multi-dword access
 	StoreReply     bool // acknowledgement of a store that completes through one TD reply
 	FirstRead      bool // first real read batch of this instruction
@@ -348,6 +349,9 @@ func (u *textureUnit) envelope(b *textureBatch, msgs []messaging.Msg) messaging.
 			sectors[i] = member.Sectors
 		}
 		envelope = vectorbatch.WithStoreSectors(envelope, sectors, b.PayloadID)
+	}
+	if b.SC1 {
+		envelope = vectorbatch.WithScope(envelope, b.Inst)
 	}
 	if b.NonTemporal {
 		envelope = vectorbatch.WithNonTemporal(envelope)
