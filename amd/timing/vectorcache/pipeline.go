@@ -162,6 +162,10 @@ func (m *pipeline) issue(idx int, now uint64) bool {
 	return true
 }
 
+func (t *transaction) sharesScopeRead(old *transaction) bool {
+	return t.ScopeInst != 0 && old.ScopeInst == t.ScopeInst && !t.Write && !old.Write && old.Phase == waitingLower
+}
+
 func (m *pipeline) lineBlocked(idx int) bool {
 	s := &m.c.State
 	t := &s.Active[idx]
@@ -175,7 +179,7 @@ func (m *pipeline) lineBlocked(idx int) bool {
 		if old.Deferred || old.Phase == complete || old.PID != t.PID || old.Line != t.Line {
 			continue
 		}
-		if t.ScopeInst != 0 && old.ScopeInst == t.ScopeInst && !t.Write && !old.Write && old.Phase == waitingLower {
+		if t.sharesScopeRead(old) {
 			leader = old
 			continue
 		}
