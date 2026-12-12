@@ -59,7 +59,7 @@ func (b *Benchmark) allocate(size uint64) rt.Ptr {
 // the low virtual and physical bits by reserving only CPU address space.
 // Rounding the allocation address up then aligns both for the default
 // contiguous allocator, without changing either the kernel or its copies.
-func (b *Benchmark) stage() rt.HostBuffer {
+func (b *Benchmark) stage() (rt.HostBuffer, rt.Ptr) {
 	src := b.runtime.AllocateHostBuffer(b.Queue, bufferBytes)
 	b.Uploads = append(b.Uploads, src)
 	base, reserved := b.runtime.PageTablePool(b.GPUs[0])
@@ -69,7 +69,45 @@ func (b *Benchmark) stage() rt.HostBuffer {
 		padding := b.runtime.AllocateHostBuffer(b.Queue, int(gap))
 		b.Uploads = append(b.Uploads, padding)
 	}
-	return src
+	allocation := b.allocate(2 * bufferBytes)
+	return src, (allocation + bufferBytes - 1) &^ (bufferBytes - 1)
+}
+
+// Reproduce a relative offset within one contiguous simulated backing.
+// Align its physical start independently of the slot, then offset its
+// virtual start so the 64 MiB target always has the same VA. The actual
+// hardware frame addresses are unknown. No timing depends on the label.
+func (b *Benchmark) stageWindow() (rt.HostBuffer, rt.Ptr) {
+	base, reserved := b.runtime.PageTablePool(b.GPUs[0])
+	if prefix := (-(base + reserved)) & (windowBytes - 1); prefix != 0 {
+		b.allocate(prefix)
+	}
+	src := b.runtime.AllocateHostBuffer(b.Queue, windowBytes)
+	b.Uploads = append(b.Uploads, src)
+	next := uint64(src.Address) + windowBytes
+	offset := uint64(b.Slot) * slotBytes
+	gap := windowBytes + ((-next) & (windowBytes - 1)) - offset
+	padding := b.runtime.AllocateHostBuffer(b.Queue, int(gap))
+	b.Uploads = append(b.Uploads, padding)
+	backing := b.allocate(2 * windowBytes)
+	return src, backing + rt.Ptr(offset)
+}
+
+func (b *Benchmark) uploadRing(offsets []uint32) (rt.Ptr, error) {
+	stage, chunk := b.stage, bufferBytes
+	if b.Placement != "" {
+		stage, chunk = b.stageWindow, slotBytes
+	}
+	src, data := stage()
+	b.Result = b.allocate(8)
+	b.Upload(b.runtime, b.Queue, b.Result, []uint32{0xffffffff, 0xffffffff})
+	if err := b.runtime.WriteHost(src, ring(offsets, src.ByteSize)); err != nil {
+		return 0, err
+	}
+	for off := 0; off < src.ByteSize; off += chunk {
+		b.runtime.EnqueueMemCopyH2D(b.Queue, data+rt.Ptr(off), src.Address+rt.Ptr(off), chunk)
+	}
+	return data, nil
 }
 
 func (b *Benchmark) submit() error {
@@ -85,16 +123,11 @@ func (b *Benchmark) submit() error {
 	}
 	b.runtime.SelectGPU(b.Context, b.GPUs[0])
 	b.Queue = b.runtime.CreateCommandQueue(b.Context)
-	src := b.stage()
-	base := b.allocate(2 * bufferBytes)
-	data := (base + bufferBytes - 1) &^ (bufferBytes - 1)
-	b.Result = b.allocate(8)
 	offsets := b.offsets()
-	b.Upload(b.runtime, b.Queue, b.Result, []uint32{0xffffffff, 0xffffffff})
-	if err := b.runtime.WriteHost(src, ring(offsets)); err != nil {
+	data, err := b.uploadRing(offsets)
+	if err != nil {
 		return err
 	}
-	b.runtime.EnqueueMemCopyH2D(b.Queue, data, src.Address, src.ByteSize)
 	args := kernelArgs{data, b.Result, b.steps(), offsets[0]}
 	b.runtime.EnqueueLaunchKernel(b.Queue, code, [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}, &args)
 	return nil
