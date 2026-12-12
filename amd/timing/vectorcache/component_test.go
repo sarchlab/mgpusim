@@ -441,3 +441,24 @@ func TestCPDrainInvalidateEnableWaitsForBypass(t *testing.T) {
 	r.data(fetch.ID, line)
 	r.dataIs(queued, line[:4])
 }
+
+func TestScopeReadCombinesOnlyWithinOneInstruction(t *testing.T) {
+	r := newRig(t)
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	scope := func(id, addr uint64) uint64 {
+		return r.send(top, vectorcacheprotocol.ScopeReadReq{Inst: id,
+			Read: memprotocol.ReadReq{Address: addr, AccessByteSize: 4}}, 0)
+	}
+	a, b, c := scope(1, 0), scope(1, 64), scope(2, 0)
+	first, second := r.take(bottom), r.take(bottom)
+	r.empty(bottom)
+	line := make([]byte, 128)
+	line[64] = 1
+	r.data(first.ID, line)
+	r.dataIs(a, line[:4])
+	r.dataIs(b, line[64:68])
+	r.data(second.ID, line)
+	r.dataIs(c, line[:4])
+	r.read(false, 0)
+	r.take(bottom)
+}

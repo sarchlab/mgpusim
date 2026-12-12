@@ -58,6 +58,7 @@ type slot struct {
 	Words                  []uint64
 	Sectors                []vectorcacheprotocol.StoreSector
 	NonTemporal            bool
+	ScopeInst              uint64
 	FlushStore             bool
 }
 
@@ -198,6 +199,7 @@ func plan(spec Spec, env messaging.Msg, reqs []messaging.Msg) group {
 	for i, req := range reqs {
 		g.Slots[i].Req = req
 		g.Slots[i].NonTemporal = vectorbatch.IsNonTemporal(env)
+		g.Slots[i].ScopeInst = vectorbatch.ScopeInst(env)
 		pid, addr := address(req)
 		bank := (addr >> spec.Log2LineSize) % uint64(spec.NumBanks)
 		round := perBank[bank]

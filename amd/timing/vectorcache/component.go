@@ -65,6 +65,7 @@ const (
 
 type transaction struct {
 	Request                         messaging.Msg
+	ScopeInst                       uint64
 	PID                             vm.PID
 	Address, Line, Size             uint64
 	Write, NT, Deferred, LookupDone bool
@@ -142,13 +143,16 @@ func decode(msg messaging.Msg, log2 uint64) transaction {
 	switch p := msg.Payload.(type) {
 	case memprotocol.ReadReq:
 		t.PID, t.Address, t.Size = p.PID, p.Address, p.AccessByteSize
+	case vectorcacheprotocol.ScopeReadReq:
+		t.PID, t.Address, t.Size = p.Read.PID, p.Read.Address, p.Read.AccessByteSize
+		t.NT, t.ScopeInst = true, p.Inst
 	case vectorcacheprotocol.NTReadReq:
 		t.PID, t.Address, t.Size, t.NT = p.PID, p.Address, p.AccessByteSize, true
 	case memprotocol.WriteReq:
 		t.PID, t.Address, t.Size, t.Write = p.PID, p.Address, uint64(len(p.Data)), true
 	case vectorcacheprotocol.SectorWriteReq:
 		t.PID, t.Address, t.Size, t.Write = p.Write.PID, p.Write.Address, uint64(len(p.Write.Data)), true
-		t.FlushSectors, t.NT = p.Flush, p.NonTemporal
+		t.FlushSectors, t.NT, t.ScopeInst = p.Flush, p.NonTemporal || p.ScopeInst != 0, p.ScopeInst
 	case vectorcacheprotocol.NTWriteReq:
 		t.PID, t.Address, t.Size, t.Write, t.NT = p.PID, p.Address, uint64(len(p.Data)), true, true
 	default:

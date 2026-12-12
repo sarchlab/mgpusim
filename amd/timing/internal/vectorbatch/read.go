@@ -13,6 +13,7 @@ type ReadReq struct {
 	Members     []batchmemprotocol.Member[memprotocol.ReadReq]
 	Words       [][]uint64
 	NonTemporal bool
+	ScopeInst   uint64 // dynamic instruction sharing an SC1 line request, or zero
 	// Quad marks the lines of four consecutive lanes of a multi-dword load.
 	Quad bool
 }
@@ -36,6 +37,7 @@ type SectorWriteReq struct {
 	PayloadID   uint64 // Matches a separately transported store payload when nonzero.
 	Members     []batchmemprotocol.Member[memprotocol.WriteReq]
 	Sectors     [][]vectorcacheprotocol.StoreSector
+	ScopeInst   uint64
 	NonTemporal bool
 }
 
@@ -118,5 +120,33 @@ func IsNonTemporal(batch messaging.Msg) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// WithScope preserves the dynamic instruction ID through ROB renumbering.
+func WithScope(batch messaging.Msg, inst uint64) messaging.Msg {
+	switch p := batch.Payload.(type) {
+	case batchmemprotocol.BatchReadReq:
+		batch.Payload = ReadReq{Members: p.Members, ScopeInst: inst}
+	case ReadReq:
+		p.ScopeInst = inst
+		batch.Payload = p
+	case SectorWriteReq:
+		p.ScopeInst = inst
+		batch.Payload = p
+	default:
+		panic("expected vector read or sectored store")
+	}
+	return batch
+}
+
+func ScopeInst(batch messaging.Msg) uint64 {
+	switch p := batch.Payload.(type) {
+	case ReadReq:
+		return p.ScopeInst
+	case SectorWriteReq:
+		return p.ScopeInst
+	default:
+		return 0
 	}
 }

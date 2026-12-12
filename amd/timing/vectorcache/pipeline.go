@@ -175,6 +175,10 @@ func (m *pipeline) lineBlocked(idx int) bool {
 		if old.Deferred || old.Phase == complete || old.PID != t.PID || old.Line != t.Line {
 			continue
 		}
+		if t.ScopeInst != 0 && old.ScopeInst == t.ScopeInst && !t.Write && !old.Write && old.Phase == waitingLower {
+			leader = old
+			continue
+		}
 		if old.NT && t.NT && old.Write == t.Write {
 			// Same-policy bypass reads are independent. Bypass stores are already
 			// serialized at the lower port in directory issue order. A subsequent
@@ -318,7 +322,7 @@ func (m *pipeline) sendLower(t *transaction) bool {
 	if t.Write {
 		msg.Payload = t.writeRequest()
 		msg.TrafficBytes += int(t.Size)
-	} else if t.NT {
+	} else if t.NT && t.ScopeInst == 0 {
 		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Address, AccessByteSize: t.Size}
 	} else {
 		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Line, AccessByteSize: 1 << c.Spec.Log2BlockSize}
@@ -375,7 +379,7 @@ func (m *pipeline) receiveData(t *transaction, data []byte) {
 	if t.Write {
 		panic("read data for vector write")
 	}
-	if t.NT {
+	if t.NT && t.ScopeInst == 0 {
 		if uint64(len(data)) != t.Size {
 			panic("wrong NT read size")
 		}
@@ -385,8 +389,13 @@ func (m *pipeline) receiveData(t *transaction, data []byte) {
 	if len(data) != 1<<c.Spec.Log2BlockSize {
 		panic("wrong vector L1 fill size")
 	}
-	t.Data = data
-	m.queueBank(t)
+	if t.ScopeInst != 0 {
+		off := t.Address - t.Line
+		t.Data, t.Phase = data[off:off+t.Size], complete
+	} else {
+		t.Data = data
+		m.queueBank(t)
+	}
 	for j := range c.State.Active {
 		r := &c.State.Active[j]
 		if r.Phase == mergedRead && r.Leader == t.Request.ID {
