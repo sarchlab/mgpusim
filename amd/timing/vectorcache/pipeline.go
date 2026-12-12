@@ -31,6 +31,7 @@ func (m *pipeline) step(now uint64) bool {
 		return progress
 	}
 	progress = m.respond(now) || progress
+	progress = m.receiveThrough() || progress
 	for range c.Spec.NumReqPerCycle {
 		if !m.receive() {
 			break

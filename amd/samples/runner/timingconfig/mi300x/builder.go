@@ -580,6 +580,14 @@ func (b *Builder) connectL2AndMALL() {
 		b.l2ToMALLConnection.BindPort(l2.Ports.Bottom)
 	}
 
+	for _, sa := range b.sas {
+		for _, l1 := range sa.TextureCaches {
+			for _, port := range l1.Ports.Through {
+				b.l2ToMALLConnection.BindPort(port)
+			}
+		}
+	}
+
 	for _, adapter := range b.lineAdapters {
 		b.l2ToMALLConnection.BindPort(adapter.Ports.Top)
 		b.l2ToMALLConnection.BindPort(adapter.Ports.Bottom)
@@ -737,7 +745,8 @@ func (b *Builder) buildSAs() {
 		die := i / (b.numShaderArray / NumXCD)
 		array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
 		if b.texture != (cu.TextureSpec{}) {
-			array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die]))
+			array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
+				WithL1VThroughMemory(b.sharedMemory)
 		}
 		sa := array.Build(saName)
 
