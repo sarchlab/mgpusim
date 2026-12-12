@@ -910,3 +910,29 @@ python build_memory_level_bandwidth_reference.py \
   --collection-revision dbfa40e723bc28bf91cbc4e65515540f69af3989 \
   --output mi300x-memory-level-bandwidth.json.gz
 ```
+
+## L2 index probe
+
+The default MI300X reference includes nine series of 24 base counts for
+`l2_index_probe`. They cross `modulo`, `xor` and `spread` with `single`,
+`tile` and `tile_shifted`. Each case uses the median kernel duration
+from seven counter-free rocprofv3 traces of one work-item, following
+vector-add clock warmup. The simulator runs the same embedded gfx942
+object with verification. See the [sample](../../../amd/samples/l2_index_probe/)
+for the address patterns and physical-placement assumptions.
+
+Each of seven fresh processes ran the 216 configurations in manifest
+order, warming the clock and verifying the final offset and checksum
+for each case. The requested graphics clock range was 1,680–1,680 MHz.
+This setting does not measure the instantaneous frequency. The target
+dispatches come from rocprofv3 kernel traces. Neither HIP event durations
+nor counter passes enter the reference. The dispatch CSV pairs trace
+timestamps with expected offsets and checksums from the verified manifest.
+
+The collection used GPU Benchmarks `4c1f8aa5`. Its code object is identical
+to the checked-in CI build at `424bb319`. Rebuild the reference from the
+checked-in dispatch CSV in this directory.
+
+```bash
+python3 build_l2_index_probe_reference.py --revision 4c1f8aa54fb1ea855d242ffc377ed64abaa4802c
+```
