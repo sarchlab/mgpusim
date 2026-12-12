@@ -670,6 +670,10 @@ func (b *Builder) buildSAs() {
 		WithCUMemPipelineBufferSize(64).
 		WithMaxCoalescingPenalty(3).
 		WithL1VCacheSize(32*mem.KB).
+		// A packed wide read contributes two 64 B quad requests per 128 B
+		// fill. Allow one outstanding fill per line and both readers, up to
+		// the 512 member slots of the vector ROB. These are model capacities.
+		WithL1VReadCapacity(512, 256).
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
