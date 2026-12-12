@@ -100,6 +100,7 @@ type Builder struct {
 	numShaderArray                 int
 	l2CacheSize                    uint64
 	l2BankLatency                  int
+	l2Freq                         timing.Freq
 	l2DirIssueWindow               int
 	profilerPass                   bool
 	mallCacheSize                  uint64
@@ -149,7 +150,7 @@ func (b Builder) WithSampler(s *sampling.SampledEngine) Builder { b.sampler = s;
 func MakeBuilder() Builder {
 	return Builder{
 		// The MI300X reference measurements ran with the core clock capped at 1680 MHz.
-		// CUs, caches and command dispatch share this clock. The independent
+		// CUs, L1s and command dispatch share this clock. The independent
 		// DRAM channels have their own transfer clock (see buildDRAMControllers).
 		freq:                1680 * timing.MHz,
 		numCUPerShaderArray: NumCUPerShaderArray,
@@ -158,8 +159,12 @@ func MakeBuilder() Builder {
 		// single work-item touches only its own XCD's L2, so the cache_latency
 		// pointer chase sees 4 MB here, not the device-wide aggregate.
 		l2CacheSize: 4 * mem.MB,
-		// Fitted with the vector read return path against the L2 pointer-chase plateau.
-		l2BankLatency: 100,
+		// One 128 B lookup per effective service beat per slice. At 80% of
+		// GFX rate the 128 slices can serve 22 TB/s, close to the sustained
+		// SC1 read plateau. This is an effective rate, not a clock reading.
+		// 80 beats retain the 59.5 ns bank delay of dependent pointer chasing.
+		l2Freq:        1344 * timing.MHz,
+		l2BankLatency: 80,
 		// MI300X adds a 256 MB MALL (Memory-Attached Last-Level / Infinity
 		// Cache) on the IODs between the L2 and HBM. Modeling it gives the
 		// cache_latency curve its third plateau (8 MB-256 MB working sets).
@@ -290,7 +295,7 @@ func (b Builder) WithL2DirIssueWindow(window int) Builder {
 	return b
 }
 
-// WithL2BankLatency sets the L2 cache bank latency in cycles.
+// WithL2BankLatency sets the L2 cache bank latency in L2 cycles.
 func (b Builder) WithL2BankLatency(latency int) Builder {
 	b.l2BankLatency = latency
 	return b
@@ -800,7 +805,7 @@ func (b *Builder) buildL2Caches() {
 			LineStride: l2SlicesPerXCD,
 		}
 	}
-	spec.Freq = b.freq
+	spec.Freq = b.l2Freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
