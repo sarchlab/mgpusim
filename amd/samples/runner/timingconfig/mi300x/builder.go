@@ -746,21 +746,7 @@ func (b *Builder) buildSAs() {
 		WithIndirectJumpFetchCycles(4)
 
 	for i := 0; i < b.numShaderArray; i++ {
-		saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
-		die := i / (b.numShaderArray / NumXCD)
-		array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
-		if b.texture != (cu.TextureSpec{}) {
-			array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
-				WithL1VThroughMemory(b.sharedMemory)
-		}
-		sa := array.Build(saName)
-		for _, l1 := range sa.TextureCaches {
-			for _, port := range l1.Ports.Through {
-				b.writeDirectory.AddWriter(die, port.AsRemote())
-			}
-		}
-
-		b.sas = append(b.sas, sa)
+		b.buildSA(saBuilder, i)
 	}
 }
 
@@ -783,6 +769,23 @@ func (b *Builder) instructionCacheSpec() instcache.Spec {
 	spec.Lines.IndexFoldShift = pageLog2 - b.log2CacheLineSize
 
 	return spec
+}
+func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
+	saName := fmt.Sprintf("%s.SA[%d]", b.name, i)
+	die := i / (b.numShaderArray / NumXCD)
+	array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
+	if b.texture != (cu.TextureSpec{}) {
+		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
+			WithL1VThroughMemory(b.sharedMemory)
+	}
+	sa := array.Build(saName)
+	for _, l1 := range sa.TextureCaches {
+		for _, port := range l1.Ports.Through {
+			b.writeDirectory.AddWriter(die, port.AsRemote())
+		}
+	}
+
+	b.sas = append(b.sas, sa)
 }
 
 // One 64 B store beat per shader array per cycle. This is a hypothesis
