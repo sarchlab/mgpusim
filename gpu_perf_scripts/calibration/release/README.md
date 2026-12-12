@@ -194,6 +194,52 @@ python3 build_empty_kernel_relaunch_reference.py \
   --source-revision GPU_BENCHMARKS_COMMIT --executable-sha256 HIP_EXECUTABLE_SHA256
 ```
 
+### Empty kernel entry-point sequences
+
+The sequence reference covers eight grids, 17 block sizes, two synchronization
+modes, and agent/agent and system/system HIP fence scopes. Each case launches
+three times in order AAA, ABA, or BAA. A (`empty_kernel`) and B
+(`empty_kernel_b`) are distinct entry symbols whose bodies are one `s_endpgm`.
+The explicit AAA control uses the same executable and fence scope as ABA/BAA.
+The separate historical direct-AQL and HIP relaunch references remain available.
+
+Run the simulation sample with `-launch-sequence=AAA|ABA|BAA` and
+`-fence-scope=agent|system`. The sequence sets the number of launches;
+`launch_count` is only a parameter of the historical reference. MGPUSim encodes
+both AQL fence fields. Its MI300X timing model currently uses the same cache
+release path for agent and system scopes.
+
+From a GPU Benchmarks checkout on the ROCm collection host:
+
+```sh
+make -C tier1/empty_kernel/hip PLATFORM=rocm
+llvm-objdump --offloading tier1/empty_kernel/hip/empty_kernel
+python3 scripts/collect_empty_kernel_relaunch.py --launch-sequences --output hip-sequences
+```
+
+Use the emitted `empty_kernel.0.hip-amdgcn-amd-amdhsa--gfx942` as
+`amd/benchmarks/microbench/emptykernel/kernels_sequence_gfx942.hsaco` in
+MGPUSim. The native runtime loads each symbol on a separate code page in
+simulation, whereas A and B are 256 B apart in the HIP image. The simulation
+also omits the hardware clock warmer. Code placement and the warmer can affect
+this duration comparison even when the dispatch symbols and instruction bodies match.
+
+Gzip the per-dispatch CSV, lineage CSV and
+`fence-packet-check/verified.json` from the collection. The reference records
+the host executable and extracted object hashes separately. A captured
+unscoped Agent pass can be used only when the identical binary's separate
+packet proof verifies Agent/Agent both with and without the runtime setting;
+label those rows `verified_default_agent` in lineage.
+
+```sh
+python3 build_empty_kernel_relaunch_reference.py \
+  mi300x-empty-kernel-sequences-dispatches.csv.gz mi300x-empty-kernel-sequences.json.gz \
+  --sequence-sweep --lineage mi300x-empty-kernel-sequences-lineage.csv.gz \
+  --scope-packet-check mi300x-empty-kernel-sequences-packets.json.gz \
+  --source-revision "$GPU_BENCHMARKS_REVISION" \
+  --executable-sha256 "$HIP_EXECUTABLE_SHA256" --code-object-sha256 "$GFX942_OBJECT_SHA256"
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
@@ -756,6 +802,48 @@ python build_sequential_scan_reference.py mi300x-sequential-scan-controls.json.g
   --samples mi300x-sequential-scan-controls-dispatches.csv.gz \
   --source-revision "$CONTROLS_REVISION" --executable-sha256 "$CONTROLS_BINARY_SHA256"
 ```
+
+### Instruction pointer chase
+
+The default plan includes 128 configurations for the gfx942 instruction
+pointer chase. A single wave visits 16–4,096 distinct 64-byte-spaced
+targets in sequential or shuffled order. Each case measures one, two,
+four, or eight full passes. Each reference duration is the median of
+seven verified ROCm kernel traces collected after the vector-add clock
+warmer, with 1,680 MHz configured as the GFX clock minimum and maximum.
+
+Build the reference with `build_instruction_pointer_chase_reference.py`
+from the target kernel rows, retaining the case fields and raw timestamps.
+Pass the measured ROCm code object to `--code-object` so the reference
+retains its digest. The default plan runs the byte-identical object to match
+the target entry, geometry and hop count in MGPUSim.
+
+### Instruction startup and code-region pressure
+
+`instruction_startup` contributes three one-wave target timings. The
+launch preceding the target uses the same PC, a cache line 2 KiB away in the
+same 4 KiB code region, or an entry 2 MiB away. The two launches share
+one linked executable image with preserved entry offsets. Release
+pairing validates the conditioner and target before it compares
+the target duration. The target's first and only instruction is
+`s_endpgm`.
+
+`instruction_page_chase` contributes 96 timings. Its one wave traverses
+64 linked instruction blocks at 12 region counts and two spacings
+(4 KiB or 64 KiB), for one, two, four, or eight passes. The region
+count describes layout. The number of distinct mapped pages depends
+on the page size and the image address.
+
+To build the combined reference, supply verified target-only dispatch
+rows to `build_instruction_startup_reference.py` with `--startup-timings`
+and `--page-timings`. The CSV columns are the case fields
+(conditioner or code_regions/region_spacing_bytes/passes), rep,
+Kernel_Name, Grid_Size_X/Y/Z, Workgroup_Size_X/Y/Z, Start_Timestamp,
+and End_Timestamp. Pass the two measured ROCm binaries to
+`--startup-code-object` and `--page-code-object`; their hashes must
+match the embedded images. Capture timing with kernel trace and hold
+ATT for a separate diagnostic pass. Use `-trace-vis` and
+`-report-workgroup-placement` for the simulation-side diagnostic.
 
 ### Memory-level bandwidth
 

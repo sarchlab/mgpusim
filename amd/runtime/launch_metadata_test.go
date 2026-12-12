@@ -134,7 +134,7 @@ func TestRecycledLaunchMetadataStillNeedsFlush(t *testing.T) {
 	}
 }
 
-func TestLaunchStagesExplicitAQLReleaseFence(t *testing.T) {
+func TestLaunchStagesExplicitAQLFenceScopes(t *testing.T) {
 	f := newRuntimeFixture(t)
 	kernel := &insts.KernelCodeObject{Data: []byte{0, 0, 0x81, 0xbf},
 		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{}}
@@ -143,10 +143,13 @@ func TestLaunchStagesExplicitAQLReleaseFence(t *testing.T) {
 	for _, scope := range []kernels.FenceScope{kernels.FenceScopeNone, kernels.FenceScopeAgent, kernels.FenceScopeSystem} {
 		f.r.EnqueueLaunchKernelWithReleaseFence(f.q, kernel, grid, group, nil, scope)
 	}
+	for _, scope := range []kernels.FenceScope{kernels.FenceScopeAgent, kernels.FenceScopeSystem} {
+		f.r.EnqueueLaunchKernelWithFenceScopes(f.q, kernel, grid, group, nil, scope, scope)
+	}
 	code, _ := f.r.TakeCommand(f.q)
 	f.r.CompleteCommand(f.q, code, 0)
 
-	for i, header := range []uint16{0, 0x502, 0xd02, 0x1502} {
+	for i, header := range []uint16{0, 0x502, 0xd02, 0x1502, 0x0b02, 0x1502} {
 		upload, _ := f.r.TakeCommand(f.q)
 		var staged [64]byte
 		if upload.Kind != CopyH2D || upload.ByteSize != len(staged) {

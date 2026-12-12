@@ -14,7 +14,10 @@ var blockSize = flag.Int("block-size", 256,
 	"Work-items per work-group.")
 
 var launchCount = flag.Int("launch-count", 1, "Number of launches on the same queue.")
+var launchSequence = flag.String("launch-sequence", "", "Three-launch kernel sequence (AAA, ABA, or BAA).")
 var syncMode = flag.String("sync-mode", "each", "Drain after each launch (each) or after the sequence (end).")
+
+var fenceScope = flag.String("fence-scope", "", "HIP acquire and release scope for the sequence (agent or system).")
 
 var releaseFence = flag.String("release-fence", "",
 	"Explicit AQL release fence (none, agent, system). Empty uses the runtime default.")
@@ -30,6 +33,8 @@ func main() {
 	benchmark.NumBlocks = *numBlocks
 	benchmark.BlockSize = *blockSize
 	benchmark.LaunchCount = *launchCount
+	benchmark.LaunchSequence = *launchSequence
+	benchmark.FenceScope = *fenceScope
 	benchmark.SyncMode = *syncMode
 	benchmark.ReleaseFence = *releaseFence
 	benchmark.Arch = config.ArchType

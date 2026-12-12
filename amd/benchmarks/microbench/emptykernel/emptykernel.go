@@ -28,11 +28,14 @@ type Benchmark struct {
 	benchmarks.Checkpoint[State]
 	rt *gpuruntime.Runtime
 
-	hsaco *insts.KernelCodeObject
+	kernels [2]*insts.KernelCodeObject
 }
 
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
+
+//go:embed kernels_sequence_gfx942.hsaco
+var cdna3SequenceHSACOBytes []byte
 
 var releaseFences = map[string]kernels.FenceScope{
 	"none":   kernels.FenceScopeNone,
@@ -53,11 +56,20 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "empty_kernel")
-	if b.hsaco == nil {
-		log.Panic("Failed to load kernel binary")
+	if b.LaunchSequence == "" {
+		b.kernels[0] = loadKernel(cdna3HSACOBytes, "empty_kernel")
+		return
 	}
+	b.kernels[0] = loadKernel(cdna3SequenceHSACOBytes, "_Z12empty_kernelv")
+	b.kernels[1] = loadKernel(cdna3SequenceHSACOBytes, "empty_kernel_b")
+}
+
+func loadKernel(image []byte, name string) *insts.KernelCodeObject {
+	kernel := insts.LoadKernelCodeObjectFromBytes(image, name)
+	if kernel == nil {
+		log.Panicf("failed to load empty kernel %s", name)
+	}
+	return kernel
 }
 
 // SelectGPU selects the GPUs to run on. empty_kernel uses a single GPU.
@@ -83,7 +95,7 @@ func (b *Benchmark) setup() {
 	b.Queue = b.rt.CreateCommandQueue(b.Context)
 }
 
-func (b *Benchmark) exec() {
+func (b *Benchmark) exec(launch int) {
 	if b.NumBlocks <= 0 {
 		b.NumBlocks = 1
 	}
@@ -93,11 +105,19 @@ func (b *Benchmark) exec() {
 
 	grid := [3]uint32{uint32(b.NumBlocks * b.BlockSize), 1, 1}
 	group := [3]uint16{uint16(b.BlockSize), 1, 1}
-	if b.ReleaseFence == "" {
-		b.rt.EnqueueLaunchKernel(b.Queue, b.hsaco, grid, group, nil)
-		return
+	kernel := b.kernels[0]
+	if b.LaunchSequence != "" && b.LaunchSequence[launch] == 'B' {
+		kernel = b.kernels[1]
 	}
-	b.rt.EnqueueLaunchKernelWithReleaseFence(b.Queue, b.hsaco, grid, group, nil, releaseFences[b.ReleaseFence])
+	switch {
+	case b.FenceScope != "":
+		scope := releaseFences[b.FenceScope]
+		b.rt.EnqueueLaunchKernelWithFenceScopes(b.Queue, kernel, grid, group, nil, scope, scope)
+	case b.ReleaseFence != "":
+		b.rt.EnqueueLaunchKernelWithReleaseFence(b.Queue, kernel, grid, group, nil, releaseFences[b.ReleaseFence])
+	default:
+		b.rt.EnqueueLaunchKernel(b.Queue, kernel, grid, group, nil)
+	}
 }
 
 // Verify is a no-op: the empty kernel produces no output to check.
@@ -115,8 +135,12 @@ func (b *Benchmark) Step() error {
 		return err
 	}
 
+	launchCount := b.LaunchCount
+	if b.LaunchSequence != "" {
+		launchCount = len(b.LaunchSequence)
+	}
 	if b.Phase == 0 {
-		if b.LaunchCount < 1 {
+		if launchCount < 1 {
 			return fmt.Errorf("launch-count must be positive")
 		}
 		if b.SyncMode != "each" && b.SyncMode != "end" {
@@ -125,17 +149,20 @@ func (b *Benchmark) Step() error {
 		if _, ok := releaseFences[b.ReleaseFence]; b.ReleaseFence != "" && !ok {
 			return fmt.Errorf("release-fence must be none, agent, or system")
 		}
+		if err := b.validateLaunchSequence(); err != nil {
+			return err
+		}
 		b.setup()
 	}
-	if b.Phase < b.LaunchCount {
+	if b.Phase < launchCount {
 		// Between host phases, the runner drains the queue. In end mode,
 		// enqueue the entire sequence in one phase so no drain interrupts it.
 		submissions := 1
 		if b.SyncMode == "end" {
-			submissions = b.LaunchCount
+			submissions = launchCount
 		}
-		for range submissions {
-			b.exec()
+		for i := range submissions {
+			b.exec(b.Phase + i)
 		}
 		b.Phase += submissions
 		return nil
@@ -146,5 +173,24 @@ func (b *Benchmark) Step() error {
 		}
 	}
 	b.Ended = true
+	return nil
+}
+
+func (b *Benchmark) validateLaunchSequence() error {
+	if b.FenceScope != "" && b.FenceScope != "agent" && b.FenceScope != "system" {
+		return fmt.Errorf("fence-scope must be agent or system")
+	}
+	switch b.LaunchSequence {
+	case "":
+		if b.FenceScope != "" {
+			return fmt.Errorf("fence-scope requires launch-sequence")
+		}
+	case "AAA", "ABA", "BAA":
+		if b.ReleaseFence != "" {
+			return fmt.Errorf("launch-sequence uses the HIP fence-scope option")
+		}
+	default:
+		return fmt.Errorf("launch-sequence must be AAA, ABA, or BAA")
+	}
 	return nil
 }
