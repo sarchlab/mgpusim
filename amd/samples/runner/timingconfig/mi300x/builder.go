@@ -776,7 +776,10 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 	array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
 	if b.texture != (cu.TextureSpec{}) {
 		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
-			WithL1VThroughMemory(b.sharedMemory)
+			// Limit concurrent publications independently of the local L2.
+			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
+			// corresponds to about 80 full lines. The depth is inferred.
+			WithL1VThroughMemory(b.sharedMemory, 80)
 	}
 	sa := array.Build(saName)
 	for _, l1 := range sa.TextureCaches {
