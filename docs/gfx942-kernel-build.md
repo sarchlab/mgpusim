@@ -249,3 +249,39 @@ sha256sum -c - <<'HASHES'
 caee234638429b66efaa7608e4b6fb089fadcaaaef762b577b6e9c2ebea1433f  amd/benchmarks/microbench/instructionpointerchase/instruction_page_chase.hsaco
 HASHES
 ```
+
+### Memory-level bandwidth
+
+The `memory_level_bandwidth` sample embeds the eight hand-written gfx942
+objects of [GPU Benchmarks' memory-level bandwidth
+assembly](https://github.com/sarchlab/gpu_benchmarks/tree/a72fca34bf82ac7164be13ab5838f7fb9ffefccf/tier1/memory_level_bandwidth/hip)
+(sarchlab/gpu_benchmarks#241) unchanged: one object per operation, burst and
+cache policy, assembled by ROCm 10.2.0 from one source. The MI300X reference
+was collected at `dbfa40e`, whose `device_scope` objects were named
+`bypass_l1`; the `.text` sections of all eight objects are byte-identical.
+From the source directory, rebuild, check and copy them:
+
+```sh
+make -B PLATFORM=rocm all check-isa
+cp memory_level_bandwidth_*.hsaco "$MGPUSIM/amd/benchmarks/microbench/memorylevelbandwidth/"
+```
+
+The checked-in objects have these SHA-256 values:
+
+| Object | SHA-256 |
+| --- | --- |
+| `memory_level_bandwidth_read_k32_default.hsaco` | `2c15825a02f187e16eb735d926b7b96d063a93697262c58e3b82e62a8e52da35` |
+| `memory_level_bandwidth_read_k32_device_scope.hsaco` | `aa110be2ef0ed43b3fc261502a174ef12a504e30a80c1a4834c16d139ca299c3` |
+| `memory_level_bandwidth_read_k8_default.hsaco` | `a2a8684701670b65ec5af6a151a12f52679657b5071d0f84a04fe61a618a89fb` |
+| `memory_level_bandwidth_read_k8_device_scope.hsaco` | `26b3bd0d65a64f2e87aad1ccb8f78700e1fbc48720da5c1b1ca779ffb1cce4fd` |
+| `memory_level_bandwidth_write_k32_default.hsaco` | `3fc96492fb0f8ea131c11a9b419b88af44bcc4f8ed8b424b75aa128d73a60c2c` |
+| `memory_level_bandwidth_write_k32_device_scope.hsaco` | `8df5f0a0769bd3c575826bbbc28db057f359384b05044a5a17c884f987b74b6e` |
+| `memory_level_bandwidth_write_k8_default.hsaco` | `c093a2076c62ae83cf45c7fa190681573b98b505d3e1ae2dbc0dfd2093da2121` |
+| `memory_level_bandwidth_write_k8_device_scope.hsaco` | `787414e5c7316fa534f2f3708dc487a9c3e47f3202eae43b3bead8a98bb1ea5d` |
+
+For example:
+
+```sh
+go run ./amd/samples/memory_level_bandwidth -arch cdna3 -gpu mi300x -timing -verify \
+  -operation read -cache-policy device_scope -burst 32 -workgroups 64 -working-set-mib 128 -passes 1
+```
