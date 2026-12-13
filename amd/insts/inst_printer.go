@@ -94,6 +94,9 @@ func (p *InstPrinter) flatString(i *Inst) string {
 			s += ", " + NewSRegOperand(index, index, 2).String()
 		}
 	}
+	if i.SC1 {
+		s += " sc1"
+	}
 	if i.NonTemporal {
 		s += " nt"
 	}

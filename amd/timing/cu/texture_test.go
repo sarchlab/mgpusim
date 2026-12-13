@@ -676,17 +676,23 @@ func TestTextureCopiesPolicyBeforeWaveAdvances(t *testing.T) {
 		f := newTextureFixture(t, 7)
 		w := f.wave(op, 1, 0, 0)
 		w.Inst().NonTemporal = true
+		w.Inst().SC1 = true
+		id := w.InstID()
 		f.u.AcceptWave(w)
 		// TA retains this instruction's batches after the wave moves on.
 		f.at(0)
 		f.u.Run()
 		w.Inst().NonTemporal = false
+		w.Inst().SC1 = false
 		for cycle := 1; cycle <= 27; cycle++ {
 			f.at(cycle)
 			f.u.Run()
 		}
 		if len(f.p.sent) != 1 || !vectorbatch.IsNonTemporal(f.p.sent[0]) {
 			t.Fatalf("opcode %d lost NT at TA exit", op)
+		}
+		if id == 0 || vectorbatch.ScopeInst(f.p.sent[0]) != id {
+			t.Fatalf("opcode %d lost SC1 at TA exit", op)
 		}
 	}
 }
