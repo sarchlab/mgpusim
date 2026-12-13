@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -17,10 +18,12 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 )
 
 type xcdReleaseRig struct {
 	p                                      standaloneGPU
+	routes                                 [8]mem.AddressMapper
 	cache                                  [2]*writeback.Comp
 	data, dispatch, peer, page, memorySide messaging.Port
 	processor                              *cp.Comp
@@ -30,6 +33,13 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 	t.Helper()
 	r := xcdReleaseRig{p: buildStandaloneGPU(t, "mi300x", 21, false, nil)}
 	for _, component := range r.p.sim.Components() {
+		if v, ok := component.(*vectorcache.Comp); ok {
+			var sa int
+			if _, err := fmt.Sscanf(v.Name(), "GPU[1].SA[%d]", &sa); err != nil {
+				t.Fatal(err)
+			}
+			r.routes[sa/19] = v.Spec.Bottom
+		}
 		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil &&
 			a.Resources.XCDDirectory != nil {
 			r.memorySide = a.Ports.Top
@@ -77,12 +87,14 @@ func (r xcdReleaseRig) request(t *testing.T, src, dst messaging.Port, payload an
 
 func (r xcdReleaseRig) read(t *testing.T, die int, addr uint64) []byte {
 	t.Helper()
+	r.requireSliceZero(t, die, addr)
 	rsp := r.request(t, r.data, r.cache[die].Ports.Top, memprotocol.ReadReq{Address: addr, AccessByteSize: 2})
 	return rsp.(memprotocol.DataReadyRsp).Data
 }
 
 func (r xcdReleaseRig) write(t *testing.T, die int, addr uint64, v byte) {
 	t.Helper()
+	r.requireSliceZero(t, die, addr)
 	r.request(t, r.data, r.cache[die].Ports.Top, memprotocol.WriteReq{Address: addr, Data: []byte{v}})
 }
 
@@ -104,7 +116,7 @@ func (r xcdReleaseRig) resident(die int, addr uint64) bool {
 
 func TestKernelReleaseEvictsWrittenLinesKeepsHotLinesAndMergesIndependentXCDWrites(t *testing.T) {
 	r := newXCDReleaseRig(t)
-	const addr, hot = deviceBytes, deviceBytes + 16*128
+	const addr, hot = sliceZeroFrame, sliceZeroFrame + 128
 	for die := range r.cache {
 		r.read(t, die, addr)
 		r.read(t, die, hot)
@@ -152,7 +164,7 @@ func TestKernelReleaseEvictsWrittenLinesKeepsHotLinesAndMergesIndependentXCDWrit
 func TestKernelReleaseLastsUntilTheSlowestXCDHasEvictedItsCopies(t *testing.T) {
 	r := newXCDReleaseRig(t)
 	p := r.processor
-	line := func(i int) uint64 { return deviceBytes + uint64(i)*16*128 }
+	line := sliceZeroLine
 	var enabled timing.VTimeInPicoSec
 	p.Ports.ToCaches.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
 		req, ok := h.Item.(messaging.Msg).Payload.(memcontrolprotocol.Req)
@@ -194,12 +206,11 @@ func TestKernelReleaseLastsUntilTheSlowestXCDHasEvictedItsCopies(t *testing.T) {
 func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 	r := newXCDReleaseRig(t)
 	p, c := r.processor, r.cache[0]
-	stride := uint64(16*c.Spec.NumSets) << c.Spec.Log2BlockSize
-	line := func(set int) uint64 { return deviceBytes + uint64(set)*16*128 }
+	line := func(set int) uint64 { return sliceZeroConflict(t, c, set, 0) }
 	replace := func(die int, addr uint64) {
 		t.Helper()
 		for way := 1; way <= c.Spec.NumWays; way++ {
-			r.read(t, die, addr+uint64(way)*stride)
+			r.read(t, die, sliceZeroConflict(t, c, privateSet(addr), way))
 		}
 		if r.resident(die, addr) {
 			t.Fatalf("XCD %d kept %#x in a full set", die, addr)
@@ -264,7 +275,7 @@ func TestKernelReleaseIncludesEarlierDirtyReplacement(t *testing.T) {
 func TestPageInvalidationForgetsThePrivateCopiesOfTheFrame(t *testing.T) {
 	r := newXCDReleaseRig(t)
 	p := r.processor
-	const frame, dirty, kept = deviceBytes, deviceBytes + 16*128, deviceBytes + 4096
+	const frame, dirty, kept = sliceZeroFrame, sliceZeroFrame + 128, sliceZeroFrame + 4096
 	release := func(what string, want timing.VTimeInPicoSec) {
 		t.Helper()
 		r.fence(t)
@@ -308,7 +319,7 @@ func (p *fenceProbe) Func(h hooking.HookCtx) { p.visit(h) }
 
 func TestRemoteWriteAcquiredBeforeKernelExecution(t *testing.T) {
 	r := newXCDReleaseRig(t)
-	const addr = deviceBytes
+	const addr = sliceZeroFrame
 	r.read(t, 0, addr)
 	r.request(t, r.peer, r.memorySide, memprotocol.WriteReq{Address: addr, Data: []byte{0x78}})
 	acquired := false
@@ -326,7 +337,7 @@ func TestRemoteWriteAcquiredBeforeKernelExecution(t *testing.T) {
 
 func TestCleanKernelReleaseKeepsResidentLinesWithoutWritingToMemory(t *testing.T) {
 	r := newXCDReleaseRig(t)
-	const addr = deviceBytes
+	const addr = sliceZeroFrame
 	r.read(t, 0, addr)
 	r.read(t, 1, addr)
 	writes := 0

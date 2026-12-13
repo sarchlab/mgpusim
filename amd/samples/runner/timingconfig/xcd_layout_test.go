@@ -38,10 +38,11 @@ func TestEveryXCDInstructionScalarAndVectorPathUsesItsPrivateL2(t *testing.T) {
 		default:
 			continue
 		}
-		for slice := range 16 {
+		for _, addr := range privateRouteAddresses() {
+			slice := privateSlice(addr)
 			want := fmt.Sprintf("GPU[1].XCD[%d].L2Cache[%d].Top", sa/19, slice)
-			if got := bottom.Find(deviceBytes + uint64(slice*128)); string(got) != want {
-				t.Fatalf("%s slice %d: %s, want %s", c.Name(), slice, got, want)
+			if got := bottom.Find(addr); string(got) != want {
+				t.Fatalf("%s address %#x: %s, want %s", c.Name(), addr, got, want)
 			}
 		}
 		paths++
@@ -49,4 +50,17 @@ func TestEveryXCDInstructionScalarAndVectorPathUsesItsPrivateL2(t *testing.T) {
 	if paths != 8*19*4 {
 		t.Fatalf("checked %d paths, want two vector, one scalar and one instruction path per shader array", paths)
 	}
+}
+
+// Check both 128-byte halves of every pair on every private path.
+// Also exercise each high routing bit inside this GPU's address range.
+func privateRouteAddresses() []uint64 {
+	var addrs []uint64
+	for line := range 32 {
+		addrs = append(addrs, deviceBytes+uint64(line)*128)
+	}
+	for bit := 15; bit < 32; bit++ {
+		addrs = append(addrs, deviceBytes+1<<bit)
+	}
+	return addrs
 }
