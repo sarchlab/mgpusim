@@ -949,7 +949,7 @@ func (b *Builder) buildL1VCaches() {
 	spec.NumBanks = 4
 	spec.Log2BlockSize = b.log2VectorCacheLineSize
 	spec.NumWays = b.l1vNumWays
-	if !b.l1vSetIndexing.IsZero() {
+	if b.l1vSetIndexing != (cache.SetIndexing{}) {
 		spec.SetIndexing = b.l1vSetIndexing
 	}
 	spec.NumMSHREntries = b.l1vMSHRs

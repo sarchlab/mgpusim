@@ -839,12 +839,12 @@ func (b *Builder) l2SliceMasks() []uint64 {
 	return masks
 }
 
-func (b *Builder) l2SetIndexing() cache.SetIndexing {
+func (b *Builder) l2SetIndexing() (cache.SetIndexing, []uint64) {
 	if b.log2MemoryBankInterleavingSize != b.log2DataCacheLineSize {
-		return cache.SetIndexing{Mapping: cache.SetMappingHash}
+		return cache.SetIndexing{Mapping: cache.SetMappingHash}, nil
 	}
 	if !b.pairedL2() {
-		return cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: l2SlicesPerXCD}
+		return cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: l2SlicesPerXCD}, nil
 	}
 	// Mix the 128-byte half with A18, A25 and higher bits. Fold seven
 	// page bits at a time, rotating only the first three tag bits.
@@ -859,7 +859,7 @@ func (b *Builder) l2SetIndexing() cache.SetIndexing {
 			masks[i+1] |= 1 << bit
 		}
 	}
-	return cache.SetIndexing{Mapping: cache.SetMappingXOR, XORMasks: masks}
+	return cache.SetIndexing{Mapping: cache.SetMappingXOR}, masks
 }
 
 func (b *Builder) buildL2Caches() {
@@ -870,7 +870,7 @@ func (b *Builder) buildL2Caches() {
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
-	spec.SetIndexing = b.l2SetIndexing()
+	spec.SetIndexing, spec.SetXORMasks = b.l2SetIndexing()
 	spec.InsertNonTemporalAtLRU = true
 
 	spec.NumMSHREntries = 512

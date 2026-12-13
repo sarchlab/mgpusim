@@ -8,7 +8,9 @@ import (
 
 func TestPrivateL2Coverage(t *testing.T) {
 	b := MakeBuilder()
-	masks, index := b.l2SliceMasks(), b.l2SetIndexing()
+	masks := b.l2SliceMasks()
+	mapping, setMasks := b.l2SetIndexing()
+	index := mapping.WithXORMasks(setMasks)
 	if err := mem.ValidateXORIndex(masks, l2SlicesPerXCD, 128); err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +43,14 @@ func TestPrivateL2Coverage(t *testing.T) {
 }
 func TestCustomL2GeometryKeepsExistingMapping(t *testing.T) {
 	small := MakeBuilder().WithL2CacheSize(2 * mem.MB)
-	index := small.l2SetIndexing()
-	if len(small.l2SliceMasks()) != 0 || index.Mapping != cache.SetMappingModulo || index.LineStride != l2SlicesPerXCD {
+	index, setMasks := small.l2SetIndexing()
+	want := cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: l2SlicesPerXCD}
+	if len(small.l2SliceMasks()) != 0 || len(setMasks) != 0 || index != want {
 		t.Fatal("expected slice-local modulo")
 	}
 	wide := MakeBuilder().WithLog2MemoryBankInterleavingSize(8)
-	if len(wide.l2SliceMasks()) != 0 || wide.l2SetIndexing().Mapping != cache.SetMappingHash {
+	index, setMasks = wide.l2SetIndexing()
+	if len(wide.l2SliceMasks()) != 0 || len(setMasks) != 0 || index != (cache.SetIndexing{Mapping: cache.SetMappingHash}) {
 		t.Fatal("expected hash")
 	}
 }

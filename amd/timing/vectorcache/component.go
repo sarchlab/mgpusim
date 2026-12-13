@@ -134,7 +134,7 @@ func (s *State) Initialize(c *Comp) {
 	if uint64(v.NumSets) > ((^uint64(0) >> v.Log2BlockSize) / uint64(v.NumWays)) {
 		panic("vector L1 capacity overflows uint64")
 	}
-	if err := v.SetIndexing.ValidateForGeometry(v.NumSets, 1<<v.Log2BlockSize); err != nil {
+	if err := v.SetIndexing.Validate(); err != nil {
 		panic(err)
 	}
 	if err := v.Bottom.Validate(); err != nil {

@@ -110,7 +110,7 @@ func (r xcdReleaseRig) fence(t *testing.T) {
 
 func (r xcdReleaseRig) resident(die int, addr uint64) bool {
 	c := r.cache[die]
-	_, _, hit := c.Spec.SetIndexing.Lookup(&c.State.DirectoryState, c.Spec.NumSets, 1<<c.Spec.Log2BlockSize, 0, addr)
+	_, _, hit := c.Spec.SetSelector().Lookup(&c.State.DirectoryState, c.Spec.NumSets, 1<<c.Spec.Log2BlockSize, 0, addr)
 	return hit
 }
 

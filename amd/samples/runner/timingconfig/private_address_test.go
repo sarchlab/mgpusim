@@ -26,12 +26,12 @@ func privateSet(addr uint64) int {
 func checkFoldedSets(t *testing.T, c *writeback.Comp) {
 	t.Helper()
 	index := c.Spec.SetIndexing
-	if index.Mapping != cache.SetMappingXOR || index.LineStride != 0 || len(index.XORMasks) != 7 {
+	if index.Mapping != cache.SetMappingXOR || index.LineStride != 0 || len(c.Spec.SetXORMasks) != 7 {
 		t.Fatalf("%s: want seven XOR set bits, got %+v", c.Name(), index)
 	}
 	for bit := 7; bit <= 32; bit++ {
 		addr := uint64(deviceBytes) | 1<<bit
-		if got := index.SetID(addr, 128, c.Spec.NumSets); got != privateSet(addr) {
+		if got := c.Spec.SetSelector().SetID(addr, 128, c.Spec.NumSets); got != privateSet(addr) {
 			t.Fatalf("%s: address %#x set %d, want %d", c.Name(), addr, got, privateSet(addr))
 		}
 	}
@@ -56,7 +56,7 @@ func sliceZeroConflict(t *testing.T, c *writeback.Comp, set, tag int) uint64 {
 	fix := uint64(set ^ privateSet(addr))
 	addr |= (fix&1)<<7 | (fix>>1)<<12
 	addr |= uint64(privateSlice(addr)) << 8
-	if got := c.Spec.SetIndexing.SetID(addr, 128, c.Spec.NumSets); got != set {
+	if got := c.Spec.SetSelector().SetID(addr, 128, c.Spec.NumSets); got != set {
 		t.Fatalf("replacement address %#x maps to set %d, want %d", addr, got, set)
 	}
 	return addr
