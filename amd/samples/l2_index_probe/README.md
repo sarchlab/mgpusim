@@ -12,12 +12,18 @@ go run ./amd/samples/l2_index_probe -arch=cdna3 -gpu=mi300x -timing \
 ```
 
 The sweep crosses 1–24 bases with three layouts and three address patterns.
-A base at index `i` starts at `start + 2048*(128*i + low)` bytes. In the
-default MI300X model 2,048 bytes step over all 16 slices, and each slice
-has 128 sets of 16 ways. With contiguous physical memory aligned to 8 MiB,
-the following patterns make different predictions.
+A base at index `i` starts at `start + 2048*(128*i + low)` bytes.
+The 2,048-byte unit comes from the earlier modulo model. It stepped over
+16 successive 128-byte lines and returned to the same slice. The table
+compares that model with a simple XOR of the slice-local line number
+for contiguous physical memory aligned to 8 MiB.
 
-| Pattern | Low offset for single | Low offset for tiles | Expected conflict above 16 bases |
+The [current MI300X mapping](../../../docs/mi300x-l2-folding.md) uses
+physical-address XOR masks for both slice and set. A 2,048-byte stride
+can change the slice. The pattern names describe the address generator.
+They make no guarantee about collisions in the current model.
+
+| Pattern | Low offset for single | Low offset for tiles | Historical mapping predicting conflict above 16 bases |
 | --- | --- | --- | --- |
 | modulo | 0 | 0 | Low seven slice-local index bits |
 | xor | i | i rounded down to even | XOR of seven-bit slice-local chunks |
@@ -26,9 +32,9 @@ the following patterns make different predictions.
 `single` visits one line per base for 2,049 loads. `tile` and
 `tile_shifted` visit all 32 lines in each 4 KiB tile for 8,193 loads.
 The walk visits line zero of every base, then line one of every base,
-and so on. Each tile covers two adjacent index values per slice. The
-shifted variant adds 128 KiB to every address. Other variants start at
-zero. All walks include the first traversal.
+and so on. Under the earlier modulo mapping each tile covered two adjacent
+index values per slice. The shifted variant adds 128 KiB to every address.
+Other variants start at zero. All walks include the first traversal.
 
 GPU Benchmarks and the sample both align the virtual buffer inside a
 16 MiB allocation and upload the full 8 MiB. With the default MI300X

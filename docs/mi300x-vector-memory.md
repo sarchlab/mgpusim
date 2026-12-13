@@ -280,24 +280,41 @@ Not modeled:
 
 ### The port of an L1 set
 
-The vector L1 has four sets, selected by the 128-byte line number modulo four.
-Each set has one port for the lines it does not serve from a resident copy:
-the lines of a store instruction and the lines of a non-temporal read. The
-port takes a stored line for four cycles and a line read around the cache for
-two, in the order of their directory issue. It takes a line of a store once,
-however many sectors of the line and members of the instruction carry its
-bytes, and also when a release under pressure has answered one member of the
-line before the next arrives. The port works while L2 does: L1 answers such
-an access once L2 has answered and the port has finished the line. Temporal reads are served from
-resident lines and fills and do not use the port.
+Each CU's vector L1 admits 352 read members and has 256 separate fill
+MSHRs. The physical 128-byte line number modulo four selects an L1 set.
+Each set has a port that grants turns in directory issue order.
 
-The port follows `strided_store` and `strided_access` with lane strides of 1
-to 256 lines (128 B to 32 KiB), 1 to 16 waves, the shared wave layout and both
-cache policies. All waves use the same lines. An odd stride spreads the 64
-lines of a wave evenly over the four sets, a stride of 2 mod 4 lines over two,
-and a multiple of four puts them all in one. The table gives the median of
-the measured cycles per round at 1680 MHz for sixteen waves, and the model in
-brackets:
+- A store takes one four-cycle turn per line of the instruction. Members
+  and sectors of the same line share that turn, even when a partial store
+  has been acknowledged under pressure.
+- A temporal read hit takes no turn. An allocating miss takes one
+  two-cycle turn. Readers merged into its pending fill share the same
+  deadline. An early response must still wait for that turn.
+- A wave-scope non-temporal read takes a two-cycle turn while the lower
+  request proceeds. Once both allow a response, the data traverses the
+  13-cycle bank pipeline with its usual handoff. This bypass does not
+  allocate a vector L1 way. When the data arrives early, the trace records
+  the remaining set-port wait as `.set_port` before bank work begins.
+  Device-scope SC1 reads keep their separate full-line path.
+
+Private L2 uses [paired 128-byte lines and XOR folding](mi300x-l2-folding.md).
+The two halves of each aligned 256-byte pair share a slice. The vector L1
+still uses modulo indexing.
+
+### Historical set-port measurements
+
+The following measurements and simulated comparisons describe the earlier
+128-member read window, direct bypass response, and modulo L2 routing.
+That model charged no set turn for a temporal fill. The simulation values
+in this section predate the current defaults.
+
+The original calibration used `strided_store` and `strided_access` with
+lane strides of 1 to 256 lines (128 B to 32 KiB), 1 to 16 waves, the shared
+wave layout and both cache policies. All waves use the same lines.
+An odd stride spreads the 64 lines of a wave evenly over the four sets,
+a stride of 2 mod 4 lines over two, and a multiple of four puts them all
+in one. The table gives median measured cycles per round at 1680 MHz for
+sixteen waves. Parentheses show results from the earlier model.
 
 | | odd | 2 mod 4 | 0 mod 4 |
 |---|---:|---:|---:|
@@ -332,13 +349,14 @@ brackets:
   from 64 to 116 B), although the sectors spread unevenly over the sets as
   well. This is why the port takes a line once and not each of its sectors.
 
-What the measurements do not show:
+The original sweep left several questions open.
 
 - The time is 2 to 4 % above four cycles per line (66, 133 and 262 cycles per
   wave for 16, 32 and 64 lines of one set). The model uses four.
 - Whether a temporal read miss uses the port. Only the first round of these
   kernels fills the L1, and its time varies by 250 cycles between strides of
-  one class, more than the classes differ. Fills are left off the port.
+  one class, more than the classes differ. The earlier model left fills off
+  the port.
 - Whether the stores and the bypass reads of one set share the port. The
   model queues both on it; no kernel here mixes them.
 - Whether the port belongs to the L1 of a CU or to something the CUs of an XCD
@@ -351,20 +369,21 @@ gives 1024, 1024 and 1194: it is 12 % fast when every wave uses two sets.
 Non-temporal reads with byte strides below 128 B are not improved by the port.
 MI300X takes one cycle for each distinct line of a wave there (sixteen waves
 at 68 B read 34 lines each and take 543 cycles), unless the read return path
-is slower. The model sends one L2 read for each member of the instruction,
-and its 128 reads in flight limit sixteen waves to 864 cycles from 36 to
-116 B.
+is slower. The earlier model sent one L2 read per member of the instruction.
+Its 128-member window limited sixteen waves to 864 cycles from 36 to 116 B.
 
-Lane strides of 127, 129 and 254 lines are a different effect, which the model
-does not have. The per-channel TCC counters show every line of the wave in
-one L2 channel there: the channel number is an XOR of address bits 8 to 11
-with higher bits, and these strides cancel in it. A round then takes 2.5 to
-3.1 cycles per line for stores and non-temporal reads alike, 2590 to 3220
-cycles for sixteen waves against 1024 to 2047 in the model. The model routes
-lines to its sixteen L2 slices by the line number modulo sixteen, and a slice
-has no such service limit. Strides of 63, 65, 97, 190, 194, 222 and 226 lines
-are 8 to 12 % slower than the model for the same kernels, against 2 % for a
-typical stride. That is not explained.
+The earlier model also missed an effect at strides of 127, 129 and 254 lines.
+The per-channel TCC counters showed every line of the wave in one L2 channel.
+These strides cancel contributions to the XOR of address bits 8 to 11 with
+higher bits. A round took 2.5 to 3.1 cycles per line for stores and
+non-temporal reads alike, 2590 to 3220 cycles for sixteen waves against
+1024 to 2047 in the earlier model. It routed lines by the line number modulo
+sixteen and omitted this service limit. Strides of 63, 65, 97, 190, 194,
+222 and 226 lines were 8 to 12 % slower than the earlier model for the same
+kernels, against 2 % for a typical stride. That comparison did not identify
+the cause.
+
+### Reported metrics
 
 With `-report-all`, the SQLite table `mgpusim_metrics` records these totals
 over the run. Each row names its CU, vector AT or vector L1 TLB in `Location`.
@@ -396,7 +415,8 @@ own link. Concurrent dispatches share each physical issue slot.
 
 Each XCD's 38 CUs share 4 MiB of private L2, organized as sixteen 256 KiB
 slices. Instruction, scalar and vector caches select a slice in their own
-XCD. The device-wide GMMU uses a stable physical-address home for each PTE.
+XCD using the same physical-address XOR masks as line invalidations.
+The device-wide GMMU uses a stable physical-address home for each PTE.
 Outside the XCDs, all eight share 256 MiB of MALL. Each of four I/O dies
 serves two HBM stacks, with sixteen 2 MiB MALL channels per stack. The model
 stripes successive 128-byte physical regions across these channels, cycling

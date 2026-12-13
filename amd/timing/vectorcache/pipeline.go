@@ -70,9 +70,13 @@ func (m *pipeline) advanceBanks(now uint64) bool {
 			// An NT read can leave no earlier than the next response step. Wait
 			// until that step would also satisfy the set port before starting the
 			// return pipeline. A later L2 response needs no further port wait.
-			if t.NT && !t.Write && t.PortDoneAt > now+1 {
-				m.wake(t.PortDoneAt - 1)
-				continue
+			if t.NT && !t.Write {
+				if t.PortDoneAt > now+1 {
+					m.blocked(t, tasks.MilestoneKindHardwareResource, ".set_port")
+					m.wake(t.PortDoneAt - 1)
+					continue
+				}
+				m.endWait(t)
 			}
 			m.startBank(t, now)
 			progress = true

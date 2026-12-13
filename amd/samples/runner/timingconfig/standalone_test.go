@@ -501,6 +501,7 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		{"L1ICache", 6, 4, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
+	checkMALLReadPolicy(t, p)
 	var adapters, banks, links int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
@@ -533,6 +534,27 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 	}
 	if adapters != 128 || banks != 128 {
 		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	}
+}
+
+func checkMALLReadPolicy(t *testing.T, p standaloneGPU) {
+	t.Helper()
+	malls := 0
+	for _, comp := range p.sim.Components() {
+		c, ok := comp.(*writethrough.Comp)
+		if !ok {
+			continue
+		}
+		mall := strings.Contains(c.Name(), ".MALL[")
+		if mall {
+			malls++
+		}
+		if c.Spec.DiscardNonTemporalFills != mall {
+			t.Errorf("%s: DiscardNonTemporalFills = %v, want %v", c.Name(), c.Spec.DiscardNonTemporalFills, mall)
+		}
+	}
+	if malls != 128 {
+		t.Errorf("%d MALL caches, want 128", malls)
 	}
 }
 
