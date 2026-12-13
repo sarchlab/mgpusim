@@ -49,8 +49,9 @@ jobs:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
           RUN_KEY: ${{ inputs.run_key }}
           SAMPLE: ${{ matrix.job.sample }}
+          PART: ${{ matrix.job.part || 'all' }}
           SERIES: ${{ matrix.job.series }}
         run: |
           go build -o "$RUNNER_TEMP/sample" "./amd/samples/$SAMPLE"
           python "$CALIBRATION" run "$SERIES" "$RUNNER_TEMP/sample" result \
-            --run-key "$RUN_KEY" --version "$VERSION" --revision "$GITHUB_SHA"
+            --part "$PART" --run-key "$RUN_KEY" --version "$VERSION" --revision "$GITHUB_SHA"

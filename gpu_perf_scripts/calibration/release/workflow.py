@@ -27,6 +27,24 @@ SMALL_SERIES_CASES = 4
 # The count is coprime with the 140-series period of the strided_read strides and
 # cache policies, so that each batch gets the full mix.
 BATCHES_PER_SAMPLE = 19
+# These samples completed all jobs in under 15 minutes each in v5.6.5.
+# Pool by executable even for long sweeps. Dedicated jobs stay independent.
+FAST_SAMPLES = {
+    "code_fetch_latency", "cu_grid", "cu_loop", "cu_vmem",
+    "grouped_memory_access", "instruction_cost", "instruction_page_chase",
+    "instruction_pointer_chase", "instruction_startup", "loop_wait",
+    "sustained_memory", "wide_memory",
+}
+# First scaling value to receive a fresh job budget after the smaller cases
+# consumed most of the series budget in the v5.6.5 and v5.6.6 release runs.
+LARGE_CASE_START = {
+    "altis_raytracing": 512,
+    "mixbench": 192,
+    "parboil_sgemm": 1536,
+    "polybench_bicg": 32768,
+    "rodinia_hotspot": 512,
+    "rodinia_pathfinder": 500000,
+}
 # GitHub's limit for one matrix.
 MAX_JOBS = 256
 MAX_PARALLEL = 40
@@ -164,13 +182,22 @@ def matrix_rows(reference, benchmark):
 
 def matrix_jobs(reference, benchmark):
     """Group the selected series into the entries of one GitHub matrix."""
-    groups, small = [], {}
+    groups, small, fast = [], {}, {}
     for row in matrix_rows(reference, benchmark):
         series = reference["series"][row["id"]]
-        if not series.get("dedicated_job") and len(series["cases"]) <= SMALL_SERIES_CASES:
+        if series.get("dedicated_job"):
+            groups.append([row])
+        elif row["sample"] in FAST_SAMPLES:
+            fast.setdefault(row["sample"], []).append(row)
+        elif len(series["cases"]) <= SMALL_SERIES_CASES:
             small.setdefault(row["sample"], []).append(row)
         else:
             groups.append([row])
+    for rows in fast.values():
+        # Jobs with many cases per series need more headroom.
+        limit = 16 if any(len(reference["series"][r["id"]]["cases"]) > SMALL_SERIES_CASES
+                          for r in rows) else MAX_SMALL_SERIES_PER_JOB
+        groups.extend(rows[i:i + limit] for i in range(0, len(rows), limit))
     for rows in small.values():
         count = min(len(rows), max(BATCHES_PER_SAMPLE, math.ceil(len(rows) / MAX_SMALL_SERIES_PER_JOB)))
         groups += [rows[i::count] for i in range(count)]
@@ -178,11 +205,20 @@ def matrix_jobs(reference, benchmark):
     for rows in groups:
         first = rows[0]["id"]
         ids = f"series {first}" if len(rows) == 1 else f"{len(rows)} series from {first}"
-        jobs.append({
+        job = {
             "name": f"{', '.join(sorted({row['benchmark'] for row in rows}))} ({ids})",
             "sample": rows[0]["sample"],
             "series": " ".join(str(row["id"]) for row in rows),
-        })
+        }
+        series = reference["series"][first]
+        cutoff = LARGE_CASE_START.get(series["benchmark"])
+        if len(rows) == 1 and cutoff is not None:
+            sizes = [case["x"] for case in series["cases"]]
+            if sizes and min(sizes) < cutoff <= max(sizes):
+                for part in ("small", "large"):
+                    jobs.append({**job, "part": part, "name": f"{job['name']} {part}"})
+                continue
+        jobs.append(job)
     return jobs
 
 
@@ -542,9 +578,20 @@ def plan(reference, args):
     print("batches=" + json.dumps(matrix_batches(jobs), separators=(",", ":")))
 
 
+def select_series(reference, ids, part="all"):
+    selected = {i: reference["series"][i] for i in ids}
+    if part == "all":
+        return selected
+    (i,) = ids
+    series = selected[i]
+    cutoff = LARGE_CASE_START[series["benchmark"]]
+    cases = [case for case in series["cases"] if (case["x"] >= cutoff) == (part == "large")]
+    return {i: {**series, "cases": cases}}
+
+
 def sweep(reference, args):
     start = time.monotonic()
-    series_list = {i: reference["series"][i] for i in args.series}
+    series_list = select_series(reference, args.series, args.part)
     names = {series["benchmark"] for series in series_list.values()}
     # Every series of a benchmark declares the same definition.
     benchmarks = benchmark_definitions(
@@ -592,6 +639,7 @@ def main():
     run.add_argument("series", type=series_ids, help="space-separated series IDs")
     run.add_argument("binary", type=Path)
     run.add_argument("output", type=Path)
+    run.add_argument("--part", choices=("all", "small", "large"), default="all")
     run.add_argument("--run-key", required=True)
     for parser in (plan_parser, run):
         parser.add_argument("--version", required=True)

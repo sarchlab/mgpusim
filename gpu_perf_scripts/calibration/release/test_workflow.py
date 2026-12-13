@@ -46,6 +46,7 @@ from workflow import (
     run_key,
     run_series,
     series_ids,
+    select_series,
     sweep,
 )
 
@@ -631,7 +632,7 @@ class ReferenceTest(unittest.TestCase):
                 ])
         self.assertCountEqual(observed, wanted)
 
-    def test_full_plan_covers_every_series_once_across_matrices(self):
+    def test_full_plan_covers_every_case_once_across_matrices(self):
         reference = read_reference(V12_REFERENCES)
         jobs = matrix_jobs(reference, None)
         batches = matrix_batches(jobs)
@@ -639,8 +640,16 @@ class ReferenceTest(unittest.TestCase):
         self.assertGreater(len(batches), 1)
         self.assertEqual(sum(batch["parallel"] for batch in batches), 40)
         self.assertTrue(all(len(batch["jobs"]) <= MAX_JOBS for batch in batches))
-        ids = [i for batch in batches for job in batch["jobs"] for i in series_ids(job["series"])]
-        self.assertEqual(sorted(ids), list(range(10997)))
+        expected = Counter((i, case["case"]) for i, series in enumerate(reference["series"])
+                           for case in series["cases"])
+        actual = Counter()
+        for batch in batches:
+            for job in batch["jobs"]:
+                selected = select_series(reference, series_ids(job["series"]), job.get("part", "all"))
+                for i, series in selected.items():
+                    self.assertTrue(series["cases"])
+                    actual.update((i, case["case"]) for case in series["cases"])
+        self.assertEqual(actual, expected)
         self.assertLess(len(json.dumps(batches).encode("utf-16-le")), 1024**2)
         for job in jobs:
             self.assertEqual({reference["series"][i]["sample"] for i in series_ids(job["series"])},
@@ -648,6 +657,23 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(len({job["name"] for job in jobs}), len(jobs))
         output = json.dumps(jobs, separators=(",", ":"))
         self.assertLess(len(output.encode("utf-16-le")), 1024**2)
+
+    def test_fast_sample_pools_long_sweeps_but_keeps_dedicated_jobs(self):
+        row = {**SERIES, "sample": "instruction_cost", "cases": [None] * 20}
+        reference = {"series": [row] * 17 + [{**row, "dedicated_job": True}]}
+        jobs = matrix_jobs(reference, None)
+        self.assertCountEqual([series_ids(job["series"]) for job in jobs],
+                              [list(range(16)), [16], [17]])
+
+    def test_large_sgemm_starts_with_a_fresh_budget(self):
+        reference = read_reference(REFERENCES)
+        jobs = matrix_jobs(reference, "parboil_sgemm")
+        self.assertEqual([job["part"] for job in jobs], ["small", "large"])
+        cases = []
+        for job in jobs:
+            selected = select_series(reference, series_ids(job["series"]), job["part"])
+            cases.append([case["x"] for case in next(iter(selected.values()))["cases"]])
+        self.assertEqual((max(cases[0]), min(cases[1])), (1280, 1536))
 
     def test_small_series_are_dealt_to_batches_of_their_sample(self):
         def row(sample, cases, benchmark=None):
@@ -805,7 +831,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
     def test_the_series_clock_starts_before_the_run_is_opened(self):
-        args = Namespace(series=[0, 1], binary=Path("sample"), output=Path("out"), run_key="key",
+        args = Namespace(series=[0, 1], part="all", binary=Path("sample"), output=Path("out"), run_key="key",
                          version="v", revision="r")
         with (
             patch("workflow.time.monotonic", return_value=1000),
