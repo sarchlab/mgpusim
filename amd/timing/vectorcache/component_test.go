@@ -475,6 +475,35 @@ func TestScopeReadCombinesOnlyWithinOneInstruction(t *testing.T) {
 	r.take(bottom)
 }
 
+func TestScopeReadsCountMembersEvenWhenTheyShareALine(t *testing.T) {
+	r := newStoreBufferRig(t)
+	r.c.Spec.MaxInFlightRequests = 3
+	r.c.Spec.NumMSHREntries = 1
+	top, bottom := r.c.Ports.Top, r.c.Ports.Bottom
+	scope := func(inst, addr uint64) uint64 {
+		return r.send(top, vectorcacheprotocol.ScopeReadReq{Inst: inst,
+			Read: memprotocol.ReadReq{Address: addr, AccessByteSize: 64}}, 0)
+	}
+	a, b := scope(1, 0), scope(1, 64)
+	c, d := scope(2, 128), scope(3, 256)
+	// Two independent bypass requests can coexist with only one fill MSHR.
+	first, second := r.take(bottom), r.take(bottom)
+	r.step(4)
+	r.empty(bottom)
+	if next, ok := top.PeekIncoming(); !ok || next.ID != d {
+		t.Fatal("the fourth member must wait for a read slot")
+	}
+	line := bytes.Repeat([]byte{1}, 128)
+	r.data(first.ID, line)
+	r.dataIs(a, line[:64])
+	r.dataIs(b, line[64:])
+	third := r.take(bottom)
+	r.data(second.ID, line)
+	r.data(third.ID, line)
+	r.dataIs(c, line[:64])
+	r.dataIs(d, line[:64])
+}
+
 func TestScopedWriteWaitsForBothCopiesAcrossRestore(t *testing.T) {
 	for _, sharedFirst := range []bool{false, true} {
 		r := newCacheRig(t, 4, true)

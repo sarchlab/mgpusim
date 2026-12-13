@@ -321,7 +321,7 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 	if c.Spec.BankLatency != 13 {
 		t.Errorf("%s: vector L1 bank latency = %d cycles, want 13", c.Name(), c.Spec.BankLatency)
 	}
-	if s := c.Spec; s.MaxInFlightRequests != 512 || s.NumMSHREntries != 256 {
+	if s := c.Spec; s.MaxInFlightRequests != 352 || s.NumMSHREntries != 256 {
 		t.Errorf("%s: vector request slots %d, fills %d", c.Name(), s.MaxInFlightRequests, s.NumMSHREntries)
 	}
 	if s := c.Spec; s.StoreBufferEntries != 256 || s.SectorIssueInterval != 1 || s.StoreAcksPerCycle != 2 {
@@ -399,6 +399,9 @@ func TestMI300XConventionalVectorTiming(t *testing.T) {
 	for _, component := range p.sim.Components() {
 		if l1, ok := component.(*writethrough.Comp); ok && strings.Contains(l1.Name(), ".L1VCache[") {
 			checkMI300XVectorTags(t, l1.Spec, 85)
+			if l1.Spec.MaxInFlightRequests != 512 {
+				t.Errorf("%s: conventional read capacity = %d, want 512", l1.Name(), l1.Spec.MaxInFlightRequests)
+			}
 		}
 		c, ok := component.(*cu.Comp)
 		if !ok {
