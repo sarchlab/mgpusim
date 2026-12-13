@@ -38,10 +38,26 @@ func newSharedWriters(t *testing.T, writers int) sharedWriters {
 	for die := range writers + 1 {
 		s.tops = append(s.tops, s.r.firstSlice(t, die).Ports.Top)
 	}
+	channels := map[messaging.RemotePort]int{}
 	for i := range sharedLines {
+		mall := s.r.cache[0].Spec.Bottom
+		port := mall.Find(s.address(i, 0))
+		if want := mall.Find(deviceBytes + uint64(i)*16*128); port != want {
+			t.Fatalf("line %d reaches %s, want original channel %s", i, port, want)
+		}
+		channels[port]++
 		for die := range writers {
+			s.r.requireSliceZero(t, die, s.address(i, die))
 			s.r.request(t, s.r.data, s.tops[die],
 				memprotocol.WriteReq{Address: s.address(i, die), Data: []byte{s.value(die)}})
+		}
+	}
+	if len(channels) != 8 {
+		t.Fatalf("shared lines reached %d MALL channels, want 8", len(channels))
+	}
+	for port, count := range channels {
+		if count != 8 {
+			t.Fatalf("%s received %d shared lines, want 8", port, count)
 		}
 	}
 	return s
@@ -60,7 +76,7 @@ func (r xcdReleaseRig) firstSlice(t *testing.T, die int) *writeback.Comp {
 }
 
 func (s sharedWriters) address(i, die int) uint64 {
-	return deviceBytes + uint64(i)*16*128 + uint64(die)*32
+	return sliceZeroLine(i) + uint64(die)*32
 }
 
 func (s sharedWriters) value(die int) byte { return byte(0xa0 + die) }
@@ -84,6 +100,7 @@ func (s sharedWriters) mustBeVisible(t *testing.T) {
 	t.Helper()
 	for die, top := range s.tops {
 		for i := range sharedLines {
+			s.r.requireSliceZero(t, die, s.address(i, 0))
 			rsp := s.r.request(t, s.r.data, top, memprotocol.ReadReq{Address: s.address(i, 0), AccessByteSize: 128})
 			got := rsp.(memprotocol.DataReadyRsp).Data
 			for writer := range s.writers {

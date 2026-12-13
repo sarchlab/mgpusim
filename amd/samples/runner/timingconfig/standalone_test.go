@@ -329,6 +329,9 @@ func checkTextureCache(t *testing.T, c *vectorcache.Comp) {
 			c.Name(), s.StoreBufferEntries, s.SectorIssueInterval, s.StoreAcksPerCycle)
 	}
 	// One port per set: four cycles for a stored line, two for a line read around the cache.
+	if !c.Spec.NTReadReturnPipeline || !c.Spec.SetPortTemporalMiss {
+		t.Errorf("%s: missing NT return pipeline or allocating-read set turn", c.Name())
+	}
 	if s := c.Spec; s.NumSets != 4 || s.SetPortStoreCycles != 4 || s.SetPortReadCycles != 2 {
 		t.Errorf("%s: %d sets, set port %d cycles per stored line and %d per bypass read",
 			c.Name(), s.NumSets, s.SetPortStoreCycles, s.SetPortReadCycles)
@@ -366,19 +369,25 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 	}
 }
 
+func expectedMI300XTexture() cu.TextureSpec {
+	return cu.TextureSpec{
+		WideQuads:        true,
+		StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
+		TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+		L1ReadBanks: 8, L1ReadReplayCycles: 5,
+		ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
+		FairIssue: true, StoreDataLatency: 8, StoreDataSerial: true, StoreLanesPerBeat: 4,
+		StoreReply: true, StoreNoticeLatency: 24,
+		StoreBufferEntries: 256, StoreSectorInterval: 1, StoreAcksPerCycle: 2,
+		SetPortStoreCycles: 4, SetPortReadCycles: 2,
+		SetPortTemporalMiss: true, NTReadReturnPipeline: true,
+	}
+}
+
 func checkTextureWiring(t *testing.T, c *cu.Comp, mi300x bool) {
 	t.Helper()
 	if mi300x {
-		want := cu.TextureSpec{
-			WideQuads:        true,
-			StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
-			TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
-			L1ReadBanks: 8, L1ReadReplayCycles: 5,
-			ReadNoticeAfterHandoff: 76, ReadNoticeAfterFirstWrite: 24, ReadNoticeAfterLastWrite: 4, ExtraWordHalfCycles: 3,
-			FairIssue: true, StoreDataLatency: 8, StoreDataSerial: true, StoreLanesPerBeat: 4,
-			StoreReply: true, StoreNoticeLatency: 24,
-			StoreBufferEntries: 256, StoreSectorInterval: 1, StoreAcksPerCycle: 2,
-			SetPortStoreCycles: 4, SetPortReadCycles: 2}
+		want := expectedMI300XTexture()
 		if c.Spec.Texture != want || len(c.Ports.StoreData) != 1 || c.Spec.StoreDataTarget == "" ||
 			c.Ports.StoreData[0].Connection() == nil || len(c.Ports.VectorBatch) != 1 ||
 			c.Ports.VectorBatch[0].Connection() == nil ||
@@ -492,6 +501,7 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		{"L1ICache", 6, 4, 64 * mem.KB}, {"L1SCache", 6, 4, 16 * mem.KB}, {"L1VCache", 7, 64, 32 * mem.KB},
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
+	checkMALLReadPolicy(t, p)
 	var adapters, banks, links int
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
@@ -527,6 +537,27 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 	}
 }
 
+func checkMALLReadPolicy(t *testing.T, p standaloneGPU) {
+	t.Helper()
+	malls := 0
+	for _, comp := range p.sim.Components() {
+		c, ok := comp.(*writethrough.Comp)
+		if !ok {
+			continue
+		}
+		mall := strings.Contains(c.Name(), ".MALL[")
+		if mall {
+			malls++
+		}
+		if c.Spec.DiscardNonTemporalFills != mall {
+			t.Errorf("%s: DiscardNonTemporalFills = %v, want %v", c.Name(), c.Spec.DiscardNonTemporalFills, mall)
+		}
+	}
+	if malls != 128 {
+		t.Errorf("%d MALL caches, want 128", malls)
+	}
+}
+
 func checkPrivateL2(t *testing.T, c *writeback.Comp) {
 	t.Helper()
 	if tags := c.Spec.TagBanks; tags.NumBanks != 1 || tags.PortsPerBank != 1 {
@@ -536,9 +567,10 @@ func checkPrivateL2(t *testing.T, c *writeback.Comp) {
 		t.Errorf("%s: L2 rate %d, bank latency %d, same-line write-hit interval %d",
 			c.Name(), c.Spec.Freq, c.Spec.BankLatency, c.Spec.SameLineWriteHitInterval)
 	}
-	if got := c.Spec.SetIndexing; got.Mapping != cache.SetMappingModulo || got.LineStride != 16 {
-		t.Errorf("%s: want slice-local modulo indexing across 16 L2 banks, got %+v", c.Name(), got)
+	if !c.Spec.InsertNonTemporalAtLRU {
+		t.Errorf("%s: expected low-priority non-temporal insertion", c.Name())
 	}
+	checkFoldedSets(t, c)
 	for channel := range 128 {
 		want := fmt.Sprintf("%s.IOD[%d].HBM[%d].MALL[%d].MALLInterface.Top",
 			strings.Split(c.Name(), ".XCD[")[0], channel%4, channel/64, channel/4%16)

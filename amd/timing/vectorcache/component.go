@@ -38,6 +38,12 @@ type Spec struct {
 	// for a non-temporal line read. Zero leaves that kind of access off the port.
 	SetPortStoreCycles int
 	SetPortReadCycles  int
+	// SetPortTemporalMiss lets an allocating read use one read turn.
+	// A resident hit uses none. Merged reads share the original turn.
+	SetPortTemporalMiss bool
+	// NTReadReturnPipeline charges the bank response latency after a bypass
+	// has received its lower response and completed its set turn.
+	NTReadReturnPipeline bool
 }
 
 func (s Spec) ByteSize() uint64 { return uint64(s.NumSets) * uint64(s.NumWays) << s.Log2BlockSize }

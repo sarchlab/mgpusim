@@ -8,7 +8,7 @@ import (
 )
 
 // Each directory set has one port for the lines it does not serve from a
-// resident copy: the lines of a store and the lines read around the cache. The
+// resident copy: the lines of a store, non-temporal reads and optional temporal fills. The
 // port takes them in the order of their directory issue, one at a time, while
 // the lower cache works on the same access. An access is answered upward once
 // both are done.

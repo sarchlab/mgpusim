@@ -38,16 +38,7 @@ func (m *pipeline) step(now uint64) bool {
 		}
 		progress = true
 	}
-	for i := range c.State.Active {
-		t := &c.State.Active[i]
-		if t.Phase == bankQueue {
-			m.startBank(t, now)
-			progress = true
-		} else if t.Phase == bank && t.ReadyAt <= now {
-			m.finishBank(t)
-			progress = true
-		}
-	}
+	progress = m.advanceBanks(now) || progress
 	lowerCredits := c.Spec.NumReqPerCycle
 	issued := m.issueMaintenance(now)
 	progress = issued > 0 || progress
@@ -68,6 +59,33 @@ func (m *pipeline) step(now uint64) bool {
 	}
 	admitted := m.admit(now)
 	return m.issueSectors(lowerCredits, now) || admitted || progress
+}
+
+func (m *pipeline) advanceBanks(now uint64) bool {
+	c := m.c
+	progress := false
+	for i := range c.State.Active {
+		t := &c.State.Active[i]
+		if t.Phase == bankQueue {
+			// An NT read can leave no earlier than the next response step. Wait
+			// until that step would also satisfy the set port before starting the
+			// return pipeline. A later L2 response needs no further port wait.
+			if t.NT && !t.Write {
+				if t.PortDoneAt > now+1 {
+					m.blocked(t, tasks.MilestoneKindHardwareResource, ".set_port")
+					m.wake(t.PortDoneAt - 1)
+					continue
+				}
+				m.endWait(t)
+			}
+			m.startBank(t, now)
+			progress = true
+		} else if t.Phase == bank && t.ReadyAt <= now {
+			m.finishBank(t)
+			progress = true
+		}
+	}
+	return progress
 }
 
 func (m *pipeline) admit(now uint64) bool {
@@ -133,7 +151,13 @@ func (m *pipeline) issue(idx int, now uint64) bool {
 		return m.bypass(t, hit, now)
 	}
 	if !hit && !t.Write {
-		return m.miss(t)
+		if !m.miss(t) {
+			return false
+		}
+		if c.Spec.SetPortTemporalMiss {
+			m.takeSetPort(t, now)
+		}
+		return true
 	}
 	if hit {
 		b := m.block(t)
@@ -307,7 +331,10 @@ func (m *pipeline) queueBank(t *transaction) {
 	t.Phase = bankQueue
 }
 func (m *pipeline) startBank(t *transaction, now uint64) {
-	m.c.State.BankQueued[m.bankID(t)]--
+	// A bypass does not consume the queue of a particular way.
+	if !t.NT || t.Write {
+		m.c.State.BankQueued[m.bankID(t)]--
+	}
 	m.startWork(t, ".bank_pipeline")
 	// The bounded bank input queue is drained once per cycle. Fills arrive
 	// before this stage, while newly issued directory hits enter on the next tick.
@@ -328,7 +355,7 @@ func (m *pipeline) sendLower(t *transaction) bool {
 		msg.Payload = t.writeRequest()
 		msg.TrafficBytes += int(t.Size)
 	} else if t.NT && t.ScopeInst == 0 {
-		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Address, AccessByteSize: t.Size}
+		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Address, AccessByteSize: t.Size, NonTemporal: true}
 	} else {
 		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Line, AccessByteSize: 1 << c.Spec.Log2BlockSize}
 	}
@@ -388,7 +415,11 @@ func (m *pipeline) receiveData(t *transaction, data []byte) {
 		if uint64(len(data)) != t.Size {
 			panic("wrong NT read size")
 		}
+		// Keep the response data without allocating or selecting a vector L1 way.
 		t.Data, t.Phase = data, complete
+		if c.Spec.NTReadReturnPipeline {
+			t.Phase = bankQueue
+		}
 		return
 	}
 	if len(data) != 1<<c.Spec.Log2BlockSize {
@@ -406,6 +437,11 @@ func (m *pipeline) receiveData(t *transaction, data []byte) {
 		if r.Phase == mergedRead && r.Leader == t.Request.ID {
 			m.milestone(r, tasks.MilestoneKindData, ".fill")
 			off := r.Address - r.Line
+			// A merged reader shares the leader's port turn. The data
+			// can arrive before the set has finished servicing this line.
+			if t.ScopeInst == 0 {
+				r.PortDoneAt = t.PortDoneAt
+			}
 			r.Data, r.Phase = data[off:off+r.Size], complete
 		}
 	}
@@ -413,6 +449,10 @@ func (m *pipeline) receiveData(t *transaction, data []byte) {
 
 func (m *pipeline) finishBank(t *transaction) {
 	m.finishWork(t, ".bank_pipeline")
+	if t.NT && !t.Write {
+		t.Phase = complete
+		return
+	}
 	b := m.block(t)
 	store := m.c.Resources.Storage
 	off := t.Address - t.Line

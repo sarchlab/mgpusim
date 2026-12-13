@@ -64,7 +64,7 @@ func TestMI300XHostCopyDispatchAndReuse(t *testing.T) {
 
 func TestHostCopyPreservesNeighborAndUnrelatedLines(t *testing.T) {
 	r := newXCDReleaseRig(t)
-	const addr, hot = deviceBytes, deviceBytes + 16*128
+	const addr, hot = sliceZeroFrame, sliceZeroFrame + 128
 	for die := range r.cache {
 		r.read(t, die, addr)
 		r.read(t, die, hot)
