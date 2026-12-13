@@ -402,3 +402,35 @@ func TestPartialSectorPressureNamesIssuedAndFlagsUnsentMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestIssuedPrefixSurvivesRestoreAndOutOfOrderRetirement(t *testing.T) {
+	g := gomega.NewWithT(t)
+	s, c := testAT(t, DefaultSpec(), 8)
+	issue := func(c *Comp, addr uint64) messaging.Msg {
+		c.Ports.Top.Deliver(readGroup(c, addr))
+		modelingtest.Tick(c)
+		translatedReply(c, outgoing(t, c.Ports.Translation), 0x200000)
+		modelingtest.Tick(c)
+		return outgoing(t, c.Ports.Bottom)
+	}
+	first := issue(c, 0)
+	second := issue(c, 128)
+	g.Expect(c.State.IssuedPrefix).To(gomega.Equal(2))
+	path := filepath.Join(t.TempDir(), "issued.zip")
+	g.Expect(s.SaveCheckpoint(path)).To(gomega.Succeed())
+	restored, b := testAT(t, DefaultSpec(), 8)
+	g.Expect(restored.LoadCheckpoint(path)).To(gomega.Succeed())
+	g.Expect(b.State.IssuedPrefix).To(gomega.Equal(2))
+	memoryReply(b, second, 2)
+	modelingtest.Tick(b)
+	outgoing(t, b.Ports.Top)
+	g.Expect(b.State.IssuedPrefix).To(gomega.Equal(1))
+	third := issue(b, 256)
+	for _, req := range []messaging.Msg{first, third} {
+		memoryReply(b, req, 1)
+		modelingtest.Tick(b)
+		outgoing(t, b.Ports.Top)
+	}
+	g.Expect(b.State.IssuedPrefix).To(gomega.BeZero())
+	g.Expect(b.State.Groups).To(gomega.BeEmpty())
+}

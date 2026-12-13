@@ -12,6 +12,13 @@ import (
 type NTReadReq memprotocol.ReadReq
 type NTWriteReq memprotocol.WriteReq
 
+// ScopeReadReq bypasses resident L1 data. Only members of the same dynamic
+// instruction may share the lower read of a physical line.
+type ScopeReadReq struct {
+	Read memprotocol.ReadReq
+	Inst uint64
+}
+
 // StoreSectorBytes is the write-request granularity of the MI300X vector L1
 // egress. A cache configured with smaller blocks never combines across blocks.
 const StoreSectorBytes = 64
@@ -36,6 +43,7 @@ type SectorWriteReq struct {
 	Sectors     []StoreSector
 	Flush       bool
 	NonTemporal bool
+	ScopeInst   uint64
 }
 
 // FlushStoreMembers releases already-present bytes for the specified physical
@@ -44,7 +52,8 @@ type FlushStoreMembers struct{ IDs []uint64 }
 
 var Protocol = messaging.DefineProtocol(
 	messaging.RoleDef{Name: "requester", Sends: []any{
-		memprotocol.ReadReq{}, memprotocol.WriteReq{}, NTReadReq{}, NTWriteReq{}, SectorWriteReq{}, FlushStoreMembers{},
+		memprotocol.ReadReq{}, memprotocol.WriteReq{}, NTReadReq{}, NTWriteReq{}, ScopeReadReq{},
+		SectorWriteReq{}, FlushStoreMembers{},
 	}},
 	messaging.RoleDef{Name: "responder", Sends: []any{memprotocol.DataReadyRsp{}, memprotocol.WriteDoneRsp{}}},
 )

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/sim/naming"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 
@@ -211,13 +212,20 @@ func (r *reporter) injectCUCPIHook(s *simulation.Simulation) {
 	}
 }
 
+// MI300X names the memory-side caches by MALL channel. Exclude their
+// upstream line adapters, which do not perform cache lookups.
+func reportedCache(comp naming.Named) bool {
+	_, wt := comp.(*writethrough.Comp)
+	return wt || strings.Contains(comp.Name(), "Cache")
+}
+
 func (r *reporter) injectCacheLatencyTracer(s *simulation.Simulation) {
 	if !*reportAll && !*cacheLatencyReportFlag {
 		return
 	}
 
 	for _, comp := range s.Components() {
-		if strings.Contains(comp.Name(), "Cache") {
+		if reportedCache(comp) {
 			tracer := tracing.NewAverageTimeTracer(
 				func(task tasks.Task) bool {
 					return task.Kind == "req_in"
@@ -233,12 +241,12 @@ func (r *reporter) injectCacheLatencyTracer(s *simulation.Simulation) {
 }
 
 func (r *reporter) injectCacheHitRateTracer(s *simulation.Simulation) {
-	if !*reportAll && !*cacheLatencyReportFlag {
+	if !*reportAll && !*cacheLatencyReportFlag && !*cacheHitRateReportFlag {
 		return
 	}
 
 	for _, comp := range s.Components() {
-		if strings.Contains(comp.Name(), "Cache") {
+		if reportedCache(comp) {
 			tracer := newReportTagCounts()
 			r.cacheHitRateTracers = append(r.cacheHitRateTracers,
 				&cacheHitRateTracer{
