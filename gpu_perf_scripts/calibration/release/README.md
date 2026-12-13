@@ -910,3 +910,48 @@ python build_memory_level_bandwidth_reference.py \
   --collection-revision dbfa40e723bc28bf91cbc4e65515540f69af3989 \
   --output mi300x-memory-level-bandwidth.json.gz
 ```
+
+## L2 index probe
+
+The default MI300X reference includes nine series of 24 base counts for
+`l2_index_probe`. They cross `modulo`, `xor` and `spread` with `single`,
+`tile` and `tile_shifted`. Each case uses the median kernel duration
+from seven counter-free rocprofv3 traces of one work-item, following
+vector-add clock warmup. The simulator runs the same embedded gfx942
+object with verification. See the [sample](../../../amd/samples/l2_index_probe/)
+for the address patterns and physical-placement assumptions.
+
+Each of seven fresh processes ran the 216 configurations in manifest
+order, warming the clock and verifying the final offset and checksum
+for each case. The requested graphics clock range was 1,680–1,680 MHz.
+This setting does not measure the instantaneous frequency. The target
+dispatches come from rocprofv3 kernel traces. Neither HIP event durations
+nor counter passes enter the reference. The dispatch CSV pairs trace
+timestamps with expected offsets and checksums from the verified manifest.
+
+The collection used GPU Benchmarks `4c1f8aa5`. Its code object is identical
+to the checked-in CI build at `424bb319`. Rebuild the reference from the
+checked-in dispatch CSV in this directory.
+
+```bash
+python3 build_l2_index_probe_reference.py --revision 4c1f8aa54fb1ea855d242ffc377ed64abaa4802c
+```
+
+## L2 placement
+
+The default MI300X release adds four `l2_index_placement` series of 28
+base counts using the `l2_index_probe` executable. Each point reports
+one 65,537-step target dispatch. Seven independent allocations supply
+the median trace duration for each point. The CSV retains each slot, VA
+and scout gap. A small gap does not exclude a repetition.
+
+For each layout and cohort, replay the slot from the repetition with
+the median duration at 128 bases, sorting ties by repetition number.
+Hold that slot fixed for all 28 counts. This represents one relative
+placement per curve. Each median may draw from a different allocation,
+and the frame numbers on hardware remain unknown. See the
+[sample](../../../amd/samples/l2_index_probe/) for the mapping.
+
+```bash
+python3 build_l2_placement_reference.py --revision 71ddf4860dcbb538513e1c7db45ce7dc9ed75d64
+```
