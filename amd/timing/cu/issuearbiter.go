@@ -19,7 +19,6 @@ type IssueArbiter struct {
 	// fairVectorMem lets only the waiting wavefront that least recently issued
 	// a vector memory instruction issue the next one, on its SIMD's turn.
 	fairVectorMem bool
-	vectorTurn    waveHandle
 }
 
 // NewIssueArbiter returns a newly created IssueArbiter
@@ -38,15 +37,12 @@ func (a *IssueArbiter) Arbitrate(
 
 	wfToIssue := make([]*Wavefront, 0)
 	if a.rotation {
-		if a.fairVectorMem {
-			a.vectorTurn = a.fairVectorWave(wfPools)
-		}
-		return a.arbitratePool(wfPools[a.cu.servedSIMD()], wfToIssue)
+		return a.arbitratePool(wfPools, a.cu.servedSIMD(), wfToIssue)
 	}
 
 	for i := 0; i < len(wfPools); i++ {
 		simdID := (a.state().LastSIMD + i) % len(wfPools)
-		wfToIssue = a.arbitratePool(wfPools[simdID], wfToIssue)
+		wfToIssue = a.arbitratePool(wfPools, simdID, wfToIssue)
 	}
 
 	a.state().LastSIMD = (a.state().LastSIMD + 1) % len(wfPools)
@@ -65,9 +61,12 @@ const simdTurnVALUSlots = 2
 // ready one issues. With rotation, the VALU instructions share the VALU slots
 // of the SIMD's turn.
 func (a *IssueArbiter) arbitratePool(
-	wfPool *WavefrontPool,
+	wfPools []*WavefrontPool,
+	simdID int,
 	wfToIssue []*Wavefront,
 ) []*Wavefront {
+	wfPool := wfPools[simdID]
+	var vectorTurn waveHandle
 	typeMask := make([]bool, 7)
 	valuSlots := simdTurnVALUSlots
 	for _, handle := range wfPool.ids() {
@@ -90,8 +89,17 @@ func (a *IssueArbiter) arbitratePool(
 			}
 		}
 
+		// Only compare all SIMDs if this turn can issue vector memory.
+		if a.rotation && a.fairVectorMem && next.ExeUnit == insts.ExeUnitVMem {
+			if vectorTurn == 0 {
+				vectorTurn = a.fairVectorWave(wfPools)
+			}
+			if handle != vectorTurn {
+				continue
+			}
+		}
+
 		switch {
-		case a.rotation && a.fairVectorMem && next.ExeUnit == insts.ExeUnitVMem && handle != a.vectorTurn:
 		case next.ExeUnit == insts.ExeUnitSpecial:
 			wfToIssue = append(wfToIssue, wf)
 		case a.rotation && next.ExeUnit == insts.ExeUnitVALU:

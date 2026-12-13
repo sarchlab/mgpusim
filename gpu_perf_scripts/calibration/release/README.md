@@ -7,8 +7,8 @@ optional benchmark parameter limits a manual run to one benchmark.
 The `plan` job opens a run in the hosted calibration report and declares every
 selected benchmark and the run's total number of points (one per hardware
 launch), so the report counts points not yet written as queued. It also divides
-the fixed-parameter series into jobs: small series of the same sample share
-batch jobs, and every other series has its own job. Each job runs on one
+the fixed-parameter series into jobs. Short series can share a job, and
+long sweeps can run in two independent jobs. Each job runs on one
 standard Linux GitHub-hosted runner, with at most 40 jobs at once. A job runs
 its series in order, each with increasing scaling values, within a shared
 5.5-hour simulation budget. When the budget expires, the active simulation is
@@ -287,10 +287,15 @@ repetition or its repetitions disagree on the launch sequence.
 Each series has a `kind`, `micro` or `full`, which must be the same for every
 series of a benchmark. The report shows the kinds as two groups, "Micro
 benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. In the default v1.2 plan, the micro group contains 24
-benchmarks, 11,153 series and 47,199 dispatch points. The full group contains
-34 benchmarks, 110 series and 454,469 dispatch points from 2,039 configurations.
-The unfiltered release schedules 539 jobs in three matrices. The main tiered collection and the original loop-kernel
+benchmarks by default. The default v1.2 plan covers 55,171 configurations
+and 511,649 dispatch points across 843 jobs in four matrices.
+
+| Group | Benchmarks | Series | Configurations | Dispatch points |
+|---|---:|---:|---:|---:|
+| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Full | 34 | 110 | 2,039 | 454,469 |
+
+The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
 loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
@@ -298,12 +303,24 @@ In such a run of a micro benchmark the default summary is empty until its group
 is selected.
 
 The workflow concatenates the sources of the selected baseline in
-`REFERENCES` order. Series IDs are their positions in that list. A series
-with at most `SMALL_SERIES_CASES` cases shares a job with other small series of
-its sample. The planner distributes these round-robin, with at most 64
-small series per job. Every larger series has its own job. The release
-uses reusable workflows with at most 256 jobs per matrix and a shared
-limit of 40 parallel jobs.
+`REFERENCES` order. Series IDs are their positions in that list. The release
+uses at most 256 jobs per matrix and a shared limit of 40 parallel jobs.
+
+- Only series using the same sample share a job and its build. Series marked
+  `dedicated_job` are never pooled.
+- `FAST_SAMPLES` lists samples whose v5.6.5 jobs all succeeded in under
+  15 minutes each. For each such sample the planner groups all selected
+  non-dedicated series in order, with up to 64 series per job. If any of
+  those series has more than four cases, the limit drops to 16 for every
+  job in that pool. Other samples retain round-robin batching for series
+  of up to four cases, with at most 64 series per job.
+- For long sweeps that exhausted their budget in v5.6.5 or v5.6.6,
+  `LARGE_CASE_START` gives the first scaling value assigned to a second
+  job. For example, SGEMM sizes through 1280 run together, and sizes from
+  1536 up share a fresh 5.5 hours. Both jobs keep the original series ID.
+  This can increase total runner time. For a manual `run`, use `--part small`
+  or `--part large` only with a single split series ID. Omitting `--part`
+  runs all cases of the selected series.
 
 ### Wide and sustained vector memory collections
 

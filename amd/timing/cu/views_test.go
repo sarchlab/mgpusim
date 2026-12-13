@@ -344,3 +344,93 @@ func TestInstructionSelectionRejectsMissingAndForeignOwners(t *testing.T) {
 		t.Fatal("rejected selection changed canonical state")
 	}
 }
+
+func TestSlotViewsFollowReplacementAndRejectOldOccupants(t *testing.T) {
+	c := checkpointCU(t)
+	group := checkpointGroup(c)
+	wave := group.waves()[0]
+	handle := wave.handle
+	if n := testing.AllocsPerRun(100, func() {
+		_ = c.wave(handle).group()
+	}); n != 0 {
+		t.Fatalf("looking up a resident wave and group allocated %g times", n)
+	}
+
+	// Loading a different checkpoint can replace both UIDs without
+	// changing the slot or generation.
+	old := replaceCUState(t, c)
+	state := &c.comp.State.Waves[slotIndex(handle)]
+	state.ID = c.comp.NewID()
+	c.comp.State.Groups[group.slot].Raw.UID = c.comp.NewID()
+	current := c.wave(handle)
+	if current.UID != state.ID || current.group().UID != c.comp.State.Groups[group.slot].Raw.UID {
+		t.Fatal("lookup retained the previous checkpoint's occupant")
+	}
+	requireSlotPanic(t, func() { wave.PC() })
+	requireSlotPanic(t, func() { group.state() })
+
+	c.comp.State = old
+	if c.wave(handle).UID != wave.UID || c.wave(handle).group().UID != group.UID {
+		t.Fatal("rewinding to a previously used identity failed")
+	}
+	requireSlotPanic(t, func() { current.PC() })
+}
+
+func TestRegisterValueAccessMatchesByteAccess(t *testing.T) {
+	c := checkpointCU(t)
+	w := checkpointGroup(c).waves()[0]
+	w.execution().SIMDID = 1
+	w.execution().SRegOffset = 16
+	w.execution().VRegOffset = 32
+	const value uint64 = 0xfedcba9876543210
+	for _, op := range []*insts.Operand{
+		insts.NewSRegOperand(0, 1, 1), insts.NewSRegOperand(0, 2, 2),
+		insts.NewVRegOperand(0, 3, 1), insts.NewVRegOperand(0, 4, 2),
+	} {
+		size := op.RegCount * 4
+		data := insts.Uint64ToBytes(value)[:size]
+		w.WriteOperandBytes(op, 7, data)
+		got := w.ReadOperand(op, 7)
+		if !bytes.Equal(insts.Uint64ToBytes(got)[:size], data) || (size == 4 && got>>32 != 0) {
+			t.Fatalf("unexpected %d-byte value %#x", size, got)
+		}
+		saved := w.ReadOperandBytes(op, 7, size)
+		w.WriteOperand(op, 7, ^value)
+		if !bytes.Equal(saved, data) || !bytes.Equal(w.ReadOperandBytes(op, 7, size), insts.Uint64ToBytes(^value)[:size]) {
+			t.Fatal("writing an operand changed the previous read or wrote the wrong bytes")
+		}
+	}
+}
+
+// BenchmarkReadyVALUArbitration isolates a compute-heavy issue turn. Every
+// pool has ready waves, but none needs the cross-SIMD vector memory policy.
+func BenchmarkReadyVALUArbitration(b *testing.B) {
+	c := newTestComputeUnit("CU", nil)
+	for i := range numWfPools {
+		pool := NewWavefrontPool(c, i, c.comp.Spec.WfPoolSize)
+		c.WfPools = append(c.WfPools, pool)
+		for range 4 {
+			testAddWave(pool, readyWaveWithNext(insts.ExeUnitVALU))
+		}
+	}
+	a := NewIssueArbiter(c)
+	a.rotation = true
+	a.fairVectorMem = true
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(a.Arbitrate(c.WfPools)) != 1 {
+			b.Fatal("expected one slow VALU instruction")
+		}
+	}
+}
+
+func BenchmarkRegisterValueAccess(b *testing.B) {
+	c := newTestComputeUnit("CU", nil)
+	c.VRegFile = []RegisterFile{NewSimpleRegisterFile(16384, 256)}
+	w := checkpointGroup(c).waves()[0].operation()
+	reg := insts.NewVRegOperand(0, 3, 1)
+	b.ReportAllocs()
+	for b.Loop() {
+		w.WriteOperand(reg, 31, w.ReadOperand(reg, 31)+1)
+	}
+}
