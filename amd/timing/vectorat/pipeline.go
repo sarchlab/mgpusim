@@ -110,7 +110,7 @@ func (m *pipeline) arbitrate() bool {
 
 func (m *pipeline) sendTranslations(limit int) (sent int, blocked bool) {
 	c := m.c
-	for i := range c.State.Groups {
+	for i := c.State.IssuedPrefix; i < len(c.State.Groups); i++ {
 		g := &c.State.Groups[i]
 		for j := range g.Lookups {
 			q := &g.Lookups[j]
@@ -137,7 +137,7 @@ func (m *pipeline) receiveTranslation() bool {
 	if !ok {
 		return false
 	}
-	for i := range c.State.Groups {
+	for i := c.State.IssuedPrefix; i < len(c.State.Groups); i++ {
 		g := &c.State.Groups[i]
 		for j := range g.Lookups {
 			q := &g.Lookups[j]
@@ -170,7 +170,7 @@ func (m *pipeline) receiveTranslation() bool {
 func (m *pipeline) issueMemory() bool {
 	c := m.c
 	n := 0
-	for i := range c.State.Groups {
+	for i := c.State.IssuedPrefix; i < len(c.State.Groups); i++ {
 		g := &c.State.Groups[i]
 		if g.PayloadID != 0 {
 			// A translated but unpaired store still precedes later memory
@@ -195,8 +195,20 @@ func (m *pipeline) issueMemory() bool {
 			}
 			q.Phase = issued
 		}
+		if i == c.State.IssuedPrefix && g.allLookupsIssued() {
+			c.State.IssuedPrefix++
+		}
 	}
 	return n > 0
+}
+
+func (g *group) allLookupsIssued() bool {
+	for i := range g.Lookups {
+		if g.Lookups[i].Phase != issued {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *pipeline) sendMemory(s *slot, q *lookup) {
@@ -310,7 +322,8 @@ func (m *pipeline) retire() bool {
 			continue
 		}
 		replies := make([]messaging.Msg, len(g.Slots))
-		for j, s := range g.Slots {
+		for j := range g.Slots {
+			s := &g.Slots[j]
 			replies[j] = s.Reply
 			c.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.InTask, Kind: tasks.MilestoneKindNetworkBusy,
 				What: c.Ports.Top.Name()})
@@ -318,6 +331,9 @@ func (m *pipeline) retire() bool {
 		}
 		c.Ports.Top.Send(vectorbatch.Reply(c.NewID(), g.ID, replies))
 		c.TaskTracker().EndReqIn(g.InTask)
+		if i < c.State.IssuedPrefix {
+			c.State.IssuedPrefix--
+		}
 		c.State.Groups = slices.Delete(c.State.Groups, i, i+1)
 		return true
 	}
