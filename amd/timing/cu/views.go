@@ -12,7 +12,7 @@ import (
 type waveHandle = wavefront.Handle
 
 // Wavefront is an ID view. It never retains a pointer into component State.
-// Views are created for an operation; every accessor resolves the current State.
+// The view is shared. Every accessor resolves the current State.
 type Wavefront struct {
 	cu     *ComputeUnit
 	UID    uint64
@@ -43,8 +43,7 @@ func (wf *Wavefront) raw() *kernels.WavefrontValue {
 	return &wf.cu.comp.State.Groups[s.Group].Raw.Wavefronts[s.Index]
 }
 func (wf *Wavefront) group() *WorkGroup {
-	index := wf.state().Group
-	return &WorkGroup{cu: wf.cu, UID: wf.cu.comp.State.Groups[index].Raw.UID, slot: index}
+	return wf.cu.group(wf.state().Group)
 }
 func (wf *Wavefront) packet() *kernels.HsaKernelDispatchPacket { return wf.group().packet() }
 

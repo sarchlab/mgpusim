@@ -1,11 +1,13 @@
 package cu
 
 import (
+	"encoding/binary"
+	"log"
+	"math"
+
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
-	"log"
-	"math"
 )
 
 // operationWave is a call-local adapter. ALUs and coalescers must not retain it.
@@ -83,10 +85,41 @@ func (wf *operationWave) SetSCC(v byte) {
 	wf.value.SCC = v
 }
 
+// registerBytes borrows a single word or pair from a simple register file.
+// Only value reads and writes use the view. Byte-slice reads still return
+// independent storage, and custom files still receive RegisterAccess calls.
+func (wf *operationWave) registerBytes(op *insts.Operand, lane int) []byte {
+	reg := op.Register
+	if reg.ByteSize != 4 || op.RegCount < 0 || op.RegCount > 2 {
+		return nil
+	}
+
+	var file *SimpleRegisterFile
+	offset := wf.value.SRegOffset
+	switch {
+	case reg.IsVReg():
+		file, _ = wf.cu.VRegFile[wf.value.SIMDID].(*SimpleRegisterFile)
+		offset = wf.value.VRegOffset
+	case reg.IsSReg():
+		file, _ = wf.cu.SRegFile.(*SimpleRegisterFile)
+	}
+	if file == nil {
+		return nil
+	}
+	start := file.getRegOffset(reg, offset, lane)
+	return file.bytes()[start : start+4*max(1, op.RegCount)]
+}
+
 // ReadOperand reads the value of an operand using the RegFileAccessor
 func (wf *operationWave) ReadOperand(operand *insts.Operand, laneID int) uint64 {
 	switch operand.OperandType {
 	case insts.RegOperand:
+		if data := wf.registerBytes(operand, laneID); data != nil {
+			if len(data) == 4 {
+				return uint64(binary.LittleEndian.Uint32(data))
+			}
+			return binary.LittleEndian.Uint64(data)
+		}
 		waveOffset := wf.value.SRegOffset
 		if operand.Register.IsVReg() {
 			waveOffset = wf.value.VRegOffset
@@ -114,6 +147,15 @@ func (wf *operationWave) ReadOperand(operand *insts.Operand, laneID int) uint64 
 func (wf *operationWave) WriteOperand(operand *insts.Operand, laneID int, value uint64) {
 	if operand.OperandType != insts.RegOperand {
 		log.Panicf("Cannot write to non-register operand: %s", operand.String())
+	}
+
+	if data := wf.registerBytes(operand, laneID); data != nil {
+		if len(data) == 4 {
+			binary.LittleEndian.PutUint32(data, uint32(value))
+		} else {
+			binary.LittleEndian.PutUint64(data, value)
+		}
+		return
 	}
 
 	numBytes := operand.Register.ByteSize

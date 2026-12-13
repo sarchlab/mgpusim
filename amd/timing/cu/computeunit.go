@@ -31,6 +31,11 @@ type ComputeUnit struct {
 	decoded      map[decodeKey]*insts.Inst
 	WfPools      []*WavefrontPool
 
+	// Immutable identity views, never pointers into State. Each slot keeps
+	// only its last view, checked against the current occupant on lookup.
+	waveViews  []*Wavefront
+	groupViews []*WorkGroup
+
 	InFlightVectorMemAccessLimit int
 
 	Scheduler        Scheduler

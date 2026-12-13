@@ -64,12 +64,8 @@ func NewScheduler(
 
 // Run runs scheduler
 func (s *SchedulerImpl) Run() bool {
-	madeProgress := false
-	if s.scoreboardEnabled {
-		madeProgress = s.tickScoreboards() || madeProgress
-	}
-	madeProgress = s.EvaluateInternalInst() || madeProgress
-	madeProgress = s.DecodeNextInst() || madeProgress
+	madeProgress := s.EvaluateInternalInst()
+	madeProgress = s.decodeNextInst(s.scoreboardEnabled) || madeProgress
 	madeProgress = s.DoIssue() || madeProgress
 	if s.issueRotation {
 		s.wakeForIssueTurns()
@@ -125,57 +121,47 @@ func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
 	return false
 }
 
-func (s *SchedulerImpl) tickScoreboards() bool {
-	ticked := false
-	for _, wfPool := range s.cu.WfPools {
-		for _, handle := range wfPool.ids() {
-			wf := wfPool.cu.wave(handle)
-			if wf.scoreboard() != nil {
-				sb := wf.scoreboard()
-				if sb.AnyBusy() {
-					sb.Tick()
-					ticked = true
-				}
-			}
-		}
-	}
-	return ticked
+// DecodeNextInst decodes the next instruction of each ready wavefront.
+func (s *SchedulerImpl) DecodeNextInst() bool {
+	return s.decodeNextInst(false)
 }
 
-// DecodeNextInst checks
-func (s *SchedulerImpl) DecodeNextInst() bool {
+// Internal instructions do not consult the register scoreboard. Age the
+// counters during the decode walk, before arbitration checks hazards.
+func (s *SchedulerImpl) decodeNextInst(tickScoreboards bool) bool {
 	madeProgress := false
-	for _, wfPool := range s.cu.WfPools {
-		for _, handle := range wfPool.ids() {
-			wf := wfPool.cu.wave(handle)
-			if len(wf.execution().InstBuffer) == 0 {
-				wf.execution().InstBufferStartPC = wf.PC() &^ (s.cu.fetchUnitByteSize() - 1)
-				continue
-			}
-
-			if wf.execution().State != wavefront.WfReady {
-				continue
-			}
-
-			if wf.execution().ToIssueID != 0 {
-				continue
-			}
-
-			if !s.wfHasAtLeast4BytesInInstBuffer(wf) {
-				continue
-			}
-
-			inst, err := s.cu.Decoder.Decode(
-				wf.execution().InstBuffer[wf.PC()-wf.execution().InstBufferStartPC:])
-			s.mustBeSupported(wf, err)
-			if err == nil {
-				start := wf.PC() - wf.execution().InstBufferStartPC
-				next := InstructionState{ID: s.cu.comp.NewID(), PC: inst.PC,
-					Raw: append([]byte(nil), wf.execution().InstBuffer[start:start+uint64(inst.ByteSize)]...)}
-				s.cu.rememberInstruction(wf.handle, next)
-				wf.SetNextInstID(next.ID)
+	for _, pool := range s.cu.WfPools {
+		for _, handle := range pool.ids() {
+			wf := pool.cu.wave(handle)
+			wave := wf.state()
+			if tickScoreboards && wave.HasScoreboard && wave.Scoreboard.AnyBusy() {
+				wave.Scoreboard.Tick()
 				madeProgress = true
 			}
+
+			state := &wave.Execution
+			if len(state.InstBuffer) == 0 {
+				state.InstBufferStartPC = state.PC &^ (s.cu.fetchUnitByteSize() - 1)
+				continue
+			}
+			if state.State != wavefront.WfReady || state.ToIssueID != 0 {
+				continue
+			}
+
+			buf := state.InstBuffer[state.PC-state.InstBufferStartPC:]
+			if len(buf) < 4 {
+				continue
+			}
+			inst, err := s.cu.Decoder.Decode(buf)
+			if err != nil {
+				s.mustBeSupported(wf, err)
+				continue
+			}
+			next := InstructionState{ID: s.cu.comp.NewID(), PC: inst.PC,
+				Raw: append([]byte(nil), buf[:inst.ByteSize]...)}
+			s.cu.rememberInstruction(handle, next)
+			wf.SetNextInstID(next.ID)
+			madeProgress = true
 		}
 	}
 	return madeProgress
@@ -196,12 +182,6 @@ func (s *SchedulerImpl) mustBeSupported(wf *Wavefront, err error) {
 	log.Panicf("%s: failed to decode instruction at PC=0x%x: %v (bytes: %x)",
 		s.cu.comp.Name(), wf.PC(), err,
 		wf.execution().InstBuffer[start:start+uint64(unsupported.ByteSize)])
-}
-
-func (s *SchedulerImpl) wfHasAtLeast4BytesInInstBuffer(
-	wf *Wavefront,
-) bool {
-	return len(wf.execution().InstBuffer[wf.PC()-wf.execution().InstBufferStartPC:]) >= 4
 }
 
 // DoFetch function of the scheduler will fetch instructions from the
@@ -378,7 +358,7 @@ func (s *SchedulerImpl) getUnitToIssueTo(u insts.ExeUnit) SubComponent {
 // EvaluateInternalInst updates the status of the instruction being executed
 // in the scheduler.
 func (s *SchedulerImpl) EvaluateInternalInst() bool {
-	if s.state().Internal == nil {
+	if len(s.state().Internal) == 0 {
 		return false
 	}
 
@@ -387,7 +367,7 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 	// released holds the waves that left the list because their barrier
 	// opened while another wave of their work-group was evaluated.
 	released := make(map[waveHandle]bool)
-	newExecuting := make([]waveHandle, 0)
+	newExecuting := s.state().Internal[:0]
 	for _, id := range s.state().Internal {
 		if released[id] {
 			continue
