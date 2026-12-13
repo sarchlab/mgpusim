@@ -196,6 +196,8 @@ func MakeBuilder() Builder {
 			StoreReply: true, StoreNoticeLatency: 24,
 			StoreBufferEntries: 256, StoreSectorInterval: 1, StoreAcksPerCycle: 2,
 			SetPortStoreCycles: 4, SetPortReadCycles: 2,
+			SetPortTemporalMiss:  true,
+			NTReadReturnPipeline: true,
 		},
 		// KFD GC 9.4.3 cache topology reports 64 B for SQC and MALL,
 		// and 128 B for vector L1 and L2.
@@ -389,16 +391,24 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	router := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize,
 		RangeLow: b.memAddrOffset, RangeHigh: b.memAddrOffset + b.dramSize,
 		Fallback: messaging.RemotePort(name + ".RDMA.RDMARequestInside")}
+	sliceMasks := b.l2SliceMasks()
 	for die := range b.xcdL2 {
 		b.xcdL2[die] = router
+		b.xcdL2[die].XORMasks = sliceMasks
 	}
 	b.walkerL2 = router
+	if len(sliceMasks) > 0 {
+		// Preserve the walker's original three XCD bits above the
+		// four independently selected slice bits.
+		b.walkerL2.XORMasks = append(sliceMasks[:len(sliceMasks):len(sliceMasks)], 1<<4, 1<<5, 1<<6)
+	}
 	b.sharedMemory = router
 	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
 	b.writeDirectory = xcd.NewDirectory(b.simulation, name+".L2ReleaseDirectory", NumXCD,
 		1<<b.log2DataCacheLineSize, router.InterleavingSize).
 		WithPresence(1<<b.log2CacheLineSize, int(b.l2CacheSize>>b.log2DataCacheLineSize))
 
+	b.writeDirectory.SetSliceXORMasks(sliceMasks)
 	b.l1TLBAddressMapper = &mem.AddressMapper{}
 
 	// Build order is bottom-up so the mappers the shader arrays snapshot at
@@ -808,22 +818,61 @@ func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.Re
 	return link.Ports.Top.AsRemote()
 }
 
+// Model the default MI300X geometry only. Keep other cache sizes,
+// stripe widths and line sizes on the established indexing policy.
+func (b *Builder) pairedL2() bool {
+	return b.log2DataCacheLineSize == 7 && b.log2MemoryBankInterleavingSize == 7 && b.l2CacheSize == 4*mem.MB
+}
+
+// A physical 128-byte line number uses at most 57 bits. The low
+// stripe bit distinguishes the halves of a 256-byte pair.
+func (b *Builder) l2SliceMasks() []uint64 {
+	if !b.pairedL2() {
+		return nil
+	}
+	masks := make([]uint64, 4)
+	for i := range masks {
+		for bit := i + 1; bit < 57; bit += 7 {
+			masks[i] |= 1 << bit
+		}
+	}
+	return masks
+}
+
+func (b *Builder) l2SetIndexing() cache.SetIndexing {
+	if b.log2MemoryBankInterleavingSize != b.log2DataCacheLineSize {
+		return cache.SetIndexing{Mapping: cache.SetMappingHash}
+	}
+	if !b.pairedL2() {
+		return cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: l2SlicesPerXCD}
+	}
+	// Mix the 128-byte half with A18, A25 and higher bits. Fold seven
+	// page bits at a time, rotating only the first three tag bits.
+	masks := make([]uint64, 7)
+	masks[0] = 1
+	for bit := 11; bit < 57; bit += 7 {
+		masks[0] |= 1 << bit
+	}
+	for i, first := range [...]int{13, 14, 12, 15, 16, 17} {
+		masks[i+1] = 1<<(5+i) | 1<<first
+		for bit := 19 + i; bit < 57; bit += 7 {
+			masks[i+1] |= 1 << bit
+		}
+	}
+	return cache.SetIndexing{Mapping: cache.SetMappingXOR, XORMasks: masks}
+}
+
 func (b *Builder) buildL2Caches() {
 	byteSize := b.l2CacheSize / l2SlicesPerXCD
 
 	spec := writeback.DefaultSpec()
-	// With one line per stripe, consecutive lines within a slice are
-	// l2SlicesPerXCD global lines apart. Wider stripes keep the default hash.
-	if b.log2MemoryBankInterleavingSize == b.log2DataCacheLineSize {
-		spec.SetIndexing = cache.SetIndexing{
-			Mapping:    cache.SetMappingModulo,
-			LineStride: l2SlicesPerXCD,
-		}
-	}
 	spec.Freq = b.l2Freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
+	spec.SetIndexing = b.l2SetIndexing()
+	spec.InsertNonTemporalAtLRU = true
+
 	spec.NumMSHREntries = 512
 	spec.NumReqPerCycle = 64
 	spec.DirectoryWidth = spec.NumReqPerCycle
@@ -854,7 +903,7 @@ func (b *Builder) buildL2Caches() {
 		b.buildPrivateL2(die, spec)
 	}
 	// The package GMMU consistently accesses each PTE through the same
-	// physical L2 slice. Adjacent stripes spread the walker's accesses across
+	// physical L2 slice. Upper stripe bits spread the walker's accesses across
 	// XCDs while preserving the same slice index used by each local L1.
 	for n := range NumXCD * l2SlicesPerXCD {
 		b.walkerL2.Destinations = append(b.walkerL2.Destinations, b.xcdL2[n/l2SlicesPerXCD].Destinations[n%l2SlicesPerXCD])
@@ -927,6 +976,7 @@ func (b *Builder) buildMALL() {
 	if b.log2MemoryBankInterleavingSize == b.log2CacheLineSize+1 {
 		spec.SetIndexing = cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: uint64(2 * b.numMemoryBank)}
 	}
+	spec.DiscardNonTemporalFills = true
 	spec.BankLatency = b.mallBankLatency
 	spec.DirLatency = 2
 	spec.MaxInFlightRequests = 512

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 )
@@ -20,16 +21,16 @@ import (
 // and the XCDs that filled or wrote the line. Ports and geometry are wiring;
 // the write set and the presence sets are checkpointed.
 type Directory struct {
-	mu                sync.Mutex
-	name              string
-	lineBytes, stripe uint64
-	sectorBytes       uint64
-	writers           map[messaging.RemotePort]int
-	control           [][]messaging.RemotePort
-	modified          map[uint64]uint64
-	sectors           map[uint64]uint64
-	holders           []presence
-	external          bool
+	mu          sync.Mutex
+	name        string
+	lineBytes   uint64
+	sectorBytes uint64
+	writers     map[messaging.RemotePort]int
+	control     []mem.AddressMapper
+	modified    map[uint64]uint64
+	sectors     map[uint64]uint64
+	holders     []presence
+	external    bool
 }
 
 const externalWriter = uint64(1) << 63
@@ -49,12 +50,23 @@ func NewDirectory(s *sim.Simulation, name string, dies int, lineBytes, stripe ui
 	if dies < 1 || dies > 63 || lineBytes == 0 || stripe < lineBytes {
 		panic("invalid XCD write-set geometry")
 	}
-	d := &Directory{name: name, lineBytes: lineBytes, stripe: stripe, sectorBytes: lineBytes,
-		writers: make(map[messaging.RemotePort]int), control: make([][]messaging.RemotePort, dies),
+	d := &Directory{name: name, lineBytes: lineBytes, sectorBytes: lineBytes,
+		writers: make(map[messaging.RemotePort]int), control: make([]mem.AddressMapper, dies),
 		modified: make(map[uint64]uint64), sectors: make(map[uint64]uint64),
 		holders: make([]presence, dies)}
+	for die := range d.control {
+		d.control[die].InterleavingSize = stripe
+	}
 	s.RegisterResource(d)
 	return d
+}
+
+// SetSliceXORMasks applies the data-side stripe selector to
+// invalidations. Configure this before registering the control ports.
+func (d *Directory) SetSliceXORMasks(masks []uint64) {
+	for die := range d.control {
+		d.control[die].XORMasks = slices.Clone(masks)
+	}
 }
 
 // WithPresence sets the size of a written sector (the lower memory's line)
@@ -78,7 +90,7 @@ func (d *Directory) Name() string { return d.name }
 // AddSlice registers private L2 slices in address-interleave order within each XCD.
 func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
 	d.AddWriter(die, writePort)
-	d.control[die] = append(d.control[die], control)
+	d.control[die].Destinations = append(d.control[die].Destinations, control)
 }
 
 // AddWriter associates a local publication port with the XCD whose private
@@ -101,10 +113,10 @@ func (d *Directory) ValidateControlPorts(ports []messaging.RemotePort) error {
 		unmatched[port] = true
 	}
 	for die, controls := range d.control {
-		if len(controls) == 0 {
-			return fmt.Errorf("XCD %d has no registered L2 control ports", die)
+		if err := controls.Validate(); err != nil {
+			return fmt.Errorf("XCD %d L2 control ports: %w", die, err)
 		}
-		for _, port := range controls {
+		for _, port := range controls.Destinations {
 			if !unmatched[port] {
 				return fmt.Errorf("XCD %d L2 control port %q has no distinct matching CP port", die, port)
 			}
@@ -182,8 +194,8 @@ func (d *Directory) Take() Release {
 		New: make([]int, len(d.control)), Peer: make([]int, len(d.control))}
 	for address, writers := range d.modified {
 		sectors := bits.OnesCount64(d.sectors[address])
-		for die, slices := range d.control {
-			port := slices[address/d.stripe%uint64(len(slices))]
+		for die, router := range d.control {
+			port := router.Find(address)
 			release.Stale[port] = append(release.Stale[port], address)
 			earlier, held := d.holders[die].remove(address)
 			switch {

@@ -38,6 +38,12 @@ type Spec struct {
 	// for a non-temporal line read. Zero leaves that kind of access off the port.
 	SetPortStoreCycles int
 	SetPortReadCycles  int
+	// SetPortTemporalMiss lets an allocating read use one read turn.
+	// A resident hit uses none. Merged reads share the original turn.
+	SetPortTemporalMiss bool
+	// NTReadReturnPipeline charges the bank response latency after a bypass
+	// has received its lower response and completed its set turn.
+	NTReadReturnPipeline bool
 }
 
 func (s Spec) ByteSize() uint64 { return uint64(s.NumSets) * uint64(s.NumWays) << s.Log2BlockSize }
@@ -128,7 +134,7 @@ func (s *State) Initialize(c *Comp) {
 	if uint64(v.NumSets) > ((^uint64(0) >> v.Log2BlockSize) / uint64(v.NumWays)) {
 		panic("vector L1 capacity overflows uint64")
 	}
-	if err := v.SetIndexing.Validate(); err != nil {
+	if err := v.SetIndexing.ValidateForGeometry(v.NumSets, 1<<v.Log2BlockSize); err != nil {
 		panic(err)
 	}
 	if err := v.Bottom.Validate(); err != nil {

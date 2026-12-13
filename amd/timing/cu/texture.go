@@ -69,9 +69,13 @@ type TextureSpec struct {
 	// instruction and SetPortReadCycles on a non-temporal line read.
 	SetPortStoreCycles int `json:"set_port_store_cycles"`
 	SetPortReadCycles  int `json:"set_port_read_cycles"`
-	TDLatency          int `json:"td_latency"`
-	BatchWidth         int `json:"batch_width"`     // maximum cache-line requests in an envelope
-	WritebackWidth     int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+	// SetPortTemporalMiss charges allocating read misses the same read service.
+	SetPortTemporalMiss bool `json:"set_port_temporal_miss"`
+	// NTReadReturnPipeline applies the vector read response delay to bypasses.
+	NTReadReturnPipeline bool `json:"nt_read_return_pipeline"`
+	TDLatency            int  `json:"td_latency"`
+	BatchWidth           int  `json:"batch_width"`     // maximum cache-line requests in an envelope
+	WritebackWidth       int  `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
 }
 
 func (s TextureSpec) modelsReadCompletion() bool {
