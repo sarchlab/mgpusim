@@ -1,5 +1,47 @@
 # MI300X memory-level bandwidth calibration
 
+## Single-CU read window at the MALL capacity boundary
+
+For one workgroup of four waves reading with SC1 and burst 32,
+reducing the vector L1 window to 352 members changes the 320 MiB
+bandwidth error from +33.89% to -0.0021%. At 256 MiB it stays
+at +0.76%. The baseline is `bccc3050` from #451.
+
+| L1 read slots | 256 MiB GB/s | Error | 320 MiB GB/s | Error |
+|---|---:|---:|---:|---:|
+| Hardware | 106.7488 | | 79.8629 | |
+| 512 | 107.5630 | +0.763% | 106.9293 | +33.891% |
+| 384 | 107.5631 | +0.763% | 87.1211 | +9.088% |
+| 352 | 107.5630 | +0.763% | 79.8612 | -0.002% |
+| 320 | 107.5630 | +0.763% | 72.6011 | -10.002% |
+
+Each bandwidth is two working sets divided by the difference between
+the verified four-pass and two-pass dispatch durations. The hardware
+uses the median of seven runs at each pass count. The table reports
+signed symmetric error, 100 × (sim − hardware) / min(sim, hardware).
+
+An aligned packed dwordx4 read uses two slots per 128-byte line. SC1
+bypasses the L1 fill path, so reducing the 256 fill MSHRs alone would
+leave this stream unchanged. In the 384-slot probe, cold traffic held
+almost all 24 KiB of useful data in flight at about 87 GB/s. That
+implies about 282 ns of residence and about 352 slots at the measured
+79.86 GB/s. The 352-slot setting applies to all MI300X TA/TD reads.
+
+At 352 slots, the simulator recorded over 99.99% MALL read hits at
+256 MiB and 0.00% at 320 MiB in the final sweep of the four-pass
+runs. Active L1 ticks averaged 308.1 and 352.0 members, respectively.
+A full L1 blocked no admissions at 256 MiB and blocked 3,349,502
+attempts at 320 MiB. Retries count separately. The ROB
+never rejected a batch for lack of space. The probes saw
+at most 13 L2 MSHRs per slice, 4 parent requests per MALL interface
+and 8 MALL MSHRs per slice, well below their configured capacities of
+512, 1,024 and 512. These observations use read-only counter overlays.
+
+The window is fitted to two points. The physical queue location,
+other access patterns and multi-CU behavior remain unverified.
+
+## Earlier calibration in #451
+
 This is an incomplete calibration against the 1680 MHz cap MI300X VF
 reference. Across the experiments, 25 verified pairs cover
 11 distinct points. On the timing code at `7f02407f`, 5 of

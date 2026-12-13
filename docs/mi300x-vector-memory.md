@@ -85,7 +85,11 @@ same L2 bank pipeline before the waiting readers receive their data.
 A dirty victim requires another bank visit for eviction. The L2
 calibration therefore also affects dependent reads served by MALL or HBM.
 
-The vector L1 allows 512 outstanding read members and 256 line fills.
+On the TA/TD path, each CU's vector L1 admits 352 read members. The
+256 fill MSHRs are separate. A packed dwordx4 stream can have 22 KiB
+in these slots. Each four-lane quad occupies one slot until L1 sends
+its reply, even if two quads share a single 128-byte request to L2.
+The CU and vector ROB each retain their 512-member limit.
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
 request. A device-scope store updates the private L2 and publishes its

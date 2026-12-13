@@ -653,9 +653,13 @@ func (b *Builder) connectL1TLBToL2TLB() {
 func (b *Builder) buildSAs() {
 	// The conventional vector path includes the address and return timing in
 	// its calibrated L1 delay. TA/TD model those stages explicitly.
-	l1vBankLatency := 85
+	l1vBankLatency, l1vReadSlots := 85, 512
 	if b.texture != (cu.TextureSpec{}) {
 		l1vBankLatency = 13
+		// A packed dwordx4 read uses one slot for each 64 B quad, even
+		// when two quads share a 128 B request. Model a 22 KiB window
+		// for this stream. SC1 reads bypass the separate fill MSHRs.
+		l1vReadSlots = 352
 	}
 
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
@@ -688,10 +692,7 @@ func (b *Builder) buildSAs() {
 		WithCUMemPipelineBufferSize(64).
 		WithMaxCoalescingPenalty(3).
 		WithL1VCacheSize(32*mem.KB).
-		// A packed wide read contributes two 64 B quad requests per 128 B
-		// fill. Allow one outstanding fill per line and both readers, up to
-		// the 512 member slots of the vector ROB. These are model capacities.
-		WithL1VReadCapacity(512, 256).
+		WithL1VReadCapacity(l1vReadSlots, 256).
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
