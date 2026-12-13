@@ -955,3 +955,24 @@ and the frame numbers on hardware remain unknown. See the
 ```bash
 python3 build_l2_placement_reference.py --revision 71ddf4860dcbb538513e1c7db45ce7dc9ed75d64
 ```
+
+### Historical MI300X groups
+
+The v5.3.2 and v5.3.4 reports originally put every benchmark into one
+`mi300x` group. To give their project cards and trends the v5.4.0 split,
+run the one-time repair from this directory with psycopg 3 installed.
+Set `CALIBRATION_REPORT_ADMIN_DSN` to a database connection with the required
+write access. The normal ingest login cannot change finished reports.
+
+```sh
+python3 align_legacy_groups.py           # preview recorded point counts
+python3 align_legacy_groups.py --apply   # update both reports in one transaction
+```
+
+Only `full` contributes to the project headline. The run's Overview can
+still show both groups. New group IDs keep previously cached comparisons
+separate. Links scoped to the old group should be recreated. The run URLs,
+observations, progress, finish times and state stay unchanged. The tool
+rejects unknown benchmarks or unexpected layouts and skips an already
+split report. Neither release CI nor merging the tool applies the repair.
+The underlying hardware references still differ between releases.
