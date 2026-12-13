@@ -936,3 +936,22 @@ checked-in dispatch CSV in this directory.
 ```bash
 python3 build_l2_index_probe_reference.py --revision 4c1f8aa54fb1ea855d242ffc377ed64abaa4802c
 ```
+
+## L2 placement
+
+The default MI300X release adds four `l2_index_placement` series of 28
+base counts using the `l2_index_probe` executable. Each point reports
+one 65,537-step target dispatch. Seven independent allocations supply
+the median trace duration for each point. The CSV retains each slot, VA
+and scout gap. A small gap does not exclude a repetition.
+
+For each layout and cohort, replay the slot from the repetition with
+the median duration at 128 bases, sorting ties by repetition number.
+Hold that slot fixed for all 28 counts. This represents one relative
+placement per curve. Each median may draw from a different allocation,
+and the frame numbers on hardware remain unknown. See the
+[sample](../../../amd/samples/l2_index_probe/) for the mapping.
+
+```bash
+python3 build_l2_placement_reference.py --revision 71ddf4860dcbb538513e1c7db45ce7dc9ed75d64
+```

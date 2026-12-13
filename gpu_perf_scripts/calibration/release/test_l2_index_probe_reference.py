@@ -40,6 +40,8 @@ class ProbeTests(unittest.TestCase):
                     continue
                 for index in job["series"].split():
                     row = reference["series"][int(index)]
+                    if row["benchmark"] != SAMPLE:
+                        continue
                     self.assertEqual((row["axis"], len(row["cases"])), ("base_count", 24))
                     p = row["parameters"]
                     for case in row["cases"]:
