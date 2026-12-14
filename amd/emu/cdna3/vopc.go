@@ -3,6 +3,7 @@ package cdna3
 import (
 	"log"
 	"math"
+	"math/bits"
 
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -11,6 +12,10 @@ import (
 //nolint:gocyclo,funlen
 func (u *ALU) runVOPC(state emu.InstEmuState) {
 	inst := state.Inst()
+	if inst.IsSdwa {
+		compareByte(state)
+		return
+	}
 	switch inst.Opcode {
 	// f32 special comparisons
 	case 0x10:
@@ -800,4 +805,23 @@ func (u *ALU) runVCmpSigned64(state emu.InstEmuState) {
 		}
 	}
 	state.SetVCC(vcc)
+}
+
+func compareByte(state emu.InstEmuState) {
+	i := state.Inst()
+	shift := bits.TrailingZeros32(uint32(i.Src0Sel))
+	eq := i.Opcode == 0xaa || i.Opcode == 0xca
+	var mask uint64
+	for active := state.EXEC(); active != 0; active &= active - 1 {
+		lane := bits.TrailingZeros64(active)
+		a := state.ReadOperand(i.Src0, lane) >> shift & 255
+		b := state.ReadOperand(i.Src1, lane)
+		if i.Opcode == 0xaa || i.Opcode == 0xad {
+			b &= 0xffff
+		}
+		if (a == b) == eq {
+			mask |= 1 << lane
+		}
+	}
+	state.WriteOperand(i.Dst, 0, mask)
 }

@@ -20,6 +20,16 @@ func (u *ALU) runSOP1(state emu.InstEmuState) {
 		u.runSNOTU32(state)
 	case 8:
 		u.runSBREVB32(state)
+	case 12, 13:
+		src := state.ReadOperand(inst.Src0, 0)
+		if inst.Opcode == 12 {
+			src = uint64(uint32(src))
+		}
+		state.WriteOperand(inst.Dst, 0, uint64(bits.OnesCount64(src)))
+		state.SetSCC(0)
+		if src != 0 {
+			state.SetSCC(1)
+		}
 	case 16, 17:
 		u.runSFF1(state)
 	case 23:

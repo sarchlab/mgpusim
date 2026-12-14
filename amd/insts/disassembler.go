@@ -520,6 +520,13 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	inst.Data = NewVRegOperand(bits, bits, 0)
 
 	switch inst.Opcode {
+	case 66:
+		if inst.Segment != 2 {
+			return fmt.Errorf("unsupported atomic segment %d", inst.Segment)
+		}
+		if !inst.GlobalLevelCoherent {
+			inst.Dst = nil
+		}
 	case 21, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93:
 		inst.Data.RegCount = 2
 		inst.Dst.RegCount = 2
@@ -596,7 +603,37 @@ func (d *Disassembler) decodeSOPP(inst *Inst, buf []byte) error {
 	return nil
 }
 
+// CDNA3 unsigned equality with a byte selected from src0, a full
+// vector src1 and an explicit SGPR pair destination.
+func decodeSDWACompare(inst *Inst, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("incomplete VOPC SDWA")
+	}
+	lo, hi := binary.LittleEndian.Uint32(buf), binary.LittleEndian.Uint32(buf[4:])
+	dst := int(hi >> 8 & 127)
+	switch inst.Opcode {
+	case 0xaa, 0xad, 0xca, 0xcd:
+	default:
+		return fmt.Errorf("unsupported VOPC SDWA opcode %#x", inst.Opcode)
+	}
+	if hi&0xfffc8000 != 0x06008000 || dst > 100 || dst%2 != 0 {
+		return fmt.Errorf("unsupported VOPC SDWA modifiers %#x", hi)
+	}
+	a, b := int(hi&255), int(lo>>9&255)
+	inst.IsSdwa = true
+	inst.ByteSize = 8
+	inst.Dst = NewSRegOperand(dst, dst, 2)
+	inst.Src0 = NewVRegOperand(a, a, 1)
+	inst.Src1 = NewVRegOperand(b, b, 1)
+	inst.Src0Sel = SDWASelectByte0 << ((hi >> 16 & 3) * 8)
+	inst.Src1Sel = SDWASelectDWord
+	return nil
+}
+
 func (d *Disassembler) decodeVOPC(inst *Inst, buf []byte) error {
+	if d.IsCDNA3 && binary.LittleEndian.Uint32(buf)&511 == 249 {
+		return decodeSDWACompare(inst, buf)
+	}
 	bytes := binary.LittleEndian.Uint32(buf)
 	inst.Src0, _ = getOperand(uint16(extractBits(bytes, 0, 8)))
 	if inst.Src0.OperandType == LiteralConstant {
@@ -878,7 +915,7 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 		switch inst.Opcode {
 		case 54, 120:
 			inst.Dst.Accumulator = true
-		case 21:
+		case 0, 21:
 			inst.Data.Accumulator = true
 		case 48:
 			inst.Dst.Accumulator = true

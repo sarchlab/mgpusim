@@ -14,7 +14,7 @@ func decodeRowDPP(inst *Inst, lo uint32, buf []byte) error {
 	hi := binary.LittleEndian.Uint32(buf[4:])
 	ctrl := uint16(hi >> 8 & 511)
 	mov := inst.FormatType == VOP1 && inst.Opcode == 1
-	binaryOp := inst.FormatType == VOP2 && (inst.Opcode == 1 || inst.Opcode == 11 || inst.Opcode == 20)
+	binaryOp := inst.FormatType == VOP2 && (inst.Opcode == 1 || inst.Opcode == 11 || inst.Opcode == 20 || inst.Opcode == 52)
 	shift := ctrl >= 0x101 && ctrl <= 0x12f && ctrl&15 != 0
 	mirrorOrBroadcast := ctrl >= 0x140 && ctrl <= 0x143
 	valid := ctrl < 0x100 || shift || mirrorOrBroadcast || ctrl&0x1f0 == 0x150

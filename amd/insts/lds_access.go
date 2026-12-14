@@ -56,7 +56,7 @@ func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 	case 62, 63: // Lane permutations return one word without modifying LDS.
 		a.Bytes = 4
 		return a
-	case 13, 21, 48, 54:
+	case 0, 13, 21, 48, 54:
 		a.Bytes = 4
 	case 14, 55:
 		a.Bytes, stride = 4, 4
