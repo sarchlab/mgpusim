@@ -130,8 +130,11 @@ func (d BufferDescriptor) BufferAccess(w bufferOperands, inst *Inst, lane int) (
 		}
 		return addr, 4
 	}
-	if d[1]&0xbfff0000 != 0 || d[3]&((1<<23)|(3<<19)) != 0 {
-		panic("unsupported structured or swizzled OFFEN resource")
+	// MI300 ISA, raw buffer range checking: with IDXEN, ADD_TID and
+	// swizzling clear the offset and record count are bytes, even if
+	// the resource also specifies a nonzero stride.
+	if d[1]&(1<<31) != 0 || d[3]&((1<<23)|(3<<19)) != 0 {
+		panic("unsupported swizzled, ADD_TID or user VM OFFEN resource")
 	}
 	off := uint64(uint32(w.ReadOperand(inst.Addr, lane))) + uint64(inst.Offset0)
 	if off >= uint64(d[2]) {

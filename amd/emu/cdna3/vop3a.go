@@ -125,6 +125,9 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVFMACF32(state)
 	case 493:
 		runPermute(state)
+	case 650: // v_writelane_b32 ignores EXEC
+		lane := int(state.ReadOperand(inst.Src1, 0) & 63)
+		state.WriteOperand(inst.Dst, lane, state.ReadOperand(inst.Src0, 0))
 	case 668, 669:
 		runSignedAddSub(state)
 	case 308:

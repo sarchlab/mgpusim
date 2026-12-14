@@ -50,3 +50,12 @@ func TestDSPermute(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteLaneIgnoresExec(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	w.run(t, 0xd28a0001, 0x00016ebc) // v_writelane_b32 v1, 60, 55
+	if w.VRegValue(55, 1) != 60 || w.VRegValue(0, 1) != 0 || w.EXEC() != 1 {
+		t.Fatal("incorrect writelane or mask")
+	}
+}
