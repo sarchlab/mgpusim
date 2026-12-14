@@ -1099,6 +1099,8 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"v_ldexp_f64", 644, FormatTable[VOP3a], 0, ExeUnitVALU, 64, 64, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_cmp_eq_u64", 18, FormatTable[SOPC], 0, ExeUnitScalar, 0, 64, 64, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_cmp_lg_u64", 19, FormatTable[SOPC], 0, ExeUnitScalar, 0, 64, 64, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_cmpst_rtn_b32", 48, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_add_f32", 21, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read2st64_b64", 120, FormatTable[DS], 0, ExeUnitLDS, 128, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read2st64_b32", 56, FormatTable[DS], 0, ExeUnitLDS, 64, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_write_b64", 77, FormatTable[DS], 0, ExeUnitLDS, 0, 64, 0, 0, 0})

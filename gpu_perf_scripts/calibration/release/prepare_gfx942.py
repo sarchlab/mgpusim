@@ -1,0 +1,35 @@
+"""Fetch a pinned archive of the sample's original MI300X code objects."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+
+RELEASE = "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1"
+DIGESTS = {
+    "rocblas": "33917cf09d85410efd726818be7b50df19ca91dda8c753da0002e03e768a86fa",
+    "miopen": "4324ffc90e08831b2016e86b567ec01a3e79c83aaa74c79d1a0122f4f07f76a6",
+    "rocfft": "41d13dd5fa96667f2970960d45edf65c6a7e292e6b7068f9936a2beeccdfd6b0",
+    "rocsparse": "ecf80f2083784cc195ca6fa05b9c000440c8af407cdf61c9a3bcfad0d2d861cd",
+}
+
+
+def prepare(sample, folder, env):
+    expected = DIGESTS[sample]
+    archive = folder / f"{sample}-10.2-gfx942.tar.gz"
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", archive, f"{RELEASE}/{archive.name}"], check=True)
+    with archive.open("rb") as file:
+        if hashlib.file_digest(file, "sha256").hexdigest() != expected:
+            raise ValueError(f"Wrong SHA256 for {archive.name}")
+    dest = folder / "gfx942"
+    dest.mkdir()
+    subprocess.run(["tar", "-xzf", archive, "-C", dest], check=True)
+    with env.open("a") as file:
+        print(f"{sample.upper()}_CATALOG={dest}", file=file)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sample", choices=DIGESTS)
+    prepare(parser.parse_args().sample, Path(os.environ["RUNNER_TEMP"]), Path(os.environ["GITHUB_ENV"]))

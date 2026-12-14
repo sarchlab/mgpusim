@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// decodeRowDPP accepts unmodified wave64 rows, with all rows enabled.
+// decodeRowDPP accepts wave64 DPP operations without operand modifiers.
 func decodeRowDPP(inst *Inst, lo uint32, buf []byte) error {
 	if len(buf) < 8 {
 		return fmt.Errorf("incomplete DPP instruction")
@@ -18,8 +18,9 @@ func decodeRowDPP(inst *Inst, lo uint32, buf []byte) error {
 	shift := ctrl >= 0x101 && ctrl <= 0x12f && ctrl&15 != 0
 	mirrorOrBroadcast := ctrl >= 0x140 && ctrl <= 0x143
 	valid := ctrl < 0x100 || shift || mirrorOrBroadcast || ctrl&0x1f0 == 0x150
+	inst.DPPRowMask = uint8(hi >> 28)
 	inst.DPPBankMask = uint8(hi >> 24 & 15)
-	if (!mov && !binaryOp) || hi&0xf0f60000 != 0xf0000000 || !valid || inst.DPPBankMask == 0 {
+	if (!mov && !binaryOp) || hi&0x00f60000 != 0 || !valid || inst.DPPBankMask == 0 {
 		return fmt.Errorf("unsupported DPP opcode or control %#x/%#x", lo, hi)
 	}
 	inst.DPPControl = ctrl
@@ -49,7 +50,7 @@ func rowDPPString(i *Inst) string {
 		op := map[uint16]string{0x10: "shl", 0x11: "shr", 0x12: "ror", 0x15: "newbcast"}[i.DPPControl>>4]
 		s += fmt.Sprintf(" row_%s:%d", op, ctrl&15)
 	}
-	s += fmt.Sprintf(" row_mask:0xf bank_mask:0x%x", i.DPPBankMask)
+	s += fmt.Sprintf(" row_mask:0x%x bank_mask:0x%x", i.DPPRowMask, i.DPPBankMask)
 	if i.DPPBound {
 		s += " bound_ctrl:1"
 	}

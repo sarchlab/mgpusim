@@ -319,8 +319,7 @@ func (p *InstPrinter) sopkString(i *Inst) string {
 
 func (p *InstPrinter) dsString(i *Inst) string {
 	s := i.InstName + " "
-	switch i.Opcode {
-	case 54, 55, 56, 57, 58, 59, 60, 118, 119, 120, 254, 255:
+	if i.Dst != nil {
 		s += i.Dst.String() + ", "
 	}
 
@@ -335,7 +334,7 @@ func (p *InstPrinter) dsString(i *Inst) string {
 	}
 
 	switch i.Opcode {
-	case 13, 54, 254, 255:
+	case 13, 21, 48, 54, 254, 255:
 		if i.Offset0 > 0 {
 			s += fmt.Sprintf(" offset:%d", i.Offset0)
 		}

@@ -20,7 +20,7 @@ func extractBits(number uint32, lo uint8, hi uint8) uint32 {
 }
 
 func extractBit(number uint32, bitPosition uint8) uint32 {
-	return number & uint32(bitPosition)
+	return number >> bitPosition & 1
 }
 
 func (f *Format) retrieveOpcode(firstFourBytes uint32) Opcode {
@@ -873,8 +873,17 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 		dstBits := int(extractBits(bytesHi, 24, 31))
 		inst.Dst = NewVRegOperand(dstBits, dstBits, 1)
 		d.setRegCountFromWidth(inst.Dst, inst.DSTWidth)
-		if d.IsCDNA3 && (inst.Opcode == 54 || inst.Opcode == 120) && extractBits(bytesLo, 25, 25) != 0 {
+	}
+	if d.IsCDNA3 && extractBit(bytesLo, 25) != 0 {
+		switch inst.Opcode {
+		case 54, 120:
 			inst.Dst.Accumulator = true
+		case 21:
+			inst.Data.Accumulator = true
+		case 48:
+			inst.Dst.Accumulator = true
+			inst.Data.Accumulator = true
+			inst.Data1.Accumulator = true
 		}
 	}
 	return nil

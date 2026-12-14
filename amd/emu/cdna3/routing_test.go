@@ -135,3 +135,72 @@ func TestSwizzleModes(t *testing.T) {
 		}
 	}
 }
+
+func TestDPPBroadcastRowMask(t *testing.T) {
+	w := newMatrixWave()
+	for lane := range 64 {
+		w.WriteOperand(insts.NewVRegOperand(0, 0, 1), lane, uint64(lane+1))
+	}
+	// row_bcast:15 row_mask:0xa enables rows 1 and 3. Lanes in
+	// disabled rows still supply values to active destinations.
+	w.run(t, 0x7e0202fa, 0xaf014200)
+	for lane := range 64 {
+		want := [4]uint32{0, 16, 0, 48}[lane/16]
+		if got := w.VRegValue(lane, 1); got != want {
+			t.Fatal(lane, got, want)
+		}
+	}
+}
+
+func TestSigned64VOPC(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(7)
+	w.WriteOperand(insts.NewVRegOperand(0, 2, 2), 0, 1<<63)
+	w.WriteOperand(insts.NewVRegOperand(0, 2, 2), 2, 1<<33)
+	// Signed zero compared with INT64_MIN, zero and 2^33.
+	w.run(t, 0x7dc20402, 0)
+	if w.VCC() != 4 {
+		t.Fatal(w.VCC())
+	}
+	w.run(t, 0x7dcc0402, 0)
+	if w.VCC() != 3 {
+		t.Fatal(w.VCC())
+	}
+}
+
+func TestLDSAtomicUpdates(t *testing.T) {
+	for _, acc := range []uint32{0, 1} {
+		w := newMatrixWave()
+		w.SetEXEC(7)
+		lds := make([]byte, 20)
+		lds[16] = 7
+		w.alu.SetLDS(lds)
+		data := insts.NewVRegOperand(0, 2, 1)
+		val := insts.NewVRegOperand(0, 3, 1)
+		data.Accumulator = acc != 0
+		val.Accumulator = acc != 0
+		for lane := range 3 {
+			w.WriteOperand(data, lane, 7)
+			w.WriteOperand(val, lane, uint64(10+lane))
+		}
+		w.WriteOperand(insts.NewVRegOperand(0, 0, 1), 2, 4)
+		// Compare 7 and replace at offset 16. Lane 0 succeeds, lane 1
+		// observes the updated value, lane 2 is out of bounds.
+		w.run(t, 0xd8600010|acc<<25, 0x01030200)
+		if w.current.GDS || lds[16] != 10 || w.current.Dst.Accumulator != (acc != 0) {
+			t.Fatal(acc, lds, w.current.Dst)
+		}
+		for lane, want := range []uint64{7, 10, 0} {
+			if got := w.ReadOperand(w.current.Dst, lane); got != want {
+				t.Fatal(lane, got, want)
+			}
+		}
+		w.SetEXEC(3)
+		w.WriteOperand(data, 0, f32bits(1.5))
+		w.WriteOperand(data, 1, f32bits(-2))
+		w.run(t, 0xd82a0000|acc<<25, 0x00000200)
+		if lds[3] != 0xbf || lds[2]|lds[1]|lds[0] != 0 {
+			t.Fatal(lds)
+		}
+	}
+}

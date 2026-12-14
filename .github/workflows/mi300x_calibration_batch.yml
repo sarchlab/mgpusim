@@ -57,39 +57,12 @@ jobs:
           python -m pip install zstandard==0.23.0
           python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
           echo "HIPBLASLT_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
-      - name: Prepare the pinned rocBLAS gfx942 code objects
-        if: matrix.job.sample == 'rocblas'
+      - name: Prepare the pinned library gfx942 archives
+        if: contains(fromJSON('["rocblas","miopen","rocfft","rocsparse"]'), matrix.job.sample)
         shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o kernels.tar.gz \
-            https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/rocblas-10.2-gfx942.tar.gz
-          echo '33917cf09d85410efd726818be7b50df19ca91dda8c753da0002e03e768a86fa  kernels.tar.gz' | sha256sum --check
-          mkdir gfx942
-          tar -xzf kernels.tar.gz -C gfx942
-          echo "ROCBLAS_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
-      - name: Prepare the pinned MIOpen gfx942 code objects
-        if: matrix.job.sample == 'miopen'
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o kernels.tar.gz \
-            https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/miopen-10.2-gfx942.tar.gz
-          echo '4324ffc90e08831b2016e86b567ec01a3e79c83aaa74c79d1a0122f4f07f76a6  kernels.tar.gz' | sha256sum --check
-          mkdir gfx942
-          tar -xzf kernels.tar.gz -C gfx942
-          echo "MIOPEN_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
-      - name: Prepare the pinned rocFFT gfx942 code objects
-        if: matrix.job.sample == 'rocfft'
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o kernels.tar.gz \
-            https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/rocfft-10.2-gfx942.tar.gz
-          echo '41d13dd5fa96667f2970960d45edf65c6a7e292e6b7068f9936a2beeccdfd6b0  kernels.tar.gz' | sha256sum --check
-          mkdir gfx942
-          tar -xzf kernels.tar.gz -C gfx942
-          echo "ROCFFT_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
+        env:
+          SAMPLE: ${{ matrix.job.sample }}
+        run: python3 gpu_perf_scripts/calibration/release/prepare_gfx942.py "$SAMPLE"
       - name: Prepare the pinned AITER gfx942 code object
         if: startsWith(matrix.job.sample, 'aiter_')
         shell: bash
