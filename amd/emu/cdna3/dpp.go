@@ -6,8 +6,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 )
 
-// A negative index selects an out-of-bound lane. Row broadcasts cross
-// the 16-lane or 32-lane reduction boundary only into the upper half.
+// A negative index selects an out-of-bound lane. MI300 ISA table 93
+// defines row_bcast:15 for every row after the first, including row 2.
 func dppSource(c uint16, lane int) int {
 	n := int(c & 15)
 	switch {
@@ -27,8 +27,8 @@ func dppSource(c uint16, lane int) int {
 		return lane ^ 15
 	case c == 0x141:
 		return lane ^ 7
-	case c == 0x142 && lane&16 != 0:
-		return lane&^31 + 15
+	case c == 0x142 && lane >= 16:
+		return (lane &^ 15) - 1
 	case c == 0x143 && lane >= 32:
 		return 31
 	case c >= 0x150:

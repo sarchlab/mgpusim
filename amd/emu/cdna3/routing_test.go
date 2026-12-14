@@ -33,6 +33,9 @@ func TestTokenRouting(t *testing.T) {
 	}
 	w.SetEXEC(1)
 	w.run(t, 0xd2890004, 0x00017f04) // readlane ignores EXEC
+	if w.current.Src2 != nil || w.current.SRC2Width != 0 {
+		t.Fatal("readlane decoded a third input")
+	}
 	if w.SRegValue(4) != 63 {
 		t.Fatal("readlane")
 	}
@@ -85,5 +88,50 @@ func TestRoutingCompares(t *testing.T) {
 	w.run(t, 0xd1110009, 0x0000109f)
 	if w.VRegValue(0, 9) != 0xffffffff {
 		t.Fatal("signed shift")
+	}
+}
+
+func TestPreviousRowBroadcast(t *testing.T) {
+	w := newMatrixWave()
+	v := insts.NewVRegOperand(0, 4, 1)
+	for lane := range 64 {
+		w.WriteOperand(v, lane, uint64(lane+1))
+	}
+	w.run(t, 0x7e0802fa, 0xff014204) // v4 <- v4 row_bcast:15 bound_ctrl:0
+	for lane := range 64 {
+		want := uint32(lane / 16 * 16)
+		if lane < 16 {
+			want = uint32(lane + 1)
+		}
+		if got := w.VRegValue(lane, 4); got != want {
+			t.Fatal(lane, got, want)
+		}
+	}
+	w.SetEXEC(1 << 32)
+	w.run(t, 0x7e0802fa, 0xff014204) // source 31 is inactive, preserve destination
+	if w.VRegValue(32, 4) != 32 {
+		t.Fatal("inactive source overwrote destination")
+	}
+	w.run(t, 0x7e0802fa, 0xff094204) // bound_ctrl:1 supplies zero
+	if w.VRegValue(32, 4) != 0 {
+		t.Fatal("inactive source did not yield zero")
+	}
+}
+
+func TestSwizzleModes(t *testing.T) {
+	w := newMatrixWave()
+	for lane := range 64 {
+		w.WriteOperand(insts.NewVRegOperand(0, 4, 1), lane, uint64(lane+1))
+	}
+	w.run(t, 0xd87a801b, 0x04000004) // reverse each quad in place
+	for lane := range 64 {
+		if got := w.VRegValue(lane, 4); got != uint32((lane^3)+1) {
+			t.Fatal(lane, got)
+		}
+	}
+	for _, high := range []byte{0xc0, 0xdf, 0xe0, 0xff} {
+		if _, err := w.decoder.Decode([]byte{0, high, 0x7a, 0xd8, 4, 0, 0, 4}); err == nil {
+			t.Fatalf("accepted rotate/FFT offset %#x00", high)
+		}
 	}
 }

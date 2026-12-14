@@ -842,6 +842,10 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 	inst.Offset0 = extractBits(bytesLo, 0, 7)
 	inst.Offset1 = extractBits(bytesLo, 8, 15)
 	d.combineDSOffsets(inst)
+	// gfx942 offsets >= 0xc000 select rotate or FFT, not a quad swizzle.
+	if d.IsCDNA3 && inst.Opcode == 61 && inst.Offset0 >= 0xc000 {
+		return fmt.Errorf("unsupported DS_SWIZZLE_B32 rotate or FFT offset %#x", inst.Offset0)
+	}
 
 	gdsBit := extractBit(bytesLo, 16)
 	if gdsBit != 0 {
