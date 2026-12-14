@@ -125,7 +125,7 @@ class DatabaseTest(unittest.TestCase):
             patch("builtins.print"),
             tempfile.TemporaryDirectory() as folder,
         ):
-            sweep(reference, Namespace(series=series, binary=Path("sample"), output=Path(folder),
+            sweep(reference, Namespace(series=series, part="all", binary=Path("sample"), output=Path(folder),
                                        run_key=key, version=version, revision="sha"))
 
     def finalize(self, key, result):
@@ -226,6 +226,26 @@ class DatabaseTest(unittest.TestCase):
                WHERE r.key = %s AND o.state = 'failed'""", key)
         self.assertLessEqual(len(reason.encode()), 1000)
         self.assertTrue(failed["reason"].startswith(reason[:-1]))
+
+    def test_sparse_and_explicit_parameters_keep_separate_plots(self):
+        # Same kernel, block size, scaling values and launch indices. Only
+        # the later collection records which sweep produced its measurements.
+        legacy, current = example(16), example(16)
+        current["parameters"]["sweep"] = "cache_lines"
+        reference = {"series": [legacy, current]}
+        tag = f"test-{uuid.uuid4().hex[:12]}"
+        with patch("builtins.print") as output:
+            plan(reference, Namespace(benchmark=None, tag=tag, run_id="1", version=tag, revision="sha"))
+        key = dict(c.args[0].split("=", 1) for c in output.call_args_list)["run_key"]
+        for index in (0, 1):
+            self.run_sweep(reference, key, [index], [COMPLETE] * 3, tag)
+        self.finalize(key, "success")
+        self.assertEqual(self.values(key), (6, 6))
+        self.assertCountEqual(
+            self.query("""SELECT pl.params FROM cr.plots pl JOIN cr.runs r ON r.id = pl.run_id
+                          WHERE r.key = %s""", key),
+            [({"block_size": 16, "sweep": "(unspecified)"},), ({"block_size": 16, "sweep": "cache_lines"},)],
+        )
 
     def test_strided_access_pairs_historical_symbol(self):
         measured = measured_strided_access_series()
