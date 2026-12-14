@@ -711,6 +711,10 @@ func (u *ALU) runVADDU32(state emu.InstEmuState) {
 		}
 		src0 := uint32(state.ReadOperand(inst.Src0, i))
 		src1 := uint32(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src0+src1))
+		sum := src0 + src1
+		if inst.Clamp && sum < src0 {
+			sum = math.MaxUint32
+		}
+		state.WriteOperand(inst.Dst, i, uint64(sum))
 	}
 }

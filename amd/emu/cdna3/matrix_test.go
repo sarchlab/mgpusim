@@ -1,0 +1,133 @@
+package cdna3
+
+import (
+	"encoding/binary"
+	"math"
+	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/emu"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
+)
+
+// Decode actual gfx942 words and use the emulator's register file, including
+// aliasing between differently sized operands.
+type matrixWave struct {
+	*emu.Wavefront
+	decoder *insts.Disassembler
+	alu     *ALU
+	current *insts.Inst
+}
+
+func (w *matrixWave) Inst() *insts.Inst { return w.current }
+
+func newMatrixWave() *matrixWave {
+	co := &insts.KernelCodeObject{KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{ComputePgmRsrc3: 11, WIVgprCount: 56}}
+	w := &matrixWave{Wavefront: emu.NewWavefront(&kernels.Wavefront{CodeObject: co}),
+		alu: NewALU(nil), decoder: insts.NewDisassembler()}
+	w.decoder.IsCDNA3 = true
+	w.SetEXEC(^uint64(0))
+	return w
+}
+
+func (w *matrixWave) run(t *testing.T, lo, hi uint32) {
+	t.Helper()
+	buf := binary.LittleEndian.AppendUint32(nil, lo)
+	inst, err := w.decoder.Decode(binary.LittleEndian.AppendUint32(buf, hi))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.current = inst
+	w.alu.Run(w)
+}
+
+func TestMatrixMultiplyAccumulate(t *testing.T) {
+	w := newMatrixWave()
+	// A is a scaled identity, B has a distinct value in each position.
+	for lane := range 64 {
+		var a, b uint64
+		for j := range 4 {
+			k, col := lane/16*4+j, lane%16
+			if k == col {
+				a |= uint64(0xc000) << (16 * j)
+			}
+			b |= uint64(float32ToFloat16(float32(16*k+col))) << (16 * j)
+		}
+		w.WriteOperand(insts.NewVRegOperand(0, 14, 2), lane, a)
+		w.WriteOperand(insts.NewVRegOperand(0, 6, 2), lane, b)
+		w.WriteOperand(insts.NewVRegOperand(0, 8, 1), lane, f32bits(3))
+	}
+	for j := range 4 {
+		w.run(t, 0xd3d94000+uint32(j), 0x18000108)
+	}
+	w.run(t, 0xd3cd8000, 0x04020d0e)
+	got := insts.NewInstPrinter(nil).Print(w.Inst())
+	if got != "v_mfma_f32_16x16x16_f16 a[0:3], v[14:15], v[6:7], a[0:3]" {
+		t.Fatal(got)
+	}
+	for j := range 4 {
+		w.run(t, 0xd3d8400c, 0x18000100+uint32(j))
+		for lane := range 64 {
+			row, col := lane/16*4+j, lane%16
+			got := math.Float32frombits(w.VRegValue(lane, 12))
+			if want := float32(3 - 2*(16*row+col)); got != want || w.VRegValue(lane, j) != 0 {
+				t.Fatalf("D[%d,%d]=%g want %g or VGPR clobber", row, col, got, want)
+			}
+		}
+	}
+}
+
+func TestGFX942ScalarAndVectorSetup(t *testing.T) {
+	w := newMatrixWave()
+	w.SetSCC(1)
+	for src, want := range map[uint64]uint32{0: 0xffffffff, 0x80000000: 31, 12: 2} {
+		w.WriteOperand(insts.NewSRegOperand(0, 60, 1), 0, src)
+		w.run(t, 0xbebc103c, 0)
+		if w.SRegValue(60) != want || w.SCC() != 1 {
+			t.Fatalf("s_ff1 %#x", src)
+		}
+	}
+	w.SetPC(0x800)
+	w.WriteOperand(insts.NewSRegOperand(0, 26, 2), 0, 0x123456780)
+	w.run(t, 0xbea01e1a, 0)
+	if w.PC() != 0x123456780 || w.SRegValue(32) != 0x800 {
+		t.Fatal("swap PC")
+	}
+	for lane, x := range []float64{2.75, math.NaN(), -2, math.Inf(1), 1} {
+		w.WriteOperand(insts.NewVRegOperand(0, 12, 2), lane, math.Float64bits(x))
+	}
+	w.SetEXEC(15)
+	w.run(t, 0x7e182b0c, 0)
+	for lane, want := range []uint32{2, 0, 0, math.MaxUint32, 0} {
+		if w.VRegValue(lane, 12) != want {
+			t.Fatalf("v_cvt_u32_f64 lane %d", lane)
+		}
+	}
+	w.run(t, 0xd134000c, 0x0001030c)
+	if w.VRegValue(3, 12) != 0 || w.VRegValue(0, 12) != 3 || w.VRegValue(4, 12) != 0 {
+		t.Fatal("wrapping add or EXEC")
+	}
+	w.run(t, 0xd0de0004, 0x0001050c) // v_cmpx_ge_u32 s[4:5], v12, 2
+	if w.EXEC() != 1 || w.SRegValue(4) != 1 {
+		t.Fatal("comparison did not update EXEC and SGPR")
+	}
+}
+
+func TestGFX942HalfwordTransfers(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	w.alu.SetLDS(make([]byte, 600))
+	w.WriteOperand(insts.NewVRegOperand(0, 22, 1), 0, 0x1234ffff)
+	w.run(t, 0xd8aa0240, 0x1602)
+	w.WriteOperand(insts.NewVRegOperand(0, 10, 1), 0, 0xffffffff)
+	w.run(t, 0xd8b60240, 0x0a000004)
+	w.run(t, 0xd8780240, 0x06000004)
+	if w.VRegValue(0, 10) != 0x12340000 || w.VRegValue(0, 6) != 0x1234 {
+		t.Fatal("high or low LDS halfword")
+	}
+	w.WriteOperand(insts.NewVRegOperand(0, 8, 1), 0, f32bits(1.5))
+	w.run(t, 0x7e1014f9, 0x00061408)
+	if w.VRegValue(0, 8) != 0x3fc03e00 || w.Inst().ByteSize != 8 {
+		t.Fatal("SDWA destination preservation")
+	}
+}

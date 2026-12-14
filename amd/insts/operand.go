@@ -20,6 +20,7 @@ type OperandType int
 
 // An Operand is an operand
 type Operand struct {
+	Accumulator     bool // register number relative to ACCUM_OFFSET on gfx942
 	Code            int
 	OperandType     OperandType
 	Register        *Reg
@@ -105,6 +106,13 @@ func (o Operand) String() string {
 }
 
 func (o Operand) regOperandToString() string {
+	if o.Accumulator {
+		idx := o.Register.RegIndex()
+		if o.RegCount > 1 {
+			return fmt.Sprintf("a[%d:%d]", idx, idx+o.RegCount-1)
+		}
+		return fmt.Sprintf("a%d", idx)
+	}
 	if o.RegCount > 1 {
 		if o.Register.IsSReg() {
 			return fmt.Sprintf("s[%d:%d]",
@@ -183,7 +191,7 @@ func getOperand(num uint16) (*Operand, error) {
 	case num == 253:
 		return NewRegOperand(code, SCC, 0), nil
 	case num == 255:
-		return &Operand{code, LiteralConstant, nil, 0, 0, 0, 0}, nil
+		return &Operand{Code: code, OperandType: LiteralConstant}, nil
 	case num >= 256 && num <= 511:
 		return NewVRegOperand(code, int(num)-256, 0), nil
 	default:

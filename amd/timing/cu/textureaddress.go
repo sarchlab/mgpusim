@@ -59,9 +59,9 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		batches[0].FirstRead = true
 		batches[len(batches)-1].ReadDepth = readPositionDepth(&addrs, mask, size*words)
 	}
-	// Indexed BUFFER lanes outside the descriptor bounds write zero without a
+	// BUFFER load lanes outside the descriptor bounds write zero without a
 	// memory request. They share the CU's ordered return and register ports.
-	if zeros := op.EXEC() &^ mask; zeros != 0 {
+	if zeros := op.EXEC() &^ mask; zeros != 0 && u.addresses.isLoadInst(op.Inst()) {
 		batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, ZeroLanes: zeros})
 	}
 	return batches
@@ -87,6 +87,10 @@ func regularSlice(addrs *[64]uint64, mask uint64, base, size int) bool {
 // size is the bytes transferred per VGPR. Each destination, including a
 // signed byte or halfword, ultimately consumes one full VGPR write port slot.
 func textureAccessShape(inst *insts.Inst) (size, words int) {
+	if inst.FormatType == insts.MUBUF {
+		n := inst.BufferBytes()
+		return min(n, 4), max(n/4, 1)
+	}
 	switch inst.Opcode {
 	case 16, 17, 24:
 		return 1, 1

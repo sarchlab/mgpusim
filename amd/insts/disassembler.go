@@ -168,6 +168,9 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
+	if d.IsCDNA3 && src0Value == 249 && inst.Opcode == 10 {
+		return decodeSDWAF16(inst, bytes, buf)
+	}
 
 	inst.Src0, _ = getOperand(uint16(src0Value))
 	if inst.Src0.OperandType == LiteralConstant {
@@ -426,7 +429,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	case 23, 36: // v_madmk / v_fmamk: D = S0 * K + S1
 		inst.Imm = true
 		inst.ByteSize += 4
-		inst.Src2 = &Operand{0, LiteralConstant, nil, 0, 0, 0, 0}
+		inst.Src2 = &Operand{OperandType: LiteralConstant}
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
 		}
@@ -435,7 +438,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	case 24, 37: // v_madak / v_fmaak: D = S0 * S1 + K
 		inst.Imm = true
 		inst.ByteSize += 4
-		inst.Src2 = &Operand{0, LiteralConstant, nil, 0, 0, 0, 0}
+		inst.Src2 = &Operand{OperandType: LiteralConstant}
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
 		}
@@ -696,6 +699,9 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	bytesLo := binary.LittleEndian.Uint32(buf)
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
+	if inst.Opcode == 984 || inst.Opcode == 985 || inst.Opcode == 973 {
+		return decodeMatrix(inst, bytesLo, bytesHi)
+	}
 	bits := int(extractBits(bytesLo, 0, 7))
 	if inst.Opcode <= 255 {
 		inst.Dst, _ = getOperand(uint16(bits))
@@ -910,7 +916,7 @@ func (d *Disassembler) Decode(buf []byte) (*Inst, error) {
 	case VOP1:
 		err = d.decodeVOP1(inst, buf)
 	case MUBUF:
-		err = decodeIndexedBufferLoad(inst, buf)
+		err = decodeBuffer(inst, buf)
 	case FLAT:
 		err = d.decodeFLAT(inst, buf)
 	case SOPP:
@@ -1097,4 +1103,28 @@ func (d *Disassembler) initFormatList() {
 		func(i, j int) bool {
 			return d.formatList[i].Mask > d.formatList[j].Mask
 		})
+}
+
+func decodeSDWAF16(inst *Inst, bytes uint32, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("no enough bytes")
+	}
+	ext := binary.LittleEndian.Uint32(buf[4:])
+	// Support DWORD sources, WORD_0 or WORD_1 destinations, no input modifiers.
+	dstSel := ext >> 8 & 7
+	unused := ext >> 11 & 3
+	if ext&0xffffe000 != 6<<16 || dstSel < 4 || dstSel > 5 || unused > 2 {
+		return fmt.Errorf("unsupported f16 conversion SDWA modifiers %#x", ext)
+	}
+	inst.ByteSize = 8
+	inst.IsSdwa = true
+	inst.Src0Sel = SDWASelectDWord
+	inst.DstSel = SDWASelectWord0
+	if dstSel == 5 {
+		inst.DstSel = SDWASelectWord1
+	}
+	inst.DstUnused = SDWAUnused(unused)
+	inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
+	inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
+	return nil
 }

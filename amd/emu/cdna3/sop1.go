@@ -2,6 +2,7 @@ package cdna3
 
 import (
 	"log"
+	"math/bits"
 
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 )
@@ -11,18 +12,24 @@ func (u *ALU) runSOP1(state emu.InstEmuState) {
 	inst := state.Inst()
 	// Opcodes match the GCN3 decode table numbering (used by the shared decoder)
 	switch inst.Opcode {
-	case 0:
-		u.runSMOVB32(state)
-	case 1:
-		u.runSMOVB64(state)
+	case 0, 1:
+		u.runSMOV(state)
+	case 2:
+		u.runSCMOVB32(state)
 	case 4:
 		u.runSNOTU32(state)
 	case 8:
 		u.runSBREVB32(state)
+	case 16:
+		u.runSFF1I32B32(state)
+	case 23:
+		state.WriteOperand(inst.Dst, 0, uint64(uint32(int32(int16(state.ReadOperand(inst.Src0, 0))))))
 	case 28:
 		u.runSGETPCB64(state)
 	case 29:
 		u.runSSETPCB64(state)
+	case 30:
+		u.runSSWAPPCB64(state)
 	case 32:
 		u.runSANDSAVEEXECB64(state)
 	case 33:
@@ -46,13 +53,7 @@ func (u *ALU) runSOP1(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runSMOVB32(state emu.InstEmuState) {
-	inst := state.Inst()
-	src0 := state.ReadOperand(inst.Src0, 0)
-	state.WriteOperand(inst.Dst, 0, src0)
-}
-
-func (u *ALU) runSMOVB64(state emu.InstEmuState) {
+func (u *ALU) runSMOV(state emu.InstEmuState) {
 	inst := state.Inst()
 	src0 := state.ReadOperand(inst.Src0, 0)
 	state.WriteOperand(inst.Dst, 0, src0)
@@ -216,4 +217,27 @@ func (u *ALU) runSABSI32(state emu.InstEmuState) {
 		state.WriteOperand(inst.Dst, 0, uint64(emu.Int32ToBits(src)))
 		state.SetSCC(0)
 	}
+}
+
+func (u *ALU) runSCMOVB32(state emu.InstEmuState) {
+	if state.SCC() != 0 {
+		u.runSMOV(state)
+	}
+}
+
+func (u *ALU) runSFF1I32B32(state emu.InstEmuState) {
+	inst := state.Inst()
+	src := uint32(state.ReadOperand(inst.Src0, 0))
+	dst := uint32(0xffffffff)
+	if src != 0 {
+		dst = uint32(bits.TrailingZeros32(src))
+	}
+	state.WriteOperand(inst.Dst, 0, uint64(dst))
+}
+
+func (u *ALU) runSSWAPPCB64(state emu.InstEmuState) {
+	inst := state.Inst()
+	target := state.ReadOperand(inst.Src0, 0)
+	state.WriteOperand(inst.Dst, 0, state.PC())
+	state.SetPC(target)
 }

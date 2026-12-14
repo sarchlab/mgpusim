@@ -93,6 +93,19 @@ func (p Parameters) reference(batch, row, col int) float64 {
 	return sum
 }
 
+// Bound CPU reference cost on large cases, while checking every value
+// of small outputs. Keep the same reference and tolerances for both.
+func verificationIndices(n int, full bool) []int {
+	if !full {
+		return []int{0, n / 2, n - 1}
+	}
+	a := make([]int, n)
+	for i := range a {
+		a[i] = i
+	}
+	return a
+}
+
 func (p Parameters) verify(data []byte) error {
 	m, n, _ := p.dimensions()
 	dtype := p.outputType()
@@ -100,9 +113,11 @@ func (p Parameters) verify(data []byte) error {
 	if len(data) != p.BatchCount*m*n*width {
 		return fmt.Errorf("invalid hipBLASLt output size %d", len(data))
 	}
+	full := p.BatchCount*m*n <= 4096
+	rows, cols := verificationIndices(m, full), verificationIndices(n, full)
 	for b := range p.BatchCount {
-		for _, r := range []int{0, m / 2, m - 1} {
-			for _, c := range []int{0, n / 2, n - 1} {
+		for _, r := range rows {
+			for _, c := range cols {
 				got := outputValue(data[((b*m+r)*n+c)*width:], dtype)
 				want := p.reference(b, r, c)
 				tol := 1e-5

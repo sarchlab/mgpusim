@@ -54,6 +54,9 @@ func (d *WfDispatcherImpl) setWfInfo(
 	wf.execution().SIMDID = location.SIMDID
 	wf.execution().SRegOffset = location.SGPROffset
 	wf.execution().VRegOffset = location.VGPROffset
+	if sb := wf.scoreboard(); sb != nil {
+		sb.AccumulatorOffset = co.Meta.AccumulatorOffset()
+	}
 	wf.execution().LDSOffset = location.LDSOffset
 	wf.SetPC(wf.packet().KernelObject + co.Meta.KernelCodeEntryByteOffset)
 	wf.SetEXEC(wf.raw().InitExecMask)

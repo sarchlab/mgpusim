@@ -633,6 +633,11 @@ func (o *KernelCodeObject) InstructionData() []byte {
 	return o.Data
 }
 
+// AccumulatorOffset is the first AGPR relative to v0 on gfx942.
+func (h *KernelCodeObjectMeta) AccumulatorOffset() int {
+	return 4 * (1 + int(h.ComputePgmRsrc3&0x3f))
+}
+
 // WorkItemVgprCount returns the number of VGPRs used by each work-item
 func (h *KernelCodeObjectMeta) WorkItemVgprCount() uint32 {
 	return extractBits(h.ComputePgmRsrc1, 0, 5)

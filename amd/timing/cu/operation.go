@@ -215,3 +215,9 @@ func (wf *operationWave) WriteOperandBytes(operand *insts.Operand, laneID int, d
 }
 
 func (wf *operationWave) InstID() uint64 { return wf.value.InstID }
+
+// AccumulatorRange returns the gfx942 unified register interval reserved for AGPRs.
+func (wf *operationWave) AccumulatorRange() (int, int) {
+	co := wf.view.codeObject().Meta
+	return co.AccumulatorOffset(), int(co.WIVgprCount)
+}
