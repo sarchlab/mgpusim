@@ -1131,6 +1131,8 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"ds_read_u16", 60, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read_u16_d16_hi", 91, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{
+		"buffer_load_ushort", BufferLoadUShort, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
 		"buffer_load_dwordx2", BufferLoadDWordX2, FormatTable[MUBUF], 0, ExeUnitVMem, 64, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{
 		"buffer_load_ubyte_d16", BufferLoadUByteD16, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
