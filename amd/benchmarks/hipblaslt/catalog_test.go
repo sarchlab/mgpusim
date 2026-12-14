@@ -26,7 +26,10 @@ func TestBindPointers(t *testing.T) {
 		args[0] != 42 || !bytes.Equal(l.Args[4:], make([]byte, 16)) {
 		t.Fatalf("bad relocation: %x / %x", args, l.Args)
 	}
-	for _, bad := range []blas.Pointer{{Offset: -1, Buffer: "A"}, {Offset: 13, Buffer: "A"}, {Offset: 4, Buffer: "B"}, {Offset: 0, Buffer: "A"}} {
+	for _, bad := range []blas.Pointer{
+		{Offset: -1, Buffer: "A"}, {Offset: 13, Buffer: "A"},
+		{Offset: 4, Buffer: "B"}, {Offset: 0, Buffer: "A"},
+	} {
 		l.Pointers = []blas.Pointer{bad}
 		if _, err = l.Arguments(buf); err == nil {
 			t.Fatalf("accepted invalid relocation %+v", bad)

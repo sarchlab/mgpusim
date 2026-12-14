@@ -99,7 +99,7 @@ func (l Launch) Code(dir string) (*insts.KernelCodeObject, error) {
 	if a := co.KernargSegmentAlign; a > 0 {
 		size = (size + a - 1) &^ (a - 1)
 	}
-	if size != co.KernargSegmentByteSize {
+	if size != co.KernargSegmentByteSize && uint64(len(l.Args)) != co.KernargSegmentByteSize {
 		return nil, fmt.Errorf("kernarg size %d differs from descriptor %d", len(l.Args), co.KernargSegmentByteSize)
 	}
 	if uint64(co.GroupSegmentByteSize)+uint64(l.DynamicLDS) > 65536 {
