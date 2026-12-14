@@ -12,9 +12,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/sample"
 )
 
-func Run(operation string) {
+func parameters(operation string) *aiter.Parameters {
 	p := aiter.Parameters{Operation: operation}
-	env := "AITER_" + strings.ToUpper(operation) + "_HSACO"
 	switch operation {
 	case aiter.Paged, aiter.Flash:
 		p.Batch, p.KVHeads, p.DType = 1, 1, "bf16"
@@ -25,6 +24,14 @@ func Run(operation string) {
 			flag.IntVar(&p.Rows, "tokens", 16, "Sequence length.")
 			flag.IntVar(&p.KVHeads, "kv_heads", 1, "Key and value heads.")
 		}
+	case aiter.Quant:
+		flag.IntVar(&p.Rows, "rows", 1, "Number of token rows.")
+		flag.IntVar(&p.Width, "width", 1024, "Input elements per token.")
+		flag.StringVar(&p.DType, "dtype", "fp8", "Quantized output: fp8 or int8.")
+	case aiter.TopK:
+		flag.IntVar(&p.Rows, "rows", 1, "Number of token rows.")
+		flag.IntVar(&p.Experts, "experts", 8, "Number of experts.")
+		flag.StringVar(&p.DType, "dtype", "bf16", "Input format: bf16.")
 	default:
 		flag.IntVar(&p.Rows, "rows", 1, "Number of token rows.")
 		if operation == aiter.RoPE {
@@ -34,6 +41,12 @@ func Run(operation string) {
 		}
 		flag.StringVar(&p.DType, "dtype", "fp16", "Tensor format: fp16 or bf16.")
 	}
+	return &p
+}
+
+func Run(operation string) {
+	p := parameters(operation)
+	env := "AITER_" + strings.ToUpper(operation) + "_HSACO"
 	object := flag.String("object", os.Getenv(env), "Path to the pinned gfx942 AITER code object.")
 	flag.Parse()
 	if err := p.Validate(); err != nil {
@@ -47,7 +60,7 @@ func Run(operation string) {
 	cfg := sample.ParseConfig()
 	sim, rt, finish := cfg.Build()
 	b := aiter.NewBenchmark(rt)
-	b.Parameters = p
+	b.Parameters = *p
 	b.Object = *object
 	b.Arch = cfg.ArchType
 	cfg.Configure(b)

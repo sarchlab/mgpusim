@@ -12,14 +12,16 @@ import (
 type State struct {
 	benchmarks.Progress
 	Parameters
-	Object  string
-	Arch    arch.Type
-	Context rt.Context
-	Queue   rt.CommandQueue
-	GPUs    []int
-	Unified bool
-	Out     rt.Ptr
-	Result  rt.HostBuffer
+	Object    string
+	Arch      arch.Type
+	Context   rt.Context
+	Queue     rt.CommandQueue
+	GPUs      []int
+	Unified   bool
+	Out       rt.Ptr
+	Result    rt.HostBuffer
+	Aux       rt.Ptr
+	AuxResult rt.HostBuffer
 }
 
 type Benchmark struct {
@@ -66,6 +68,15 @@ func (b *Benchmark) submit() error {
 		return nil
 	}
 	launch := benchmarks.NewGFX942LaunchDimensions(grid, group)
+	if b.Operation == Quant || b.Operation == TopK {
+		args := b.tokenArgs(launch)
+		if b.Operation == TopK && b.Experts == 8 {
+			// The kernel uses extern __shared__ storage, not a pointer argument.
+			co.GroupSegmentByteSize += uint32(b.rowsPerBlock() * b.Experts * 4)
+		}
+		b.runtime.EnqueueLaunchKernel(b.Queue, co, grid, group, &args)
+		return nil
+	}
 	n := b.Rows * b.columns()
 	input := n
 	if b.Operation == SiLU {
@@ -98,7 +109,7 @@ func (b *Benchmark) Step() error {
 	if err := b.ReleaseUploads(b.runtime); err != nil {
 		return err
 	}
-	size := b.elements() * 2
+	size, auxSize := b.outputSizes()
 	switch b.Phase {
 	case 0:
 		if err := b.submit(); err != nil {
@@ -111,13 +122,26 @@ func (b *Benchmark) Step() error {
 			return nil
 		}
 		b.Result = benchmarks.Download(b.runtime, b.Queue, b.Out, size)
+		if auxSize != 0 {
+			b.AuxResult = benchmarks.Download(b.runtime, b.Queue, b.Aux, auxSize)
+		}
 		b.Phase = 2
 	case 2:
 		out := make([]byte, size)
 		if err := benchmarks.Read(b.runtime, b.Result, out); err != nil {
 			return err
 		}
-		if err := b.verify(out); err != nil {
+		var err error
+		if auxSize > 0 {
+			aux := make([]byte, auxSize)
+			if err := benchmarks.Read(b.runtime, b.AuxResult, aux); err != nil {
+				return err
+			}
+			err = b.verifyToken(out, aux)
+		} else {
+			err = b.verify(out)
+		}
+		if err != nil {
 			return err
 		}
 		b.Ended = true

@@ -1,4 +1,4 @@
-// Package aiter runs the pinned gfx942 RoPE, gated SiLU and attention kernels.
+// Package aiter runs the pinned gfx942 inference kernels.
 package aiter
 
 import (
@@ -20,6 +20,8 @@ const (
 	SiLU    = "silu_and_mul"
 	Flash   = "flash_attention"
 	Paged   = "paged_attention"
+	Quant   = "per_token_quant"
+	TopK    = "moe_topk"
 	headDim = 128
 )
 
@@ -30,21 +32,43 @@ type Parameters struct {
 	Width          int
 	DType          string
 	KVHeads, Batch int
+	Experts        int
 }
 
-//go:embed rope/*.json silu_and_mul/*.json flash_attention/*.json paged_attention/*.json
+//go:embed rope/*.json silu_and_mul/*.json flash_attention/*.json paged_attention/*.json per_token_quant/*.json moe_topk/*.json
 var manifests embed.FS
 
-func (p Parameters) Validate() error {
-	valid := (p.Operation == RoPE && (p.Heads == 8 || p.Heads == 32) && p.Width == 0) ||
-		(p.Operation == SiLU && (p.Width == 4096 || p.Width == 11008) && p.Heads == 0)
-	valid = valid && p.KVHeads == 0 && p.Batch == 0 && (p.DType == "fp16" || p.DType == "bf16")
-	if p.attention() {
-		valid = p.DType == "bf16" && p.Heads == 0 && p.Width == 0 &&
-			(p.Operation == Flash && p.Batch == 1 && (p.KVHeads == 1 || p.KVHeads == 8) ||
-				p.Operation == Paged && p.KVHeads == 1 && (p.Batch == 1 || p.Batch == 4))
+func (p Parameters) supported() bool {
+	regular := p.Heads == 0 && p.Experts == 0 && p.KVHeads == 0 && p.Batch == 0
+	half := p.DType == "fp16" || p.DType == "bf16"
+	switch p.Operation {
+	case RoPE:
+		return half && (p.Heads == 8 || p.Heads == 32) && p.Width == 0 && p.KVHeads == 0 && p.Batch == 0 && p.Experts == 0
+	case SiLU:
+		return regular && half && (p.Width == 4096 || p.Width == 11008)
+	case Quant:
+		return regular && (p.DType == "fp8" || p.DType == "int8") && (p.Width == 1024 || p.Width == 4096 || p.Width == 8192)
+	case TopK:
+		return p.DType == "bf16" && p.Width == 0 && p.Heads == 0 && p.KVHeads == 0 &&
+			p.Batch == 0 && (p.Experts == 8 || p.Experts == 64)
+	case Flash, Paged:
+		return p.supportedAttention()
 	}
-	if !valid {
+	return false
+}
+
+func (p Parameters) supportedAttention() bool {
+	if p.DType != "bf16" || p.Width != 0 || p.Heads != 0 || p.Experts != 0 {
+		return false
+	}
+	if p.Operation == Flash {
+		return p.Batch == 1 && (p.KVHeads == 1 || p.KVHeads == 8)
+	}
+	return p.KVHeads == 1 && (p.Batch == 1 || p.Batch == 4)
+}
+
+func (p Parameters) Validate() error {
+	if !p.supported() {
 		return fmt.Errorf("unsupported AITER configuration %+v", p)
 	}
 	raw, err := manifests.ReadFile(p.Operation + "/params.json")
@@ -76,6 +100,13 @@ func (p Parameters) columns() int {
 // below AITER's 304 CU * 8 * 0.5 threshold. Each row uses one wave.
 // Both gate widths select eight waves and a single workgroup per row.
 func (p Parameters) geometry() ([3]uint32, [3]uint16) {
+	if p.Operation == Quant || p.Operation == TopK {
+		threads := 256
+		if p.Operation == TopK {
+			threads = 64
+		}
+		return [3]uint32{uint32(p.Rows / p.rowsPerBlock() * threads), 1, 1}, [3]uint16{uint16(threads), 1, 1}
+	}
 	if p.Operation == Paged {
 		return [3]uint32{256, uint32(p.Batch), 1}, [3]uint16{256, 1, 1}
 	}
@@ -112,8 +143,10 @@ func (p Parameters) code(path string) (*insts.KernelCodeObject, error) {
 	var catalog struct {
 		SHA256  string `json:"sha256"`
 		Kernels []struct {
-			DType  string `json:"dtype"`
-			Symbol string `json:"symbol"`
+			DType        string `json:"dtype"`
+			Symbol       string `json:"symbol"`
+			Columns      int    `json:"columns"`
+			RowsPerBlock int    `json:"rows_per_block"`
 		} `json:"kernels"`
 	}
 	if err := json.Unmarshal(data, &catalog); err != nil {
@@ -133,7 +166,15 @@ func (p Parameters) code(path string) (*insts.KernelCodeObject, error) {
 	if p.attention() {
 		size = p.attentionArgSize()
 	}
+	if p.Operation == Quant || p.Operation == TopK {
+		size = p.tokenArgSize()
+	}
 	for _, k := range catalog.Kernels {
+		if p.Operation == Quant || p.Operation == TopK {
+			if k.RowsPerBlock != p.rowsPerBlock() || k.Columns != p.tokenColumns() {
+				continue
+			}
+		}
 		if k.DType == p.DType {
 			co := insts.LoadKernelCodeObjectFromBytes(raw, k.Symbol)
 			if co == nil || co.KernargSegmentByteSize < uint64(size) {
