@@ -1,11 +1,13 @@
 # hipBLASLt GEMM on gfx942
 
 This experimental Tier 3 host prepares and submits the actual kernel selected
-by hipBLASLt. Functional and timing tests cover a subset of the pinned
-gfx942 selections, including the size-32 FP16 PV case and size-1 FP16
-projection with split-K, both NN with one batch and no epilogue. The
-catalog lists all 980 inputs independently of execution coverage. The
-default release calibration schedules each of the 56 series separately.
+by hipBLASLt. In the [initial validation sweep](https://github.com/sarchlab/mgpusim/pull/461),
+all 980 pinned gfx942 configurations passed output verification in both
+functional and timing modes, including the timing retest of the kernel
+using `s_sleep`. Verification sampled outputs larger than 4,096 elements.
+
+Each release schedules all 56 series separately. A series can exhaust
+its 5.5-hour budget before reaching its largest configurations.
 
 ## Inputs and selection
 
@@ -51,7 +53,9 @@ respectively. Only solutions referencing a given buffer allocate it.
 The runtime supplies the trailing alignment padding when the
 packed argument bytes stop at the last field.
 
-The external vendor code objects total about 1.7 GiB uncompressed. Use Python
+The executable embeds the solution catalog. Set `-catalog` or
+`HIPBLASLT_CATALOG` to the directory containing the extracted gfx942 code
+objects (about 1.7 GiB uncompressed). Use Python
 3.14 or Python 3 with the zstandard package to extract them from a matching
 installation. The helper checks each uncompressed ELF against the SHA-256
 in the catalog. After extraction, the files can be copied to a machine
