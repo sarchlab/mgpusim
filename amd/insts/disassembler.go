@@ -709,7 +709,7 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
 	switch inst.Opcode {
-	case 965, 972, 973, 984, 985, 992, 993, 1006, 1011:
+	case 964, 965, 972, 973, 984, 985, 992, 993, 1006, 1011:
 		return decodeMatrix(inst, bytesLo, bytesHi)
 	}
 	bits := int(extractBits(bytesLo, 0, 7))

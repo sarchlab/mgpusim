@@ -1124,6 +1124,8 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{
 		"v_mfma_f64_16x16x4_f64", 1006, FormatTable[VOP3a], 0, ExeUnitVALU, 256, 64, 64, 256, 0})
 	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_32x32x2_f32", 964, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 32, 32, 512, 0})
+	d.addCDNA3InstType(&InstType{
 		"v_mfma_f32_16x16x4_f32", 965, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 32, 32, 128, 0})
 	d.addCDNA3InstType(&InstType{
 		"v_mfma_f32_32x32x8_f16", 972, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 64, 64, 512, 0})

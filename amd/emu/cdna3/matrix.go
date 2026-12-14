@@ -55,7 +55,7 @@ func fp8ToFloat32(x byte) float32 {
 
 func matrixInput(op insts.Opcode, x uint64, j int) float32 {
 	switch op {
-	case 965:
+	case 964, 965:
 		return math.Float32frombits(uint32(x))
 	case 992, 993:
 		return math.Float32frombits(uint32(x>>(16*j)) << 16)
@@ -80,6 +80,8 @@ func runMFMA(state emu.InstEmuState) {
 	checkAccumulator(state, dst)
 	side, packed := 16, 4
 	switch inst.Opcode {
+	case 964:
+		side, packed = 32, 1
 	case 965:
 		packed = 1
 	case 972, 992:

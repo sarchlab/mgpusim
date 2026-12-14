@@ -197,7 +197,7 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		runAccumulatorMove(state)
 	case 1006:
 		runMFMAF64(state)
-	case 965, 972, 973, 992, 993, 1011:
+	case 964, 965, 972, 973, 992, 993, 1011:
 		runMFMA(state)
 	case 944:
 		u.runVPKFMAF32(state)

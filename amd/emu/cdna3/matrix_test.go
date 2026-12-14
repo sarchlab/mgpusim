@@ -387,3 +387,32 @@ func TestBLAS64BitComparisons(t *testing.T) {
 		t.Fatal("I64 signed comparison")
 	}
 }
+
+func TestMFMA32x32x2F32(t *testing.T) {
+	w := newMatrixWave()
+	// For K=0 supply A[r,0]=r and B[0,c]=10. For K=1 supply
+	// A[r,1]=1 and B[1,c]=c. Check all rows and columns with C=2.
+	for lane := range 64 {
+		a, b := lane, 10
+		if lane >= 32 {
+			a, b = 1, lane-32
+		}
+		w.WriteOperand(insts.NewVRegOperand(0, 0, 1), lane, f32bits(float32(a)))
+		w.WriteOperand(insts.NewVRegOperand(0, 1, 1), lane, f32bits(float32(b)))
+		for j := range 16 {
+			w.WriteOperand(insts.NewVRegOperand(0, 2+j, 1), lane, f32bits(2))
+		}
+	}
+	// v_mfma_f32_32x32x2_f32 v[2:17], v0, v1, v[2:17]
+	w.run(t, 0xd3c40002, 0x040a0300)
+	for r := range 32 {
+		for c := range 32 {
+			lane := c + 32*(r/4%2)
+			reg := 2 + r%4 + 4*(r/8)
+			got := w.ReadOperand(insts.NewVRegOperand(0, reg, 1), lane)
+			if want := 10*r + c + 2; got != f32bits(float32(want)) {
+				t.Fatalf("output [%d,%d] = %g want %d", r, c, math.Float32frombits(uint32(got)), want)
+			}
+		}
+	}
+}
