@@ -28,9 +28,8 @@ func (c defaultCoalescer) generateMemTransactions(
 func (c defaultCoalescer) validateVectorMemoryInstruction(inst *insts.Inst) {
 	switch inst.FormatType {
 	case insts.MUBUF:
-		if inst.BufferBytes() > 0 {
-			return
-		}
+		inst.BufferBytes() // rejects unsupported MUBUF opcodes
+		return
 	case insts.FLAT:
 		if inst.Opcode >= 16 && inst.Opcode <= 31 {
 			return

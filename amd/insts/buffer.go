@@ -5,8 +5,14 @@ import (
 	"fmt"
 )
 
-// BufferLoadDWord is the gfx942 MUBUF opcode for a 32-bit load.
-const BufferLoadDWord Opcode = 20
+// Supported gfx942 MUBUF opcodes.
+const (
+	BufferLoadDWord      Opcode = 20
+	BufferLoadDWordX4    Opcode = 23
+	BufferStoreShort     Opcode = 26
+	BufferLoadShortD16   Opcode = 36
+	BufferLoadShortD16Hi Opcode = 37
+)
 
 func decodeBuffer(inst *Inst, buf []byte) error {
 	lo, hi := binary.LittleEndian.Uint32(buf), binary.LittleEndian.Uint32(buf[4:])
@@ -22,7 +28,7 @@ func decodeBuffer(inst *Inst, buf []byte) error {
 	if vdst+inst.DSTWidth/32 > 256 || sbase+4 > 102 || hi>>24 > 101 && (hi>>24 < 128 || hi>>24 > 208) {
 		return fmt.Errorf("unsupported %s register or scalar offset %#x", inst.InstName, hi)
 	}
-	if inst.Opcode == 26 {
+	if inst.Opcode == BufferStoreShort {
 		inst.Data = NewVRegOperand(vdst, vdst, 1)
 	} else {
 		inst.Dst = NewVRegOperand(vdst, vdst, inst.DSTWidth/32)
@@ -78,9 +84,9 @@ func (d BufferDescriptor) IndexedAddress(w bufferOperands, inst *Inst, lane int)
 // BufferBytes returns the number of bytes in one lane's MUBUF access.
 func (i *Inst) BufferBytes() int {
 	switch i.Opcode {
-	case 26, 36, 37:
+	case BufferStoreShort, BufferLoadShortD16, BufferLoadShortD16Hi:
 		return 2
-	case 23:
+	case BufferLoadDWordX4:
 		return 16
 	case BufferLoadDWord:
 		return 4
@@ -114,7 +120,7 @@ func (d BufferDescriptor) BufferAddress(w bufferOperands, inst *Inst, lane int) 
 // enabled, so the unused half is zero (including for LDS D16 loads).
 func (i *Inst) BufferHalfword(data []byte) uint64 {
 	value := uint64(binary.LittleEndian.Uint16(data))
-	if i.Opcode == 37 {
+	if i.Opcode == BufferLoadShortD16Hi {
 		return value << 16
 	}
 	return value

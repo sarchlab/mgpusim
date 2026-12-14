@@ -1115,10 +1115,14 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"ds_write_b16_d16_hi", 85, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read_u16", 60, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read_u16_d16_hi", 91, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
-	d.addCDNA3InstType(&InstType{"buffer_load_short_d16", 36, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
-	d.addCDNA3InstType(&InstType{"buffer_load_short_d16_hi", 37, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
-	d.addCDNA3InstType(&InstType{"buffer_load_dwordx4", 23, FormatTable[MUBUF], 0, ExeUnitVMem, 128, 32, 0, 0, 0})
-	d.addCDNA3InstType(&InstType{"buffer_store_short", 26, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_short_d16", BufferLoadShortD16, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_short_d16_hi", BufferLoadShortD16Hi, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_dwordx4", BufferLoadDWordX4, FormatTable[MUBUF], 0, ExeUnitVMem, 128, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_store_short", BufferStoreShort, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_cvt_u32_f64", 21, FormatTable[VOP1], 0, ExeUnitVALU, 32, 64, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_add_u32_e64", 308, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
 	// These gfx942 encodings reuse opcodes with different GCN3 semantics.

@@ -13,7 +13,11 @@ func accumulatorOperand(state emu.InstEmuState, op *insts.Operand) *insts.Operan
 	if !op.Accumulator {
 		return op
 	}
-	first, end := state.(interface{ AccumulatorRange() (int, int) }).AccumulatorRange()
+	mapping, ok := state.(emu.AccumulatorState)
+	if !ok {
+		panic("CDNA3 matrix instruction requires a state with an AGPR mapping")
+	}
+	first, end := mapping.AccumulatorRange()
 	idx := first + op.Register.RegIndex()
 	if idx+op.RegCount > min(256, end) {
 		panic("AGPR outside supported unified register allocation")

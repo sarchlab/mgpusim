@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
@@ -129,5 +130,35 @@ func TestGFX942HalfwordTransfers(t *testing.T) {
 	w.run(t, 0x7e1014f9, 0x00061408)
 	if w.VRegValue(0, 8) != 0x3fc03e00 || w.Inst().ByteSize != 8 {
 		t.Fatal("SDWA destination preservation")
+	}
+}
+
+type halfwordMemory [8]byte
+
+func (m *halfwordMemory) Read(_ vm.PID, addr, size uint64) []byte  { return m[addr : addr+size] }
+func (m *halfwordMemory) Write(_ vm.PID, addr uint64, data []byte) { copy(m[addr:], data) }
+
+func TestGFX942BufferHalfword(t *testing.T) {
+	w := newMatrixWave()
+	mem := halfwordMemory{1, 2, 3, 4, 5, 6, 7, 8}
+	w.alu = NewALU(&mem)
+	w.SetEXEC(3)
+	// Byte offset 2 is valid. Offset 4 is outside the 4-byte resource.
+	w.WriteOperand(insts.NewSRegOperand(0, 14, 1), 0, 4)
+	for lane := range 2 {
+		w.WriteOperand(insts.NewVRegOperand(0, 1, 1), lane, uint64(2+2*lane))
+		w.WriteOperand(insts.NewVRegOperand(0, 4, 1), lane, 0xdeadbeef)
+	}
+	w.run(t, 0xe0681000, 0x80030401)
+	if mem != (halfwordMemory{1, 2, 0xef, 0xbe, 5, 6, 7, 8}) {
+		t.Fatalf("store wrote %x", mem)
+	}
+	w.run(t, 0xe0901000, 0x80030401)
+	if w.VRegValue(0, 4) != 0xbeef || w.VRegValue(1, 4) != 0 {
+		t.Fatal("invalid low D16 load")
+	}
+	w.run(t, 0xe0941000, 0x80030401)
+	if w.VRegValue(0, 4) != 0xbeef0000 || w.VRegValue(1, 4) != 0 {
+		t.Fatal("invalid high D16 load")
 	}
 }

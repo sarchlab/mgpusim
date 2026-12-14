@@ -128,12 +128,12 @@ func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bo
 	} else {
 		copy(value[:], data)
 	}
-	switch inst.Opcode {
-	case 37: // BUFFER_LOAD_SHORT_D16_HI
+	switch {
+	case inst.FormatType == insts.MUBUF && inst.Opcode == insts.BufferLoadShortD16Hi:
 		binary.LittleEndian.PutUint32(value[:], uint32(inst.BufferHalfword(value[:])))
-	case 17:
+	case inst.FormatType == insts.FLAT && inst.Opcode == 17:
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int8(value[0]))))
-	case 19:
+	case inst.FormatType == insts.FLAT && inst.Opcode == 19:
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int16(binary.LittleEndian.Uint16(value[:])))))
 	}
 	w := u.cu.wave(b.Wave).execution()

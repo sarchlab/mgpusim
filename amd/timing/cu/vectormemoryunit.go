@@ -280,7 +280,7 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 	for zeroLanes != 0 {
 		lane := bits.TrailingZeros64(zeroLanes)
 		var zeros [16]byte
-		wave.WriteOperandBytes(wave.Inst().Dst, lane, zeros[:wave.Inst().BufferBytes()])
+		wave.WriteOperandBytes(wave.Inst().Dst, lane, zeros[:4*wave.Inst().Dst.RegCount])
 		zeroLanes &^= uint64(1) << lane
 	}
 	if len(transactions) == 0 {
