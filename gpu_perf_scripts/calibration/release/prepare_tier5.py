@@ -13,7 +13,7 @@ from workflow import REFERENCES, read_reference, series_ids
 
 
 def prepare(series, baseline, folder, env, output):
-    revision, digest = baseline["benchmark_revision"], baseline["archive_sha256"]
+    revision, digest = baseline["weights_revision"], baseline["archive_sha256"]
     if not re.fullmatch("[0-9a-f]{40}", revision) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("Invalid GPU Benchmarks revision or Tier 5 archive digest")
     ids = [case["case"] - FIRST_CASE for case in series["cases"]]
