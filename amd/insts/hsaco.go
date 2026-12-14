@@ -513,28 +513,7 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	meta.PrivateSegmentByteSize = binary.LittleEndian.Uint32(data[4:8])
 	meta.KernargSegmentByteSize = uint64(binary.LittleEndian.Uint32(data[8:12]))
 	meta.KernelCodeEntryByteOffset = binary.LittleEndian.Uint64(data[16:24])
-	// Keep legacy descriptor handling for other targets.
-	resources := data[40:]
-	if machID == efAMDGPUMachGFX942 {
-		resources = data[44:]
-	}
-	meta.ComputePgmRsrc3 = binary.LittleEndian.Uint32(resources)
-	meta.ComputePgmRsrc1 = binary.LittleEndian.Uint32(resources[4:])
-	meta.ComputePgmRsrc2 = binary.LittleEndian.Uint32(resources[8:])
-
-	// Derive WIVgprCount and WFSgprCount from ComputePgmRsrc1.
-	// These are "granulated" counts in the hardware register:
-	//   bits 0-5: VGPR blocks of 8 on gfx942 (unified VGPR/AGPR), otherwise 4 here
-	//   bits 6-9: granulated_wavefront_sgpr_count → actual = (value + 1) * 8
-	// The resource allocator uses WIVgprCount/WFSgprCount for register
-	// allocation; leaving them at 0 causes all wavefronts to share offset 0.
-	granulatedVgpr := extractBits(meta.ComputePgmRsrc1, 0, 5)
-	granulatedSgpr := extractBits(meta.ComputePgmRsrc1, 6, 9)
-	meta.WIVgprCount = uint16((granulatedVgpr + 1) * 4)
-	if machID == efAMDGPUMachGFX942 {
-		meta.WIVgprCount *= 2
-	}
-	meta.WFSgprCount = uint16((granulatedSgpr + 1) * 8)
+	parseV5Resources(meta, data, machID)
 
 	// For V5 (AMDHSA Code Object V4+) kernel descriptors:
 	// The kernel_code_properties field and compute_pgm_rsrc2 may not
@@ -622,6 +601,31 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	meta.ComputePgmRsrc2 = rsrc2
 
 	return meta
+}
+
+func parseV5Resources(meta *KernelCodeObjectMeta, data []byte, machID uint32) {
+	// Keep legacy descriptor handling for other targets.
+	resources := data[40:]
+	if machID == efAMDGPUMachGFX942 {
+		resources = data[44:]
+	}
+	meta.ComputePgmRsrc3 = binary.LittleEndian.Uint32(resources)
+	meta.ComputePgmRsrc1 = binary.LittleEndian.Uint32(resources[4:])
+	meta.ComputePgmRsrc2 = binary.LittleEndian.Uint32(resources[8:])
+
+	// Derive WIVgprCount and WFSgprCount from ComputePgmRsrc1.
+	// These are "granulated" counts in the hardware register:
+	//   bits 0-5: VGPR blocks of 8 on gfx942 (unified VGPR/AGPR), otherwise 4 here
+	//   bits 6-9: granulated_wavefront_sgpr_count → actual = (value + 1) * 8
+	// The resource allocator uses WIVgprCount/WFSgprCount for register
+	// allocation; leaving them at 0 causes all wavefronts to share offset 0.
+	granulatedVgpr := extractBits(meta.ComputePgmRsrc1, 0, 5)
+	granulatedSgpr := extractBits(meta.ComputePgmRsrc1, 6, 9)
+	meta.WIVgprCount = uint16((granulatedVgpr + 1) * 4)
+	if machID == efAMDGPUMachGFX942 {
+		meta.WIVgprCount *= 2
+	}
+	meta.WFSgprCount = uint16((granulatedSgpr + 1) * 8)
 }
 
 // InstructionData returns the instruction binaries in the KernelCodeObject
