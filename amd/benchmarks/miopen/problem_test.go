@@ -84,10 +84,15 @@ func checkBindings(t *testing.T, s *solution, objects string) {
 		buf["workspace"] = 0x800000
 	}
 	for _, l := range s.Launches {
-		if _, err := l.Arguments(buf); err != nil {
+		args, err := l.Arguments(buf)
+		if err != nil {
 			t.Fatal(p, err)
 		}
 		for _, ref := range l.Pointers {
+			got := binary.LittleEndian.Uint64(args[ref.Offset:])
+			if want := uint64(buf[ref.Buffer]) + ref.Addend; got != want {
+				t.Fatalf("bad pointer for %+v: got %#x want %#x", ref, got, want)
+			}
 			delete(needed, ref.Buffer)
 		}
 		if objects != "" {

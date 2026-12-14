@@ -16,7 +16,8 @@ import (
 
 func TestBindPointers(t *testing.T) {
 	buf := map[string]rt.Ptr{"A": 0x100000000, "D": 0x200000000}
-	l := librarykernel.Launch{Args: make([]byte, 20), Pointers: []librarykernel.Pointer{{Offset: 4, Buffer: "A"}, {Offset: 12, Buffer: "D"}}}
+	l := librarykernel.Launch{Args: make([]byte, 20),
+		Pointers: []librarykernel.Pointer{{Offset: 4, Buffer: "A"}, {Offset: 12, Buffer: "D"}}}
 	l.Args[0] = 42
 	args, err := l.Arguments(buf)
 	if err != nil {
