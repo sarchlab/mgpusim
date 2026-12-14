@@ -128,3 +128,20 @@ func TestCDNA3BufferLoadUShort(t *testing.T) {
 		t.Fatalf("out-of-range access of %d bytes", n)
 	}
 }
+
+func TestRawBufferWithStride(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	inst, err := d.Decode([]byte{0, 0x10, 0x50, 0xe0, 1, 16, 6, 0x80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := insts.BufferDescriptor{0x1000, 4 << 16, 8, 0x20000}
+	addr, n := desc.BufferAccess(bufferTestOperands{index: 4}, inst, 0)
+	if addr != 0x1004 || n != 4 {
+		t.Fatal(addr, n)
+	}
+	if _, n = desc.BufferAccess(bufferTestOperands{index: 8}, inst, 0); n != 0 {
+		t.Fatal(n)
+	}
+}

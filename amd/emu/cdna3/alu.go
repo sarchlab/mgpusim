@@ -40,6 +40,10 @@ func (u *ALU) LDS() []byte {
 func (u *ALU) Run(state emu.InstEmuState) {
 	inst := state.Inst()
 
+	if inst.DPPControl != 0 {
+		runRowDPP(state)
+		return
+	}
 	switch inst.FormatType {
 	case insts.SOP1:
 		u.runSOP1(state)
@@ -190,7 +194,9 @@ func (u *ALU) runBuffer(state emu.InstEmuState) {
 		if valid > 0 {
 			copy(data, u.storageAccessor.Read(state.PID(), addr, uint64(valid)))
 		}
-		if size <= 2 {
+		if inst.BufferLDS {
+			insts.WriteBufferLDS(u.LDS(), uint32(state.ReadOperand(inst.Src0, 0)), lane, data)
+		} else if size <= 2 {
 			state.WriteOperand(inst.Dst, lane, inst.BufferHalfword(data))
 		} else {
 			state.WriteOperandBytes(inst.Dst, lane, data)

@@ -61,6 +61,7 @@ type Inst struct {
 	Offset0             uint32
 	Offset1             uint32
 	SC1                 bool // gfx942 FLAT scope high bit
+	BufferLDS           bool // gfx942 BUFFER_LOAD_DWORD writes LDS at M0 + 4*lane
 	BufferOffen         bool // MUBUF vector byte offset instead of index
 	NonTemporal         bool // gfx942 vector-memory NT policy hint
 	SystemLevelCoherent bool
@@ -72,7 +73,10 @@ type Inst struct {
 	VMCNT               int
 	LKGMCNT             int
 
-	//Fields for SDWA extensions
+	DPPControl uint16 // gfx942 DPP row control (zero for ordinary instructions)
+	DPPBound   bool
+
+	// Fields for SDWA extensions
 	IsSdwa    bool
 	DstSel    SDWASelect
 	DstUnused SDWAUnused

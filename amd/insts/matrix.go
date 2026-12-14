@@ -2,7 +2,7 @@ package insts
 
 import "fmt"
 
-// decodeMatrix accepts unmodified VGPR inputs, VGPR or AGPR accumulation and
+// decodeMatrix accepts unmodified vector inputs, VGPR or AGPR accumulation and
 // explicit moves across the two register namespaces.
 func decodeMatrix(inst *Inst, lo, hi uint32) error {
 	dst := int(lo & 255)
@@ -14,7 +14,10 @@ func decodeMatrix(inst *Inst, lo, hi uint32) error {
 	}
 	switch inst.Opcode {
 	case 965, 972, 973, 992, 993, 1011:
-		if lo&0x7f00 != 0 || hi&0xfc020100 != 0x04020100 {
+		// With no broadcast or lane-group modifiers, bits 27 and 28
+		// select the two input register files independently.
+		zero := hi>>18&511 == 128
+		if lo&0x7f00 != 0 || hi&0xe0020100 != 0x00020100 || (!zero && hi&(1<<26) == 0) {
 			return fmt.Errorf("unsupported MFMA operands or modifiers %#x/%#x", lo, hi)
 		}
 		inputs, outputs := inst.SRC0Width/32, inst.DSTWidth/32
@@ -26,6 +29,12 @@ func decodeMatrix(inst *Inst, lo, hi uint32) error {
 			return fmt.Errorf("MFMA operand extends past register 255")
 		}
 		inst.Src1 = NewVRegOperand(b, b, inputs)
+		inst.Src0.Accumulator = hi&(1<<27) != 0
+		inst.Src1.Accumulator = hi&(1<<28) != 0
+		if zero {
+			inst.Src2 = NewIntOperand(128, 0)
+			return nil
+		}
 		inst.Src2 = NewVRegOperand(c, c, outputs)
 		inst.Src2.Accumulator = inst.Dst.Accumulator
 	case 984, 985:

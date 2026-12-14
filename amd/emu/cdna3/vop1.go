@@ -12,6 +12,8 @@ import (
 func (u *ALU) runVOP1(state emu.InstEmuState) {
 	inst := state.Inst()
 	switch inst.Opcode {
+	case 0: // v_nop
+		return
 	case 1, 56:
 		u.runVMOV(state)
 	case 2:

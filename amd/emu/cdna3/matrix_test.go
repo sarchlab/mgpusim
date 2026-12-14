@@ -282,3 +282,46 @@ func TestGFX942AtomicDec(t *testing.T) {
 		}
 	}
 }
+
+func TestBFloatMatrixAccumulatorInput(t *testing.T) {
+	w := newMatrixWave()
+	a := insts.NewVRegOperand(0, 0, 2)
+	a.Accumulator = true
+	b := insts.NewVRegOperand(0, 6, 2)
+	for lane := range 64 {
+		w.WriteOperand(a, lane, 0x3f803f803f803f80)
+		w.WriteOperand(b, lane, 0x4000400040004000)
+	}
+	w.run(t, 0xd3e10000, 0x0a020d00)
+	for lane := range 64 {
+		for word := range 4 {
+			got := w.ReadOperand(insts.NewVRegOperand(0, word, 1), lane)
+			if got != f32bits(32) {
+				t.Fatalf("lane %d, word %d = %#x", lane, word, got)
+			}
+		}
+	}
+}
+
+func TestDirectBufferLoad(t *testing.T) {
+	w := newMatrixWave()
+	mem := halfwordMemory{1, 2, 3, 4, 5, 6, 7, 8}
+	w.alu = NewALU(&mem)
+	lds := make([]byte, 256)
+	w.alu.SetLDS(lds)
+	w.SetEXEC(5)
+	w.M0 = 0x10010
+	w.WriteOperand(insts.NewSRegOperand(0, 14, 1), 0, 8)
+	w.WriteOperand(insts.NewVRegOperand(0, 38, 1), 0, 4)
+	w.WriteOperand(insts.NewVRegOperand(0, 38, 1), 2, 8)
+	w.WriteOperand(insts.NewVRegOperand(0, 0, 1), 0, 0xdeadbeef)
+	binary.LittleEndian.PutUint64(lds[20:], ^uint64(0))
+	w.run(t, 0xe0511000, 0x80030026)
+	if got := insts.NewInstPrinter(nil).Print(w.current); got != "buffer_load_dword v38, s[12:15], 0 offen lds" {
+		t.Fatal(got)
+	}
+	if binary.LittleEndian.Uint32(lds[16:]) != 0x08070605 || binary.LittleEndian.Uint64(lds[20:]) != 0xffffffff ||
+		w.VRegValue(0, 0) != 0xdeadbeef {
+		t.Fatal("wrong LDS write or VGPR clobber")
+	}
+}

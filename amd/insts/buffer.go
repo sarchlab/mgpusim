@@ -23,7 +23,11 @@ const (
 
 func decodeBuffer(inst *Inst, buf []byte) error {
 	lo, hi := binary.LittleEndian.Uint32(buf), binary.LittleEndian.Uint32(buf[4:])
-	inst.BufferOffen = lo&0x13000 == 0x1000
+	inst.BufferLDS = lo&(1<<16) != 0
+	if inst.BufferLDS && (inst.Opcode != BufferLoadDWord || lo&0x3fff != 0x1000 || hi&0xff00 != 0) {
+		return fmt.Errorf("unsupported direct LDS load %#x/%#x", lo, hi)
+	}
+	inst.BufferOffen = lo&0x3000 == 0x1000
 	if !inst.BufferOffen && (inst.Opcode != BufferLoadDWord || lo&0x1f000 != 0x2000) || hi&0xe00000 != 0 {
 		return fmt.Errorf("unsupported %s address or status flags %#x/%#x", inst.InstName, lo, hi)
 	}
@@ -36,7 +40,9 @@ func decodeBuffer(inst *Inst, buf []byte) error {
 	if vdst+words > 256 || sbase+4 > 102 || hi>>24 > 101 && (hi>>24 < 128 || hi>>24 > 208) {
 		return fmt.Errorf("unsupported %s register or scalar offset %#x", inst.InstName, hi)
 	}
-	if inst.DSTWidth == 0 {
+	if inst.BufferLDS {
+		inst.Src0 = NewRegOperand(124, M0, 1)
+	} else if inst.DSTWidth == 0 {
 		inst.Data = NewVRegOperand(vdst, vdst, words)
 	} else {
 		inst.Dst = NewVRegOperand(vdst, vdst, words)
@@ -124,8 +130,11 @@ func (d BufferDescriptor) BufferAccess(w bufferOperands, inst *Inst, lane int) (
 		}
 		return addr, 4
 	}
-	if d[1]&0xbfff0000 != 0 || d[3]&((1<<23)|(3<<19)) != 0 {
-		panic("unsupported structured or swizzled OFFEN resource")
+	// MI300 ISA, raw buffer range checking: with IDXEN, ADD_TID and
+	// swizzling clear the offset and record count are bytes, even if
+	// the resource also specifies a nonzero stride.
+	if d[1]&(1<<31) != 0 || d[3]&((1<<23)|(3<<19)) != 0 {
+		panic("unsupported swizzled, ADD_TID or user VM OFFEN resource")
 	}
 	off := uint64(uint32(w.ReadOperand(inst.Addr, lane))) + uint64(inst.Offset0)
 	if off >= uint64(d[2]) {
@@ -150,4 +159,13 @@ func (i *Inst) BufferHalfword(data []byte) uint64 {
 		return value << 16
 	}
 	return value
+}
+
+// WriteBufferLDS deposits a direct dword load in its issuing workgroup.
+// The lane index is physical, unaffected by masking or request coalescing.
+func WriteBufferLDS(lds []byte, m0 uint32, lane int, data []byte) {
+	start := int(m0&0xffff) + 4*lane
+	if start+4 <= len(lds) {
+		copy(lds[start:start+4], data[:4])
+	}
 }

@@ -20,6 +20,9 @@ func NewInstPrinter(file *elf.File) *InstPrinter {
 //
 //nolint:gocyclo
 func (p *InstPrinter) Print(i *Inst) string {
+	if i.DPPControl != 0 {
+		return rowDPPString(i)
+	}
 	switch i.FormatType {
 	case SOP2:
 		return p.sop2String(i)
@@ -355,6 +358,9 @@ func (p *InstPrinter) bufferString(i *Inst) string {
 		mode = "offen"
 	}
 	s := fmt.Sprintf("%s %s, %s, %s, %s %s", i.InstName, op, i.Addr, i.Base, i.Offset, mode)
+	if i.BufferLDS {
+		s = fmt.Sprintf("%s %s, %s, %s %s lds", i.InstName, i.Addr, i.Base, i.Offset, mode)
+	}
 	if i.Offset0 != 0 {
 		s += fmt.Sprintf(" offset:%d", i.Offset0)
 	}

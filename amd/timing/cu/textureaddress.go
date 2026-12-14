@@ -65,6 +65,11 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	if zeros != (zeroWords{}) && u.addresses.isLoadInst(op.Inst()) {
 		batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, ZeroLanes: zeros[words-1], ZeroWords: zeros})
 	}
+	if op.Inst().BufferLDS {
+		for i := range batches {
+			batches[i].LDSBase = w.execution().M0
+		}
+	}
 	return batches
 }
 
@@ -115,7 +120,10 @@ func (u *textureUnit) planLane(
 		if read {
 			reg = w.Inst().Dst
 		}
-		idx := reg.Register.RegIndex() + word
+		idx := 0
+		if !w.Inst().BufferLDS {
+			idx = reg.Register.RegIndex() + word
+		}
 		var value [4]byte
 		if !read {
 			op := insts.NewVRegOperand(idx, idx, 1)

@@ -16,12 +16,12 @@ func TestGeometry(t *testing.T) {
 		p           Parameters
 		grid, group int
 	}{
-		{Parameters{RoPE, 1, 8, 0, "bf16"}, 256, 256},
-		{Parameters{RoPE, 4, 32, 0, "fp16"}, 256, 256},
-		{Parameters{RoPE, 257, 8, 0, "fp16"}, 65 * 256, 256},
-		{Parameters{RoPE, 2048, 32, 0, "bf16"}, 512 * 256, 256},
-		{Parameters{SiLU, 9, 0, 4096, "fp16"}, 9 * 512, 512},
-		{Parameters{SiLU, 2048, 0, 11008, "bf16"}, 2048 * 512, 512},
+		{Parameters{Operation: RoPE, Rows: 1, DType: "bf16", Heads: 8}, 256, 256},
+		{Parameters{Operation: RoPE, Rows: 4, DType: "fp16", Heads: 32}, 256, 256},
+		{Parameters{Operation: RoPE, Rows: 257, DType: "fp16", Heads: 8}, 65 * 256, 256},
+		{Parameters{Operation: RoPE, Rows: 2048, DType: "bf16", Heads: 32}, 512 * 256, 256},
+		{Parameters{Operation: SiLU, Rows: 9, DType: "fp16", Width: 4096}, 9 * 512, 512},
+		{Parameters{Operation: SiLU, Rows: 2048, DType: "bf16", Width: 11008}, 2048 * 512, 512},
 	} {
 		if err := tc.p.Validate(); err != nil {
 			t.Fatal(err)
@@ -32,8 +32,12 @@ func TestGeometry(t *testing.T) {
 		}
 	}
 	for _, p := range []Parameters{
-		{RoPE, 0, 8, 0, "bf16"}, {RoPE, 10, 8, 0, "fp16"}, {RoPE, 1, 16, 0, "fp16"},
-		{SiLU, 16, 0, 4096, "fp32"}, {SiLU, 1, 0, 8192, "fp16"}, {SiLU, 1, 32, 11008, "bf16"},
+		{Operation: RoPE, Rows: 0, DType: "bf16", Heads: 8},
+		{Operation: RoPE, Rows: 10, DType: "fp16", Heads: 8},
+		{Operation: RoPE, Rows: 1, DType: "fp16", Heads: 16},
+		{Operation: SiLU, Rows: 16, DType: "fp32", Width: 4096},
+		{Operation: SiLU, Rows: 1, DType: "fp16", Width: 8192},
+		{Operation: SiLU, Rows: 1, DType: "bf16", Heads: 32, Width: 11008},
 	} {
 		if p.Validate() == nil {
 			t.Fatalf("accepted %+v", p)
@@ -53,7 +57,10 @@ func TestRotaryTables(t *testing.T) {
 
 func TestVerification(t *testing.T) {
 	for _, dtype := range []string{"fp16", "bf16"} {
-		for _, p := range []Parameters{{RoPE, 3, 8, 0, dtype}, {SiLU, 3, 0, 4096, dtype}} {
+		for _, p := range []Parameters{
+			{Operation: RoPE, Rows: 3, DType: dtype, Heads: 8},
+			{Operation: SiLU, Rows: 3, DType: dtype, Width: 4096},
+		} {
 			checkOutput(t, p)
 		}
 	}

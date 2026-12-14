@@ -67,9 +67,12 @@ jobs:
           catalog="amd/benchmarks/aiter/$operation/kernels.json"
           digest=$(jq -er .sha256 "$catalog")
           image="$RUNNER_TEMP/$SAMPLE.hsaco"
-          asset="${SAMPLE//_/-}-gfx942-${digest:0:12}.hsaco"
-          curl -fsSL --retry 3 -o "$image" \
-            "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
+          url=$(jq -r '.upstream // empty' "$catalog")
+          if [ -z "$url" ]; then
+            asset="${SAMPLE//_/-}-gfx942-${digest:0:12}.hsaco"
+            url="https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
+          fi
+          curl -fsSL --retry 3 -o "$image" "$url"
           echo "$digest  $image" | sha256sum --check
           echo "${SAMPLE^^}_HSACO=$image" >> "$GITHUB_ENV"
       - name: Build benchmark and run series

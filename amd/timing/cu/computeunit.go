@@ -597,8 +597,13 @@ func (cu *ComputeUnit) handleVectorDataLoadReturn(
 
 	for _, laneInfo := range info.Lanes {
 		offset := laneInfo.Offset
+		if inst.BufferLDS {
+			data := rsp.Payload.(memprotocol.DataReadyRsp).Data
+			insts.WriteBufferLDS(wf.group().state().LDS, info.LDSBase, laneInfo.Lane, data[offset:offset+4])
+			continue
+		}
 		access := RegisterAccess{}
-		access.WaveOffset = wf.execution().VRegOffset
+		access.WaveOffset = wf.loadRegisterOffset(inst.Dst)
 		access.Reg = insts.Regs[laneInfo.Register]
 		access.RegCount = laneInfo.Count
 		access.LaneID = laneInfo.Lane

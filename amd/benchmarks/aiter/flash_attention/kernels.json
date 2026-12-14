@@ -1,0 +1,12 @@
+{
+  "sha256": "ae0c7e5705cbde27a61dfcc71fb9be39dc48c7614098c4c2a3cf3f073add9bf5",
+  "gpu_benchmarks": "ce38e27fbbb478e021eb2c8631bef69a9aa23d5d",
+  "upstream": "https://raw.githubusercontent.com/ROCm/aiter/3ac62c8c470be1bb19582c351044d36311e043cf/hsa/gfx942/fmha_v3_fwd/MI300/fwd_hd128_bf16_causal_rtne.co",
+  "kernels": [
+    {
+      "dtype": "bf16",
+      "symbol": "_ZN5aiter31fmha_fwd_hd128_bf16_causal_rtneE",
+      "trace": "aiter::fmha_fwd_hd128_bf16_causal_rtne"
+    }
+  ]
+}

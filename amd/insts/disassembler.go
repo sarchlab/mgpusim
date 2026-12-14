@@ -168,6 +168,9 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
+	if d.IsCDNA3 && src0Value == 250 {
+		return decodeRowDPP(inst, bytes, buf)
+	}
 	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
 		return decodeSDWAF16(inst, bytes, buf)
 	}
@@ -247,6 +250,9 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	operandBits := uint16(extractBits(bytes, 0, 8))
+	if d.IsCDNA3 && operandBits == 250 {
+		return decodeRowDPP(inst, bytes, buf)
+	}
 	if operandBits == 249 {
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
@@ -474,12 +480,11 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	inst.NonTemporal = d.IsCDNA3 && policyBit
 	inst.SystemLevelCoherent = !d.IsCDNA3 && policyBit
 
-	if extractBits(bytesLo, 16, 16) != 0 {
-		inst.GlobalLevelCoherent = true
-	}
-
-	if extractBits(bytesHi, 23, 23) != 0 {
-		inst.TextureFailEnable = true
+	inst.GlobalLevelCoherent = bytesLo&(1<<16) != 0
+	acc := d.IsCDNA3 && bytesHi&(1<<23) != 0
+	inst.TextureFailEnable = !d.IsCDNA3 && bytesHi&(1<<23) != 0
+	if acc && (inst.Segment != 2 || inst.Opcode != 23 || bytesHi>>24 > 252) {
+		return fmt.Errorf("unsupported FLAT accumulator form %#x/%#x", bytesLo, bytesHi)
 	}
 
 	bits := int(extractBits(bytesHi, 0, 7))
@@ -507,6 +512,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 	bits = int(extractBits(bytesHi, 24, 31))
 	inst.Dst = NewVRegOperand(bits, bits, 0)
+	inst.Dst.Accumulator = acc
 	bits = int(extractBits(bytesHi, 8, 15))
 	inst.Data = NewVRegOperand(bits, bits, 0)
 

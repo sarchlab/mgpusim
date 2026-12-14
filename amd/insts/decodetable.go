@@ -1111,6 +1111,8 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"v_mul_u32_u24_e64", 264, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_accvgpr_read_b32", 984, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_fmac_f32_e64", 315, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_sub_i32", 669, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_permute_b32", 62, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_add_i32", 668, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_fma_mix_f32", 928, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})
 	d.addCDNA3InstType(&InstType{"v_accvgpr_write_b32", 985, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 0, 0, 0})

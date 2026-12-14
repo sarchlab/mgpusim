@@ -92,7 +92,7 @@ func (u *ALU) runSLOADDWORDX16(state emu.InstEmuState) {
 func (u *ALU) runSOPP(state emu.InstEmuState) {
 	inst := state.Inst()
 	switch inst.Opcode {
-	case 0, 14: // S_NOP, S_SLEEP
+	case 0, 14, 15: // S_NOP, S_SLEEP and S_SETPRIO have no data result.
 		// Do nothing
 	case 2: // S_CBRANCH
 		u.runSCBRANCH(state)

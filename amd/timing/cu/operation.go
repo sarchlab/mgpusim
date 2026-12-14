@@ -85,6 +85,19 @@ func (wf *operationWave) SetSCC(v byte) {
 	wf.value.SCC = v
 }
 
+// A memory reply may arrive after the issuing wave has advanced. Use
+// its allocation and the original load destination, not the current opcode.
+func (wf *Wavefront) loadRegisterOffset(dst *insts.Operand) int {
+	if dst == nil || !dst.Accumulator {
+		return wf.execution().VRegOffset
+	}
+	first, end := wf.operation().AccumulatorRange()
+	if first+dst.Register.RegIndex()+dst.RegCount > end {
+		panic("AGPR load exceeds wave allocation")
+	}
+	return wf.execution().VRegOffset + 4*first
+}
+
 func (wf *operationWave) operandOffset(op *insts.Operand) int {
 	if op.Accumulator {
 		first, _ := wf.AccumulatorRange()

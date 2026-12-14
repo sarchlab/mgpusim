@@ -150,6 +150,7 @@ func (m textureMember) readWords() []uint64 {
 }
 
 type textureBatch struct {
+	LDSBase        uint32 // M0 captured at issue for direct LDS reads
 	PayloadID      uint64
 	ID, Inst, Task uint64
 	Wave           waveHandle
