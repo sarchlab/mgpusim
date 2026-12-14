@@ -927,7 +927,7 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 	}
 	if d.IsCDNA3 && extractBit(bytesLo, 25) != 0 {
 		switch inst.Opcode {
-		case 54, 120:
+		case 54, 120, 255:
 			inst.Dst.Accumulator = true
 		case 0, 21:
 			inst.Data.Accumulator = true
