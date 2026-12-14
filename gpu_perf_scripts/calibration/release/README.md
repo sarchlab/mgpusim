@@ -286,17 +286,18 @@ repetition or its repetitions disagree on the launch sequence.
 
 Each benchmark belongs to a single group (`micro`, `full` or `library`).
 Full benchmarks remain the headline group for accuracy summaries.
-The default v1.2 plan covers 56,151 configurations and 512,629 dispatch
-points across 899 jobs in four matrices.
+The default v1.2 plan covers 56,695 configurations and 513,173 dispatch
+points across 915 jobs in four matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
 | Full | 34 | 110 | 2,039 | 454,469 |
-| Library | 1 | 56 | 980 | 980 |
+| Library | 2 | 72 | 1,524 | 1,524 |
 
-Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md) series
-has one 5.5-hour job. Only these jobs fetch the pinned gfx942 code objects.
+Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md)
+and [AITER RMSNorm](../../../amd/benchmarks/aiter/rmsnorm/README.md) series
+has one 5.5-hour job. Only these jobs fetch the corresponding pinned gfx942 code objects.
 Dispatch matching uses the complete kernel name and launch geometry. For
 the report's 200-byte kernel field, names above that limit use a UTF-8
 prefix of up to 134 bytes, two dots and the SHA-256 digest of the full name.

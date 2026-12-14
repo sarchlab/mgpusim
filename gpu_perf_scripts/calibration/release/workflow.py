@@ -89,7 +89,7 @@ BASELINE_SOURCES = {
        "mi300x-empty-kernel-release-fence.json.gz", "mi300x-memory-level-bandwidth.json.gz",
        "mi300x-instruction-pointer-chase.json.gz", "mi300x-instruction-startup.json.gz",
        "mi300x-l2-index-probe.json.gz", "mi300x-l2-placement.json.gz",
-       "mi300x-hipblaslt.json.gz"),
+       "mi300x-hipblaslt.json.gz", "mi300x-aiter-rmsnorm.json.gz"),
 }
 
 
@@ -481,7 +481,13 @@ def case_points(series, case, result):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     hardware = case["launches"]
     simulated = result.get("launches", [])
-    paired = paired_timings(bench, hardware, simulated, kernel_names(simulated), case.get("setup_launches", ()))
+    # Some system demanglers cannot decode gfx942 BF16 template arguments.
+    # A pinned symbol table is exhaustive, so an unknown symbol cannot match.
+    if "kernel_symbols" in series:
+        names = {row[0]: series["kernel_symbols"].get(row[0], "") for row in simulated}
+    else:
+        names = kernel_names(simulated)
+    paired = paired_timings(bench, hardware, simulated, names, case.get("setup_launches", ()))
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
     if bench == "empty_kernel" and "launch_sequence" in fixed and any(value is None for value in paired):

@@ -22,7 +22,9 @@ var manifest []byte
 
 func (p Parameters) Validate() error {
 	var config struct {
-		Scaling struct{ Values []int } `json:"scaling_param"`
+		Scaling struct {
+			Values []int `json:"values"`
+		} `json:"scaling_param"`
 	}
 	if err := json.Unmarshal(manifest, &config); err != nil {
 		return err
@@ -64,15 +66,16 @@ func (p Parameters) geometry() ([3]uint32, [3]uint16) {
 var kernelData []byte
 
 type entry struct {
-	DType, Mode string
-	Width       int
-	Symbol      string
+	DType  string `json:"dtype"`
+	Mode   string `json:"mode"`
+	Width  int    `json:"width"`
+	Symbol string `json:"symbol"`
 }
 
 func (p Parameters) code(path string) (*insts.KernelCodeObject, error) {
 	var catalog struct {
-		SHA256  string
-		Kernels []entry
+		SHA256  string  `json:"sha256"`
+		Kernels []entry `json:"kernels"`
 	}
 	if err := json.Unmarshal(kernelData, &catalog); err != nil {
 		return nil, err
