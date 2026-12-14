@@ -172,21 +172,7 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 		return decodeRowDPP(inst, bytes, buf)
 	}
 	if d.IsCDNA3 && src0Value == 249 && inst.Opcode == 8 {
-		if len(buf) < 8 {
-			return errors.New("incomplete V_CVT_I32_F32 SDWA")
-		}
-		ext := binary.LittleEndian.Uint32(buf[4:])
-		if ext & ^uint32(0x3ff) != 0x60000 {
-			return fmt.Errorf("unsupported V_CVT_I32_F32 SDWA modifiers %#x", ext)
-		}
-		inst.IsSdwa = true
-		inst.ByteSize = 8
-		inst.Src0Sel = SDWASelectDWord
-		inst.DstSel = SDWASelectByte0 << ((ext >> 8 & 3) * 8)
-		inst.DstUnused = SDWAUnusedPad
-		inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
-		inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
-		return nil
+		return decodeSDWAInt8(inst, bytes, buf)
 	}
 	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
 		return decodeSDWAF16(inst, bytes, buf)
@@ -1129,6 +1115,24 @@ func (d *Disassembler) initFormatList() {
 		func(i, j int) bool {
 			return d.formatList[i].Mask > d.formatList[j].Mask
 		})
+}
+
+func decodeSDWAInt8(inst *Inst, bytes uint32, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("incomplete V_CVT_I32_F32 SDWA")
+	}
+	ext := binary.LittleEndian.Uint32(buf[4:])
+	if ext & ^uint32(0x3ff) != 0x60000 {
+		return fmt.Errorf("unsupported V_CVT_I32_F32 SDWA modifiers %#x", ext)
+	}
+	inst.IsSdwa = true
+	inst.ByteSize = 8
+	inst.Src0Sel = SDWASelectDWord
+	inst.DstSel = SDWASelectByte0 << ((ext >> 8 & 3) * 8)
+	inst.DstUnused = SDWAUnusedPad
+	inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
+	inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
+	return nil
 }
 
 func decodeSDWAF16(inst *Inst, bytes uint32, buf []byte) error {
