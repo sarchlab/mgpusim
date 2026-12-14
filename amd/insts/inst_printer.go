@@ -231,7 +231,8 @@ func (p *InstPrinter) sdwaVOP2String(i *Inst) string {
 
 func (p *InstPrinter) vopcString(i *Inst) string {
 	if i.IsSdwa {
-		return fmt.Sprintf("%s_sdwa %s, %s, %s src0_sel:%s src1_sel:DWORD", strings.TrimSuffix(i.InstName, "_e32"), i.Dst, i.Src0, i.Src1, sdwaSelectString(i.Src0Sel))
+		return fmt.Sprintf("%s_sdwa %s, %s, %s src0_sel:%s src1_sel:DWORD",
+			strings.TrimSuffix(i.InstName, "_e32"), i.Dst, i.Src0, i.Src1, sdwaSelectString(i.Src0Sel))
 	}
 	dst := "vcc"
 	if strings.Contains(i.InstName, "cmpx") {

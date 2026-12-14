@@ -519,6 +519,10 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	bits = int(extractBits(bytesHi, 8, 15))
 	inst.Data = NewVRegOperand(bits, bits, 0)
 
+	return setFlatOperands(inst)
+}
+
+func setFlatOperands(inst *Inst) error {
 	switch inst.Opcode {
 	case 66:
 		if inst.Segment != 2 {

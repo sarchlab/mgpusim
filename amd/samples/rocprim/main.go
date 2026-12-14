@@ -13,7 +13,8 @@ import (
 func main() {
 	var p rocprim.Parameters
 	flag.IntVar(&p.Size, "size", 1024, "Number of uint32 operands.")
-	flag.StringVar(&p.Operation, "operation", "reduce", "Device primitive: reduce, inclusive_scan, radix_sort_keys or histogram_even.")
+	flag.StringVar(&p.Operation, "operation", "reduce",
+		"Device primitive: reduce, inclusive_scan, radix_sort_keys or histogram_even.")
 	catalog := flag.String("catalog", os.Getenv("ROCPRIM_CATALOG"), "Directory of extracted gfx942 code objects.")
 	flag.Parse()
 	if err := p.Validate(); err != nil {

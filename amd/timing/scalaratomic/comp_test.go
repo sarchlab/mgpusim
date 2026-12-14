@@ -81,7 +81,8 @@ func TestPairWaitsForUpperWordAtomic(t *testing.T) {
 	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
 	read, _ := c.Ports.Bottom.RetrieveOutgoing()
 	g.Expect(modelingtest.Tick(c)).To(gomega.BeFalse())
-	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID, Payload: memprotocol.DataReadyRsp{Data: []byte{255, 255, 255, 255}}})
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID,
+		Payload: memprotocol.DataReadyRsp{Data: []byte{255, 255, 255, 255}}})
 	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
 	write, _ := c.Ports.Bottom.RetrieveOutgoing()
 	g.Expect(write.Payload).To(gomega.Equal(memprotocol.WriteReq{PID: 1, Address: 36, Data: []byte{1, 0, 0, 0}}))
@@ -92,7 +93,8 @@ func TestPairWaitsForUpperWordAtomic(t *testing.T) {
 	g.Expect(rsp.Payload).To(gomega.Equal(Response{Value: 0xffffffff}))
 	read, _ = c.Ports.Bottom.RetrieveOutgoing()
 	g.Expect(read.Payload).To(gomega.Equal(memprotocol.ReadReq{PID: 1, Address: 32, AccessByteSize: 8}))
-	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID, Payload: memprotocol.DataReadyRsp{Data: []byte{4, 0, 0, 0, 1, 0, 0, 0}}})
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID,
+		Payload: memprotocol.DataReadyRsp{Data: []byte{4, 0, 0, 0, 1, 0, 0, 0}}})
 	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
 	rsp, _ = c.Ports.Top.RetrieveOutgoing()
 	g.Expect(rsp.Payload).To(gomega.Equal(Response{Value: 4, High: 1}))
