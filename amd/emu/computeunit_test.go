@@ -143,7 +143,7 @@ func checkCodeReload(t *testing.T, registrar *sim.Simulation, cu *Comp, dispatch
 	decoder *recordingEndDecoder, storage *changingCodeStorage) {
 	t.Helper()
 	// The same PC belongs to a different process, then to reloaded code in the
-	// first process. Each atomic work-group must fetch current canonical bytes.
+	// first process. Each workgroup slice must fetch current canonical bytes.
 	for _, pid := range []vm.PID{2, 1} {
 		if pid == 1 {
 			storage.generation = 10
@@ -151,7 +151,7 @@ func checkCodeReload(t *testing.T, registrar *sim.Simulation, cu *Comp, dispatch
 		next := messaging.Msg{ID: registrar.NewID(), Src: dispatcherPort.AsRemote(),
 			Dst:     cu.Ports.ToDispatcher.AsRemote(),
 			Payload: protocol.MapWGReq{WorkGroup: kernels.WorkGroupSnapshot(exampleWorkGroup(registrar)), PID: pid}}
-		cu.Middlewares.Processor.runWG(cu, next, registrar.Engine().CurrentTime())
+		cu.Middlewares.Processor.runWG(cu, suspendedGroup{Req: next}, registrar.Engine().CurrentTime())
 		if err := registrar.Engine().Run(); err != nil {
 			t.Fatal(err)
 		}
