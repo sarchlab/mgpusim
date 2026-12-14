@@ -24,6 +24,7 @@ type suspendedGroup struct {
 type suspendedWave struct {
 	PC, Exec, VCC        uint64
 	SCC                  byte
+	FP16OverflowClamp    bool
 	M0                   uint32
 	SRegs, VRegs         []byte
 	AtBarrier, Completed bool
@@ -51,7 +52,8 @@ func (g *suspendedGroup) restore(p *cuProcessor) []*Wavefront {
 		saved := g.Waves[i]
 		waves[i] = &Wavefront{
 			Wavefront: native, pid: req.PID, LDS: g.LDS,
-			pc: saved.PC, exec: saved.Exec, vcc: saved.VCC, scc: saved.SCC, M0: saved.M0,
+			fp16OverflowClamp: saved.FP16OverflowClamp,
+			pc:                saved.PC, exec: saved.Exec, vcc: saved.VCC, scc: saved.SCC, M0: saved.M0,
 			SRegFile: saved.SRegs, VRegFile: saved.VRegs, AtBarrier: saved.AtBarrier, Completed: saved.Completed,
 		}
 	}
@@ -64,7 +66,8 @@ func (g *suspendedGroup) save(waves []*Wavefront) {
 	}
 	for i, wf := range waves {
 		g.Waves[i] = suspendedWave{PC: wf.pc, Exec: wf.exec, VCC: wf.vcc, SCC: wf.scc, M0: wf.M0,
-			SRegs: wf.SRegFile, VRegs: wf.VRegFile, AtBarrier: wf.AtBarrier, Completed: wf.Completed,
+			FP16OverflowClamp: wf.fp16OverflowClamp,
+			SRegs:             wf.SRegFile, VRegs: wf.VRegFile, AtBarrier: wf.AtBarrier, Completed: wf.Completed,
 		}
 	}
 }

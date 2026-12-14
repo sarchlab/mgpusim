@@ -75,6 +75,10 @@ func (wf *operationWave) SetVCC(v uint64) {
 	wf.value.VCC = v
 }
 
+func (wf *operationWave) FP16OverflowClamp() bool { return wf.value.FP16OverflowClamp }
+
+func (wf *operationWave) SetFP16OverflowClamp(v bool) { wf.value.FP16OverflowClamp = v }
+
 // SCC returns the scalar condition code
 func (wf *operationWave) SCC() byte {
 	return wf.value.SCC

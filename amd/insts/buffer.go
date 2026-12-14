@@ -11,6 +11,7 @@ const (
 	BufferLoadDWord      Opcode = 20
 	BufferLoadDWordX2    Opcode = 21
 	BufferLoadDWordX4    Opcode = 23
+	BufferStoreByte      Opcode = 24
 	BufferStoreDWord     Opcode = 28
 	BufferStoreDWordX2   Opcode = 29
 	BufferStoreDWordX4   Opcode = 31
@@ -98,7 +99,7 @@ func (d BufferDescriptor) IndexedAddress(w bufferOperands, inst *Inst, lane int)
 // BufferBytes returns the number of bytes in one lane's MUBUF access.
 func (i *Inst) BufferBytes() int {
 	switch i.Opcode {
-	case BufferLoadUByteD16, BufferLoadUByteD16Hi:
+	case BufferLoadUByteD16, BufferLoadUByteD16Hi, BufferStoreByte:
 		return 1
 	case BufferLoadUShort, BufferStoreShort, BufferLoadShortD16, BufferLoadShortD16Hi:
 		return 2

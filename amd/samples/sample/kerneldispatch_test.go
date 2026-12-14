@@ -29,7 +29,8 @@ func TestDispatchCommitBeforeRecorderClose(t *testing.T) {
 			StartTime: 5, EndTime: 25,
 		})
 		var n int
-		err := db.QueryRow("SELECT COUNT(*) FROM mgpusim_kernel_dispatches WHERE EndPS - StartPS = 20").Scan(&n)
+		err := db.QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM mgpusim_kernel_dispatches WHERE EndPS - StartPS = 20").Scan(&n)
 		if err != nil || n != i {
 			t.Fatalf("before close, got %d application dispatches, want %d, error %v", n, i, err)
 		}

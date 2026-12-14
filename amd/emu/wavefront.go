@@ -20,14 +20,15 @@ type Wavefront struct {
 	AtBarrier bool
 	inst      *insts.Inst
 
-	pc       uint64
-	exec     uint64
-	scc      byte
-	vcc      uint64
-	M0       uint32
-	SRegFile []byte
-	VRegFile []byte
-	LDS      []byte
+	pc                uint64
+	exec              uint64
+	scc               byte
+	fp16OverflowClamp bool
+	vcc               uint64
+	M0                uint32
+	SRegFile          []byte
+	VRegFile          []byte
+	LDS               []byte
 }
 
 // NewWavefront returns the Wavefront that wraps the nativeWf
@@ -74,6 +75,11 @@ func (wf *Wavefront) EXEC() uint64 {
 func (wf *Wavefront) SetEXEC(v uint64) {
 	wf.exec = v
 }
+
+// FP16OverflowClamp reads the per-wave MODE.FP16_OVFL bit used by FP8 conversion.
+func (wf *Wavefront) FP16OverflowClamp() bool { return wf.fp16OverflowClamp }
+
+func (wf *Wavefront) SetFP16OverflowClamp(v bool) { wf.fp16OverflowClamp = v }
 
 // SCC returns the scalar condition code
 func (wf *Wavefront) SCC() byte {

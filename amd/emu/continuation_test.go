@@ -50,6 +50,7 @@ func (m *pollProgram) Run(s InstEmuState) {
 		m.started++
 		w.SetEXEC(7)
 		w.SetSCC(1)
+		w.SetFP16OverflowClamp(true)
 		w.SetVCC(5)
 		w.M0 = 42
 		w.SRegFile[17] = 13
@@ -64,7 +65,7 @@ func (m *pollProgram) Run(s InstEmuState) {
 			w.SetPC(0x1004)
 		}
 	case 0x1010:
-		if !m.ready || w.EXEC() != 7 || w.SCC() != 1 || w.VCC() != 5 || w.M0 != 42 ||
+		if !m.ready || !w.FP16OverflowClamp() || w.EXEC() != 7 || w.SCC() != 1 || w.VCC() != 5 || w.M0 != 42 ||
 			w.SRegFile[17] != 13 || w.VRegFile[128] != 24 || w.LDS[0] != 17 || w.PID() != 3 {
 			panic("lost emulation state across barrier")
 		}

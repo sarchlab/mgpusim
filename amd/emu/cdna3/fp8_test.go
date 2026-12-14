@@ -40,3 +40,48 @@ func TestPackFP8(t *testing.T) {
 		t.Fatal("high pair")
 	}
 }
+
+func TestModeFP8Overflow(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(3)
+	w.SetSCC(1)
+	for i, x := range []float32{248, float32(math.NaN())} {
+		w.WriteOperand(insts.NewVRegOperand(1, 1, 1), i, f32bits(x))
+		w.WriteOperand(insts.NewVRegOperand(2, 2, 1), i, f32bits(float32(math.Inf(-1))))
+	}
+	w.run(t, 0xba0005c1, 1)
+	if w.Inst().ByteSize != 8 || w.Inst().Dst != nil || w.SCC() != 1 ||
+		insts.NewInstPrinter(nil).Print(w.Inst()) != "s_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1" {
+		t.Fatal("incorrect mode write")
+	}
+	w.run(t, 0xd2a20005, 0x00020501)
+	if w.VRegValue(0, 5) != 0xff7f || w.VRegValue(1, 5) != 0xff80 {
+		t.Fatal("expected finite clamp with NaN preserved")
+	}
+	w.run(t, 0xba0005c1, 0)
+	w.run(t, 0xd2a20005, 0x00020501)
+	if w.VRegValue(0, 5) != 0x8080 {
+		t.Fatal("expected default FNUZ overflow after clearing MODE.FP16_OVFL")
+	}
+	for _, code := range [][]byte{{0xc1, 5, 0, 0xba}, {0xc2, 5, 0, 0xba, 1, 0, 0, 0}} {
+		if _, err := w.decoder.Decode(code); err == nil {
+			t.Fatal("accepted invalid or unsupported mode write")
+		}
+	}
+}
+
+func TestQuantizedBufferStore(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(3)
+	mem := primitiveStorage{1, 2, 3, 4}
+	w.alu = NewALU(mem)
+	w.WriteOperand(insts.NewSRegOperand(2, 2, 1), 0, 2)
+	for i := range 3 {
+		w.WriteOperand(insts.NewVRegOperand(0, 0, 1), i, uint64(i+1))
+		w.WriteOperand(insts.NewVRegOperand(1, 1, 1), i, 0x12345678)
+	}
+	w.run(t, 0xe0601000, 0x80000100)
+	if mem[0] != 1 || mem[1] != 0x78 || mem[2] != 3 || mem[3] != 4 {
+		t.Fatalf("bad byte store or bounds: %x", mem)
+	}
+}

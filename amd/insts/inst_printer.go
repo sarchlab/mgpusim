@@ -325,6 +325,9 @@ func (p *InstPrinter) sop1String(i *Inst) string {
 }
 
 func (p *InstPrinter) sopkString(i *Inst) string {
+	if i.Opcode == 20 && i.Src0 != nil {
+		return fmt.Sprintf("%s hwreg(HW_REG_MODE, 23, 1), %d", i.InstName, i.Src0.IntValue)
+	}
 	s := fmt.Sprintf("%s %s, 0x%x",
 		i.InstName, i.Dst.String(), i.SImm16.IntValue)
 

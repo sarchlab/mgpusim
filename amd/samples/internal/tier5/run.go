@@ -17,7 +17,7 @@ func Run(benchmark string, defaultSize int) {
 	flag.StringVar(&p.Precision, "precision", "fp16", "Linear precision (fp16, bf16 or fp8).")
 	flag.IntVar(&p.Batch, "batch", 1, "Number of independent sequences.")
 	flag.IntVar(&p.Context, "context", 16, "Prompt tokens per sequence.")
-	bundle := flag.String("bundle", os.Getenv("TIER5_BUNDLE"), "Directory with plans, images, inputs and expected outputs.")
+	bundle := flag.String("bundle", os.Getenv("TIER5_BUNDLE"), "Path to plans, images, inputs and expected outputs.")
 	limit := flag.Int("tokens", 0, "Run only this many generation steps. Zero runs all planned steps.")
 	plan := flag.String("plan-sha256", "", "Expected SHA256 of the measured dispatch plan.")
 	expected := flag.String("expected-sha256", "", "Expected SHA256 of the hardware verification data.")
