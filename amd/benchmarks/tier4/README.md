@@ -16,7 +16,7 @@ launch catalog and the code objects addressed by their SHA-256 digests.
 export TIER4_CATALOG="$(mktemp -d)"
 asset=tier4-10.2-gfx942.tar.gz
 curl -fL "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier4-kernels-v1/$asset" -o "$TIER4_CATALOG/$asset"
-echo "656f39a277d97d101c8408ad9ddf4e1654991879d3a4e3639090d4978a1bb733  $TIER4_CATALOG/$asset" | shasum -a 256 -c -
+echo "d7c49a1e1dcb9c2dc148229736394cb16831856a0e16a6ee06798bf10c0bfa09  $TIER4_CATALOG/$asset" | shasum -a 256 -c -
 tar -xzf "$TIER4_CATALOG/$asset" -C "$TIER4_CATALOG"
 go test ./amd/benchmarks/tier4 -run TestCatalogBindings
 go run ./amd/samples/tier4 -case=0 -arch=cdna3 -gpu=mi300x -verify -timing -disable-rtm
