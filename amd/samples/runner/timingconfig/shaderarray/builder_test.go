@@ -7,7 +7,41 @@ import (
 	"github.com/sarchlab/akita/v5/mem"
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 )
+
+// An instruction cache of its own replaces the L1I behind the same ports and
+// excludes the compute units' prefetch, which it does itself.
+func TestShaderArrayBuildsItsInstructionCache(t *testing.T) {
+	s := simulation.MakeBuilder().Build()
+	t.Cleanup(func() { _ = s.Terminate() })
+	mapper := &mem.AddressMapper{Destinations: []messaging.RemotePort{"L2.Top"}}
+	b := MakeBuilder().WithSimulation(s).WithNumCUs(1).
+		WithL1AddressMapper(mapper).WithL1TLBAddressMapper(mapper).WithInstBlockFetch(32, 2, 16)
+
+	sa := b.WithInstructionCache(instcache.DefaultSpec()).Build("SA")
+	if sa.InstCache == nil || sa.L1ICache != nil {
+		t.Fatalf("instruction cache %v, L1I %v", sa.InstCache, sa.L1ICache)
+	}
+	top, bottom, control := sa.InstructionCachePorts()
+	if top != sa.InstCache.Ports.Top || bottom != sa.InstCache.Ports.Bottom || control != sa.InstCache.Ports.Control {
+		t.Fatal("the instruction cache ports are not those of the instruction cache")
+	}
+	if sa.InstCache.Spec.Freq != sa.CUs[0].Spec.Freq || sa.InstCache.Name() != "SA.L1ICache" ||
+		sa.InstCache.Spec.Bottom.Find(0) != sa.L1IAT.Ports.Top.AsRemote() {
+		t.Fatalf("instruction cache %s: %+v", sa.InstCache.Name(), sa.InstCache.Spec)
+	}
+	if sa.CUs[0].Spec.InstPrefetchLines != 0 || sa.L1IROB == nil {
+		t.Fatal("the compute unit prefetches in front of a cache that reads ahead")
+	}
+
+	cause := buildPanic(t, func(b Builder) Builder {
+		return b.WithInstBlockFetch(32, 2, 16).WithInstPrefetchLines(8).WithInstructionCache(instcache.DefaultSpec())
+	})
+	if msg, _ := cause.(string); !strings.Contains(msg, "excludes compute-unit prefetch") {
+		t.Fatalf("the build panicked with %v", cause)
+	}
+}
 
 // buildPanic builds a shader array with the configuration and returns what
 // the build panicked with, or nil.

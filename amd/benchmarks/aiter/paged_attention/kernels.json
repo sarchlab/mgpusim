@@ -1,0 +1,12 @@
+{
+  "sha256": "046d4071624f60d7703f680e14fb4f463752a0919b1eb4c3fb91f92d4db49cd2",
+  "gpu_benchmarks": "ce38e27fbbb478e021eb2c8631bef69a9aa23d5d",
+  "upstream": "https://raw.githubusercontent.com/ROCm/aiter/3ac62c8c470be1bb19582c351044d36311e043cf/hsa/gfx942/pa/pa_bf16_noquant_gqa8_1tg_4w.co",
+  "kernels": [
+    {
+      "dtype": "bf16",
+      "symbol": "_ZN5aiter27pa_bf16_noquant_gqa8_1tg_4wE",
+      "trace": "aiter::pa_bf16_noquant_gqa8_1tg_4w"
+    }
+  ]
+}

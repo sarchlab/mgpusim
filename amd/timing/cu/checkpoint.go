@@ -28,7 +28,29 @@ func (cu *ComputeUnit) wave(id waveHandle) *Wavefront {
 	if state.ID == 0 || state.Generation != uint32(id>>32) {
 		panic("cu: stale wave slot")
 	}
-	return &Wavefront{cu: cu, UID: state.ID, handle: id}
+	if index >= len(cu.waveViews) {
+		cu.waveViews = make([]*Wavefront, len(cu.comp.State.Waves))
+	}
+	w := cu.waveViews[index]
+	if w == nil || w.handle != id || w.UID != state.ID {
+		// Never repurpose a view: an old reference must remain stale.
+		w = &Wavefront{cu: cu, UID: state.ID, handle: id}
+		cu.waveViews[index] = w
+	}
+	return w
+}
+
+func (cu *ComputeUnit) group(index int) *WorkGroup {
+	uid := cu.comp.State.Groups[index].Raw.UID
+	if index >= len(cu.groupViews) {
+		cu.groupViews = make([]*WorkGroup, len(cu.comp.State.Groups))
+	}
+	g := cu.groupViews[index]
+	if g == nil || g.UID != uid {
+		g = &WorkGroup{cu: cu, UID: uid, slot: index}
+		cu.groupViews[index] = g
+	}
+	return g
 }
 
 func (cu *ComputeUnit) instruction(id uint64) *insts.Inst {
@@ -68,7 +90,7 @@ func (cu *ComputeUnit) allocateGroup(raw kernels.WorkGroupValue, req messaging.M
 			continue
 		}
 		cu.comp.State.Groups[index] = WorkGroupState{Occupied: true, Raw: raw, Request: req}
-		return &WorkGroup{cu: cu, UID: raw.UID, slot: index}
+		return cu.group(index)
 	}
 	panic("cu: hardware work-group slots exhausted")
 }
@@ -86,7 +108,7 @@ func (cu *ComputeUnit) allocateWave(group *WorkGroup, index int, value WaveState
 		*old = value
 		handle := makeWaveHandle(slot, generation)
 		group.state().Waves = append(group.state().Waves, handle)
-		return &Wavefront{cu: cu, UID: value.ID, handle: handle}
+		return cu.wave(handle)
 	}
 	panic("cu: hardware wavefront slots exhausted")
 }
@@ -129,12 +151,16 @@ func (cu *ComputeUnit) fetchState(v *InstFetchReqInfo) FetchState {
 		Epoch: v.Epoch, Prefetch: v.Prefetch}
 }
 func (cu *ComputeUnit) scalarState(v *ScalarMemAccessInfo) ScalarAccessState {
-	return ScalarAccessState{v.Req, cu.useWave(v.Wavefront), v.InstID, v.DstSGPR.RegType}
+	return ScalarAccessState{Req: v.Req, WF: cu.useWave(v.Wavefront), Inst: v.InstID, Register: v.DstSGPR.RegType}
 }
 func (cu *ComputeUnit) vectorState(v VectorMemAccessInfo) VectorAccessState {
 	s := VectorAccessState{Read: v.Read, Write: v.Write, WF: cu.useWave(v.Wavefront), Inst: v.InstID}
 	for _, l := range v.laneInfo {
-		s.Lanes = append(s.Lanes, LaneState{l.laneID, l.reg.RegType, l.regCount, l.addrOffsetInCacheLine})
+		lane := LaneState{Lane: l.laneID, Count: l.regCount, Offset: l.addrOffsetInCacheLine}
+		if l.reg != nil {
+			lane.Register = l.reg.RegType
+		}
+		s.Lanes = append(s.Lanes, lane)
 	}
 	return s
 }
@@ -185,7 +211,7 @@ func (cu *ComputeUnit) retireGroups() {
 		if !drained {
 			continue
 		}
-		wg := &WorkGroup{cu: cu, UID: group.Raw.UID, slot: index}
+		wg := cu.group(index)
 		if !cu.sendWGCompletionMessage(wg) {
 			cu.comp.TickLater()
 			continue

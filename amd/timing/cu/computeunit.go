@@ -13,6 +13,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -30,6 +31,11 @@ type ComputeUnit struct {
 	Decoder      emu.Decoder
 	decoded      map[decodeKey]*insts.Inst
 	WfPools      []*WavefrontPool
+
+	// Immutable identity views, never pointers into State. Each slot keeps
+	// only its last view, checked against the current occupant on lookup.
+	waveViews  []*Wavefront
+	groupViews []*WorkGroup
 
 	InFlightVectorMemAccessLimit int
 
@@ -95,7 +101,11 @@ func (cu *ComputeUnit) scalarMemPort() messaging.Port {
 
 func (cu *ComputeUnit) vectorMemPort() messaging.Port {
 	if cu.ToVectorMem == nil {
-		cu.ToVectorMem = cu.comp.Ports.VectorMem
+		if cu.comp.Spec.Texture.enabled() {
+			cu.ToVectorMem = cu.comp.Ports.VectorBatch[0]
+		} else {
+			cu.ToVectorMem = cu.comp.Ports.VectorMem
+		}
 	}
 
 	return cu.ToVectorMem
@@ -152,7 +162,15 @@ func (cu *ComputeUnit) processInput() bool {
 		madeProgress = cu.processInputFromInstPrefetch() || madeProgress
 	}
 	madeProgress = cu.processInputFromScalarMem() || madeProgress
-	madeProgress = cu.processInputFromVectorMem() || madeProgress
+	if len(cu.comp.Ports.CoherentScalar) != 0 {
+		if rsp, ok := cu.comp.Ports.CoherentScalar[0].RetrieveIncoming(); ok {
+			cu.handleScalarDataLoadReturn(rsp)
+			madeProgress = true
+		}
+	}
+	if !cu.comp.Spec.Texture.enabled() {
+		madeProgress = cu.processInputFromVectorMem() || madeProgress
+	}
 
 	return madeProgress
 }
@@ -463,13 +481,26 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	req := info.Req
 
 	wf := cu.wave(info.WF)
-	access := RegisterAccess{
-		WaveOffset: wf.execution().SRegOffset,
-		Reg:        insts.Regs[info.Register],
-		RegCount:   len(rsp.Payload.(memprotocol.DataReadyRsp).Data) / 4,
-		Data:       rsp.Payload.(memprotocol.DataReadyRsp).Data,
+	if info.VectorLane != 0 {
+		i := cu.instruction(info.Inst)
+		if info.Req.Payload.(scalaratomic.Request).Op != scalaratomic.StorePair && i.Dst != nil {
+			r := rsp.Payload.(scalaratomic.Response)
+			wf.WriteOperand(i.Dst, info.VectorLane-1, uint64(r.Value)|uint64(r.High)<<32)
+		}
+	} else if info.Register != insts.InvalidRegType {
+		var data []byte
+		switch r := rsp.Payload.(type) {
+		case memprotocol.DataReadyRsp:
+			data = r.Data
+		case scalaratomic.Response:
+			data = insts.Uint32ToBytes(r.Value)
+		default:
+			panic("cu: unknown scalar response")
+		}
+		cu.SRegFile.Write(RegisterAccess{
+			WaveOffset: wf.execution().SRegOffset, Reg: insts.Regs[info.Register], RegCount: len(data) / 4, Data: data,
+		})
 	}
-	cu.SRegFile.Write(access)
 
 	cu.comp.State.Scalar = append(
 		cu.comp.State.Scalar[:matchIdx],
@@ -483,9 +514,18 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	// for this instruction is still in flight; releasing the counter earlier
 	// lets the wavefront reuse the destination SGPRs before the remaining
 	// responses overwrite them.
+	if info.VectorLane != 0 && wf.state().CoherentIssue.Remaining != 0 {
+		return
+	}
 	if !cu.hasInFlightScalarMemFor(info.Inst) {
 		wf.execution().OutstandingScalarMemAccess--
-		cu.markInstDataReturned(info.Inst, "smem")
+		if info.VectorLane != 0 {
+			wf.state().CoherentIssue.Inst = 0
+			wf.execution().OutstandingVectorMemAccess--
+			cu.markInstDataReturned(info.Inst, "vmem")
+		} else {
+			cu.markInstDataReturned(info.Inst, "smem")
+		}
 		cu.completeInstruction(wf, info.Inst)
 	}
 }
@@ -572,12 +612,20 @@ func (cu *ComputeUnit) handleVectorDataLoadReturn(
 
 	for _, laneInfo := range info.Lanes {
 		offset := laneInfo.Offset
+		if inst.BufferLDS {
+			data := rsp.Payload.(memprotocol.DataReadyRsp).Data
+			insts.WriteBufferLDS(wf.group().state().LDS, info.LDSBase, laneInfo.Lane, data[offset:offset+4])
+			continue
+		}
 		access := RegisterAccess{}
-		access.WaveOffset = wf.execution().VRegOffset
+		access.WaveOffset = wf.loadRegisterOffset(inst.Dst)
 		access.Reg = insts.Regs[laneInfo.Register]
 		access.RegCount = laneInfo.Count
 		access.LaneID = laneInfo.Lane
-		if inst.FormatType == insts.FLAT && inst.Opcode == 16 { // FLAT_LOAD_UBYTE
+		if inst.FormatType == insts.MUBUF && inst.BufferBytes() <= 2 {
+			data := rsp.Payload.(memprotocol.DataReadyRsp).Data[offset:]
+			access.Data = insts.Uint32ToBytes(uint32(inst.BufferHalfword(data)))
+		} else if inst.FormatType == insts.FLAT && inst.Opcode == 16 { // FLAT_LOAD_UBYTE
 			access.Data = insts.Uint32ToBytes(uint32(rsp.Payload.(memprotocol.DataReadyRsp).Data[offset]))
 		} else if inst.FormatType == insts.FLAT && inst.Opcode == 18 {
 			access.Data = insts.Uint32ToBytes(uint32(rsp.Payload.(memprotocol.DataReadyRsp).Data[offset]))

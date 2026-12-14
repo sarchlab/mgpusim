@@ -103,10 +103,20 @@ func (u *cdna3LDSUnit) issue(w *Wavefront, port int) {
 	var bases [64]uint32
 	for active := op.EXEC(); active != 0; active &= active - 1 {
 		lane := bits.TrailingZeros64(active)
-		bases[lane] = uint32(op.ReadOperand(inst.Addr, lane))
+		// DS_SWIZZLE's address operand holds the payload. Route by source
+		// lane so the numerical data cannot introduce bank conflicts.
+		if inst.FormatType == insts.DS && inst.Opcode == 61 {
+			bases[lane] = uint32(inst.SwizzleSourceLane(lane) * 4)
+		} else {
+			bases[lane] = uint32(op.ReadOperand(inst.Addr, lane))
+		}
 	}
 	rounds, replays := ldsBankRounds(access, op.EXEC(), &bases)
 	portCycles := ldsPortCycles(inst.FormatType, access)
+	if inst.FormatType == insts.DS && inst.Opcode == 48 {
+		// Compare-and-store sends the comparison and replacement dwords.
+		portCycles += 4
+	}
 	now, freq := u.cu.CurrentTime(), u.cu.comp.Spec.Freq
 	s := u.state()
 	s.BankFree = freq.NCyclesLater(max(1, rounds), now)
@@ -138,7 +148,7 @@ func (u *cdna3LDSUnit) issue(w *Wavefront, port int) {
 // value when granted and publish it to the original lanes on return.
 func (u *cdna3LDSUnit) execute(w *Wavefront, op *operationWave, access insts.CDNA3LDSAccess) []byte {
 	capture := &ldsCapture{operationWave: op}
-	if !access.Write {
+	if !access.Write || (op.Inst().FormatType == insts.DS && op.Inst().Dst != nil) {
 		capture.width = max(4, access.Bytes) * access.Count
 		capture.data = make([]byte, bits.OnesCount64(op.EXEC())*capture.width)
 	}

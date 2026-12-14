@@ -3,6 +3,7 @@ package cdna3
 import (
 	"log"
 	"math"
+	"math/bits"
 	"sort"
 	"strings"
 
@@ -12,14 +13,14 @@ import (
 )
 
 func applyF32Modifier(val uint64, srcIdx int, inst *insts.Inst) uint64 {
-	f := math.Float32frombits(uint32(val))
+	x := uint32(val)
 	if inst.Abs&(1<<uint(srcIdx)) != 0 {
-		f = float32(math.Abs(float64(f)))
+		x &^= 1 << 31
 	}
 	if inst.Neg&(1<<uint(srcIdx)) != 0 {
-		f = -f
+		x ^= 1 << 31
 	}
-	return uint64(math.Float32bits(f))
+	return uint64(x)
 }
 
 func applyF64Modifier(val uint64, srcIdx int, inst *insts.Inst) uint64 {
@@ -54,8 +55,12 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	u.vop3aPreprocess(state)
 
 	switch inst.Opcode {
-	case 107, 110:
-		u.runVCmpUnorderedF64(state, inst.Opcode == 110, inst.Dst)
+	case 0x27:
+		state.WriteOperand(inst.Dst, 0, orderedHalfMask(state))
+	case 336:
+		u.runVCVTF64F32(state)
+	case 98, 107, 109, 110:
+		u.runVCmpF64(state, inst.Dst)
 	case 65: // 0x41 v_cmp_lt_f32
 		u.runVCmpLtF32VOP3a(state)
 	case 66: // 0x42 v_cmp_eq_f32
@@ -96,18 +101,18 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVCmpGEI32VOP3a(state)
 	case 201: // 0xC9
 		u.runVCmpLtU32VOP3a(state)
-	case 202: // 0xCA
+	case 202, 218: // v_cmp[x]_eq_u32
 		u.runVCmpEqU32VOP3a(state)
 	case 203: // 0xCB
 		u.runVCmpLeU32VOP3a(state)
-	case 204: // 0xCC
+	case 204, 220: // v_cmp[x]_gt_u32
 		u.runVCmpGtU32VOP3a(state)
 	case 205: // 0xCD
 		u.runVCmpLgU32VOP3a(state)
-	case 206: // 0xCE
+	case 206, 222: // v_cmp[x]_ge_u32
 		u.runVCmpGeU32VOP3a(state)
-	case 233: // 0xE9
-		u.runVCmpLtU64VOP3a(state)
+	case 225, 233, 234, 237:
+		u.runVCmp64VOP3a(state)
 	case 256:
 		u.runVCNDMASKB32VOP3a(state)
 	case 257:
@@ -116,6 +121,28 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVSUBF32VOP3a(state)
 	case 261:
 		u.runVMULF32VOP3a(state)
+	case 264:
+		u.runNarrowUnsigned(state)
+	case 273:
+		u.runVASHRREVI32(state)
+	case 267:
+		u.runVMAXF32(state)
+	case 315:
+		u.runVFMACF32(state)
+	case 493:
+		runPermute(state)
+	case 649:
+		lane := int(state.ReadOperand(inst.Src1, 0) & 63)
+		state.WriteOperand(inst.Dst, 0, state.ReadOperand(inst.Src0, lane))
+	case 674:
+		runPackFP8(state)
+	case 650: // v_writelane_b32 ignores EXEC
+		lane := int(state.ReadOperand(inst.Src1, 0) & 63)
+		state.WriteOperand(inst.Dst, lane, state.ReadOperand(inst.Src0, 0))
+	case 668, 669:
+		runSignedAddSub(state)
+	case 308:
+		u.runVADDU32(state)
 	case 309: // v_sub_u32 (VOP3a clamp form)
 		u.runVSUBU32VOP3a(state)
 	case 449:
@@ -134,6 +161,15 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVFMAF32(state)
 	case 460:
 		u.runVFMAF64(state)
+	case 462: // v_alignbit_b32
+		for active := state.EXEC(); active != 0; active &= active - 1 {
+			lane := bits.TrailingZeros64(active)
+			hi := state.ReadOperand(inst.Src0, lane)
+			lo := uint32(state.ReadOperand(inst.Src1, lane))
+			shift := state.ReadOperand(inst.Src2, lane) & 31
+			value := uint32((hi<<32 | uint64(lo)) >> shift)
+			state.WriteOperand(inst.Dst, lane, uint64(value))
+		}
 	case 464:
 		u.runVMIN3F32(state)
 	case 465:
@@ -168,6 +204,14 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMULLOU32(state)
 	case 646:
 		u.runVMULHIU32(state)
+	case 984, 985:
+		runAccumulatorMove(state)
+	case 1006:
+		runMFMAF64(state)
+	case 503:
+		u.runHalfArithmetic(state)
+	case 964, 965, 972, 973, 992, 993, 1011, 1015:
+		runMFMA(state)
 	case 944:
 		u.runVPKFMAF32(state)
 	case 945:
@@ -204,18 +248,45 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runPackB32F16(state)
 	case 910, 911:
 		u.runPackedF16(state)
-	case 929, 930:
+	case 928, 929, 930:
 		u.runMixedF16(state)
 	case 520:
 		u.runVLSHLADDU64(state)
-	case 655:
-		u.runVLSHLREVB64(state)
+	case 651: // v_bcnt_u32_b32
+		for active := state.EXEC(); active != 0; active &= active - 1 {
+			lane := bits.TrailingZeros64(active)
+			count := uint32(bits.OnesCount32(uint32(state.ReadOperand(inst.Src0, lane))))
+			state.WriteOperand(inst.Dst, lane, uint64(count+uint32(state.ReadOperand(inst.Src1, lane))))
+		}
+	case 652: // v_mbcnt_lo_u32_b32
+		u.runVMBCNT(state, 0)
+	case 653: // v_mbcnt_hi_u32_b32
+		u.runVMBCNT(state, 32)
+	case 655, 656:
+		u.runLogicalShift64(state)
 	case 657:
 		u.runVASHRREVI64(state)
 	default:
 		log.Panicf("Opcode %d for VOP3a format is not implemented", inst.Opcode)
 	}
 	u.vop3aPostprocess(state)
+}
+
+// runVMBCNT counts source bits below the lane in the selected half of the wave.
+func (u *ALU) runVMBCNT(state emu.InstEmuState, halfShift uint) {
+	inst := state.Inst()
+	exec := state.EXEC()
+	for lane := 0; lane < 64; lane++ {
+		laneBit := uint64(1) << lane
+		if exec&laneBit == 0 {
+			continue
+		}
+		prefix := uint32((laneBit - 1) >> halfShift)
+		src := uint32(state.ReadOperand(inst.Src0, lane))
+		add := uint32(state.ReadOperand(inst.Src1, lane))
+		result := add + uint32(bits.OnesCount32(src&prefix))
+		state.WriteOperand(inst.Dst, lane, uint64(result))
+	}
 }
 
 // runVBFEU32 implements v_bfe_u32 (Vector Bit Field Extract unsigned 32-bit)
@@ -367,7 +438,7 @@ func (u *ALU) vop3aPreprocess(state emu.InstEmuState) {
 func (u *ALU) vop3aPostprocess(state emu.InstEmuState) {
 	inst := state.Inst()
 
-	if strings.HasPrefix(inst.InstName, "v_pk_") || inst.Opcode == 929 || inst.Opcode == 930 {
+	if strings.HasPrefix(inst.InstName, "v_pk_") || (inst.Opcode >= 928 && inst.Opcode <= 930) {
 		return
 	}
 
@@ -762,6 +833,9 @@ func (u *ALU) runVCmpEqU32VOP3a(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(inst.Dst, 0, dst)
+	if inst.Opcode == 218 {
+		state.SetEXEC(dst)
+	}
 }
 
 func (u *ALU) runVCmpLeU32VOP3a(state emu.InstEmuState) {
@@ -796,6 +870,9 @@ func (u *ALU) runVCmpGtU32VOP3a(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(inst.Dst, 0, dst)
+	if inst.Opcode == 220 {
+		state.SetEXEC(dst)
+	}
 }
 
 func (u *ALU) runVCmpLgU32VOP3a(state emu.InstEmuState) {
@@ -830,9 +907,12 @@ func (u *ALU) runVCmpGeU32VOP3a(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(inst.Dst, 0, dst)
+	if inst.Opcode == 222 {
+		state.SetEXEC(dst)
+	}
 }
 
-func (u *ALU) runVCmpLtU64VOP3a(state emu.InstEmuState) {
+func (u *ALU) runVCmp64VOP3a(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	var dst uint64
@@ -842,7 +922,15 @@ func (u *ALU) runVCmpLtU64VOP3a(state emu.InstEmuState) {
 		}
 		src0 := state.ReadOperand(inst.Src0, i)
 		src1 := state.ReadOperand(inst.Src1, i)
-		if src0 < src1 {
+		match := src0 < src1
+		if inst.Opcode == 225 {
+			match = int64(src0) < int64(src1)
+		} else if inst.Opcode == 234 {
+			match = src0 == src1
+		} else if inst.Opcode == 237 {
+			match = src0 != src1
+		}
+		if match {
 			dst |= 1 << uint(i)
 		}
 	}
@@ -860,9 +948,9 @@ func (u *ALU) runVCNDMASKB32VOP3a(state emu.InstEmuState) {
 		src1 := state.ReadOperand(inst.Src1, i)
 		src2 := state.ReadOperand(inst.Src2, i)
 		if (src2 & (1 << uint(i))) > 0 {
-			state.WriteOperand(inst.Dst, i, src1)
+			state.WriteOperand(inst.Dst, i, applyF32Modifier(src1, 1, inst))
 		} else {
-			state.WriteOperand(inst.Dst, i, src0)
+			state.WriteOperand(inst.Dst, i, applyF32Modifier(src0, 0, inst))
 		}
 	}
 }
@@ -1103,11 +1191,19 @@ func (u *ALU) runPackedF16(state emu.InstEmuState) {
 	}
 }
 
-func mixedF16Input(value uint32, source int, inst *insts.Inst) float32 {
+func mixedF16Input(state emu.InstEmuState, lane, source int, operand *insts.Operand) float32 {
+	inst := state.Inst()
+	value := uint32(state.ReadOperand(operand, lane))
 	mask := 1 << source
 	converted := math.Float32frombits(value)
 	if inst.OpSelHi&mask != 0 {
-		converted = packedHalfInput(value, inst.OpSel&mask != 0, false)
+		// Inline FP constants denote values of the selected type, not the
+		// low 16 bits of a binary32 constant.
+		if operand.OperandType == insts.FloatOperand {
+			converted = float16ToFloat32(bitops.Float64ToFloat16(operand.FloatValue))
+		} else {
+			converted = packedHalfInput(value, inst.OpSel&mask != 0, false)
+		}
 	}
 	// For mixed inputs the same encoding controls absolute value.
 	if inst.Abs&mask != 0 {
@@ -1130,10 +1226,19 @@ func (u *ALU) runMixedF16(state emu.InstEmuState) {
 		if exec&(1<<uint(lane)) == 0 {
 			continue
 		}
-		a := mixedF16Input(uint32(state.ReadOperand(inst.Src0, lane)), 0, inst)
-		b := mixedF16Input(uint32(state.ReadOperand(inst.Src1, lane)), 1, inst)
-		c := mixedF16Input(uint32(state.ReadOperand(inst.Src2, lane)), 2, inst)
-		converted := float32ToFloat16(bitops.FMAF32(a, b, c))
+		a := mixedF16Input(state, lane, 0, inst.Src0)
+		b := mixedF16Input(state, lane, 1, inst.Src1)
+		c := mixedF16Input(state, lane, 2, inst.Src2)
+		if inst.Opcode == 928 {
+			sum := bitops.FMAF32(a, b, c)
+			if inst.Clamp {
+				sum = max(0, min(1, sum))
+			}
+			state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(sum)))
+			continue
+		}
+		// MIXLO and MIXHI round the fused result directly to the destination half.
+		converted := bitops.FMAF16(a, b, c)
 		result := clampF16(converted, inst.Clamp)
 		dst := uint32(state.ReadOperand(inst.Dst, lane)) &^ (uint32(0xffff) << shift)
 		state.WriteOperand(inst.Dst, lane, uint64(dst|uint32(result)<<shift))
@@ -1225,7 +1330,7 @@ func (u *ALU) runVMULHIU32(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runVLSHLREVB64(state emu.InstEmuState) {
+func (u *ALU) runLogicalShift64(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	for i := 0; i < 64; i++ {
@@ -1234,7 +1339,12 @@ func (u *ALU) runVLSHLREVB64(state emu.InstEmuState) {
 		}
 		shift := state.ReadOperand(inst.Src0, i)
 		src := state.ReadOperand(inst.Src1, i)
-		state.WriteOperand(inst.Dst, i, src<<shift)
+		shift &= 63
+		if inst.Opcode == 656 {
+			state.WriteOperand(inst.Dst, i, src>>shift)
+		} else {
+			state.WriteOperand(inst.Dst, i, src<<shift)
+		}
 	}
 }
 
@@ -1662,5 +1772,51 @@ func (u *ALU) runVPKADDF32(state emu.InstEmuState) {
 		aLo, aHi := readPackedF32Pair(state, inst.Src0, i, 0)
 		bLo, bHi := readPackedF32Pair(state, inst.Src1, i, 1)
 		writePackedF32Pair(state, i, aLo+bLo, aHi+bHi)
+	}
+}
+
+func runSignedAddSub(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		rhs := int64(int32(state.ReadOperand(inst.Src1, lane)))
+		if inst.Opcode == 669 {
+			rhs = -rhs
+		}
+		sum := int64(int32(state.ReadOperand(inst.Src0, lane))) + rhs
+		if inst.Clamp {
+			sum = max(math.MinInt32, min(math.MaxInt32, sum))
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(uint32(sum)))
+	}
+}
+
+// V_PERM_B32 indexes bytes of {src0,src1}, with selectors 8..11
+// broadcasting the sign of the corresponding halfword.
+func runPermute(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		data := state.ReadOperand(inst.Src0, lane)<<32 | uint64(uint32(state.ReadOperand(inst.Src1, lane)))
+		selectors := state.ReadOperand(inst.Src2, lane)
+		var out uint64
+		for j := range 4 {
+			sel := byte(selectors >> (8 * j))
+			var b byte
+			switch {
+			case sel < 8:
+				b = byte(data >> (8 * sel))
+			case sel < 12:
+				b = byte(data>>(16*(sel-8)+15)) & 1 * 255
+			case sel > 12:
+				b = 255
+			}
+			out |= uint64(b) << (8 * j)
+		}
+		state.WriteOperand(inst.Dst, lane, out)
 	}
 }

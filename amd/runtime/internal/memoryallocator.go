@@ -68,7 +68,9 @@ func (a *memoryAllocatorImpl) RegisterDevice(device *Device) {
 	state := device.MemState
 	state.setInitialAddress(a.totalStorageByteSize)
 
-	if a.totalStorageByteSize == 0 && state.getStorageSize() > 0 {
+	// The first device's first frame is the page at address 0, which is never
+	// handed out. A first device smaller than a page has no frame to reserve.
+	if a.totalStorageByteSize == 0 && state.getStorageSize() > 0 && !state.noAvailablePAddrs() {
 		reserveZeroPage(state)
 	}
 

@@ -12,9 +12,28 @@ import (
 const amdGPUMetadataNote = 32
 
 type amdGPUKernelMetadata struct {
-	Name string `msgpack:".name"`
-	SGPR uint16 `msgpack:".sgpr_count"`
-	VGPR uint16 `msgpack:".vgpr_count"`
+	// Name is .name, the source name of the kernel, and Symbol is .symbol,
+	// the ELF symbol of its kernel descriptor: "<kernel>.kd". The two can
+	// differ.
+	Name        string `msgpack:".name"`
+	Symbol      string `msgpack:".symbol"`
+	SGPR        uint16 `msgpack:".sgpr_count"`
+	VGPR        uint16 `msgpack:".vgpr_count"`
+	KernargSize uint32 `msgpack:".kernarg_segment_size"`
+	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
+	// segment in bytes, a power of two.
+	KernargAlign uint64 `msgpack:".kernarg_segment_align"`
+}
+
+// describes reports whether a kernel's metadata is that of the kernel whose
+// entry symbol is name: its .symbol is the kernel's descriptor symbol, or,
+// in a note that omits .symbol, its .name is the kernel's name.
+func (k amdGPUKernelMetadata) describes(name string) bool {
+	if k.Symbol != "" {
+		return k.Symbol == name+".kd"
+	}
+
+	return k.Name == name
 }
 
 type amdGPUCodeObjectMetadata struct {
@@ -22,12 +41,14 @@ type amdGPUCodeObjectMetadata struct {
 	Kernels []amdGPUKernelMetadata `msgpack:"amdhsa.kernels"`
 }
 
-func overrideRegisterCountsFromNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, machID uint32) {
-	const efAMDGPUMachGFX942 = 0x4c
-	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN || (machID != 0 && machID != efAMDGPUMachGFX942) {
-		return
-	}
+const efAMDGPUMachGFX942 = 0x4c
 
+// Look up the target before decoding the descriptor. The open-ELF API
+// does not expose e_flags, but its HSA note still identifies gfx942.
+func kernelMetadataNote(name string, file *elf.File, machID uint32) (amdGPUKernelMetadata, uint32) {
+	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN {
+		return amdGPUKernelMetadata{}, machID
+	}
 	for _, section := range file.Sections {
 		if section.Type != elf.SHT_NOTE {
 			continue
@@ -38,26 +59,39 @@ func overrideRegisterCountsFromNotes(meta *KernelCodeObjectMeta, name string, fi
 			continue
 		}
 
-		note := amdGPUCodeObjectMetadataInNotes(data, file.ByteOrder)
-		if note == nil {
-			continue
-		}
-		// The opened ELF API cannot recover e_flags. The metadata target
-		// identifies gfx942 even if the original ELF header is unavailable.
-		target, _, _ := strings.Cut(note.Target, ":")
-		if machID == 0 && !strings.HasSuffix(target, "-gfx942") {
-			continue
-		}
-		for _, kernel := range note.Kernels {
-			if kernel.Name == name {
-				applyAMDGPUMetadataCounts(meta, kernel)
-				return
+		// A section can hold several metadata records, as a linked image
+		// does; the kernel may be described in any of them.
+		for _, note := range amdGPUCodeObjectMetadataInNotes(data, file.ByteOrder) {
+			for _, kernel := range note.Kernels {
+				if kernel.describes(name) {
+					target, _, _ := strings.Cut(note.Target, ":")
+					if machID == 0 && strings.HasSuffix(target, "-gfx942") {
+						machID = efAMDGPUMachGFX942
+					}
+					return kernel, machID
+				}
 			}
 		}
 	}
+	return amdGPUKernelMetadata{}, machID
 }
 
-func amdGPUCodeObjectMetadataInNotes(data []byte, order binary.ByteOrder) *amdGPUCodeObjectMetadata {
+// applyAMDGPUNotes uses HSA alignment on all targets and the resource
+// counts on gfx942, where linked images can omit assembler symbols.
+func applyAMDGPUNotes(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata, machID uint32) {
+	if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
+		meta.KernargSegmentAlign = align
+	}
+	if machID == efAMDGPUMachGFX942 {
+		applyKernargSize(meta, kernel)
+		applyAMDGPUMetadataCounts(meta, kernel)
+	}
+}
+
+// amdGPUCodeObjectMetadataInNotes decodes every AMDGPU metadata record of a
+// note section, in order.
+func amdGPUCodeObjectMetadataInNotes(data []byte, order binary.ByteOrder) []amdGPUCodeObjectMetadata {
+	var records []amdGPUCodeObjectMetadata
 	for len(data) >= 12 {
 		// An ELF note is three uint32 fields followed by the name and
 		// descriptor, each padded to a four-byte boundary.
@@ -75,13 +109,13 @@ func amdGPUCodeObjectMetadataInNotes(data []byte, order binary.ByteOrder) *amdGP
 			descriptor := data[descStart : descStart+descSize]
 			var metadata amdGPUCodeObjectMetadata
 			if err := msgpack.Unmarshal(descriptor, &metadata); err == nil {
-				return &metadata
+				records = append(records, metadata)
 			}
 		}
 		data = data[nextNote:]
 	}
 
-	return nil
+	return records
 }
 
 func applyAMDGPUMetadataCounts(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata) {
@@ -94,5 +128,17 @@ func applyAMDGPUMetadataCounts(meta *KernelCodeObjectMeta, kernel amdGPUKernelMe
 	}
 	if vgprs <= 512 {
 		meta.WIVgprCount = max(meta.WIVgprCount, uint16(vgprs))
+	}
+}
+
+func applyKernargSize(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata) {
+	// Some linked Tensile images declare the argument block
+	// only in the HSA note, leaving the descriptor size zero.
+	if meta.KernargSegmentByteSize == 0 && kernel.KernargSize != 0 {
+		meta.KernargSegmentByteSize = uint64(kernel.KernargSize)
+		meta.EnableSgprKernargSegmentPtr = true
+		if meta.UserSgprCount() < 2 {
+			meta.ComputePgmRsrc2 = (meta.ComputePgmRsrc2 &^ 0x3e) | 4
+		}
 	}
 }

@@ -51,6 +51,8 @@ func (a *operationRegAccessor) ReadReg(
 		return insts.Uint32ToBytes(uint32(a.WF.VCC() >> 32))
 	case insts.EXEC:
 		return insts.Uint64ToBytes(a.WF.EXEC())
+	case insts.EXECHI:
+		return insts.Uint32ToBytes(uint32(a.WF.EXEC() >> 32))
 	case insts.EXECLO:
 		if regCount >= 2 {
 			return insts.Uint64ToBytes(a.WF.EXEC())

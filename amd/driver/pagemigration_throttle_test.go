@@ -195,7 +195,7 @@ func TestTheGPUWhoseNapEndedFirstTakesThePageFirst(t *testing.T) {
 	// for it beyond the end of both naps.
 	f.running(gpuruntime.Command{
 		Kind: gpuruntime.CopyD2H, Src: gpuruntime.Ptr(moved.VAddr), ByteSize: 64,
-	}, []messaging.Msg{f.request(protocol.MemCopyD2HReq{})})
+	}, []messaging.Msg{f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost})})
 
 	f.advanceTo(2500)
 	mustEqual(t, "commands during the copy", describe(f.outstanding()), []string(nil))
@@ -318,7 +318,7 @@ func TestTheEndOfANapQueuesAPageAlsoWhenTheQueueIsFull(t *testing.T) {
 	// entry of the queue.
 	f.running(gpuruntime.Command{
 		Kind: gpuruntime.CopyD2H, Src: gpuruntime.Ptr(other.VAddr), ByteSize: 64,
-	}, []messaging.Msg{f.request(protocol.MemCopyD2HReq{})})
+	}, []messaging.Msg{f.request(protocol.HostCopyReq{Direction: protocol.DeviceToHost})})
 	f.fault(other, 3)
 
 	if s := f.c.State.PageMigration; len(s.Queue) != 1 || !s.Queue[0].Deferred {

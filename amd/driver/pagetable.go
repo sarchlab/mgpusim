@@ -186,11 +186,11 @@ func (m *pageTableMW) ready(q rt.CommandQueue) bool {
 	if !ok {
 		return true
 	}
-	switch cmd.Kind {
-	case rt.LaunchKernel:
+	switch {
+	case cmd.Kind == rt.LaunchKernel || len(cmd.Packets) != 0:
 		// Kernel arguments may reference any allocation shared by this PID.
 		return false
-	case rt.CopyH2D, rt.CopyD2H:
+	case cmd.Kind == rt.CopyH2D || cmd.Kind == rt.CopyD2H:
 		size := uint64(1) << c.Resources.PageTable.Log2PageSize()
 		for _, addr := range []rt.Ptr{cmd.Src, cmd.Dst} {
 			for p := uint64(addr) &^ (size - 1); p < uint64(addr)+uint64(cmd.ByteSize); p += size {

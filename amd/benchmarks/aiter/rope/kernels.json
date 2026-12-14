@@ -1,0 +1,16 @@
+{
+  "sha256": "2072533441a2410ec7657b6d5e0319a2059c384c49d6b3ac0a44d91f9676234c",
+  "gpu_benchmarks": "8da543c4266e6af1859c01a7811fd7cb42f510cd",
+  "kernels": [
+    {
+      "dtype": "fp16",
+      "symbol": "_ZN5aiter32kn_entry_1c_sbhd_cached_indirectINS_11OpCachedFwdELi0ELb1ELb0ELb1ELb1ELi1E6__halffiEEvPT6_PKS3_PKT7_S9_PKT8_iiiiiiiiiiiiiii",
+      "trace": "void aiter::kn_entry_1c_sbhd_cached_indirect<aiter::OpCachedFwd, 0, true, false, true, true, 1, __half, float, int>(__half*, __half const*, float const*, float const*, int const*, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)"
+    },
+    {
+      "dtype": "bf16",
+      "symbol": "_ZN5aiter32kn_entry_1c_sbhd_cached_indirectINS_11OpCachedFwdELi0ELb1ELb0ELb1ELb1ELi1E12hip_bfloat16fiEEvPT6_PKS3_PKT7_S9_PKT8_iiiiiiiiiiiiiii",
+      "trace": "void aiter::kn_entry_1c_sbhd_cached_indirect<aiter::OpCachedFwd, 0, true, false, true, true, 1, hip_bfloat16, float, int>(hip_bfloat16*, hip_bfloat16 const*, float const*, float const*, int const*, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)"
+    }
+  ]
+}

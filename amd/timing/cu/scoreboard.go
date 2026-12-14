@@ -8,12 +8,24 @@ import (
 
 // Scoreboard tracks per-wavefront register availability for hazard detection.
 // Each entry stores the number of cycles until the register becomes available.
+//
+// Every counter falls by one per Tick, so the whole scoreboard is idle exactly
+// when its largest counter reaches zero. MaxBusy holds that largest counter,
+// which lets AnyBusy and an idle Tick answer without scanning the registers.
+// MarkBusy raises MaxBusy only when it raises a counter, so an instruction
+// that writes no tracked register leaves the scoreboard idle.
+// The counters must therefore only be written through MarkBusy, Tick and
+// Clear (or by replacing the whole Scoreboard); a counter written directly
+// leaves MaxBusy stale and is not ticked.
 type Scoreboard struct {
-	VGPRBusyUntil [256]int // cycle counter for each VGPR
-	SGPRBusyUntil [102]int // cycle counter for each SGPR
-	SCCBusyUntil  int
-	VCCBusyUntil  int
-	EXECBusyUntil int
+	AccumulatorOffset int      // first physical AGPR in the unified VGPR file
+	VGPRBusyUntil     [512]int // cycle counter for each VGPR
+	SGPRBusyUntil     [102]int // cycle counter for each SGPR
+	SCCBusyUntil      int
+	VCCBusyUntil      int
+	EXECBusyUntil     int
+	// MaxBusy is the largest of the counters above.
+	MaxBusy int
 }
 
 // NewScoreboard creates a new Scoreboard with all counters at zero.
@@ -21,8 +33,15 @@ func NewScoreboard() *Scoreboard {
 	return &Scoreboard{}
 }
 
-// Tick decrements all non-zero counters by 1 each cycle.
+// Tick decrements all non-zero counters by 1 each cycle. It does nothing on
+// an idle scoreboard.
 func (s *Scoreboard) Tick() {
+	if s.MaxBusy == 0 {
+		return
+	}
+
+	s.MaxBusy--
+
 	for i := range s.VGPRBusyUntil {
 		if s.VGPRBusyUntil[i] > 0 {
 			s.VGPRBusyUntil[i]--
@@ -61,13 +80,20 @@ func (s *Scoreboard) MarkBusy(inst *insts.Inst, latency int) {
 
 	// Scalar ALU instructions implicitly write SCC.
 	if inst.ExeUnit == insts.ExeUnitScalar {
-		s.SCCBusyUntil = max(s.SCCBusyUntil, latency)
+		s.raise(&s.SCCBusyUntil, latency)
 	}
 
 	// VOPC comparison instructions implicitly write VCC.
 	if inst.Format != nil && inst.FormatType == insts.VOPC {
-		s.VCCBusyUntil = max(s.VCCBusyUntil, latency)
+		s.raise(&s.VCCBusyUntil, latency)
 	}
+}
+
+// raise keeps a counter busy for at least latency cycles and keeps MaxBusy
+// the largest counter.
+func (s *Scoreboard) raise(counter *int, latency int) {
+	*counter = max(*counter, latency)
+	s.MaxBusy = max(s.MaxBusy, latency)
 }
 
 func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
@@ -83,8 +109,11 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 
 	if reg.IsVReg() {
 		base := reg.RegIndex()
-		for i := 0; i < regCount && base+i < 256; i++ {
-			s.VGPRBusyUntil[base+i] = max(s.VGPRBusyUntil[base+i], latency)
+		if op.Accumulator {
+			base += s.AccumulatorOffset
+		}
+		for i := 0; i < regCount && reg.RegIndex()+i < 256; i++ {
+			s.raise(&s.VGPRBusyUntil[base+i], latency)
 		}
 		return
 	}
@@ -92,18 +121,18 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 	if reg.IsSReg() {
 		base := reg.RegIndex()
 		for i := 0; i < regCount && base+i < 102; i++ {
-			s.SGPRBusyUntil[base+i] = max(s.SGPRBusyUntil[base+i], latency)
+			s.raise(&s.SGPRBusyUntil[base+i], latency)
 		}
 		return
 	}
 
 	switch reg.RegType {
 	case insts.SCC:
-		s.SCCBusyUntil = max(s.SCCBusyUntil, latency)
+		s.raise(&s.SCCBusyUntil, latency)
 	case insts.VCC, insts.VCCLO, insts.VCCHI:
-		s.VCCBusyUntil = max(s.VCCBusyUntil, latency)
+		s.raise(&s.VCCBusyUntil, latency)
 	case insts.EXEC, insts.EXECLO, insts.EXECHI:
-		s.EXECBusyUntil = max(s.EXECBusyUntil, latency)
+		s.raise(&s.EXECBusyUntil, latency)
 	}
 }
 
@@ -136,7 +165,10 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 
 	if reg.IsVReg() {
 		base := reg.RegIndex()
-		for i := 0; i < regCount && base+i < 256; i++ {
+		if op.Accumulator {
+			base += s.AccumulatorOffset
+		}
+		for i := 0; i < regCount && reg.RegIndex()+i < 256; i++ {
 			if s.VGPRBusyUntil[base+i] > 0 {
 				return true
 			}
@@ -168,32 +200,36 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 
 // AnyBusy returns true if any register counter is still > 0.
 func (s *Scoreboard) AnyBusy() bool {
-	for _, v := range s.VGPRBusyUntil {
-		if v > 0 {
-			return true
-		}
-	}
-	for _, v := range s.SGPRBusyUntil {
-		if v > 0 {
-			return true
-		}
-	}
-	return s.SCCBusyUntil > 0 || s.VCCBusyUntil > 0 || s.EXECBusyUntil > 0
+	return s.MaxBusy > 0
 }
 
 // Clear resets all counters to 0.
 func (s *Scoreboard) Clear() {
-	s.VGPRBusyUntil = [256]int{}
+	s.VGPRBusyUntil = [512]int{}
 	s.SGPRBusyUntil = [102]int{}
 	s.SCCBusyUntil = 0
 	s.VCCBusyUntil = 0
 	s.EXECBusyUntil = 0
+	s.MaxBusy = 0
 }
 
 // isSCCBranch reports whether the instruction is a conditional branch on SCC.
 func isSCCBranch(inst *insts.Inst) bool {
 	return inst.FormatType == insts.SOPP &&
 		(inst.InstName == "s_cbranch_scc0" || inst.InstName == "s_cbranch_scc1")
+}
+
+// isIndirectJump reports whether the instruction jumps to an address held in
+// SGPRs.
+func isIndirectJump(inst *insts.Inst) bool {
+	return inst.FormatType == insts.SOP1 && (inst.InstName == "s_setpc_b64" || inst.InstName == "s_swappc_b64")
+}
+
+// readsScalarALUResult reports whether the branch unit reads a result of the
+// scalar ALU to resolve the instruction: SCC for a conditional branch on SCC,
+// or the SGPR pair that holds the target of s_setpc_b64.
+func readsScalarALUResult(inst *insts.Inst) bool {
+	return isSCCBranch(inst) || isIndirectJump(inst)
 }
 
 // isScalarALU reports whether the instruction runs on the scalar ALU, which

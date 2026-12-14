@@ -14,7 +14,8 @@ import (
 )
 
 var layout = flag.String("layout", "head_offset_8",
-	fmt.Sprintf("How the loop is laid out: %v.", loopkernels.LoopWaitLayouts))
+	fmt.Sprintf("Loop layout: %v, or entry_offset_N (N=0..256 in steps of 4; v_add_u32, 2 ops).",
+		loopkernels.LoopWaitLayouts))
 var instruction = flag.String("instruction", "v_fma_f32",
 	fmt.Sprintf("The VALU instruction in the loop body: %v.", loopkernels.VALUInstructions))
 var opsPerIter = flag.Int("ops-per-iter", 4,

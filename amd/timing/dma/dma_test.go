@@ -1,6 +1,8 @@
 package dma
 
 import (
+	"testing"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/sarchlab/akita/v5/mem"
@@ -141,6 +143,112 @@ var _ = Describe("DMAEngine", func() {
 		Expect(dmaMW.comp.State.ToSendToMem[2].Payload.(memprotocol.ReadReq).Address).
 			To(Equal(uint64(128)))
 		Expect(dmaMW.comp.State.PendingReqs).To(HaveLen(3))
+	})
+
+	Context("when removing a pending request", func() {
+		var reqs []messaging.Msg
+
+		ids := func(list []messaging.Msg) []uint64 {
+			out := make([]uint64, 0, len(list))
+			for _, r := range list {
+				out = append(out, r.ID)
+			}
+			return out
+		}
+
+		BeforeEach(func() {
+			reqs = []messaging.Msg{
+				makeReadReq(0, 64), makeReadReq(64, 64),
+				makeReadReq(128, 64), makeReadReq(192, 64),
+			}
+			dmaMW.comp.State.PendingReqs = append([]messaging.Msg(nil), reqs...)
+		})
+
+		It("should remove the head", func() {
+			backing := dmaMW.comp.State.PendingReqs
+
+			removed := dmaMW.removeReqFromPendingReqList(reqs[0].ID)
+
+			Expect(removed).To(Equal(reqs[0]))
+			Expect(dmaMW.comp.State.PendingReqs).To(Equal(reqs[1:]))
+			Expect(backing[0]).To(Equal(messaging.Msg{}))
+		})
+
+		It("should remove from the middle and keep the order", func() {
+			backing := dmaMW.comp.State.PendingReqs
+
+			removed := dmaMW.removeReqFromPendingReqList(reqs[1].ID)
+
+			Expect(removed).To(Equal(reqs[1]))
+			Expect(ids(dmaMW.comp.State.PendingReqs)).To(Equal(
+				[]uint64{reqs[0].ID, reqs[2].ID, reqs[3].ID}))
+			Expect(backing[3]).To(Equal(messaging.Msg{}))
+		})
+
+		It("should remove the tail", func() {
+			removed := dmaMW.removeReqFromPendingReqList(reqs[3].ID)
+
+			Expect(removed).To(Equal(reqs[3]))
+			Expect(dmaMW.comp.State.PendingReqs).To(Equal(reqs[:3]))
+		})
+
+		It("should remove every request in any order", func() {
+			for _, i := range []int{2, 0, 3, 1} {
+				Expect(dmaMW.removeReqFromPendingReqList(reqs[i].ID)).
+					To(Equal(reqs[i]))
+			}
+
+			Expect(dmaMW.comp.State.PendingReqs).To(BeNil())
+
+			added := makeReadReq(256, 64)
+			dmaMW.comp.State.PendingReqs = append(dmaMW.comp.State.PendingReqs, added)
+
+			Expect(dmaMW.comp.State.PendingReqs).To(Equal([]messaging.Msg{added}))
+			Expect(dmaMW.removeReqFromPendingReqList(added.ID)).To(Equal(added))
+			Expect(dmaMW.comp.State.PendingReqs).To(BeNil())
+		})
+
+		It("should release the list when the requests drain in order", func() {
+			backing := dmaMW.comp.State.PendingReqs
+
+			for _, r := range reqs {
+				Expect(dmaMW.comp.State.PendingReqs).NotTo(BeNil())
+				Expect(dmaMW.removeReqFromPendingReqList(r.ID)).To(Equal(r))
+			}
+
+			Expect(dmaMW.comp.State.PendingReqs).To(BeNil())
+			Expect(backing).To(Equal(make([]messaging.Msg, len(reqs))))
+		})
+
+		It("should accept new requests after removals", func() {
+			dmaMW.removeReqFromPendingReqList(reqs[0].ID)
+			dmaMW.removeReqFromPendingReqList(reqs[2].ID)
+			added := makeReadReq(256, 64)
+			dmaMW.comp.State.PendingReqs = append(dmaMW.comp.State.PendingReqs, added)
+
+			Expect(ids(dmaMW.comp.State.PendingReqs)).To(Equal(
+				[]uint64{reqs[1].ID, reqs[3].ID, added.ID}))
+		})
+
+		It("should not allocate", func() {
+			pending := make([]messaging.Msg, len(reqs))
+
+			allocs := testing.AllocsPerRun(10, func() {
+				copy(pending, reqs)
+				dmaMW.comp.State.PendingReqs = pending
+				dmaMW.removeReqFromPendingReqList(reqs[0].ID)
+				dmaMW.removeReqFromPendingReqList(reqs[2].ID)
+			})
+
+			Expect(allocs).To(BeZero())
+		})
+
+		It("should panic when the request is not pending", func() {
+			Expect(func() {
+				dmaMW.removeReqFromPendingReqList(dmaEngine.NewID())
+			}).To(Panic())
+			Expect(dmaMW.comp.State.PendingReqs).To(Equal(reqs))
+		})
 	})
 
 	It("should parse DataReady from mem", func() {

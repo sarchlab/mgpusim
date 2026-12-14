@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
+# The kind of a benchmark follows from its GPU Benchmarks tier.
+KINDS = {"tier1": "micro", "tier2": "full"}
 SIZES = [f"{kind}_Size_{axis}" for kind in ("Grid", "Workgroup") for axis in "XYZ"]
 
 
@@ -33,6 +35,14 @@ def fixed_parameters(label):
         key: parse(value)
         for key, value in (pair.split("=", 1) for pair in label.split(", "))
     }
+
+
+def kind(case):
+    """The kind of a planned case's benchmark: `micro` or `full`."""
+    tier = case.get("tier")
+    if tier not in KINDS:
+        raise ValueError(f"{case['benchmark']} has no kind: unknown tier {tier!r}")
+    return KINDS[tier]
 
 
 def log(directory):
@@ -128,18 +138,19 @@ def build(plan, directory):
         case = cases[case_id]
         if [launch[:-1] for launch in result["launches"]] != case["expected_launches"]:
             raise ValueError(f"Case {case_id} measured other launches than the plan expects")
-        groups[(case["benchmark"], case["series"])].append(
+        groups[(case["benchmark"], kind(case), case["series"])].append(
             {"case": case_id, "x": case["x"], "args": case["args"], **result}
         )
     series = [
         {
             "benchmark": name,
+            "kind": benchmark_kind,
             "sample": cases[rows[0]["case"]]["sample"],
             "axis": cases[rows[0]["case"]]["axis"],
             "parameters": fixed_parameters(label),
             "cases": rows,
         }
-        for (name, label), rows in groups.items()
+        for (name, benchmark_kind, label), rows in groups.items()
     ]
     return series, dropped
 

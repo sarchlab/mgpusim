@@ -98,6 +98,24 @@ var _ = Describe("Issue rotation", func() {
 		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[0]}))
 	})
 
+	It("should hold back s_setpc_b64 after a scalar ALU instruction", func() {
+		description := insts.NewInst()
+		description.ExeUnit = insts.ExeUnitBranch
+		description.FormatType = insts.SOP1
+		description.InstName = "s_setpc_b64"
+		waves[0].setTestNextInst(testInst(testIDs.NewID(), description))
+		waves[0].execution().SCCBranchNotBefore = 12 * period
+		engine.now = 4 * period
+
+		Expect(arbiter.Arbitrate(wfPools)).To(BeEmpty())
+		Expect(engine.scheduled).To(HaveLen(1))
+		Expect(engine.scheduled[0].Time()).To(Equal(12 * period))
+
+		engine.now = 12 * period
+
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[0]}))
+	})
+
 	It("should not hold back other branches after a scalar ALU instruction", func() {
 		description := insts.NewInst()
 		description.ExeUnit = insts.ExeUnitBranch

@@ -41,8 +41,8 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([row["parameters"]["loops"] for row in from_durations], LOOPS)
         for row in from_durations:
             self.assertEqual(
-                [row[key] for key in ("benchmark", "sample", "axis")],
-                ["code_fetch_latency", "code_fetch_latency", "body_ops"],
+                [row[key] for key in ("benchmark", "kind", "sample", "axis")],
+                ["code_fetch_latency", "micro", "code_fetch_latency", "body_ops"],
             )
             self.assertEqual(row["parameters"]["num_blocks"], 1)
             self.assertEqual(row["parameters"]["threads_per_block"], 64)

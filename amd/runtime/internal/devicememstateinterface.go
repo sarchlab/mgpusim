@@ -38,13 +38,18 @@ type deviceMemoryStateImpl struct {
 	availablePAddrs []uint64
 }
 
+// setInitialAddress places the device at addr and lists its frames: the
+// pages that lie whole within its span. A span that is not a multiple of the
+// page size ends with a partial frame, which is not listed: a page there
+// would reach into the span of the next device, and a write to it would
+// reach the memory of that device. A span smaller than a page has no frame.
 func (dms *deviceMemoryStateImpl) setInitialAddress(addr uint64) {
 	dms.initialAddress = addr
 
 	pageSize := uint64(1 << dms.log2PageSize)
-	endAddr := dms.initialAddress + dms.storageSize
-	for addr := dms.initialAddress; addr < endAddr; addr += pageSize {
-		dms.addSinglePAddr(addr)
+	count := dms.storageSize / pageSize
+	for i := uint64(0); i < count; i++ {
+		dms.addSinglePAddr(dms.initialAddress + i*pageSize)
 	}
 }
 
@@ -60,7 +65,20 @@ func (dms *deviceMemoryStateImpl) getStorageSize() uint64 {
 	return dms.storageSize
 }
 
+// addSinglePAddr lists a frame as free: at initialization, and when a page
+// that maps it is freed. A frame that does not lie whole within the span of
+// the device is not listed. The allocator of an older executable could map a
+// page at the partial frame that ends a span which is not a multiple of the
+// page size, reaching into the next device; a checkpoint restores that page
+// as it was, and when it is freed the frame is discarded rather than handed
+// out again.
 func (dms *deviceMemoryStateImpl) addSinglePAddr(addr uint64) {
+	pageSize := uint64(1) << dms.log2PageSize
+	if addr < dms.initialAddress || addr-dms.initialAddress > dms.storageSize ||
+		dms.storageSize-(addr-dms.initialAddress) < pageSize {
+		return
+	}
+
 	dms.availablePAddrs = append(dms.availablePAddrs, addr)
 }
 

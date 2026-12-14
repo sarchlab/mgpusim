@@ -60,21 +60,33 @@ func (b *Benchmark) initMem() {
 	// produces a deterministic sequence.
 	rng := rand.New(rand.NewSource(0))
 
-	b.MatrixA = *NewMatrix(b.X, b.Y)
+	// The kernel works in blocks of 32 values along every axis, so X, Y and Z
+	// are padded with zeros up to a multiple of 32. Zero columns of A and zero
+	// rows of B leave the product unchanged, and the padded rows and columns of
+	// the result are zero as well.
+	shared := roundUp32(b.X)
+	rows := roundUp32(b.Y)
+	cols := roundUp32(b.Z)
+
+	b.MatrixA = *NewMatrix(shared, rows)
 	for i := uint32(0); i < b.X; i++ {
 		for j := uint32(0); j < b.Y; j++ {
-			b.MatrixA.Data[j*b.X+i] = rng.Float32()
-			//b.MatrixA.Data[j*b.X+i] = float32(j*b.X + i)
+			b.MatrixA.Data[j*shared+i] = rng.Float32()
+			//b.MatrixA.Data[j*shared+i] = float32(j*shared + i)
 		}
 	}
 
-	b.MatrixB = *NewMatrix(b.Z, b.X)
+	b.MatrixB = *NewMatrix(cols, shared)
 	for i := uint32(0); i < b.Z; i++ {
 		for j := uint32(0); j < b.X; j++ {
-			b.MatrixB.Data[j*b.Z+i] = rng.Float32()
-			//b.MatrixB.Data[j*b.Z+i] = float32(j*b.Z + i)
+			b.MatrixB.Data[j*cols+i] = rng.Float32()
+			//b.MatrixB.Data[j*cols+i] = float32(j*cols + i)
 		}
 	}
+}
+
+func roundUp32(n uint32) uint32 {
+	return (n + 31) / 32 * 32
 }
 
 // Verify verifies

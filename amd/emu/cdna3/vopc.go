@@ -3,6 +3,7 @@ package cdna3
 import (
 	"log"
 	"math"
+	"math/bits"
 
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -11,9 +12,14 @@ import (
 //nolint:gocyclo,funlen
 func (u *ALU) runVOPC(state emu.InstEmuState) {
 	inst := state.Inst()
+	if inst.IsSdwa {
+		compareByte(state)
+		return
+	}
 	switch inst.Opcode {
-	// f32 special comparisons
-	case 0x10:
+	case 0x27:
+		state.SetVCC(orderedHalfMask(state))
+	case 0x10: // v_cmp_class_f32
 		u.runVCmpClassF32(state)
 	// f32 comparisons (0x40-0x4f range)
 	case 0x41:
@@ -45,10 +51,10 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		u.runVCmpNeqF32(state)
 	case 0x4e:
 		u.runVCmpNltF32(state)
-	case 0x6b:
-		u.runVCmpUnorderedF64(state, false, nil)
-	case 0x6e:
-		u.runVCmpUnorderedF64(state, true, nil)
+	case 0x12:
+		u.runVCmpClassF64(state)
+	case 0x6b, 0x6d, 0x6e:
+		u.runVCmpF64(state, nil)
 	// i16 comparisons
 	case 0xa4:
 		u.runVCmpGtI16(state)
@@ -76,8 +82,8 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		u.runVCmpNeU32(state)
 	case 0xce:
 		u.runVCmpGeU32(state)
-	case 0xe3:
-		u.runVCmpLeI64(state)
+	case 0xe1, 0xe3, 0xe4, 0xe6:
+		u.runVCmpSigned64(state)
 	// u64 comparisons (0xe8-0xef range)
 	case 0xe8:
 		u.runVCmpFU64(state)
@@ -706,7 +712,45 @@ func (u *ALU) runVCmpClassF32(state emu.InstEmuState) {
 	state.SetVCC(vcc)
 }
 
-func (u *ALU) runVCmpUnorderedF64(state emu.InstEmuState, negateLess bool, dst *insts.Operand) {
+// V_CMP_CLASS orders NaNs first, then -Inf through +Inf. Keep raw
+// fraction bits to distinguish signaling and quiet NaNs.
+func f64ClassMask(x uint64) uint64 {
+	exponent, frac := (x>>52)&0x7ff, x&((1<<52)-1)
+	var class uint
+	switch {
+	case exponent == 0x7ff && frac != 0:
+		return 1 << (frac >> 51)
+	case exponent == 0x7ff:
+		class = 9
+	case exponent != 0:
+		class = 8
+	case frac != 0:
+		class = 7
+	default:
+		class = 6
+	}
+	if x>>63 != 0 {
+		class = 11 - class
+	}
+	return 1 << class
+}
+
+func (u *ALU) runVCmpClassF64(state emu.InstEmuState) {
+	inst := state.Inst()
+	var mask uint64
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		x := math.Float64bits(readF64Operand(state, inst.Src0, lane))
+		if f64ClassMask(x)&state.ReadOperand(inst.Src1, lane) != 0 {
+			mask |= 1 << lane
+		}
+	}
+	state.SetVCC(mask)
+}
+
+func (u *ALU) runVCmpF64(state emu.InstEmuState, dst *insts.Operand) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	var vcc uint64
@@ -716,11 +760,16 @@ func (u *ALU) runVCmpUnorderedF64(state emu.InstEmuState, negateLess bool, dst *
 		}
 		src0 := math.Float64frombits(readModifiedF64(state, inst.Src0, i, 0))
 		src1 := math.Float64frombits(readModifiedF64(state, inst.Src1, i, 1))
-		// Swapping arguments exchanges NGT and NLT without changing NaN handling.
-		if negateLess {
-			src0, src1 = src1, src0
+		match := src0 == src1
+		switch inst.Opcode {
+		case 0x6b:
+			match = !(src0 > src1)
+		case 0x6d:
+			match = src0 != src1
+		case 0x6e:
+			match = !(src0 < src1)
 		}
-		if !(src0 > src1) {
+		if match {
 			vcc |= 1 << uint(i)
 		}
 	}
@@ -731,7 +780,7 @@ func (u *ALU) runVCmpUnorderedF64(state emu.InstEmuState, negateLess bool, dst *
 	}
 }
 
-func (u *ALU) runVCmpLeI64(state emu.InstEmuState) {
+func (u *ALU) runVCmpSigned64(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	var vcc uint64
@@ -741,9 +790,54 @@ func (u *ALU) runVCmpLeI64(state emu.InstEmuState) {
 		}
 		src0 := int64(state.ReadOperand(inst.Src0, i))
 		src1 := int64(state.ReadOperand(inst.Src1, i))
-		if src0 <= src1 {
+		var match bool
+		switch inst.Opcode {
+		case 0xe1:
+			match = src0 < src1
+		case 0xe3:
+			match = src0 <= src1
+		case 0xe4:
+			match = src0 > src1
+		case 0xe6:
+			match = src0 >= src1
+		}
+		if match {
 			vcc |= 1 << uint(i)
 		}
 	}
 	state.SetVCC(vcc)
+}
+
+func compareByte(state emu.InstEmuState) {
+	i := state.Inst()
+	shift := bits.TrailingZeros32(uint32(i.Src0Sel))
+	eq := i.Opcode == 0xaa || i.Opcode == 0xca
+	var mask uint64
+	for active := state.EXEC(); active != 0; active &= active - 1 {
+		lane := bits.TrailingZeros64(active)
+		a := state.ReadOperand(i.Src0, lane) >> shift & 255
+		b := state.ReadOperand(i.Src1, lane)
+		if i.Opcode == 0xaa || i.Opcode == 0xad {
+			b &= 0xffff
+		}
+		if (a == b) == eq {
+			mask |= 1 << lane
+		}
+	}
+	state.WriteOperand(i.Dst, 0, mask)
+}
+
+// Sign and absolute-value modifiers cannot change whether a half is NaN.
+func orderedHalfMask(state emu.InstEmuState) uint64 {
+	inst := state.Inst()
+	var result uint64
+	for active := state.EXEC(); active != 0; active &= active - 1 {
+		lane := bits.TrailingZeros64(active)
+		a := state.ReadOperand(inst.Src0, lane)
+		b := state.ReadOperand(inst.Src1, lane)
+		if a&0x7fff <= 0x7c00 && b&0x7fff <= 0x7c00 {
+			result |= 1 << lane
+		}
+	}
+	return result
 }

@@ -18,13 +18,17 @@ type InstructionState struct {
 	ExecutionPending bool
 }
 type WaveState struct {
-	ID            uint64
-	Generation    uint32
-	Group, Index  int
-	StopFetch     bool
-	Execution     wavefront.ExecutionState
-	HasScoreboard bool
-	Scoreboard    Scoreboard
+	CoherentIssue       struct{ Inst, Remaining uint64 } // active through the final ordered VMEM reply
+	SleepUntil          timing.VTimeInPicoSec            // wake time of an issued S_SLEEP
+	VectorReadVisibleAt timing.VTimeInPicoSec            // zero-count wait must observe all completed reads
+	VectorIssuedAt      timing.VTimeInPicoSec            // issue of its latest vector memory instruction
+	ID                  uint64
+	Generation          uint32
+	Group, Index        int
+	StopFetch           bool
+	Execution           wavefront.ExecutionState
+	HasScoreboard       bool
+	Scoreboard          Scoreboard
 }
 type WorkGroupState struct {
 	Occupied bool
@@ -45,10 +49,11 @@ type FetchState struct {
 	Prefetch bool
 }
 type ScalarAccessState struct {
-	Req      messaging.Msg
-	WF       waveHandle
-	Inst     uint64
-	Register insts.RegType
+	Req        messaging.Msg
+	WF         waveHandle
+	Inst       uint64
+	Register   insts.RegType
+	VectorLane int // lane + 1 for coherent vector accesses; zero for scalar requests
 }
 type LaneState struct {
 	Lane     int
@@ -57,10 +62,13 @@ type LaneState struct {
 	Offset   uint64
 }
 type VectorAccessState struct {
+	LDSBase     uint32 // M0 captured at issue for direct LDS reads
 	Read, Write messaging.Msg
 	WF          waveHandle
 	Inst        uint64
 	Lanes       []LaneState
+	// L1TagTiming charges this read at the tag banks instead of the CU.
+	L1TagTiming bool
 }
 type DecoderState struct {
 	ToDecode      []waveHandle
@@ -131,6 +139,10 @@ func (s *State) Initialize(c *Comp) {
 		s.Decoders[i].Done = make(map[uint64]bool)
 	}
 	s.ScalarUnit.Tasks = make(map[uint64]uint64)
+	if c.Spec.Texture.enabled() {
+		s.Texture.initialize(c)
+		return
+	}
 	s.VectorUnit.IssueTasks = make(map[uint64]uint64)
 	s.VectorUnit.InstructionsOutput = queueing.MakeBuffer[vectorMemInst](4 * c.Spec.SIMDCount)
 	s.VectorUnit.InstructionsPipeline = queueing.MakeFastPipeline[vectorMemInst](
@@ -142,6 +154,11 @@ func (s *State) Initialize(c *Comp) {
 
 // AfterCheckpointLoad gives the decoded vector-memory pipelines their clock.
 func (s *State) AfterCheckpointLoad(c *Comp) {
+	if c.Spec.Texture.enabled() {
+		s.Texture.TA.BindClock(c)
+		s.Texture.TD.BindClock(c)
+		return
+	}
 	s.VectorUnit.InstructionsPipeline.BindClock(c)
 	s.VectorUnit.TransactionsPipeline.BindClock(c)
 }

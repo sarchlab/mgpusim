@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/sim/naming"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 
@@ -95,6 +96,7 @@ type reporter struct {
 	rdmaTransactionCounters []*rdmaTransactionCountTracer
 	simdBusyTimeTracers     []*simdBusyTimeTracer
 	cuCPITraces             []*cuCPIStackTracer
+	textureCounters         []textureCounter
 
 	ReportInstCount            bool
 	ReportCacheLatency         bool
@@ -124,6 +126,9 @@ func (r *reporter) injectTracers(s *simulation.Simulation) {
 	if *reportKernelDispatches {
 		r.injectKernelDispatchRecorder(s)
 	}
+	if *reportWorkgroupPlacement {
+		r.injectWorkgroupPlacementRecorder(s)
+	}
 	r.injectInstCountTracer(s)
 	r.injectCUCPIHook(s)
 	r.injectCacheLatencyTracer(s)
@@ -132,6 +137,7 @@ func (r *reporter) injectTracers(s *simulation.Simulation) {
 	r.injectRDMAEngineTracer(s)
 	r.injectDRAMTracer(s)
 	r.injectSIMDBusyTimeTracer(s)
+	r.injectVectorCounters(s)
 }
 
 func (r *reporter) injectKernelTimeTracer(s *simulation.Simulation) {
@@ -156,9 +162,7 @@ func (r *reporter) injectKernelTimeTracer(s *simulation.Simulation) {
 	for _, comp := range s.Components() {
 		if strings.Contains(comp.Name(), "CommandProcessor") {
 			tracer := tracing.NewBusyTimeTracer(
-				func(task tasks.Task) bool {
-					return task.What == launchKernelRequest
-				})
+				isApplicationLaunch)
 			s.TaskTracker().Subscribe(tracer, comp.(naming.Named))
 			r.perGPUKernelTimeTracers = append(
 				r.perGPUKernelTimeTracers,
@@ -208,13 +212,20 @@ func (r *reporter) injectCUCPIHook(s *simulation.Simulation) {
 	}
 }
 
+// MI300X names the memory-side caches by MALL channel. Exclude their
+// upstream line adapters, which do not perform cache lookups.
+func reportedCache(comp naming.Named) bool {
+	_, wt := comp.(*writethrough.Comp)
+	return wt || strings.Contains(comp.Name(), "Cache")
+}
+
 func (r *reporter) injectCacheLatencyTracer(s *simulation.Simulation) {
 	if !*reportAll && !*cacheLatencyReportFlag {
 		return
 	}
 
 	for _, comp := range s.Components() {
-		if strings.Contains(comp.Name(), "Cache") {
+		if reportedCache(comp) {
 			tracer := tracing.NewAverageTimeTracer(
 				func(task tasks.Task) bool {
 					return task.Kind == "req_in"
@@ -230,12 +241,12 @@ func (r *reporter) injectCacheLatencyTracer(s *simulation.Simulation) {
 }
 
 func (r *reporter) injectCacheHitRateTracer(s *simulation.Simulation) {
-	if !*reportAll && !*cacheLatencyReportFlag {
+	if !*reportAll && !*cacheLatencyReportFlag && !*cacheHitRateReportFlag {
 		return
 	}
 
 	for _, comp := range s.Components() {
-		if strings.Contains(comp.Name(), "Cache") {
+		if reportedCache(comp) {
 			tracer := newReportTagCounts()
 			r.cacheHitRateTracers = append(r.cacheHitRateTracers,
 				&cacheHitRateTracer{
@@ -388,6 +399,7 @@ func (r *reporter) report() {
 	r.reportInstCount()
 	r.reportCPIStack()
 	r.reportSIMDBusyTime()
+	r.reportVectorCounters()
 	r.reportCacheLatency()
 	r.reportCacheHitRate()
 	r.reportTLBHitRate()
@@ -665,6 +677,12 @@ func (r *reporter) reportTLBHitRate() {
 
 		totalTransaction := hit + miss + mshrHit
 
+		if strings.Contains(tracer.tlb.Name(), ".L1VTLB[") {
+			r.dataRecorder.InsertData(tableName, metric{
+				Location: tracer.tlb.Name(), What: "l1v_tlb_transactions",
+				Value: float64(totalTransaction), Unit: "count",
+			})
+		}
 		if totalTransaction == 0 {
 			continue
 		}

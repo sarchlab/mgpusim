@@ -16,6 +16,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
 // The test drives the arrival and admission boundaries independently of CP ticks.
@@ -55,7 +56,7 @@ func TestKernelOnlyTracingPreservesQueuedLaunchTime(t *testing.T) {
 	msg := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{}}
 	g.Expect(selection.PortBuffer(port, msg, true)).To(gomega.BeTrue())
 	g.Expect(selection.PortBuffer(port, msg, false)).To(gomega.BeFalse())
-	g.Expect(selection.PortBuffer(port, messaging.Msg{Payload: protocol.MemCopyH2DReq{}}, true)).To(gomega.BeFalse())
+	g.Expect(selection.PortBuffer(port, messaging.Msg{Payload: protocol.HostCopyReq{}}, true)).To(gomega.BeFalse())
 
 	tracker := s.TaskTracker()
 	driverTime := tracing.NewBusyTimeTracer(nil)
@@ -121,4 +122,34 @@ func TestDetailedReportingRestoresFullTracing(t *testing.T) {
 			g.Expect(selection.PortBuffer).To(gomega.BeNil())
 		})
 	}
+}
+
+func TestWorkgroupReportSelectsOnlyReceivingCURequests(t *testing.T) {
+	old := *reportWorkgroupPlacement
+	t.Cleanup(func() { *reportWorkgroupPlacement = old })
+	request := tasks.StartInfo{Kind: tasks.KindReqIn, What: "MapWGReq"}
+	computeUnit := new(cu.Comp)
+	*reportWorkgroupPlacement = false
+	if kernelTimingTask(computeUnit, request) {
+		t.Fatal("work-group tracking enabled by default")
+	}
+	*reportWorkgroupPlacement = true
+	if !kernelTimingTask(computeUnit, request) || kernelTimingTask(new(cp.Comp), request) {
+		t.Fatal("expected only CU admissions to be selected")
+	}
+	request.Kind = tasks.KindReqOut
+	if kernelTimingTask(computeUnit, request) {
+		t.Fatal("an outgoing request was selected")
+	}
+}
+
+func TestInternalCopiesAreExcludedFromKernelTiming(t *testing.T) {
+	g := gomega.NewWithT(t)
+	selection := tasks.Selection{PortBuffer: kernelTimingBuffer, Start: kernelTimingTask}
+	s, _, processor := buildKernelTimingSystem(t, selection)
+	port := processor.Ports.ToDriver
+	internal := messaging.Msg{ID: s.NewID(), Payload: protocol.LaunchKernelReq{InternalCopy: true}}
+	g.Expect(selection.PortBuffer(port, internal, true)).To(gomega.BeFalse())
+	g.Expect(s.TaskTracker().StartReqIn(processor, internal)).To(gomega.BeZero())
+	g.Expect(isApplicationLaunch(tasks.Task{What: launchKernelRequest, Detail: internal})).To(gomega.BeFalse())
 }

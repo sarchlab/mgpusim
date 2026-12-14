@@ -1,8 +1,11 @@
 package cu
 
 import (
+	"testing"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
@@ -39,7 +42,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(0x1000)[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(1))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(64))
@@ -60,7 +64,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(uint64(0x1000 + i*4))[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(4))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(16))
@@ -84,7 +89,8 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint64ToBytes(uint64(0x1004 + i*4))[:8])
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(5))
 		Expect(memTransactions[0].laneInfo).To(HaveLen(29))
@@ -113,8 +119,49 @@ var _ = Describe("Default Coalescer", func() {
 				insts.Uint32ToBytes(1))
 		}
 
-		memTransactions := c.generateMemTransactions(wf)
+		memTransactions, zeros := c.generateMemTransactions(wf)
+		Expect(zeros).To(BeZero())
 
 		Expect(memTransactions).To(HaveLen(4))
 	})
 })
+
+// Exercise the coalescer installed by the CU builder, including its independent
+// vector-line override. The scalar/instruction line stays at its default 64 B.
+func TestConventionalVectorLineGeometry(t *testing.T) {
+	for _, log2 := range []uint64{6, 7} {
+		spec := DefaultSpec()
+		spec.Log2VectorCachelineSize, spec.IsCDNA3 = log2, true
+		cu := checkpointCU(t, spec)
+		unit := cu.VectorMemUnit.(*VectorMemoryUnit)
+		w := checkpointGroup(cu).waves()[0]
+		w.setTestInst(lifecycleInstruction(t, cu, []byte{0, 0, 20 << 2, 0xdc, 0, 8, 0, 4}))
+		w.SetEXEC(^uint64(0))
+		for lane := 0; lane < 64; lane++ {
+			w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(4*lane))
+		}
+		lineBytes := 1 << log2
+		txns, zeros := unit.coalescer.generateMemTransactions(w)
+		if zeros != (zeroWords{}) || len(txns) != 256/lineBytes {
+			t.Fatalf("%d B lines: %d dword requests", lineBytes, len(txns))
+		}
+		for i, txn := range txns {
+			read := txn.Read.Payload.(memprotocol.ReadReq)
+			if read.Address != uint64(i*lineBytes) || read.AccessByteSize != uint64(lineBytes) ||
+				len(txn.laneInfo) != lineBytes/4 {
+				t.Fatalf("%d B lines: request %d is %+v with %d lanes", lineBytes, i, read, len(txn.laneInfo))
+			}
+		}
+		// Two byte loads straddle the 127/128 boundary with either geometry.
+		w.setTestInst(lifecycleInstruction(t, cu, []byte{0, 0, 16 << 2, 0xdc, 0, 8, 0, 4}))
+		w.SetEXEC(3)
+		w.emulation().WriteOperand(w.Inst().Addr, 0, 127)
+		w.emulation().WriteOperand(w.Inst().Addr, 1, 128)
+		txns, zeros = unit.coalescer.generateMemTransactions(w)
+		if zeros != (zeroWords{}) || len(txns) != 2 ||
+			txns[0].Read.Payload.(memprotocol.ReadReq).Address != uint64(128-lineBytes) ||
+			txns[1].Read.Payload.(memprotocol.ReadReq).Address != 128 {
+			t.Fatalf("%d B lines: incorrect requests at byte 127/128: %+v", lineBytes, txns)
+		}
+	}
+}

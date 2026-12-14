@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
 const (
@@ -28,7 +29,7 @@ func timingTaskSelection() tasks.Selection {
 // The per-GPU busy time includes time spent waiting at the CP before admission.
 // Dispatch rows, by contrast, begin only when the CP starts handling the launch.
 func kernelTimingBuffer(port messaging.Port, msg messaging.Msg, incoming bool) bool {
-	if _, launch := msg.Payload.(protocol.LaunchKernelReq); !incoming || !launch {
+	if req, launch := msg.Payload.(protocol.LaunchKernelReq); !incoming || !launch || req.InternalCopy {
 		return false
 	}
 	_, processor := port.Owner().(*cp.Comp)
@@ -41,12 +42,28 @@ func kernelTimingTask(owner tasks.Owner, info tasks.StartInfo) bool {
 		_, driverOwner := owner.(*driver.Comp)
 		return driverOwner && info.What == launchKernelCommand
 	case tasks.KindReqIn:
+		if *reportWorkgroupPlacement && info.What == "MapWGReq" {
+			_, computeUnit := owner.(*cu.Comp)
+			return computeUnit
+		}
 		_, processor := owner.(*cp.Comp)
-		return processor && info.What == launchKernelRequest
+		return processor && isApplicationLaunch(tasks.Task{What: info.What, Detail: info.Detail})
 	case tasks.KindIncomingBuffer:
 		// kernelTimingBuffer already selected the CP's incoming launches.
 		return info.What == launchKernelRequest
 	default:
 		return false
 	}
+}
+
+func isApplicationLaunch(task tasks.Task) bool {
+	if task.What != launchKernelRequest {
+		return false
+	}
+	if msg, ok := task.Detail.(messaging.Msg); ok {
+		if req, ok := msg.Payload.(protocol.LaunchKernelReq); ok {
+			return !req.InternalCopy
+		}
+	}
+	return true
 }

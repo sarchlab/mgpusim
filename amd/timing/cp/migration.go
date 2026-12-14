@@ -62,11 +62,16 @@ type pageJob struct {
 // page job Job, or the TLB shootdown round if Job is zero. A request of the
 // L2 maintenance of a job went to L2 bank Bank-1; Flush is set if it is the
 // Flush, which the Invalidate of that bank follows.
+//
+// Admission marks a request of the TLB flush of a kernel admission, and
+// Resume an Enable that restarts a paused L1 instruction cache (admission.go).
 type ctrlWait struct {
-	Task  uint64 `json:"task"`
-	Job   uint64 `json:"job"`
-	Bank  int    `json:"bank"`
-	Flush bool   `json:"flush"`
+	Task      uint64 `json:"task"`
+	Job       uint64 `json:"job"`
+	Bank      int    `json:"bank"`
+	Flush     bool   `json:"flush"`
+	Admission bool   `json:"admission,omitempty"`
+	Resume    bool   `json:"resume,omitempty"`
 }
 
 // l2Op is the L2 maintenance of a page job on the frame from Start to End:
@@ -237,10 +242,12 @@ func (m *ctrlMiddleware) flushIsNext() bool {
 // frame in common, so such frames are maintained in arrival order. No
 // operation starts while the flush sequence of the driver runs or is next
 // at the driver port, so flushes that follow each other all go before the
-// operations that have not started.
+// operations that have not started. An XCD release or external-write acquire
+// also takes priority once waiting for currently active page operations.
 func (m *ctrlMiddleware) startL2Ops() bool {
 	state := &m.comp.State
-	if state.CtrlSeq == ctrlSeqFlush || m.flushIsNext() {
+	if state.CtrlSeq == ctrlSeqFlush || (state.ReleaseKernelID != 0 && !state.ReleaseReady) || state.WaitingForL2Acquire ||
+		(state.CtrlSeq == ctrlSeqKernelStart && state.AcquireRemoteWrites) || m.flushIsNext() {
 		return false
 	}
 
@@ -302,6 +309,14 @@ func (m *ctrlMiddleware) enqueueL2Ctrl(
 // gets the Invalidate of a frame only after it has acknowledged the Flush of
 // the job: the lower level has then acknowledged the writebacks. The
 // operation ends with the Invalidate acknowledgement of the last bank.
+//
+// The XCD directory then forgets the private copies of the frame. It cannot
+// forget them earlier: a bank that still flushes writes lines of the frame
+// back after other banks have dropped theirs, and each writeback records its
+// XCD as a holder. No bank fills a line of the frame before the last
+// acknowledgement: the page that leaves the frame is held, and no page maps a
+// frame that a page is about to get. The directory keeps the writes to the
+// frame for the next fence.
 func (m *ctrlMiddleware) l2Acked(wait ctrlWait) {
 	state := &m.comp.State
 	i := slices.IndexFunc(state.L2Ops,
@@ -312,16 +327,22 @@ func (m *ctrlMiddleware) l2Acked(wait ctrlWait) {
 		return
 	}
 
-	if m.pageJobAcked(wait.Job) {
-		state.L2Ops = slices.Delete(state.L2Ops, i, i+1)
+	if !m.pageJobAcked(wait.Job) {
+		return
 	}
+
+	if directory := m.comp.Resources.XCDDirectory; directory != nil {
+		directory.Invalidated(state.L2Ops[i].Start, state.L2Ops[i].End)
+	}
+
+	state.L2Ops = slices.Delete(state.L2Ops, i, i+1)
 }
 
 // advanceShootdown starts a round for the Shootdown jobs that wait when no
 // round is in progress.
 func (m *ctrlMiddleware) advanceShootdown() bool {
 	s := &m.comp.State.Shootdown
-	if s.Step != shootdownIdle || len(s.Waiting) == 0 {
+	if s.Step != shootdownIdle || len(s.Waiting) == 0 || m.comp.State.Admission.Phase == admitFlushTLBs {
 		return false
 	}
 
@@ -501,6 +522,9 @@ func (m *ctrlMiddleware) migrationAcked(reqID uint64) {
 	m.comp.TaskTracker().EndReqOut(wait.Task)
 
 	switch {
+	case wait.Admission:
+		m.comp.Middlewares.Data.admissionTLBAcked()
+	case wait.Resume:
 	case wait.Bank > 0:
 		m.l2Acked(wait)
 	case wait.Job == 0:

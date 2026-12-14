@@ -41,6 +41,8 @@ func (u *ALU) runSOPK(state emu.InstEmuState) {
 		u.runSADDKI32(state)
 	case 15:
 		u.runSMULKI32(state)
+	case 20:
+		state.(overflowMode).SetFP16OverflowClamp(inst.Src0.IntValue != 0)
 	default:
 		log.Panicf("Opcode %d for SOPK format is not implemented", inst.Opcode)
 	}

@@ -3,6 +3,8 @@ package driver
 import (
 	"fmt"
 
+	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
+	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
@@ -18,16 +20,8 @@ type executionMW struct{ comp *Comp }
 func (m *executionMW) Tick() bool {
 	c := m.comp
 	progress := m.send()
-	if c.State.CopyCyclesLeft > 0 {
-		c.State.CopyCyclesLeft--
-		progress = true
-	} else if c.State.CopyCyclesLeft == 0 {
-		c.State.RequestsToSend = append(c.State.RequestsToSend, c.State.CopyAwaiting...)
-		c.State.CopyAwaiting = nil
-		c.State.CopyCyclesLeft = -1
-		progress = true
-	}
 	progress = m.receive() || progress
+	progress = m.sendWaitingCopyPieces() || progress
 	progress = m.startWaitingCopies() || progress
 	r := c.Resources.Runtime
 	for i := range r.QueueCount() {
@@ -48,9 +42,6 @@ func (m *executionMW) Tick() bool {
 		m.startTask(e)
 		switch cmd.Kind {
 		case gpuruntime.LaunchKernel:
-			if len(c.Spec.PageTables) != 0 {
-				c.State.PageTables.Dispatched[r.QueuePID(q)] = true
-			}
 			m.launch(e)
 		case gpuruntime.CopyH2D, gpuruntime.CopyD2H:
 			m.copyUnlessMigrating(len(c.State.Executing) - 1)
@@ -101,38 +92,33 @@ func (m *executionMW) startTask(e *Execution) {
 		)
 	}
 }
-func (m *executionMW) request(e *Execution, gpu int, payload any, delayed bool) {
+func (m *executionMW) request(e *Execution, gpu int, payload any) {
 	c := m.comp
 	req := messaging.Msg{ID: c.NewID(), Src: c.Ports.GPU.AsRemote(), Dst: c.Spec.GPUs[gpu-1], Payload: payload}
 	req.TrafficBytes = requestTrafficBytes(payload)
 	e.Requests = append(e.Requests, req)
-	if delayed {
-		c.State.CopyAwaiting = append(c.State.CopyAwaiting, req)
-	} else {
-		c.State.RequestsToSend = append(c.State.RequestsToSend, req)
-	}
+	c.State.RequestsToSend = append(c.State.RequestsToSend, req)
 	if tracker := c.TaskTracker(); tracker != nil {
 		c.State.RequestTasks[req.ID] = tracker.StartReqOut(c, req, c.State.CommandTasks[uint64(e.Command.ID)])
 	}
 }
 
-// requestTrafficBytes is the size of a host copy on the network, following the
-// memory-message convention of a 12-byte request header.
+// requestTrafficBytes is the size of a host copy descriptor on the network.
 func requestTrafficBytes(payload any) int {
-	switch p := payload.(type) {
-	case protocol.MemCopyH2DReq:
-		return len(p.SrcBuffer) + 12
-	case protocol.MemCopyD2HReq:
-		return 12
-	default:
-		return 0
+	if _, ok := payload.(protocol.HostCopyReq); ok {
+		return protocol.HostCopyReqBytes
 	}
+
+	return 0
 }
 func (m *executionMW) launch(e *Execution) {
 	c := m.comp
 	r := c.Resources.Runtime
 	pid := r.QueuePID(e.Queue)
 	cmd := &e.Command
+	if len(c.Spec.PageTables) != 0 {
+		c.State.PageTables.Dispatched[pid] = true
+	}
 	totalCU := 0
 	for _, gpu := range cmd.GPUs {
 		totalCU += r.DeviceCUCount(gpu)
@@ -144,10 +130,11 @@ func (m *executionMW) launch(e *Execution) {
 		uint64((p.GridSizeZ-1)/uint32(p.WorkgroupSizeZ)+1)
 	for i, gpu := range cmd.GPUs {
 		req := protocol.LaunchKernelReq{
-			PID:           pid,
+			PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
 			CodeObject:    cmd.Code.Metadata(),
 			Packet:        cmd.Packets[i].Packet,
 			PacketAddress: uint64(cmd.PacketAddresses[i]),
+			CodeRanges:    m.codeRanges(pid, cmd.Packets[i].Packet.KernelObject, uint64(len(cmd.Code.Data))),
 		}
 		if len(cmd.GPUs) > 1 {
 			end := min(totalWG, first+((totalWG-1)/uint64(totalCU)+1)*uint64(r.DeviceCUCount(gpu)))
@@ -157,7 +144,7 @@ func (m *executionMW) launch(e *Execution) {
 			req.Selection = kernels.WGSelection{Partitioned: true, First: first, End: end}
 			first = end
 		}
-		m.request(e, gpu, req, false)
+		m.request(e, gpu, req)
 	}
 	r.MarkBuffersDirty(r.QueueContext(e.Queue))
 }
@@ -168,7 +155,7 @@ func (m *executionMW) receive() bool {
 		return false
 	}
 	switch rsp.Payload.(type) {
-	case protocol.LaunchKernelRsp, protocol.MemCopyD2HRsp, protocol.GeneralRsp:
+	case protocol.LaunchKernelRsp, protocol.GeneralRsp:
 	default:
 		return false
 	}
@@ -178,28 +165,45 @@ func (m *executionMW) receive() bool {
 			if req.ID != rsp.RspTo {
 				continue
 			}
-			if data, ok := rsp.Payload.(protocol.MemCopyD2HRsp); ok {
-				copyReq := req.Payload.(protocol.MemCopyD2HReq)
-				if uint64(len(data.Data)) != copyReq.ByteSize {
-					panic("driver: D2H response size mismatch")
-				}
-				r := c.Resources.Runtime
-				writeHostBytes(r, r.QueueContext(e.Queue), e.Command.Dst+gpuruntime.Ptr(copyReq.DstOffset), data.Data)
-			}
 			c.Ports.GPU.RetrieveIncoming()
+			if _, ok := req.Payload.(protocol.HostCopyReq); ok {
+				c.State.HostCopiesInFlight[req.Dst]--
+			}
 			if tracker := c.TaskTracker(); tracker != nil {
 				tracker.EndReqOut(c.State.RequestTasks[req.ID])
 			}
 			delete(c.State.RequestTasks, req.ID)
 			e.Requests = append(e.Requests[:j], e.Requests[j+1:]...)
 			if len(e.Requests) == 0 {
-				m.finish(i)
+				m.requestsDone(i)
 			}
 			return true
 		}
 	}
 	panic(fmt.Sprintf("driver: unmatched response %d", rsp.RspTo))
 }
+
+// requestsDone continues a command whose requests have all been answered: a
+// copy with pieces left sends them, once its flushes are done, and anything
+// else finishes.
+func (m *executionMW) requestsDone(i int) {
+	e := &m.comp.State.Executing[i]
+	if e.WaitsForFlush {
+		if e.FlushEnd < len(e.PendingPieces) {
+			m.flushNextRange(e)
+			return
+		}
+		e.WaitsForFlush = false
+		m.startPreparedCopy(e)
+		return
+	}
+	if len(e.PendingPieces) > 0 {
+		m.sendCopyPieces(e)
+		return
+	}
+	m.finish(i)
+}
+
 func (m *executionMW) finish(i int) {
 	c := m.comp
 	e := c.State.Executing[i]
@@ -213,3 +217,29 @@ func (m *executionMW) finish(i int) {
 }
 
 func (m *executionMW) Handle(timing.Event) bool { return m.Tick() }
+
+// codeRanges returns the physical byte ranges of the size bytes of code at the
+// virtual address in the address space of the process, one range for each run
+// of physically contiguous pages. Pages that are not mapped are left out.
+func (m *executionMW) codeRanges(pid vm.PID, addr, size uint64) []memcontrolprotocol.AddressRange {
+	pageTable := m.comp.Resources.PageTable
+	var ranges []memcontrolprotocol.AddressRange
+	for end := addr + size; addr < end; {
+		page, ok := pageTable.Find(pid, addr)
+		if !ok {
+			addr = (addr | (1<<pageTable.Log2PageSize() - 1)) + 1
+			continue
+		}
+
+		start := page.PAddr + addr - page.VAddr
+		n := min(page.VAddr+page.PageSize, end) - addr
+		if last := len(ranges) - 1; last >= 0 && ranges[last].End == start {
+			ranges[last].End += n
+		} else {
+			ranges = append(ranges, memcontrolprotocol.AddressRange{Start: start, End: start + n})
+		}
+		addr += n
+	}
+
+	return ranges
+}

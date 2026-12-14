@@ -78,6 +78,10 @@ func (u *BranchUnit) runExecStage() bool {
 		// The ALU writes the PC only when the branch is taken, even if the
 		// target is the next instruction.
 		operation := u.cu.wave(u.state().Exec).emulation()
+		// S_SWAPPC saves the next PC before replacing it with the target.
+		if inst := operation.Inst(); inst != nil && inst.InstName == "s_swappc_b64" {
+			operation.SetPC(operation.PC() + uint64(operation.Inst().ByteSize))
+		}
 		u.alu.Run(operation)
 		u.cu.comp.State.BranchTaken = operation.pcWritten
 
@@ -105,11 +109,24 @@ func (u *BranchUnit) runWriteStage() bool {
 		wave.execution().InstBuffer = nil
 		u.setReadyAtNextPC(wave)
 		u.cu.redirectFetch(wave)
+		u.delayIndirectTarget(wave)
 	}
 
 	u.state().Write = 0
 	u.state().Idle = false
 	return true
+}
+
+// delayIndirectTarget holds the first block request of the fetch stream that
+// an indirect jump starts for Spec.IndirectJumpFetchCycles.
+func (u *BranchUnit) delayIndirectTarget(wave *Wavefront) {
+	n := u.cu.comp.Spec.IndirectJumpFetchCycles
+	if n == 0 || !isIndirectJump(wave.Inst()) {
+		return
+	}
+	at := u.cu.comp.Spec.Freq.NCyclesLater(n, u.cu.CurrentTime())
+	wave.execution().BlockFetchNotBefore = at
+	u.cu.comp.TickAt(at)
 }
 
 // setReadyAtNextPC readies the wavefront at the address it continues from.

@@ -12,6 +12,8 @@ import (
 func (u *ALU) runVOP1(state emu.InstEmuState) {
 	inst := state.Inst()
 	switch inst.Opcode {
+	case 0: // v_nop
+		return
 	case 1, 56:
 		u.runVMOV(state)
 	case 2:
@@ -20,6 +22,8 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runVCVTI32F64(state)
 	case 4:
 		u.runVCVTF64I32(state)
+	case 21:
+		u.runVCVTU32F64(state)
 	case 22:
 		u.runVCVTF64U32(state)
 	case 5:
@@ -32,6 +36,8 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runVCVTI32F32(state)
 	case 10:
 		u.runVCVTF16F32(state)
+	case 11:
+		u.runVCVTF32F16(state)
 	case 15:
 		u.runVCVTF32F64(state)
 	case 16:
@@ -54,7 +60,7 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runVRCPIFLAGF32(state)
 	case 36:
 		u.runVRSQF32(state)
-	case 37:
+	case 37, 38:
 		u.runVRCPF64(state)
 	case 39:
 		u.runVSQRTF32(state)
@@ -66,14 +72,39 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runBFREVB32(state)
 	case 45:
 		u.runVFFBHU32(state)
+	case 46:
+		for lane := range 64 {
+			if state.EXEC()&(1<<lane) != 0 {
+				state.WriteOperand(inst.Dst, lane, firstSetBit(state.ReadOperand(inst.Src0, lane)&0xffffffff))
+			}
+		}
 	case 51:
 		u.runFrexpF32(state, true)
 	case 52:
 		u.runFrexpF32(state, false)
 	case 76:
 		u.runLogLegacyF32(state)
+	case 82:
+		runAccumulatorMove(state)
 	default:
 		log.Panicf("Opcode %d for VOP1 format is not implemented", inst.Opcode)
+	}
+}
+
+func (u *ALU) runVCVTU32F64(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		x := readF64Operand(state, inst.Src0, lane)
+		var dst uint32
+		if x >= math.MaxUint32 {
+			dst = math.MaxUint32
+		} else if x > 0 {
+			dst = uint32(x)
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(dst))
 	}
 }
 
@@ -189,8 +220,11 @@ func (u *ALU) runVCVTI32F32(state emu.InstEmuState) {
 		}
 		bits := applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)
 		src := math.Float32frombits(uint32(bits))
-		dst := int32FromFloat(float64(src))
-		state.WriteOperand(inst.Dst, i, uint64(emu.Int32ToBits(dst)))
+		dst := emu.Int32ToBits(int32FromFloat(float64(src)))
+		if inst.IsSdwa {
+			dst = u.sdwaDstSelect(0, dst, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, i, uint64(dst))
 	}
 }
 
@@ -202,9 +236,10 @@ func (u *ALU) runVCVTF16F32(state emu.InstEmuState) {
 			continue
 		}
 		src := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		// Simple F16 conversion (truncated precision)
-		f64 := float64(src)
-		f16bits := float32ToFloat16(float32(f64))
+		f16bits := uint32(float32ToFloat16(src))
+		if inst.IsSdwa {
+			f16bits = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), f16bits, inst.DstSel, inst.DstUnused)
+		}
 		state.WriteOperand(inst.Dst, i, uint64(f16bits))
 	}
 }
@@ -304,8 +339,8 @@ func (u *ALU) runVCVTF64F32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		dst := float64(src)
+		src := applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)
+		dst := float64(math.Float32frombits(uint32(src)))
 		state.WriteOperand(inst.Dst, i, math.Float64bits(dst))
 	}
 }
@@ -408,7 +443,10 @@ func (u *ALU) runVRCPF64(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src := math.Float64frombits(state.ReadOperand(inst.Src0, i))
+		src := readF64Operand(state, inst.Src0, i)
+		if inst.Opcode == 38 {
+			src = math.Sqrt(src)
+		}
 		dst := 1.0 / src
 		state.WriteOperand(inst.Dst, i, math.Float64bits(dst))
 	}
@@ -577,5 +615,19 @@ func (u *ALU) runTrigF32(state emu.InstEmuState) {
 			}
 			state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(float32(result))))
 		}
+	}
+}
+
+func (u *ALU) runVCVTF32F16(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		x := state.ReadOperand(inst.Src0, lane)
+		if inst.Src0Sel == insts.SDWASelectWord1 {
+			x >>= 16
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(float16ToFloat32(uint16(x)))))
 	}
 }

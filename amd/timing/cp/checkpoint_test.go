@@ -18,6 +18,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 func checkpointCP(t *testing.T, alg string, change func(*Spec),
@@ -43,7 +44,7 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 	spec.ConstantKernelOverhead = 3
 	spec.WavefrontDispatchCycles = 20
 	spec.Driver = "Driver.ToGPU"
-	spec.DMAEngine = "DMA.ToCP"
+	spec.HostMover = "DMA.ToCP"
 	spec.RDMA = "RDMA.Ctrl"
 	for i := 0; i < 4; i++ {
 		spec.CUs = append(spec.CUs, CUConfig{Port: messaging.RemotePort(fmt.Sprintf("CU%d.Top", i)),
@@ -55,9 +56,19 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 	if change != nil {
 		change(&spec)
 	}
-	c := MakeBuilder().WithSimulation(s).WithSpec(spec).WithMonitor(monitor).Build("CP")
-	for _, name := range []string{"ToDriver", "ToCUs", "ToDMA", "ToCaches", "ToRDMA",
-		"ToTranslation", "ToDataMover", "PageMigration"} {
+	cpBuilder := MakeBuilder().WithSimulation(s).WithSpec(spec).WithMonitor(monitor)
+	names := []string{"ToDriver", "ToCUs", "ToHostMover", "ToCaches", "ToRDMA",
+		"ToTranslation", "ToDataMover", "PageMigration"}
+	if spec.WritebackL2OnKernelCompletion {
+		d := xcd.NewDirectory(s, "Directory", spec.NumDies, 128, 128)
+		for die := range spec.NumDies {
+			d.AddSlice(die, messaging.RemotePort(fmt.Sprintf("XCD%d.Bottom", die)), spec.L2Caches[die])
+			names = append(names, fmt.Sprintf("XCDDispatch[%d]", die))
+		}
+		cpBuilder = cpBuilder.WithXCDDirectory(d)
+	}
+	c := cpBuilder.Build("CP")
+	for _, name := range names {
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).WithSpec(twowaybuffered.Spec{IncomingCapacity: 64,
 			OutgoingCapacity: 1}).Build()
 		c.BindPort(name, p)
@@ -217,7 +228,7 @@ func TestCPCheckpointRetainsConfiguredWiring(t *testing.T) {
 	}
 	for _, change := range []func(*Spec){
 		func(s *Spec) { s.Driver = "Other.ToGPU" },
-		func(s *Spec) { s.DMAEngine = "OtherDMA.ToCP" },
+		func(s *Spec) { s.HostMover = "OtherDMA.ToCP" },
 		func(s *Spec) { s.CUs[0].Port = "OtherCU.Top" },
 		func(s *Spec) { s.CUs[0], s.CUs[1] = s.CUs[1], s.CUs[0] },
 		func(s *Spec) { s.CUs[0].VectorCounts[0] = 512 },

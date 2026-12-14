@@ -46,6 +46,9 @@ type GPU struct {
 	// which receives the driver's migration commands.
 	PageMigrationPort messaging.Port
 
+	// HostCopyPort accesses host DRAM independently of migration.
+	HostCopyPort messaging.Port
+
 	// DataMoverPort is the Outside port of the data mover, which reads the
 	// pages that migrate to this GPU from the other GPUs. It is nil when the
 	// GPU has no data mover: its builder was not told where the memory of
@@ -60,6 +63,14 @@ type GPU struct {
 	// AccessCounterPort is the RDMA engine's "AccessCounter" port, which
 	// sends the access-counter notifications to the driver.
 	AccessCounterPort messaging.Port
+
+	// CacheLineBytes is the largest cache line of the GPU as built, which the
+	// platform gives the runtime (RuntimeSpec.CacheLineBytes) so that no two
+	// allocations share a line. The stock builders set it; a builder that
+	// leaves it zero gets the runtime's default slot of 256 bytes, and a
+	// platform whose GPUs have larger lines must configure the runtime
+	// itself.
+	CacheLineBytes uint64
 }
 
 // ExternalPorts returns all the ports of the GPU that connect to the
@@ -69,7 +80,7 @@ func (g *GPU) ExternalPorts() []messaging.Port {
 		g.CommandProcessorPort,
 		g.RDMARequestPort,
 		g.RDMADataPort,
-		g.PageMigrationPort,
+		g.PageMigrationPort, g.HostCopyPort,
 	}
 
 	if g.DataMoverPort != nil {

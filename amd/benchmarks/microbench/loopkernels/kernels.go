@@ -50,6 +50,16 @@ var LoopWaitLayouts = []string{
 	"sgpr_in_middle",
 }
 
+// LoopWaitEntryLayouts select the fixed two-add body at each byte offset
+// from the native kernel's aligned anchor, including both 0 and 256.
+var LoopWaitEntryLayouts = func() []string {
+	var layouts []string
+	for offset := 0; offset <= 256; offset += 4 {
+		layouts = append(layouts, fmt.Sprintf("entry_offset_%d", offset))
+	}
+	return layouts
+}()
+
 // LoopWaitOpsPerIter are the loop_wait loop-body sizes that have a kernel.
 var LoopWaitOpsPerIter = []int{2, 4, 8, 16}
 
@@ -152,8 +162,12 @@ func instructionCostResult(instruction string, chained bool, opsPerIter, iterati
 // loop_wait.hip does. A layout moves instructions around but every copy is
 // X = op(X, ...), so X saw every VALU instruction the loop executed.
 func LoopWaitKernel(layout, instruction string, opsPerIter, iterations int) (Kernel, error) {
-	if !slices.Contains(LoopWaitLayouts, layout) {
-		return Kernel{}, fmt.Errorf("loop_wait has no layout %q; supported layouts are %v",
+	if slices.Contains(LoopWaitEntryLayouts, layout) {
+		if instruction != "v_add_u32" || opsPerIter != 2 {
+			return Kernel{}, fmt.Errorf("loop_wait layout %s requires v_add_u32 and ops_per_iter 2", layout)
+		}
+	} else if !slices.Contains(LoopWaitLayouts, layout) {
+		return Kernel{}, fmt.Errorf("loop_wait has no layout %q; use one of %v or entry_offset_0..256 in 4-byte steps",
 			layout, LoopWaitLayouts)
 	}
 	if !slices.Contains(VALUInstructions, instruction) {

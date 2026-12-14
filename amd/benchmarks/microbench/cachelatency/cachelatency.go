@@ -20,6 +20,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/internal/pointerchase"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -112,7 +113,7 @@ const (
 // The archived HIP host uses GCC's std::shuffle with std::mt19937.
 func (b *Benchmark) buildChain() {
 	m, s := b.M, uint32(b.Stride)
-	perm := shuffledOrdinals(m, b.Seed)
+	perm := pointerchase.ShuffledOrdinals(m, b.Seed)
 
 	b.Chain = make([]uint32, b.N) // non-node slots stay 0
 	for i := 0; i < m; i++ {

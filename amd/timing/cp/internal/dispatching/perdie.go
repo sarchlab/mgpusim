@@ -6,22 +6,19 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/resource"
 )
 
-// perDieAlgorithm dispatches a kernel across numDies XCDs in parallel. The grid
-// is split into numDies contiguous blocks (die-level block assignment); within a
-// die the block's work-groups are spread round-robin (interleaved) across that
-// die's compute units. The dispatcher drives each die independently through
-// NextForDie and gates each with its own per-wavefront rate, so the dies run in
-// parallel. CUs are assumed to be registered in XCD order, so die d owns the
-// contiguous CU range [d*cusPerDie, (d+1)*cusPerDie).
+// perDieAlgorithm assigns successive work-groups of the selected grid to
+// successive XCDs. Each XCD maps its work-groups to its own contiguous group
+// of CUs independently, even if another XCD is waiting for resources.
 //
-// NOTE: the per-WG -> die policy is die-level block + intra-die interleave. The
-// HW-accurate cross-XCD distribution is undocumented; this is a modeling choice
-// and is irrelevant to uniform grids (e.g. empty_kernel). See issue #282.
+// With cursorStride > 0 an XCD's cursor continues across kernels: the next
+// kernel starts on the group of cursorStride CUs after the one that took the
+// XCD's last work-group, instead of on the XCD's first CU again.
 type perDieAlgorithm struct {
-	gridForDie func(int) kernels.GridBuilder
-	ids        interface{ NewID() uint64 }
-	cuPool     resource.CUResourcePool
-	numDies    int
+	gridForDie   func(int) kernels.GridBuilder
+	ids          interface{ NewID() uint64 }
+	cuPool       resource.CUResourcePool
+	numDies      int
+	cursorStride int
 
 	state func() *AlgorithmState
 }
@@ -31,32 +28,27 @@ func (a *perDieAlgorithm) NumDies() int {
 	return a.numDies
 }
 
-// StartNewKernel partitions the grid into one contiguous block per die.
+// StartNewKernel gives each XCD a cursor over its share of the launch.
 func (a *perDieAlgorithm) StartNewKernel(info kernels.KernelLaunchInfo) {
 	gb := kernels.NewGridBuilder(a.ids)
 	gb.SetKernel(info)
-	a.state().NumWG = gb.NumWG()
-	a.state().Dispatched = 0
-
-	a.state().CUsPerDie = a.cuPool.NumCU() / a.numDies
-	numWGPerDie := (a.state().NumWG-1)/a.numDies + 1 // ceil; block size per die
-
-	a.state().Partitions = make([]PartitionState, a.numDies)
-	for d := 0; d < a.numDies; d++ {
-		start := d * numWGPerDie
-		n := a.state().NumWG - start
-		if n < 0 {
-			n = 0
+	state := a.state()
+	state.NumWG = gb.NumWG()
+	state.Dispatched = 0
+	state.CUsPerDie = a.cuPool.NumCU() / a.numDies
+	state.Partitions = make([]PartitionState, a.numDies)
+	if a.cursorStride > 0 && len(state.DieNextCU) != a.numDies {
+		state.DieNextCU = make([]int, a.numDies)
+	}
+	for die := range state.Partitions {
+		state.Partitions[die] = PartitionState{
+			Count:   (state.NumWG + a.numDies - 1 - die) / a.numDies,
+			FirstCU: die * state.CUsPerDie,
+			Grid:    gb.Snapshot(),
 		}
-		if n > numWGPerDie {
-			n = numWGPerDie
+		if a.cursorStride > 0 {
+			state.Partitions[die].NextCU = state.DieNextCU[die]
 		}
-
-		ds := PartitionState{Count: n, FirstCU: d * a.state().CUsPerDie}
-		grid := &stateGrid{ids: a.ids, state: func() *kernels.GridBuilderState { return &ds.Grid }}
-		grid.SetKernel(info)
-		grid.Skip(start)
-		a.state().Partitions[d] = ds
 	}
 }
 
@@ -91,6 +83,13 @@ func (a *perDieAlgorithm) NextForDie(die int) dispatchLocation {
 		if a.gridForDie != nil {
 			wg = a.gridForDie(die).NextWG()
 		} else {
+			// Index relative to the selected launch (which can itself be a
+			// Unified GPU partition); preserve IDs in the original grid.
+			index := uint64(die + ds.Dispatched*a.numDies)
+			if ds.Grid.Selection.Partitioned {
+				index += ds.Grid.Selection.First
+			}
+			ds.Grid.Seek(index)
 			wg = kernels.NextWorkGroup(&ds.Grid, a.ids)
 		}
 		ds.Current = retainWG(wg)
@@ -120,6 +119,9 @@ func (a *perDieAlgorithm) NextForDie(die int) dispatchLocation {
 		ds.Current = Location{}
 		ds.Dispatched++
 		ds.NextCU = cuOffset + 1
+		if a.cursorStride > 0 {
+			a.state().DieNextCU[die] = (cuOffset/a.cursorStride + 1) * a.cursorStride % a.state().CUsPerDie
+		}
 		a.state().Dispatched++
 
 		return dispatch

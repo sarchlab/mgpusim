@@ -1,0 +1,62 @@
+{
+  "sha256": "f8eb4ccb730b0168a601020044230a11b431da4ab54b3213c247986a6ac759bf",
+  "gpu_benchmarks": "f38941819a68d9702f2575fd98c824b81fc344df",
+  "kernels": [
+    {
+      "dtype": "fp8",
+      "columns": 1024,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16bDB8_Li8EEEvPT0_PfPT_PKfiPKii",
+      "trace": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16bDB8_Li8EEEvPT0_PfPT_PKfiPKii"
+    },
+    {
+      "dtype": "int8",
+      "columns": 1024,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16baLi8EEEvPT0_PfPT_PKfiPKii",
+      "trace": "void aiter::dynamic_per_token_scaled_quant_kernel<std::bfloat16_t, signed char, 8>(signed char*, float*, std::bfloat16_t*, float const*, int, int const*, int)"
+    },
+    {
+      "dtype": "fp8",
+      "columns": 4096,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16bDB8_Li16EEEvPT0_PfPT_PKfiPKii",
+      "trace": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16bDB8_Li16EEEvPT0_PfPT_PKfiPKii"
+    },
+    {
+      "dtype": "int8",
+      "columns": 4096,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16baLi16EEEvPT0_PfPT_PKfiPKii",
+      "trace": "void aiter::dynamic_per_token_scaled_quant_kernel<std::bfloat16_t, signed char, 16>(signed char*, float*, std::bfloat16_t*, float const*, int, int const*, int)"
+    },
+    {
+      "dtype": "fp8",
+      "columns": 8192,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16bDB8_Li32EEEvPT0_PfPT_PKfiPKii",
+      "trace": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16bDB8_Li32EEEvPT0_PfPT_PKfiPKii"
+    },
+    {
+      "dtype": "int8",
+      "columns": 8192,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter37dynamic_per_token_scaled_quant_kernelIDF16baLi32EEEvPT0_PfPT_PKfiPKii",
+      "trace": "void aiter::dynamic_per_token_scaled_quant_kernel<std::bfloat16_t, signed char, 32>(signed char*, float*, std::bfloat16_t*, float const*, int, int const*, int)"
+    },
+    {
+      "dtype": "fp8",
+      "columns": 1024,
+      "rows_per_block": 4,
+      "symbol": "_ZN5aiter46dynamic_per_token_scaled_quant_multirow_kernelIDF16bDB8_Li64ELi2ELi1EEEvPT0_PfPKT_iiPKii",
+      "trace": "_ZN5aiter46dynamic_per_token_scaled_quant_multirow_kernelIDF16bDB8_Li64ELi2ELi1EEEvPT0_PfPKT_iiPKii"
+    },
+    {
+      "dtype": "int8",
+      "columns": 1024,
+      "rows_per_block": 4,
+      "symbol": "_ZN5aiter46dynamic_per_token_scaled_quant_multirow_kernelIDF16baLi64ELi2ELi1EEEvPT0_PfPKT_iiPKii",
+      "trace": "void aiter::dynamic_per_token_scaled_quant_multirow_kernel<std::bfloat16_t, signed char, 64, 2, 1>(signed char*, float*, std::bfloat16_t const*, int, int, int const*, int)"
+    }
+  ]
+}

@@ -2,9 +2,11 @@ package runtime
 
 import (
 	"bytes"
+	"debug/elf"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 )
 
 func TestCodeCacheHashIndexRebuildAndCollisionCheck(t *testing.T) {
@@ -45,5 +47,44 @@ func TestCodeCacheHashIndexRebuildAndCollisionCheck(t *testing.T) {
 	changed.Meta.KernargSegmentByteSize++
 	if hashCode(changed) == hashCode(insts.CodeObjectSnapshot(first)) {
 		t.Fatal("hash omitted code metadata")
+	}
+}
+
+func TestLinkedEntriesShareAnImageAcrossCheckpointRestore(t *testing.T) {
+	f := newRuntimeFixture(t)
+	data := make([]byte, 8192)
+	entryFor := func(name string, offset uint64) *insts.KernelCodeObject {
+		return &insts.KernelCodeObject{
+			Data:                 data,
+			KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernelCodeEntryByteOffset: offset},
+			Symbol:               &elf.Symbol{Name: name, Size: 4},
+			Version:              insts.CodeObjectV5,
+		}
+	}
+	launch := func(entry *insts.KernelCodeObject) Command {
+		f.r.EnqueueLaunchKernelWithSharedImage(f.q, entry, [3]uint32{64, 1, 1}, [3]uint16{64, 1, 1},
+			nil, kernels.FenceScopeAgent, kernels.FenceScopeAgent)
+		pending := f.r.queue(f.q).Pending
+		return pending[len(pending)-1]
+	}
+	first := launch(entryFor("first", 256))
+	var saved bytes.Buffer
+	if err := f.r.SaveCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.r.LoadCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	second := launch(entryFor("second", 512))
+	firstPacket, secondPacket := first.Packets[0].Packet, second.Packets[0].Packet
+	if firstPacket.KernelObject != secondPacket.KernelObject || len(f.r.state.Codes) != 1 {
+		t.Fatalf("entry arguments named two images: %#x, %#x", firstPacket.KernelObject, secondPacket.KernelObject)
+	}
+	if second.Code.Meta.KernelCodeEntryByteOffset != 512 || second.Code.Symbol.Name != "second" {
+		t.Fatalf("second launch lost distinct entry metadata: %v, %q",
+			second.Code.Meta.KernelCodeEntryByteOffset, second.Code.Symbol.Name)
+	}
+	if got := secondPacket.Header; got != kernels.OrderedDispatchHeader(kernels.FenceScopeAgent, kernels.FenceScopeAgent) {
+		t.Fatalf("second launch has wrong AQL header %#x", got)
 	}
 }

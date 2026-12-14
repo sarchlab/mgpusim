@@ -35,6 +35,9 @@ const (
 
 	// VectorMemPortName sends vector memory reads/writes (v4: ToVectorMem).
 	VectorMemPortName = "VectorMem"
+
+	// VectorBatchPortName exchanges homogeneous groups with a batch ROB.
+	VectorBatchPortName = "VectorBatch[0]"
 )
 
 // numWfPools is the number of wavefront pools in a compute unit. The v4
@@ -43,6 +46,10 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	// CoherentScalar targets the shared device-wide coherent memory path when present.
+	CoherentScalar messaging.RemotePort `json:"coherent_scalar,omitempty"`
+	// StoreDataTarget is the paired vector AT on the optional store-data link.
+	StoreDataTarget messaging.RemotePort `json:"store_data_target,omitempty"`
 	// VectorMemModules selects the destination for vector memory requests.
 	VectorMemModules mem.AddressMapper `json:"vector_mem_modules"`
 	// InstMem and ScalarMem are fixed request destinations, supplied before Build.
@@ -81,6 +88,10 @@ type Spec struct {
 	// one line, and a prefetch reads one whole line.
 	Log2CachelineSize uint64 `json:"log2_cacheline_size"`
 
+	// Log2VectorCachelineSize overrides the default line size for coalesced vector accesses.
+	// Zero uses Log2CachelineSize. Scalar and instruction reads use Log2CachelineSize.
+	Log2VectorCachelineSize uint64 `json:"log2_vector_cacheline_size"`
+
 	// NumSinglePrecisionUnits is the number of single-precision units per
 	// SIMD. GCN3 uses 16, CDNA3 uses 32.
 	NumSinglePrecisionUnits int `json:"num_single_precision_units"`
@@ -106,6 +117,13 @@ type Spec struct {
 	// poorly-coalesced read transactions. 0 disables the penalty.
 	MaxCoalescingPenalty int `json:"max_coalescing_penalty"`
 
+	// Texture enables the grouped vector-memory path when configured.
+	Texture TextureSpec `json:"texture"`
+
+	// DwordCoalescingAtL1 charges single-dword vector reads at L1 tag admission
+	// instead of also applying the per-line CU coalescing penalty.
+	DwordCoalescingAtL1 bool `json:"dword_coalescing_at_l1"`
+
 	// RegisterScoreboard enables the register scoreboard and SIMD pipelining
 	// feature.
 	RegisterScoreboard bool `json:"register_scoreboard"`
@@ -129,10 +147,12 @@ type Spec struct {
 	UniformVALUCycles bool `json:"uniform_valu_cycles"`
 
 	// SCCToBranchCycles is the number of cycles from issuing a scalar ALU
-	// instruction, which writes SCC, to the earliest issue of a conditional
-	// branch on SCC (s_cbranch_scc0 and s_cbranch_scc1). Zero adds no wait.
-	// The issue arbiter holds the branch back, with or without
-	// RegisterScoreboard, and the compute unit wakes when the wait is over.
+	// instruction, which writes SCC, to the earliest issue of a branch that
+	// reads a scalar ALU result: a conditional branch on SCC (s_cbranch_scc0
+	// and s_cbranch_scc1) or s_setpc_b64, which reads its target from SGPRs.
+	// Zero adds no wait. The issue arbiter holds the branch back, with or
+	// without RegisterScoreboard, and the compute unit wakes when the wait is
+	// over.
 	SCCToBranchCycles int `json:"scc_to_branch_cycles"`
 
 	// InFlightVectorMemAccessLimit caps the number of outstanding vector
@@ -172,6 +192,13 @@ type Spec struct {
 	// branch starts a new stream, so the target block is requested at once,
 	// however recently the fall-through block was.
 	InstBlockFetchCycles int `json:"inst_block_fetch_cycles"`
+
+	// IndirectJumpFetchCycles is, with block fetch, the number of cycles an
+	// indirect jump (s_setpc_b64) waits after its redirect before its target
+	// block is requested. A direct branch names its target in the instruction
+	// and requests it at once; an indirect jump reads it from SGPRs. Zero
+	// adds no wait.
+	IndirectJumpFetchCycles int `json:"indirect_jump_fetch_cycles"`
 
 	// InstPrefetchLines is, with block fetch, the number of cache lines
 	// (Log2CachelineSize) past the next block a wavefront requests that the
@@ -216,6 +243,7 @@ type State struct {
 	BankedLDS   BankedLDSState
 	ScalarUnit  ScalarUnitState
 	VectorUnit  VectorUnitState
+	Texture     textureState
 	SIMDs       []SIMDState
 
 	// Running indicates that at least one work-group has been mapped.
@@ -237,12 +265,15 @@ type Resources struct {
 // Comp is the timing ComputeUnit component.
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 type Ports struct {
-	Top     messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cu"`
-	InstMem messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	CoherentScalar []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic.requester"`
+	StoreData      []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata.sender"`
+	Top            messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cu"`
+	InstMem        messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	// InstPrefetch holds the instruction-prefetch requester port when
 	// Spec.InstPrefetchLines is positive, and nothing otherwise.
 	InstPrefetch []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	ScalarMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	VectorBatch  []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch.requester"`
 	VectorMem    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 }
 type Middlewares struct{ CU *cuMiddleware }
@@ -252,6 +283,25 @@ func (m *cuMiddleware) Handle(timing.Event) bool { return m.cu.Tick() }
 func (m *Middlewares) Initialize(c *Comp) {
 	if err := c.Spec.VectorMemModules.Validate(); err != nil {
 		panic("cu: VectorMemModules: " + err.Error())
+	}
+	if len(c.Ports.CoherentScalar) > 1 || (len(c.Ports.CoherentScalar) == 1) != (c.Spec.CoherentScalar != "") {
+		panic("cu: bind one CoherentScalar port when a destination is configured")
+	}
+	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
+	paired := c.Spec.Texture.StorePairEntries > 0
+	if len(c.Ports.StoreData) > 1 || paired != (len(c.Ports.StoreData) == 1) || paired != (c.Spec.StoreDataTarget != "") {
+		panic("cu: invalid store data port configuration")
+	}
+	if c.Spec.Texture.enabled() {
+		validateTextureRoute(c.Spec.VectorMemModules)
+	}
+	if len(c.Ports.VectorBatch) > 1 || (len(c.Ports.VectorBatch) == 1) != c.Spec.Texture.enabled() {
+		panic("cu: bind one VectorBatch port exactly when the texture units are enabled")
+	}
+	// VectorMem remains a fixed public slot for legacy CU assembly. A grouped
+	// CU talks only to its batch ROB; wiring a second vector path is an error.
+	if c.Spec.Texture.enabled() && c.Ports.VectorMem.Connection() != nil {
+		panic("cu: VectorMem must be disconnected when VectorBatch is active")
 	}
 	wantPrefetchPorts := 0
 	if c.Spec.InstPrefetchLines > 0 {

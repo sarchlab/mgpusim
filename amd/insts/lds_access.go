@@ -11,6 +11,16 @@ type CDNA3LDSAccess struct {
 	Write   bool
 }
 
+// SwizzleSourceLane maps a DS_SWIZZLE_B32 lane within a quad or half-wave.
+func (i *Inst) SwizzleSourceLane(lane int) int {
+	pattern := int(i.Offset0)
+	if pattern&0x8000 != 0 {
+		return lane&^3 + pattern>>(2*(lane%4))&3
+	}
+	andMask, orMask, xorMask := pattern&31, pattern>>5&31, pattern>>10&31
+	return lane&^31 + ((lane&andMask | orMask) ^ xorMask)
+}
+
 // LDSAccess returns the access shape of an implemented gfx942 DS or shared
 // FLAT instruction. All offsets are relative to the vector address register.
 func (i *Inst) LDSAccess() CDNA3LDSAccess {
@@ -39,18 +49,29 @@ func (i *Inst) LDSAccess() CDNA3LDSAccess {
 func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 	var stride uint32
 	switch i.Opcode {
-	case 13, 54:
+	case 61: // Swizzle's immediate controls lane selection, not a byte offset.
+		a.Bytes = 4
+		a.Offsets[0] = 0
+		return a
+	case 62, 63: // Lane permutations return one word without modifying LDS.
+		a.Bytes = 4
+		return a
+	case 0, 13, 21, 48, 54:
 		a.Bytes = 4
 	case 14, 55:
 		a.Bytes, stride = 4, 4
 	case 15, 56:
 		a.Bytes, stride = 4, 256
-	case 30:
+	case 30, 58:
 		a.Bytes = 1
+	case 31, 60, 85, 91:
+		a.Bytes = 2
 	case 77, 118:
 		a.Bytes = 8
 	case 78, 119:
 		a.Bytes, stride = 8, 8
+	case 79, 120: // Paired ST64 qword accesses scale both offsets by 64 qwords.
+		a.Bytes, stride = 8, 64*8
 	case 222, 254:
 		a.Bytes = 12
 	case 223, 255:

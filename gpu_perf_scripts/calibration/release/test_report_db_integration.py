@@ -11,13 +11,23 @@ import tempfile
 import unittest
 import uuid
 from argparse import Namespace
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 import psycopg
 
 import report_db
-from workflow import finalize, plan, sweep
+from workflow import (
+    HARDWARE_VALUE_NAME,
+    SERIES_BUDGET_SKIP_REASON,
+    finalize,
+    plan,
+    read_reference,
+    reference_paths,
+    run_series,
+    sweep,
+)
 
 INGEST = os.environ.get("CALIBRATION_REPORT_TEST_DSN")
 ADMIN = os.environ.get("CALIBRATION_REPORT_TEST_ADMIN_DSN")
@@ -32,6 +42,7 @@ CFD_NAMES = [
 def example(block_size):
     return {
         "benchmark": "example",
+        "kind": "micro",
         "sample": "example",
         "axis": "size",
         "parameters": {"block_size": block_size},
@@ -48,6 +59,7 @@ REFERENCE = {
         example(32),
         {
             "benchmark": "altis_cfd",
+            "kind": "full",
             "sample": "altis_cfd",
             "axis": "size",
             "parameters": {"block_size": 256},
@@ -66,15 +78,22 @@ CFD_COMPLETE = {
 }
 
 
+def measured_strided_access_series():
+    # Exercise the archived global dispatch symbol in this compatibility test.
+    reference = read_reference(reference_paths("v1.2-original"))
+    return [series for series in reference["series"] if series["benchmark"] == "strided_read"]
+
+
 @unittest.skipUnless(INGEST and ADMIN, "needs CALIBRATION_REPORT_TEST_DSN and _ADMIN_DSN")
 class DatabaseTest(unittest.TestCase):
     def setUp(self):
-        patcher = patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": INGEST})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        for patcher in (
+            patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": INGEST}),
+            # Plan and every sweep declare the same promoted parameter.
+            patch.dict("workflow.PROMOTE", {"example": "block_size"}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def query(self, sql, *params):
         with psycopg.connect(ADMIN) as connection:
@@ -87,20 +106,40 @@ class DatabaseTest(unittest.TestCase):
                                       revision="sha"))
         lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
         self.assertEqual(lines["run_key"], f"mgpusim-mi300x-{tag}")
-        self.assertEqual([row["id"] for row in json.loads(lines["series"])], [0, 1, 2])
-        return lines
+        batches = json.loads(lines["batches"])
+        self.assertEqual([job["series"] for b in batches for job in b["jobs"]], ["0", "1", "2"])
+        return lines["run_key"]
 
     def sweep(self, key, series, results):
-        output = self.folder / f"series-{series}"
-        with patch("workflow.run_case", side_effect=results):
-            sweep(REFERENCE, Namespace(series=series, binary=Path("sample"), output=output,
-                                       run_key=key, version=key, revision="sha"))
-        for file in output.glob("runs"):
-            file.rmdir()
+        self.run_sweep(REFERENCE, key, series, results, key)
 
-    def finalize(self, key, started_at, result):
-        finalize(REFERENCE, Namespace(artifacts=self.folder, benchmark=None, run_key=key,
-                                      started_at=started_at, sweep_result=result))
+    def run_sweep(self, reference, key, series, results, version):
+        results = iter(results)
+
+        def run_case(binary, case, directory, remaining):
+            directory.mkdir()
+            return next(results)
+
+        with (
+            patch("workflow.run_case", side_effect=run_case),
+            patch("builtins.print"),
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            sweep(reference, Namespace(series=series, binary=Path("sample"), output=Path(folder),
+                                       run_key=key, version=version, revision="sha"))
+
+    def finalize(self, key, result):
+        with patch("builtins.print"):
+            finalize(REFERENCE, Namespace(run_key=key, sweep_result=result))
+
+    def values(self, key):
+        """The number of stored points and of simulated values among them."""
+        ((points, values),) = self.query(
+            """SELECT count(DISTINCT o.point_id), count(o.value) FILTER (WHERE s.key = 'mgpusim')
+               FROM cr.observations o JOIN cr.series s ON s.id = o.series_id
+               JOIN cr.benchmarks b ON b.id = o.benchmark_id JOIN cr.runs r ON r.id = b.run_id
+               WHERE r.key = %s""", key)
+        return points, values
 
     def run_state(self, key):
         ((state, progress),) = self.query(
@@ -108,8 +147,9 @@ class DatabaseTest(unittest.TestCase):
         return state, progress
 
     def test_live_run(self):
-        lines = self.plan()
-        key = lines["run_key"]
+        key = self.plan()
+        self.assertEqual(self.query("SELECT project_key FROM cr.runs WHERE key = %s", key),
+                         [("mgpusim",)])
         state, progress = self.run_state(key)
         self.assertEqual((state, progress["total"], progress["queued"], progress["points"]),
                          ("running", 8, 8, 166))
@@ -117,26 +157,30 @@ class DatabaseTest(unittest.TestCase):
             self.query("""SELECT b.key, array_agg(p.key ORDER BY p.ordinal) FROM cr.benchmarks b
                           JOIN cr.runs r ON r.id = b.run_id JOIN cr.params p ON p.benchmark_id = b.id
                           WHERE r.key = %s GROUP BY b.key ORDER BY b.key""", key),
-            [("altis_cfd", ["size", "launch", "block_size", "launch_group"]),
-             ("example", ["size", "launch", "block_size"])],
+            [("altis_cfd", ["size", "block_size"]), ("example", ["size", "block_size"])],
+        )
+        self.assertEqual(
+            self.query("""SELECT b.key, b.promote FROM cr.benchmarks b JOIN cr.runs r ON r.id = b.run_id
+                          WHERE r.key = %s ORDER BY b.key""", key),
+            [("altis_cfd", None), ("example", "block_size")],
+        )
+
+        self.assertEqual(
+            self.query("""SELECT g.key, g.name, g.headline FROM cr.groups g
+                          JOIN cr.runs r ON r.id = g.run_id WHERE r.key = %s ORDER BY g.id""", key),
+            [("micro", "Micro benchmarks", False), ("full", "Full benchmarks", True)],
         )
 
         timeout = {"status": "timeout", "reason": "Series budget expired during this configuration."}
         failed = {"status": "failed", "reason": "panic: " + "é" * 600}
         mismatch = {"status": "complete", "launches": [["other", *SHAPE, 1]]}
-        self.sweep(key, 0, [COMPLETE, mismatch, timeout])
-        self.sweep(key, 1, [COMPLETE, failed, COMPLETE])
-        self.sweep(key, 2, [CFD_COMPLETE, {"status": "complete", "launches": []}])
+        self.sweep(key, [0, 1], [COMPLETE, mismatch, timeout, COMPLETE, failed, COMPLETE])
+        self.sweep(key, [2], [CFD_COMPLETE, {"status": "complete", "launches": []}])
         self.assertEqual(self.run_state(key)[1], progress)  # Sweeps never write progress.
-        self.finalize(key, lines["started_at"], "success")
-
-        state, progress = self.run_state(key)
-        self.assertEqual(state, "completed")
-        self.assertEqual(
-            {k: progress[k] for k in ("started_at", "total", "completed", "unsuccessful", "points")},
-            {"started_at": lines["started_at"], "total": 8, "completed": 4, "unsuccessful": 4,
-             "points": 166},
-        )
+        self.finalize(key, "success")
+        # The progress that plan declared stays; the stored points match it.
+        self.assertEqual(self.run_state(key), ("completed", progress))
+        self.assertEqual(self.values(key), (166, 83))
         rows = self.query(
             """SELECT b.key, count(DISTINCT pl.id), count(DISTINCT pt.id),
                       count(o.value) FILTER (WHERE s.key = 'mgpusim'),
@@ -148,43 +192,110 @@ class DatabaseTest(unittest.TestCase):
                JOIN cr.series s ON s.id = o.series_id
                WHERE r.key = %s GROUP BY b.key ORDER BY b.key""", key)
         self.assertEqual(rows, [
-            ("altis_cfd", 80, 160, 80, ["unsupported"]),
+            ("altis_cfd", 4, 160, 80, ["unsupported"]),
             ("example", 2, 6, 3, ["failed", "timeout", "unsupported"]),
         ])
-        labels = self.query(
-            """SELECT DISTINCT pl.params ->> 'launch_group' FROM cr.plots pl
-               JOIN cr.runs r ON r.id = pl.run_id JOIN cr.benchmarks b ON b.id = pl.benchmark_id
-               WHERE r.key = %s AND b.key = 'altis_cfd'""", key)
-        self.assertEqual(len(labels), 9)
-        # The long failure reason is stored truncated and kept whole in the artifact.
+        self.assertEqual(
+            self.query(
+                """SELECT DISTINCT b.key, g.key FROM cr.plots pl JOIN cr.runs r ON r.id = pl.run_id
+                   JOIN cr.benchmarks b ON b.id = pl.benchmark_id
+                   JOIN cr.groups g ON g.id = pl.group_id WHERE r.key = %s ORDER BY b.key""", key),
+            [("altis_cfd", "full"), ("example", "micro")],
+        )
+        # One plot per kernel; each point is the k-th call of its kernel in its case.
+        self.assertEqual(
+            self.query(
+                """SELECT b.key, pl.kernel, pl.params, count(*), min(pt.launch), max(pt.launch)
+                   FROM cr.plots pl JOIN cr.runs r ON r.id = pl.run_id
+                   JOIN cr.benchmarks b ON b.id = pl.benchmark_id
+                   JOIN cr.points pt ON pt.plot_id = pl.id
+                   WHERE r.key = %s GROUP BY b.key, pl.id ORDER BY b.key, pl.kernel, pl.id""", key),
+            [
+                ("altis_cfd", "cfd_device::compute_flux_kernel", {"block_size": 256}, 60, 1, 30),
+                ("altis_cfd", "cfd_device::compute_step_factor_kernel", {"block_size": 256}, 20, 1, 10),
+                ("altis_cfd", "cfd_device::rk_update_kernel", {"block_size": 256}, 60, 1, 30),
+                ("altis_cfd", "copy_variables_kernel", {"block_size": 256}, 20, 1, 10),
+                ("example", "kernel", {"block_size": 16}, 3, 1, 1),
+                ("example", "kernel", {"block_size": 32}, 3, 1, 1),
+            ],
+        )
+        # The long failure reason is stored truncated and printed whole in the log.
         ((reason,),) = self.query(
             """SELECT o.reason FROM cr.observations o JOIN cr.points pt ON pt.id = o.point_id
                JOIN cr.plots pl ON pl.id = pt.plot_id JOIN cr.runs r ON r.id = pl.run_id
                WHERE r.key = %s AND o.state = 'failed'""", key)
         self.assertLessEqual(len(reason.encode()), 1000)
         self.assertTrue(failed["reason"].startswith(reason[:-1]))
-        saved = json.loads((self.folder / "series-1" / "results.json").read_text())
-        self.assertIn(failed["reason"], [case.get("reason") for case in saved["cases"].values()])
+
+    def test_strided_access_pairs_historical_symbol(self):
+        measured = measured_strided_access_series()
+        # Replay actual global and buffer series in the same benchmark, including
+        # a legacy source file with its former optional display name.
+        global_series, buffer_series = (
+            next(series for series in measured if series["parameters"]["load_mode"] == mode)
+            for mode in ("global", "buffer")
+        )
+        reference = {"series": [global_series, {**buffer_series, "hardware": "MI300X VF kernel time (median)"}]}
+        tag = f"test-{uuid.uuid4().hex[:12]}"
+        with patch("builtins.print") as output:
+            plan(reference, Namespace(benchmark="strided_read", tag=tag, run_id="1",
+                                      version=tag, revision="test"))
+        lines = dict(c.args[0].split("=", 1) for c in output.call_args_list)
+        key = lines["run_key"]
+        for index, series in enumerate(reference["series"]):
+            simulations = []
+            for case in series["cases"]:
+                name, *shape, duration = case["launches"][0]
+                self.assertEqual(name, "byte_load_coalescing" if index == 0 else "strided_access")
+                simulations.append({"status": "complete", "launches": [["strided_access", *shape, duration + 1]]})
+            self.run_sweep(reference, key, [index], simulations, tag)
+        self.finalize(key, "success")
+        self.assertEqual(self.values(key), (8, 8))
+        counts = self.query(
+            """SELECT s.key, s.name, count(o.value) FROM cr.observations o
+               JOIN cr.series s ON s.id = o.series_id JOIN cr.points pt ON pt.id = o.point_id
+               JOIN cr.plots pl ON pl.id = pt.plot_id JOIN cr.runs r ON r.id = pl.run_id
+               WHERE r.key = %s GROUP BY s.key, s.name ORDER BY s.key""", key)
+        self.assertEqual(counts, [("mgpusim", "MGPUSim kernel time", 8), ("mi300x", HARDWARE_VALUE_NAME, 8)])
 
     def test_rerun_reopens_a_failed_run(self):
-        lines = self.plan()
-        key = lines["run_key"]
-        self.sweep(key, 0, [COMPLETE] * 3)
-        self.finalize(key, lines["started_at"], "failure")
+        key = self.plan()
+        self.sweep(key, [2], [CFD_COMPLETE] * 2)
+        # The second series of a batch fails after its first case.
+        with self.assertRaises(ZeroDivisionError):
+            self.sweep(key, [0, 1], (COMPLETE if i < 4 else 1 // 0 for i in range(6)))
+        self.assertEqual(self.values(key), (164, 164))
+        self.finalize(key, "failure")
         state, progress = self.run_state(key)
         self.assertEqual((state, progress["points"]), ("failed", 166))
 
-        # Re-running a failed series job reopens the run before writing.
-        self.sweep(key, 1, [COMPLETE] * 3)
+        # Re-running the failed job reopens the run and overwrites its points.
+        self.sweep(key, [0, 1], [COMPLETE] * 6)
         self.assertEqual(self.run_state(key)[0], "running")
-        self.sweep(key, 2, [CFD_COMPLETE] * 2)
-        self.finalize(key, lines["started_at"], "success")
-        state, progress = self.run_state(key)
-        self.assertEqual((state, progress["completed"]), ("completed", 8))
+        self.finalize(key, "success")
+        self.assertEqual(self.run_state(key)[0], "completed")
+        self.assertEqual(self.values(key), (166, 166))
 
         # A completed run is terminal and the error is not retried.
         with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
-            self.sweep(key, 0, [COMPLETE] * 3)
+            self.sweep(key, [0], [COMPLETE] * 3)
+
+    def test_a_batch_records_every_case_after_its_budget_expires(self):
+        measured = measured_strided_access_series()
+        reference = {"series": measured[:185]}
+        tag = f"test-{uuid.uuid4().hex[:12]}"
+        with patch("builtins.print") as output:
+            plan(reference, Namespace(benchmark=None, tag=tag, run_id="1", version=tag, revision="sha"))
+        key = dict(c.args[0].split("=", 1) for c in output.call_args_list)["run_key"]
+        with patch("workflow.run_series", partial(run_series, budget=0)):
+            self.run_sweep(reference, key, list(range(185)), [], tag)
+        self.assertEqual(self.values(key), (740, 0))
+        states = self.query(
+            """SELECT o.state, o.symbol, o.reason, count(*) FROM cr.observations o
+               JOIN cr.series s ON s.id = o.series_id JOIN cr.benchmarks b ON b.id = o.benchmark_id
+               JOIN cr.runs r ON r.id = b.run_id WHERE r.key = %s AND s.key = 'mgpusim'
+               GROUP BY 1, 2, 3""", key)
+        self.assertEqual(states, [("unsupported", "↷", SERIES_BUDGET_SKIP_REASON, 740)])
 
     def test_a_stuck_statement_is_cancelled_as_retryable(self):
         with (

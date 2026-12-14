@@ -2,6 +2,7 @@ package cdna3
 
 import (
 	"log"
+	"math/bits"
 
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 )
@@ -11,18 +12,24 @@ func (u *ALU) runSOP1(state emu.InstEmuState) {
 	inst := state.Inst()
 	// Opcodes match the GCN3 decode table numbering (used by the shared decoder)
 	switch inst.Opcode {
-	case 0:
-		u.runSMOVB32(state)
-	case 1:
-		u.runSMOVB64(state)
+	case 0, 1:
+		u.runSMOV(state)
+	case 2:
+		u.runSCMOVB32(state)
 	case 4:
 		u.runSNOTU32(state)
 	case 8:
 		u.runSBREVB32(state)
+	case 12, 13, 16, 17:
+		u.runScalarBitCount(state)
+	case 23:
+		state.WriteOperand(inst.Dst, 0, uint64(uint32(int32(int16(state.ReadOperand(inst.Src0, 0))))))
 	case 28:
 		u.runSGETPCB64(state)
 	case 29:
 		u.runSSETPCB64(state)
+	case 30:
+		u.runSSWAPPCB64(state)
 	case 32:
 		u.runSANDSAVEEXECB64(state)
 	case 33:
@@ -46,13 +53,7 @@ func (u *ALU) runSOP1(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runSMOVB32(state emu.InstEmuState) {
-	inst := state.Inst()
-	src0 := state.ReadOperand(inst.Src0, 0)
-	state.WriteOperand(inst.Dst, 0, src0)
-}
-
-func (u *ALU) runSMOVB64(state emu.InstEmuState) {
+func (u *ALU) runSMOV(state emu.InstEmuState) {
 	inst := state.Inst()
 	src0 := state.ReadOperand(inst.Src0, 0)
 	state.WriteOperand(inst.Dst, 0, src0)
@@ -216,4 +217,42 @@ func (u *ALU) runSABSI32(state emu.InstEmuState) {
 		state.WriteOperand(inst.Dst, 0, uint64(emu.Int32ToBits(src)))
 		state.SetSCC(0)
 	}
+}
+
+func (u *ALU) runSCMOVB32(state emu.InstEmuState) {
+	if state.SCC() != 0 {
+		u.runSMOV(state)
+	}
+}
+
+func firstSetBit(x uint64) uint64 {
+	if x == 0 {
+		return 0xffffffff
+	}
+	return uint64(bits.TrailingZeros64(x))
+}
+
+func (u *ALU) runScalarBitCount(state emu.InstEmuState) {
+	inst := state.Inst()
+	x := state.ReadOperand(inst.Src0, 0)
+	if inst.Opcode == 16 || inst.Opcode == 12 {
+		x &= 0xffffffff
+	}
+	if inst.Opcode == 16 || inst.Opcode == 17 {
+		state.WriteOperand(inst.Dst, 0, firstSetBit(x))
+		return
+	}
+	state.WriteOperand(inst.Dst, 0, uint64(bits.OnesCount64(x)))
+	if x != 0 {
+		state.SetSCC(1)
+	} else {
+		state.SetSCC(0)
+	}
+}
+
+func (u *ALU) runSSWAPPCB64(state emu.InstEmuState) {
+	inst := state.Inst()
+	target := state.ReadOperand(inst.Src0, 0)
+	state.WriteOperand(inst.Dst, 0, state.PC())
+	state.SetPC(target)
 }

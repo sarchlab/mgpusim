@@ -4,8 +4,10 @@ import (
 	"fmt"
 
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
+	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
@@ -37,14 +39,18 @@ func DefaultSpec() Spec {
 // declares its ports; the port instances are supplied externally after Build
 // with BindPort.
 type Builder struct {
-	sampler   *sampling.SampledEngine
-	spec      Spec
-	registrar modeling.Simulation
-	monitor   *monitoring2.Monitor
+	xcdDirectory *xcd.Directory
+	sampler      *sampling.SampledEngine
+	spec         Spec
+	registrar    modeling.Simulation
+	monitor      *monitoring2.Monitor
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
 func (b Builder) WithSampler(s *sampling.SampledEngine) Builder { b.sampler = s; return b }
+
+// WithXCDDirectory shares the release write-set metadata of the private L2s.
+func (b Builder) WithXCDDirectory(d *xcd.Directory) Builder { b.xcdDirectory = d; return b }
 
 // MakeBuilder creates a new builder with default configuration values.
 func MakeBuilder() Builder {
@@ -70,7 +76,7 @@ func (b Builder) WithMonitor(monitor *monitoring2.Monitor) Builder {
 }
 
 // Build builds a new Command Processor. It declares the component's ports
-// ("ToDriver", "ToDMA", "ToCUs",
+// ("ToDriver", "ToHostMover", "ToCUs",
 // "ToCaches", "ToRDMA", "ToTranslation", "ToDataMover", "PageMigration");
 // assign the port instances after Build with
 // BindPort.
@@ -80,7 +86,7 @@ func (b Builder) Build(name string) *Comp {
 	}
 
 	return modeling.MakeBuilder[*Comp](b.spec).WithSimulation(b.registrar).
-		WithResources(Resources{Sampler: b.sampler, Monitor: b.monitor}).Build(name)
+		WithResources(Resources{Sampler: b.sampler, Monitor: b.monitor, XCDDirectory: b.xcdDirectory}).Build(name)
 }
 
 func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
@@ -92,6 +98,7 @@ func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
 	}
 	builder := dispatching.MakeBuilder().WithSampler(comp.Resources.Sampler).
 		WithCP(comp).
+		WithXCDDispatchPorts(comp.Ports.XCDDispatch, func() []int { return comp.State.XCDIssueCycles }).
 		WithAlg(alg).
 		WithNumDies(comp.Spec.NumDies).
 		WithPerDieDispatchRate(
@@ -107,8 +114,15 @@ func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
 		WithConstantKernelLaunchOverhead(comp.Spec.ConstantKernelLaunchOverhead).
 		WithSubsequentKernelLaunchOverhead(
 			comp.Spec.SubsequentKernelLaunchOverhead).
-		WithWGScalingThreshold(comp.Spec.WGScalingThreshold)
+		WithWGScalingThreshold(comp.Spec.WGScalingThreshold).
+		WithPerDieCursorStride(comp.Spec.PerDieCursorStride).
+		WithKernelFloor(comp.Spec.KernelFloorCycles, comp.Spec.Freq.Period())
 
+	if comp.Spec.WritebackL2OnKernelCompletion {
+		builder = builder.WithRelease(func(req messaging.Msg, task uint64) bool {
+			return comp.Middlewares.Control.releaseDispatch(req, task)
+		})
+	}
 	if comp.Spec.ConstantKernelOverhead > 0 {
 		builder = builder.WithConstantKernelOverhead(
 			comp.Spec.ConstantKernelOverhead)

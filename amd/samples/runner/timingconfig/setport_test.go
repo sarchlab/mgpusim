@@ -1,0 +1,129 @@
+package timingconfig
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/arch"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/stridedaccess"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/stridedstore"
+	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/gpubuilder"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
+)
+
+// roundCycles runs a strided kernel of four waves on a small MI300X with 8
+// and with 64 rounds and returns the cycles of one further round.
+func roundCycles(t *testing.T, build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark) int {
+	t.Helper()
+	return roundCyclesBetween(t, 8, 64, build)
+}
+
+// roundCyclesBetween runs a kernel with fewer and with more rounds and
+// returns the cycles of one further round.
+func roundCyclesBetween(
+	t *testing.T, fewer, more int, build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark,
+) int {
+	t.Helper()
+	return measureRounds(t, fewer, more, build, true)
+}
+
+func measureRounds(t *testing.T, fewer, more int,
+	build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark, returnPipeline bool,
+) int {
+	t.Helper()
+	var end [2]int64
+	var period int64
+	for i, rounds := range []int{fewer, more} {
+		p := buildStandaloneGPU(t, "mi300x", 21, false, func(b gpubuilder.GPUBuilder) gpubuilder.GPUBuilder {
+			gpu := b.(mi300x.Builder).WithNumShaderArray(mi300x.NumXCD).WithNumCUPerShaderArray(1)
+			if !returnPipeline {
+				texture := expectedMI300XTexture()
+				texture.NTReadReturnPipeline = false
+				gpu = gpu.WithTexture(texture)
+			}
+			return gpu
+		})
+		b := build(p.rt, rounds)
+		b.SelectGPU([]int{1})
+		b.SetVerification(true)
+		r := runner.New(p.sim, p.rt)
+		r.AddBenchmark(b)
+		if err := p.sim.Initialize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Run(); err != nil {
+			t.Fatal(err)
+		}
+		end[i] = int64(p.sim.Engine().CurrentTime())
+		period = int64(p.gpu.CommandProcessor.Spec.Freq.Period())
+	}
+	return int((end[1] - end[0]) / int64(more-fewer) / period)
+}
+
+// The lines of a wave fall in the four sets of the vector L1 by their line
+// number. A lane stride of one line spreads the 64 lines of a store over all
+// four sets, two lines over two and four lines puts all of them in one. The
+// port of a set takes a stored line every four cycles, so four waves of
+// stores need 256, 512 and 1024 cycles a round for the set work; with one
+// line a round is still the 432 cycles of an unloaded store. A non-temporal
+// store takes the same path. MI300X measures 426, 522 and 1027 cycles for the
+// temporal store at these strides and 431, 510 and 1002 for the non-temporal
+// one.
+func TestMI300XStoreLinesOfOneSetTakeTurns(t *testing.T) {
+	for _, policy := range []string{"T", "NT"} {
+		for _, tc := range []struct{ strideLines, want int }{{1, 432}, {2, 512}, {4, 1024}} {
+			t.Run(fmt.Sprintf("%s/%d lines", policy, tc.strideLines), func(t *testing.T) {
+				got := roundCycles(t, func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark {
+					b := stridedstore.NewBenchmark(rt)
+					b.Arch, b.CachePolicy = arch.CDNA3, policy
+					b.NumWaves, b.LaneStrideBytes, b.WritesPerLane = 4, 128*tc.strideLines, rounds
+					return b
+				})
+				if got < tc.want-8 || got > tc.want+8 {
+					t.Fatalf("a round of stores takes %d cycles, want %d", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A non-temporal read takes the port of its set for two cycles. Four waves
+// that read 64 lines of one set need 512 cycles a round; spread over two or
+// four sets the port is not the limit. The direct response takes about 300
+// cycles. The four-wave round grows by 12 cycles with the return path.
+// TestNTReadReturnTiming separately checks the 14-cycle single response.
+// MI300X measures 307, 303 and 509 cycles. A temporal read is
+// served from the resident lines and does not use the port (256 cycles,
+// measured 256).
+func TestMI300XBypassReadsOfOneSetTakeTurns(t *testing.T) {
+	for _, tc := range []struct {
+		nt                bool
+		strideLines, want int
+	}{{true, 1, 300}, {true, 2, 300}, {true, 4, 512}, {false, 4, 256}} {
+		t.Run(fmt.Sprintf("nt=%v/%d lines", tc.nt, tc.strideLines), func(t *testing.T) {
+			build := func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark {
+				b := stridedaccess.NewBenchmark(rt)
+				b.Arch, b.NonTemporal = arch.CDNA3, tc.nt
+				b.NumWaves, b.LaneStrideBytes, b.ReadsPerLane = 4, 128*tc.strideLines, rounds
+				return b
+			}
+			got := roundCycles(t, build)
+			if tc.nt && tc.strideLines < 4 {
+				direct := measureRounds(t, 8, 64, build, false)
+				if direct < tc.want-8 || direct > tc.want+8 {
+					t.Fatalf("without the return pipeline a round takes %d cycles, want %d", direct, tc.want)
+				}
+				if got-direct != 12 {
+					t.Fatalf("NT return adds %d cycles per four-wave round, want 12", got-direct)
+				}
+				return
+			}
+			if got < tc.want-8 || got > tc.want+8 {
+				t.Fatalf("a round of reads takes %d cycles, want %d", got, tc.want)
+			}
+		})
+	}
+}

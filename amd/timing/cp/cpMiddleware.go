@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"github.com/sarchlab/akita/v5/mem/datamoverprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
@@ -9,8 +10,8 @@ import (
 )
 
 // cpMiddleware handles the data-path duties of the Command Processor: kernel
-// launching (through the dispatchers), memory copies (through the DMA
-// engine), and cache flush requests from the driver.
+// launching (through the dispatchers), memory copies (through the host copy
+// mover), and cache flush requests from the driver.
 type cpMiddleware struct {
 	comp *Comp
 
@@ -21,8 +22,8 @@ func (m *cpMiddleware) toDriver() messaging.Port {
 	return m.comp.Ports.ToDriver
 }
 
-func (m *cpMiddleware) toDMA() messaging.Port {
-	return m.comp.Ports.ToDMA
+func (m *cpMiddleware) toHostMover() messaging.Port {
+	return m.comp.Ports.ToHostMover
 }
 
 func (m *cpMiddleware) Tick() bool {
@@ -30,17 +31,51 @@ func (m *cpMiddleware) Tick() bool {
 
 	madeProgress = m.tickDispatchers() || madeProgress
 	madeProgress = m.processReqFromDriver() || madeProgress
-	madeProgress = m.processRspFromDMA() || madeProgress
+	madeProgress = m.processRspFromHostMover() || madeProgress
 
 	return madeProgress
 }
 
 func (m *cpMiddleware) tickDispatchers() (madeProgress bool) {
-	for _, d := range m.dispatchers {
+	for die, cycles := range m.comp.State.XCDIssueCycles {
+		if cycles > 0 {
+			m.comp.State.XCDIssueCycles[die]--
+			madeProgress = true
+		}
+	}
+	track := m.tracksKernels()
+	for i, d := range m.dispatchers {
+		busy := track && d.IsDispatching() && !m.isCopyKernel(i)
 		madeProgress = d.Tick() || madeProgress
+		if busy && !d.IsDispatching() {
+			m.comp.State.KernelsDone++
+			m.comp.State.LastWavesDone, m.comp.State.LastKernelWaves = m.kernelWaves(i)
+		}
 	}
 
 	return madeProgress
+}
+
+// isCopyKernel reports whether dispatcher i runs a copy kernel of the driver,
+// which is a memory copy and not a kernel of the workload.
+func (m *cpMiddleware) isCopyKernel(i int) bool {
+	if i >= len(m.comp.State.Dispatchers) {
+		return false
+	}
+	req, ok := m.comp.State.Dispatchers[i].Dispatching.Payload.(protocol.LaunchKernelReq)
+
+	return ok && req.InternalCopy
+}
+
+// kernelWaves tells when the work-groups of the kernel that dispatcher i
+// served last ended, and how long they ran.
+func (m *cpMiddleware) kernelWaves(i int) (done, ran timing.VTimeInPicoSec) {
+	if i >= len(m.comp.State.Dispatchers) {
+		return m.comp.CurrentTime(), 0
+	}
+	d := &m.comp.State.Dispatchers[i]
+
+	return d.WavesDone, d.WavesDone - d.WavesFrom
 }
 
 func (m *cpMiddleware) processReqFromDriver() bool {
@@ -58,7 +93,7 @@ func (m *cpMiddleware) processReqFromDriver() bool {
 		req := msg
 
 		return m.processFlushReq(req)
-	case protocol.MemCopyH2DReq, protocol.MemCopyD2HReq:
+	case protocol.HostCopyReq:
 		req := msg
 
 		return m.processMemCopyReq(req)
@@ -68,14 +103,14 @@ func (m *cpMiddleware) processReqFromDriver() bool {
 	return false
 }
 
-func (m *cpMiddleware) processRspFromDMA() bool {
-	msg, ok := m.toDMA().PeekIncoming()
+func (m *cpMiddleware) processRspFromHostMover() bool {
+	msg, ok := m.toHostMover().PeekIncoming()
 	if !ok {
 		return false
 	}
 
 	switch msg.Payload.(type) {
-	case protocol.GeneralRsp, protocol.MemCopyD2HRsp:
+	case datamoverprotocol.Rsp:
 		rsp := msg
 
 		return m.processMemCopyRsp(rsp)
@@ -89,57 +124,42 @@ func (m *cpMiddleware) processMemCopyRsp(rsp messaging.Msg) bool {
 		return false
 	}
 
-	originalReq := m.findAndRemoveOriginalMemCopyRequest(rsp)
-	originalMeta := originalReq
+	originalReq, ok := m.comp.State.HostCopies[rsp.RspTo]
+	if !ok {
+		panic("cp: unknown host move response")
+	}
+	delete(m.comp.State.HostCopies, rsp.RspTo)
 
 	rspToDriver := messaging.Msg{ID: m.comp.NewID(),
 		Src:   m.toDriver().AsRemote(),
-		Dst:   originalMeta.Src,
-		RspTo: originalMeta.ID, Payload: rsp.Payload,
-		TrafficBytes: memCopyRspTrafficBytes(rsp.Payload)}
+		Dst:   originalReq.Src,
+		RspTo: originalReq.ID, Payload: protocol.GeneralRsp{},
+		TrafficBytes: 4}
 
 	m.toDriver().Send(rspToDriver)
-	m.toDMA().RetrieveIncoming()
+	m.toHostMover().RetrieveIncoming()
 
 	m.comp.TaskTracker().EndReqIn(m.comp.State.CopyRecvTasks[originalReq.ID])
 	delete(m.comp.State.CopyRecvTasks, originalReq.ID)
 	// End the sender-side task of the cloned request that was sent to the
-	// DMA engine.
+	// host copy mover.
 	m.comp.TaskTracker().EndReqOut(m.comp.State.CopySendTasks[rsp.RspTo])
 	delete(m.comp.State.CopySendTasks, rsp.RspTo)
 
 	return true
 }
 
-// memCopyRspTrafficBytes is the size of a copy response on the network,
-// following the memory-message convention of a 4-byte response header.
-func memCopyRspTrafficBytes(payload any) int {
-	if rsp, ok := payload.(protocol.MemCopyD2HRsp); ok {
-		return len(rsp.Data) + 4
+// A host-copy dispatch follows range maintenance, which can have just
+// published a local write from another XCD, in addition to RDMA writes.
+func (m *cpMiddleware) needsAcquire(req protocol.LaunchKernelReq) bool {
+	if !m.comp.Spec.WritebackL2OnKernelCompletion {
+		return false
 	}
-
-	return 4
-}
-
-func (m *cpMiddleware) findAndRemoveOriginalMemCopyRequest(
-	rsp messaging.Msg,
-) messaging.Msg {
-	rspTo := rsp.RspTo
-	state := &m.comp.State
-
-	originalH2DReq, ok := state.BottomMemCopyH2DToTop[rspTo]
-	if ok {
-		delete(state.BottomMemCopyH2DToTop, rspTo)
-		return originalH2DReq
+	d := m.comp.Resources.XCDDirectory
+	if req.InternalCopy {
+		return d.HasWrites()
 	}
-
-	originalD2HReq, ok := state.BottomMemCopyD2HToTop[rspTo]
-	if ok {
-		delete(state.BottomMemCopyD2HToTop, rspTo)
-		return originalD2HReq
-	}
-
-	panic("never")
+	return d.HasExternalWrites()
 }
 
 func (m *cpMiddleware) processLaunchKernelReq(
@@ -150,9 +170,16 @@ func (m *cpMiddleware) processLaunchKernelReq(
 		return false
 	}
 
-	d := m.findAvailableDispatcher()
-	if d == nil {
+	index := m.findAvailableDispatcher()
+	if index < 0 {
 		return false
+	}
+	d := m.dispatchers[index]
+
+	// The request is admitted first (see admission.go).
+	ready, progress := m.admit(req)
+	if !ready {
+		return progress
 	}
 
 	// The L1 caches are not coherent, so they must drop the lines that
@@ -160,7 +187,17 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	// starts (the acquire at kernel start). The request stays in the buffer
 	// while the kernel-start sequence runs; see ctrlMiddleware.go.
 	if state.KernelStartReqID != req.ID {
+		needAcquire := m.needsAcquire(req.Payload.(protocol.LaunchKernelReq))
+		state.WaitingForL2Acquire = needAcquire && m.ctrlMW().l2OpsStarted()
+		if state.WaitingForL2Acquire {
+			return false
+		}
+		state.AcquireRemoteWrites = needAcquire
 		state.KernelStartReqID = req.ID
+		state.KernelStartCode = nil
+		if m.comp.Spec.InvalidateL2CodeOnKernelStart {
+			state.KernelStartCode = req.Payload.(protocol.LaunchKernelReq).CodeRanges
+		}
 		m.ctrlMW().startSeq(ctrlSeqKernelStart)
 
 		if state.CtrlSeq != ctrlSeqNone {
@@ -169,10 +206,13 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	}
 
 	state.KernelStartReqID = 0
+	state.KernelStartCode = nil
 
 	if m.comp.Resources.Sampler != nil && !m.comp.Resources.Sampler.IfDisable() {
 		m.comp.Resources.Sampler.Reset()
 	}
+	m.scheduleLaunch(index)
+	state.Admission = admissionState{}
 	d.StartDispatching(req)
 
 	// A dispatcher was free, so the kernel launch is admitted now. If it had to
@@ -185,14 +225,35 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	return true
 }
 
-func (m *cpMiddleware) findAvailableDispatcher() dispatching.Dispatcher {
-	for _, d := range m.dispatchers {
+// scheduleLaunch gives the dispatcher the idle exit of a kernel that arrived
+// at an idle device and, when the kernel-start sequence left the L1
+// instruction caches paused, schedules their restart.
+func (m *cpMiddleware) scheduleLaunch(index int) {
+	state := &m.comp.State
+	launchDelay := 0
+	if state.Admission.IdleArrival {
+		launchDelay = m.comp.Spec.IdleExitCycles
+		state.Dispatchers[index].LaunchDelay = launchDelay
+	}
+	if m.ctrlMW().holdsL1I() {
+		// Counted from the first work-group, which the dispatcher issues
+		// after this kernel's launch overhead.
+		wait := launchDelay + m.comp.Spec.SubsequentKernelLaunchOverhead + m.comp.Spec.InstructionResumeCycles
+		state.L1IResume = l1iResumeState{Pending: true,
+			At: m.comp.Spec.Freq.NCyclesLater(wait, m.comp.CurrentTime())}
+		m.comp.TickAt(state.L1IResume.At)
+	}
+}
+
+// findAvailableDispatcher returns the index of a free dispatcher, or -1.
+func (m *cpMiddleware) findAvailableDispatcher() int {
+	for i, d := range m.dispatchers {
 		if !d.IsDispatching() {
-			return d
+			return i
 		}
 	}
 
-	return nil
+	return -1
 }
 
 // processFlushReq starts the cache-flush control sequence. See
@@ -210,7 +271,7 @@ func (m *cpMiddleware) processFlushReq(req messaging.Msg) bool {
 		return false
 	}
 
-	// The flush drains and flushes the whole of every L2 bank, so it waits
+	// Cache maintenance shares the L2 control ports, so it waits
 	// for the L2 maintenance of pages that has started, including the
 	// Invalidate that follows each Flush. It goes before the maintenance
 	// that has not started: none starts while the flush is next at this
@@ -237,41 +298,23 @@ func (m *cpMiddleware) processMemCopyReq(req messaging.Msg) bool {
 		return false
 	}
 
-	if !m.toDMA().CanSend() {
+	if !m.toHostMover().CanSend() {
 		return false
 	}
 
-	var cloned messaging.Msg
-	switch req.Payload.(type) {
-	case protocol.MemCopyH2DReq:
-
-		c := req
-		c.ID = m.comp.NewID()
-		c.Src = m.toDMA().AsRemote()
-		c.Dst = m.comp.Spec.DMAEngine
-		state.BottomMemCopyH2DToTop[c.ID] = req
-		cloned = c
-	case protocol.MemCopyD2HReq:
-
-		c := req
-		c.ID = m.comp.NewID()
-		c.Src = m.toDMA().AsRemote()
-		c.Dst = m.comp.Spec.DMAEngine
-		state.BottomMemCopyD2HToTop[c.ID] = req
-		cloned = c
-	default:
-		panic("unknown type")
-	}
-
+	copyReq := req.Payload.(protocol.HostCopyReq)
+	move := hostCopyMove(copyReq)
+	cloned := messaging.Msg{ID: m.comp.NewID(), Src: m.toHostMover().AsRemote(), Dst: m.comp.Spec.HostMover, Payload: move}
+	state.HostCopies[cloned.ID] = req
 	m.comp.State.CopyRecvTasks[req.ID] = m.comp.TaskTracker().StartReqIn(m.comp, req)
 	m.comp.State.CopySendTasks[cloned.ID] = m.comp.TaskTracker().
 		StartReqOut(m.comp, cloned, m.comp.State.CopyRecvTasks[req.ID])
-	m.toDMA().Send(cloned)
+	m.toHostMover().Send(cloned)
 
-	// The downstream port to the DMA engine was free, so the copy is admitted
+	// The downstream port to the host copy mover was free, so the copy is admitted
 	// now. If it had to wait in the incoming buffer for the port to drain, this
 	// marks the resolution of that wait on the buffer task.
-	m.toDriver().AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindNetworkBusy, "ToDMA"))
+	m.toDriver().AddIncomingMilestone(tasks.Reason(tasks.MilestoneKindNetworkBusy, "ToHostMover"))
 
 	m.toDriver().RetrieveIncoming()
 
@@ -279,3 +322,25 @@ func (m *cpMiddleware) processMemCopyReq(req messaging.Msg) bool {
 }
 
 func (m *cpMiddleware) Handle(timing.Event) bool { return m.Tick() }
+
+// hostCopyMove is the data move of a host copy. The host is outside the GPU.
+func hostCopyMove(req protocol.HostCopyReq) datamoverprotocol.Req {
+	if req.ByteSize == 0 {
+		panic("cp: empty host copy")
+	}
+
+	switch req.Direction {
+	case protocol.HostToDevice:
+		return datamoverprotocol.Req{
+			SrcAddress: req.HostAddress, DstAddress: req.DeviceAddress, ByteSize: req.ByteSize,
+			SrcSide: datamoverprotocol.SideOutside, DstSide: datamoverprotocol.SideInside,
+		}
+	case protocol.DeviceToHost:
+		return datamoverprotocol.Req{
+			SrcAddress: req.DeviceAddress, DstAddress: req.HostAddress, ByteSize: req.ByteSize,
+			SrcSide: datamoverprotocol.SideInside, DstSide: datamoverprotocol.SideOutside,
+		}
+	default:
+		panic("cp: unknown host copy direction")
+	}
+}

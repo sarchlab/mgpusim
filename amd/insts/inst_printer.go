@@ -20,6 +20,9 @@ func NewInstPrinter(file *elf.File) *InstPrinter {
 //
 //nolint:gocyclo
 func (p *InstPrinter) Print(i *Inst) string {
+	if i.DPPBankMask != 0 {
+		return rowDPPString(i)
+	}
 	switch i.FormatType {
 	case SOP2:
 		return p.sop2String(i)
@@ -29,6 +32,8 @@ func (p *InstPrinter) Print(i *Inst) string {
 		return p.vop1String(i)
 	case VOP2:
 		return p.vop2String(i)
+	case MUBUF:
+		return p.bufferString(i)
 	case FLAT:
 		return p.flatString(i)
 	case SOPP:
@@ -60,6 +65,10 @@ func (p *InstPrinter) sop2String(i *Inst) string {
 }
 
 func (p *InstPrinter) vop1String(i *Inst) string {
+	if i.IsSdwa {
+		return fmt.Sprintf("%s_sdwa %s, %s dst_sel:%s dst_unused:%s src0_sel:%s", i.InstName, i.Dst, i.Src0,
+			sdwaSelectString(i.DstSel), sdwaUnusedString(i.DstUnused), sdwaSelectString(i.Src0Sel))
+	}
 	return i.InstName + " " +
 		i.Dst.String() + ", " +
 		i.Src0.String()
@@ -80,6 +89,13 @@ func (p *InstPrinter) flatString(i *Inst) string {
 	} else if i.Opcode >= 24 && i.Opcode <= 31 {
 		s = instName + " " + i.Addr.String() + ", " + i.Data.String()
 	}
+	if i.Opcode == 66 || i.Opcode == 77 {
+		s = instName + " "
+		if i.Dst != nil {
+			s += i.Dst.String() + ", "
+		}
+		s += i.Addr.String() + ", " + i.Data.String()
+	}
 	if isGlobal && s != "" {
 		if i.SAddr.IntValue == 0x7f {
 			s += ", off"
@@ -87,6 +103,15 @@ func (p *InstPrinter) flatString(i *Inst) string {
 			index := int(i.SAddr.IntValue)
 			s += ", " + NewSRegOperand(index, index, 2).String()
 		}
+	}
+	if (i.Opcode == 66 || i.Opcode == 77) && i.GlobalLevelCoherent {
+		s += " sc0"
+	}
+	if i.SC1 {
+		s += " sc1"
+	}
+	if i.NonTemporal {
+		s += " nt"
 	}
 	return s
 }
@@ -205,6 +230,10 @@ func (p *InstPrinter) sdwaVOP2String(i *Inst) string {
 }
 
 func (p *InstPrinter) vopcString(i *Inst) string {
+	if i.IsSdwa {
+		return fmt.Sprintf("%s_sdwa %s, %s, %s src0_sel:%s src1_sel:DWORD",
+			strings.TrimSuffix(i.InstName, "_e32"), i.Dst, i.Src0, i.Src1, sdwaSelectString(i.Src0Sel))
+	}
 	dst := "vcc"
 	if strings.Contains(i.InstName, "cmpx") {
 		dst = "exec"
@@ -227,10 +256,16 @@ func (p *InstPrinter) vop3aString(i *Inst) string {
 		i.Src0Neg,
 		i.Src0Abs)
 
+	if i.Src1 == nil {
+		return s
+	}
 	s += ", " + p.vop3aInputOperandString(i.Src1,
 		i.Src1Neg,
 		i.Src1Abs)
 
+	if i.Opcode == 674 && i.OpSel&8 != 0 {
+		s += " op_sel:[0,0,1]"
+	}
 	if i.Src2 == nil {
 		return s
 	}
@@ -290,6 +325,9 @@ func (p *InstPrinter) sop1String(i *Inst) string {
 }
 
 func (p *InstPrinter) sopkString(i *Inst) string {
+	if i.Opcode == 20 && i.Src0 != nil {
+		return fmt.Sprintf("%s hwreg(HW_REG_MODE, 23, 1), %d", i.InstName, i.Src0.IntValue)
+	}
 	s := fmt.Sprintf("%s %s, 0x%x",
 		i.InstName, i.Dst.String(), i.SImm16.IntValue)
 
@@ -298,8 +336,7 @@ func (p *InstPrinter) sopkString(i *Inst) string {
 
 func (p *InstPrinter) dsString(i *Inst) string {
 	s := i.InstName + " "
-	switch i.Opcode {
-	case 54, 55, 56, 57, 58, 59, 60, 118, 119, 120, 254, 255:
+	if i.Dst != nil {
 		s += i.Dst.String() + ", "
 	}
 
@@ -314,7 +351,7 @@ func (p *InstPrinter) dsString(i *Inst) string {
 	}
 
 	switch i.Opcode {
-	case 13, 54, 254, 255:
+	case 0, 13, 21, 48, 54, 254, 255:
 		if i.Offset0 > 0 {
 			s += fmt.Sprintf(" offset:%d", i.Offset0)
 		}
@@ -328,5 +365,32 @@ func (p *InstPrinter) dsString(i *Inst) string {
 		}
 	}
 
+	return s
+}
+
+func (p *InstPrinter) bufferString(i *Inst) string {
+	op, mode := i.Dst, "idxen"
+	if i.Data != nil {
+		op = i.Data
+	}
+	if i.BufferOffen {
+		mode = "offen"
+	}
+	s := fmt.Sprintf("%s %s, %s, %s, %s %s", i.InstName, op, i.Addr, i.Base, i.Offset, mode)
+	if i.BufferLDS {
+		s = fmt.Sprintf("%s %s, %s, %s %s lds", i.InstName, i.Addr, i.Base, i.Offset, mode)
+	}
+	if i.Offset0 != 0 {
+		s += fmt.Sprintf(" offset:%d", i.Offset0)
+	}
+	if i.GlobalLevelCoherent {
+		s += " sc0"
+	}
+	if i.SC1 {
+		s += " sc1"
+	}
+	if i.NonTemporal {
+		s += " nt"
+	}
 	return s
 }

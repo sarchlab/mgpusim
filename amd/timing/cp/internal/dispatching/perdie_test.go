@@ -5,6 +5,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/resource"
@@ -87,7 +88,7 @@ var _ = Describe("Per-Die Algorithm", func() {
 		Expect(alg.state().Dispatched).To(Equal(2))
 	})
 
-	It("dispatches a die onto its own CU range only (die-level block)", func() {
+	It("dispatches a die onto its own CU range only", func() {
 		wg := kernels.NewWorkGroup(testNewID())
 		wg.Wavefronts = nil
 		wg.WorkItems = nil
@@ -106,6 +107,33 @@ var _ = Describe("Per-Die Algorithm", func() {
 		loc := alg.NextForDie(0)
 
 		Expect(loc.valid).To(BeFalse())
+	})
+
+	It("round-robins the global IDs of a selected multidimensional grid across XCDs", func() {
+		alg.ids = sim.MakeBuilder().Build()
+		alg.gridForDie = nil
+		alg.StartNewKernel(kernels.KernelLaunchInfo{
+			Packet: &kernels.HsaKernelDispatchPacket{
+				GridSizeX: 3, GridSizeY: 2, GridSizeZ: 2,
+				WorkgroupSizeX: 1, WorkgroupSizeY: 1, WorkgroupSizeZ: 1,
+			},
+			Selection: kernels.WGSelection{Partitioned: true, First: 4, End: 11},
+		})
+		for _, cu := range cus {
+			cu.EXPECT().ReserveResourceForWG(gomock.Any()).Return(nil, true).AnyTimes()
+		}
+		for die, want := range [][]int{{4, 6, 8, 10}, {5, 7, 9}} {
+			var got []int
+			for {
+				loc := alg.NextForDie(die)
+				if !loc.valid {
+					break
+				}
+				wg := loc.wg
+				got = append(got, wg.IDX+3*(wg.IDY+2*wg.IDZ))
+			}
+			Expect(got).To(Equal(want))
+		}
 	})
 
 	It("holds the pulled work-group and retries when no CU on the die is free", func() {

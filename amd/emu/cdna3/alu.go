@@ -40,6 +40,10 @@ func (u *ALU) LDS() []byte {
 func (u *ALU) Run(state emu.InstEmuState) {
 	inst := state.Inst()
 
+	if inst.DPPBankMask != 0 {
+		runRowDPP(state)
+		return
+	}
 	switch inst.FormatType {
 	case insts.SOP1:
 		u.runSOP1(state)
@@ -59,6 +63,8 @@ func (u *ALU) Run(state emu.InstEmuState) {
 		u.runVOP3B(state)
 	case insts.VOPC:
 		u.runVOPC(state)
+	case insts.MUBUF:
+		u.runBuffer(state)
 	case insts.FLAT:
 		u.runFlat(state)
 	case insts.SOPP:
@@ -165,5 +171,35 @@ func (u *ALU) sdwaDstSelect(
 		return (dstOld & ^mask) | value
 	default:
 		return value
+	}
+}
+
+func (u *ALU) runBuffer(state emu.InstEmuState) {
+	inst := state.Inst()
+	descriptor := insts.ReadBufferDescriptor(state, inst.Base)
+	for lane := 0; lane < 64; lane++ {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		addr, valid := descriptor.BufferAccess(state, inst, lane)
+		size := inst.BufferBytes()
+		if inst.Data != nil {
+			if valid > 0 {
+				u.storageAccessor.Write(state.PID(), addr, state.ReadOperandBytes(inst.Data, lane, valid))
+			}
+			continue
+		}
+		var zero [16]byte
+		data := zero[:size]
+		if valid > 0 {
+			copy(data, u.storageAccessor.Read(state.PID(), addr, uint64(valid)))
+		}
+		if inst.BufferLDS {
+			insts.WriteBufferLDS(u.LDS(), uint32(state.ReadOperand(inst.Src0, 0)), lane, data)
+		} else if size <= 2 {
+			state.WriteOperand(inst.Dst, lane, inst.BufferHalfword(data))
+		} else {
+			state.WriteOperandBytes(inst.Dst, lane, data)
+		}
 	}
 }

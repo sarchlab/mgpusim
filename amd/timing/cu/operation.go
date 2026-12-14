@@ -1,11 +1,13 @@
 package cu
 
 import (
+	"encoding/binary"
+	"log"
+	"math"
+
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
-	"log"
-	"math"
 )
 
 // operationWave is a call-local adapter. ALUs and coalescers must not retain it.
@@ -73,6 +75,10 @@ func (wf *operationWave) SetVCC(v uint64) {
 	wf.value.VCC = v
 }
 
+func (wf *operationWave) FP16OverflowClamp() bool { return wf.value.FP16OverflowClamp }
+
+func (wf *operationWave) SetFP16OverflowClamp(v bool) { wf.value.FP16OverflowClamp = v }
+
 // SCC returns the scalar condition code
 func (wf *operationWave) SCC() byte {
 	return wf.value.SCC
@@ -83,14 +89,66 @@ func (wf *operationWave) SetSCC(v byte) {
 	wf.value.SCC = v
 }
 
+// A memory reply may arrive after the issuing wave has advanced. Use
+// its allocation and the original load destination, not the current opcode.
+func (wf *Wavefront) loadRegisterOffset(dst *insts.Operand) int {
+	if dst == nil || !dst.Accumulator {
+		return wf.execution().VRegOffset
+	}
+	first, end := wf.operation().AccumulatorRange()
+	if first+dst.Register.RegIndex()+dst.RegCount > end {
+		panic("AGPR load exceeds wave allocation")
+	}
+	return wf.execution().VRegOffset + 4*first
+}
+
+func (wf *operationWave) operandOffset(op *insts.Operand) int {
+	if op.Accumulator {
+		first, _ := wf.AccumulatorRange()
+		return wf.value.VRegOffset + 4*first
+	}
+	if op.Register.IsVReg() {
+		return wf.value.VRegOffset
+	}
+	return wf.value.SRegOffset
+}
+
+// registerBytes borrows a single word or pair from a simple register file.
+// Only value reads and writes use the view. Byte-slice reads still return
+// independent storage, and custom files still receive RegisterAccess calls.
+func (wf *operationWave) registerBytes(op *insts.Operand, lane int) []byte {
+	reg := op.Register
+	if reg.ByteSize != 4 || op.RegCount < 0 || op.RegCount > 2 {
+		return nil
+	}
+
+	var file *SimpleRegisterFile
+	offset := wf.value.SRegOffset
+	switch {
+	case reg.IsVReg():
+		file, _ = wf.cu.VRegFile[wf.value.SIMDID].(*SimpleRegisterFile)
+		offset = wf.operandOffset(op)
+	case reg.IsSReg():
+		file, _ = wf.cu.SRegFile.(*SimpleRegisterFile)
+	}
+	if file == nil {
+		return nil
+	}
+	start := file.getRegOffset(reg, offset, lane)
+	return file.bytes()[start : start+4*max(1, op.RegCount)]
+}
+
 // ReadOperand reads the value of an operand using the RegFileAccessor
 func (wf *operationWave) ReadOperand(operand *insts.Operand, laneID int) uint64 {
 	switch operand.OperandType {
 	case insts.RegOperand:
-		waveOffset := wf.value.SRegOffset
-		if operand.Register.IsVReg() {
-			waveOffset = wf.value.VRegOffset
+		if data := wf.registerBytes(operand, laneID); data != nil {
+			if len(data) == 4 {
+				return uint64(binary.LittleEndian.Uint32(data))
+			}
+			return binary.LittleEndian.Uint64(data)
 		}
+		waveOffset := wf.operandOffset(operand)
 		buf := wf.regAccessor().ReadReg(operand.Register, operand.RegCount, laneID, waveOffset)
 		if len(buf) < 8 {
 			padded := make([]byte, 8)
@@ -116,15 +174,21 @@ func (wf *operationWave) WriteOperand(operand *insts.Operand, laneID int, value 
 		log.Panicf("Cannot write to non-register operand: %s", operand.String())
 	}
 
+	if data := wf.registerBytes(operand, laneID); data != nil {
+		if len(data) == 4 {
+			binary.LittleEndian.PutUint32(data, uint32(value))
+		} else {
+			binary.LittleEndian.PutUint64(data, value)
+		}
+		return
+	}
+
 	numBytes := operand.Register.ByteSize
 	if operand.RegCount >= 2 {
 		numBytes *= operand.RegCount
 	}
 
-	waveOffset := wf.value.SRegOffset
-	if operand.Register.IsVReg() {
-		waveOffset = wf.value.VRegOffset
-	}
+	waveOffset := wf.operandOffset(operand)
 
 	data := insts.Uint64ToBytes(value)
 	wf.regAccessor().WriteReg(operand.Register, operand.RegCount, laneID, waveOffset, data[:numBytes])
@@ -134,10 +198,7 @@ func (wf *operationWave) WriteOperand(operand *insts.Operand, laneID int, value 
 func (wf *operationWave) ReadOperandBytes(operand *insts.Operand, laneID int, byteCount int) []byte {
 	switch operand.OperandType {
 	case insts.RegOperand:
-		waveOffset := wf.value.SRegOffset
-		if operand.Register.IsVReg() {
-			waveOffset = wf.value.VRegOffset
-		}
+		waveOffset := wf.operandOffset(operand)
 		buf := wf.regAccessor().ReadReg(operand.Register, operand.RegCount, laneID, waveOffset)
 		if len(buf) > byteCount {
 			return buf[:byteCount]
@@ -164,12 +225,15 @@ func (wf *operationWave) WriteOperandBytes(operand *insts.Operand, laneID int, d
 		log.Panicf("Cannot write to non-register operand: %s", operand.String())
 	}
 
-	waveOffset := wf.value.SRegOffset
-	if operand.Register.IsVReg() {
-		waveOffset = wf.value.VRegOffset
-	}
+	waveOffset := wf.operandOffset(operand)
 
 	wf.regAccessor().WriteReg(operand.Register, operand.RegCount, laneID, waveOffset, data)
 }
 
 func (wf *operationWave) InstID() uint64 { return wf.value.InstID }
+
+// AccumulatorRange returns the gfx942 unified register interval reserved for AGPRs.
+func (wf *operationWave) AccumulatorRange() (int, int) {
+	co := wf.view.codeObject().Meta
+	return co.AccumulatorOffset(), int(co.WIVgprCount)
+}

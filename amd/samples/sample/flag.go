@@ -26,6 +26,12 @@ waferscale is a mesh of R9 Nano-based tiles with the host in the centre (see
 -wafer-mesh); -gpus picks the tiles a benchmark runs on.`)
 var mi300xL2DirIssueWindow = flag.Int("mi300x-l2-dir-issue-window", 0,
 	"MI300X L2 directory issue window in entries (0: platform default, 1: FIFO).")
+var mi300xProfilerPass = flag.Bool("mi300x-profiler-pass", false,
+	`Reproduce on the MI300X what a rocprofv3 PMC or ATT pass does between two
+instrumented dispatches: cold instruction caches, the kernel's code dropped
+from the L2s, empty TLBs, and a late first instruction read. Without it a
+kernel keeps the cache and TLB contents of the kernels before it, as kernels
+do that are timed by a kernel trace alone.`)
 var waferMeshFlag = flag.String("wafer-mesh", "5x5",
 	`Mesh shape of a waferscale GPU as WIDTHxHEIGHT. The host takes the centre
 position, so a WxH mesh has W*H-1 GPU tiles (5x5: 24, 7x7: 48).`)
@@ -54,6 +60,10 @@ var useUnifiedMemoryFlag = flag.Bool("use-unified-memory", false,
 	"Run benchmark with Unified Memory or not")
 var reportKernelDispatches = flag.Bool("report-kernel-dispatches", false,
 	"Record per-dispatch command-processor times and launch metadata in SQLite.")
+var flushKernelDispatches = flag.Bool("flush-kernel-dispatches", false,
+	"With -report-kernel-dispatches, commit each finished dispatch to SQLite before continuing.")
+var reportWorkgroupPlacement = flag.Bool("report-workgroup-placement", false,
+	"Record work-group coordinates and the receiving timing CU in SQLite.")
 var reportAll = flag.Bool("report-all", false, "Report all metrics to .csv file.")
 var filenameFlag = flag.String("metric-file-name", "metrics",
 	"Modify the name of the output csv file.")
@@ -138,6 +148,7 @@ func (r *Config) parseSimulationFlags() {
 	r.ArchType = parseArchFlag()
 	r.GPUType = parseGPUTypeFlag()
 	r.MI300XL2DirIssueWindow = *mi300xL2DirIssueWindow
+	r.MI300XProfilerPass = *mi300xProfilerPass
 
 	width, height, err := parseMeshShape(*waferMeshFlag)
 	if err != nil {

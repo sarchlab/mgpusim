@@ -6,17 +6,21 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 // ctrlMiddleware runs cache flush, kernel-start L1 invalidation, RDMA
 // drain/restart, and the page-migration commands (see migration.go). Driver
 // flush drains, flushes, and invalidates L1 before L2, then enables all
-// caches. Kernel start drains, invalidates, and enables L1S/L1V so an earlier
-// kernel cannot leave stale private cache lines. Each step waits for all
-// acknowledgements before advancing.
+// caches. Kernel start drains, invalidates, and enables L1S/L1V, and the L1I
+// with Spec.InvalidateL1IOnKernelStart, so an earlier kernel cannot leave
+// stale private cache lines. Each step waits for all acknowledgements before
+// advancing.
 type ctrlMiddleware struct {
 	comp *Comp
 }
@@ -36,6 +40,8 @@ func (m *ctrlMiddleware) toRDMA() messaging.Port {
 func (m *ctrlMiddleware) Tick() bool {
 	madeProgress := false
 
+	madeProgress = m.resumeWaitingSeq() || madeProgress
+	madeProgress = m.resumeL1I() || madeProgress
 	madeProgress = m.sendPendingReqs() || madeProgress
 	madeProgress = m.sendMigrationMsgs() || madeProgress
 	madeProgress = m.sendPendingDriverRsps() || madeProgress
@@ -196,9 +202,9 @@ func (m *ctrlMiddleware) processRspFromRDMA() bool {
 	return true
 }
 
-// processRspFromCaches takes in the acknowledgements of the caches: every
-// acknowledgement of the L2 maintenance of a page job, and one
-// acknowledgement of the control sequence per tick.
+// A package-wide private-L2 fence can collect all ready slice ACKs in one
+// tick. Page jobs also drain their ready ACKs. The existing L1 acquire and
+// driver flush controller consume one sequence ACK per tick.
 func (m *ctrlMiddleware) processRspFromCaches() bool {
 	port := m.toCaches()
 	madeProgress := false
@@ -221,7 +227,7 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 			continue
 		}
 
-		if sequenceAcked {
+		if sequenceAcked && !m.inXCDFence() {
 			return madeProgress
 		}
 
@@ -231,6 +237,23 @@ func (m *ctrlMiddleware) processRspFromCaches() bool {
 		sequenceAcked = true
 		madeProgress = true
 	}
+}
+
+const (
+	kernelStartCodeStep = 3 // after L1 Drain, Invalidate and Enable
+	kernelStartL2Step   = 4 // after the L2 code invalidation
+)
+
+// inXCDFence reports whether the sequence waits for the L2 caches of every
+// die, which answer independently, so that their ACKs are collected together.
+func (m *ctrlMiddleware) inXCDFence() bool {
+	s := &m.comp.State
+	if s.CtrlSeq == ctrlSeqKernelRelease {
+		return true
+	}
+
+	return s.CtrlSeq == ctrlSeqKernelStart &&
+		(s.CtrlStep == kernelStartCodeStep || s.AcquireRemoteWrites && s.CtrlStep >= kernelStartL2Step)
 }
 
 func mustBeSuccessfulCtrlRsp(msg messaging.Msg) {
@@ -269,8 +292,12 @@ func (m *ctrlMiddleware) startSeq(seq string) {
 	m.advanceSeq()
 }
 
+// stepNotReady is returned by a step that has to run again at a later time.
+// The step has asked for a tick at that time.
+const stepNotReady = -1
+
 // advanceSeq runs the steps of the current sequence until a step expects
-// responses, or until the sequence finishes.
+// responses or is not ready, or until the sequence finishes.
 func (m *ctrlMiddleware) advanceSeq() {
 	state := &m.comp.State
 
@@ -278,6 +305,13 @@ func (m *ctrlMiddleware) advanceSeq() {
 		state.CtrlStep++
 
 		expectedAcks := m.execStep()
+		if expectedAcks == stepNotReady {
+			state.CtrlStep--
+			state.CtrlWaiting = true
+
+			return
+		}
+
 		if expectedAcks > 0 {
 			state.PendingAcks = uint64(expectedAcks)
 			return
@@ -285,12 +319,32 @@ func (m *ctrlMiddleware) advanceSeq() {
 	}
 }
 
+// resumeWaitingSeq retries a step that was not ready. A tick before the step's
+// time finds it not ready again and is no progress, so the Command Processor
+// does not tick while the step waits.
+func (m *ctrlMiddleware) resumeWaitingSeq() bool {
+	state := &m.comp.State
+	if !state.CtrlWaiting {
+		return false
+	}
+
+	state.CtrlWaiting = false
+	m.advanceSeq()
+
+	return !state.CtrlWaiting
+}
+
 func (m *ctrlMiddleware) execStep() int {
 	state := &m.comp.State
 
 	switch state.CtrlSeq {
 	case ctrlSeqFlush:
+		if req := state.CurrFlushReq.Payload.(protocol.FlushReq); req.ByteSize != 0 {
+			return m.execCopyStep(state.CtrlStep, req)
+		}
 		return m.execFlushStep(state.CtrlStep)
+	case ctrlSeqKernelRelease:
+		return m.execReleaseStep(state.CtrlStep)
 	case ctrlSeqKernelStart:
 		return m.execKernelStartStep(state.CtrlStep)
 	default:
@@ -312,10 +366,15 @@ func (m *ctrlMiddleware) allCaches() []messaging.RemotePort {
 	return append(m.l1Caches(), m.comp.Spec.L2Caches...)
 }
 
-// l1DataCaches returns the scalar and vector L1 caches, which can hold data
-// written by an earlier kernel or copy. The instruction caches are left
-// alone because code objects are not rewritten while they run.
-func (m *ctrlMiddleware) l1DataCaches() []messaging.RemotePort {
+// kernelStartCaches returns the L1 caches that the kernel-start acquire
+// invalidates: the scalar and vector L1 caches, which can hold data written
+// by an earlier kernel or copy, and, with Spec.InvalidateL1IOnKernelStart, the
+// instruction caches.
+func (m *ctrlMiddleware) kernelStartCaches() []messaging.RemotePort {
+	if m.comp.Spec.InvalidateL1IOnKernelStart {
+		return m.l1Caches()
+	}
+
 	l1s := make([]messaging.RemotePort, 0,
 		len(m.comp.Spec.L1SCaches)+len(m.comp.Spec.L1VCaches))
 	l1s = append(l1s, m.comp.Spec.L1SCaches...)
@@ -324,29 +383,174 @@ func (m *ctrlMiddleware) l1DataCaches() []messaging.RemotePort {
 	return l1s
 }
 
-// execKernelStartStep invalidates the L1 data caches before a kernel is
+// kernelStartEnables returns the caches that the kernel-start sequence
+// enables again: all that it invalidated, except the L1 instruction caches
+// when they stay paused until Spec.InstructionResumeCycles after the dispatch.
+func (m *ctrlMiddleware) kernelStartEnables() []messaging.RemotePort {
+	if !m.holdsL1I() {
+		return m.kernelStartCaches()
+	}
+
+	l1s := make([]messaging.RemotePort, 0, len(m.comp.Spec.L1SCaches)+len(m.comp.Spec.L1VCaches))
+	l1s = append(l1s, m.comp.Spec.L1SCaches...)
+	l1s = append(l1s, m.comp.Spec.L1VCaches...)
+
+	return l1s
+}
+
+// invalidateL2Code drops the lines of the code ranges from every L2 cache,
+// which keep running. It returns the number of ACKs to wait for.
+func (m *ctrlMiddleware) invalidateL2Code(code []memcontrolprotocol.AddressRange) int {
+	s := &m.comp.State
+	for _, r := range code {
+		for _, dst := range m.comp.Spec.L2Caches {
+			s.PendingCacheReqs = append(s.PendingCacheReqs, messaging.Msg{
+				ID: m.comp.NewID(), Src: m.toCaches().AsRemote(), Dst: dst,
+				Payload: memcontrolprotocol.Req{Command: memcontrolprotocol.CmdInvalidate, HasRange: true, Range: r}})
+		}
+	}
+
+	return len(code) * len(m.comp.Spec.L2Caches)
+}
+
+// execKernelStartStep invalidates the L1 caches before a kernel is
 // dispatched. The L1s are write-through, so draining them leaves no dirty
-// data and no Flush is needed. cpMiddleware dispatches the kernel once the
-// sequence finishes.
+// data and no Flush is needed. With Spec.InvalidateL2CodeOnKernelStart the
+// L2 caches then drop the kernel's code lines. cpMiddleware dispatches the
+// kernel once the sequence finishes.
 func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 	state := &m.comp.State
 
 	switch step {
 	case 0:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.l1DataCaches(), memcontrolprotocol.CmdDrain, nil, 0)
+			m.kernelStartCaches(), memcontrolprotocol.CmdDrain, nil, 0)
 	case 1:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.l1DataCaches(), memcontrolprotocol.CmdInvalidate, nil, 0)
+			m.kernelStartCaches(), memcontrolprotocol.CmdInvalidate, nil, 0)
 	case 2:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.l1DataCaches(), memcontrolprotocol.CmdEnable, nil, 0)
-	case 3:
+			m.kernelStartEnables(), memcontrolprotocol.CmdEnable, nil, 0)
+	case kernelStartCodeStep:
+		return m.invalidateL2Code(state.KernelStartCode)
+	default:
+		if state.AcquireRemoteWrites {
+			if step < kernelStartL2Step+4 {
+				return m.execL2FenceStep(step - kernelStartL2Step)
+			}
+			state.AcquireRemoteWrites = false
+		}
 		state.CtrlSeq = ctrlSeqNone
 		return 0
-	default:
-		panic("invalid kernel start step")
 	}
+}
+
+// releaseDispatch uses the platform's private-L2 fence for both agent and
+// system requests. There is no distinct system-scope completion path.
+// Explicit none supports store-free diagnostics: skipping the fence can
+// leave dirty writes unpublished to other XCDs until a later release or flush.
+func (m *ctrlMiddleware) releaseDispatch(req messaging.Msg, task uint64) bool {
+	packet := req.Payload.(protocol.LaunchKernelReq).Packet
+	if scope, explicit := packet.ReleaseFence(); explicit && scope == kernels.FenceScopeNone {
+		return true
+	}
+	return m.releaseKernel(req.ID, task)
+}
+
+// releaseKernel is called after the last WG completes and the return port can
+// send. A single release owns the private caches until every enable is acked.
+func (m *ctrlMiddleware) releaseKernel(id, task uint64) bool {
+	s := &m.comp.State
+	if s.ReleaseKernelID == id && s.ReleaseReady {
+		s.ReleaseKernelID = 0
+		s.ReleaseReady = false
+		s.ReleaseTaskID = 0
+		return true
+	}
+	if s.ReleaseKernelID == 0 {
+		s.ReleaseKernelID = id
+		s.ReleaseTaskID = task
+		m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: task, Kind: tasks.MilestoneKindDependency,
+			What: "work-group completion permits kernel L2 release"})
+	}
+	if s.ReleaseKernelID == id && s.CtrlSeq == ctrlSeqNone && !m.l2OpsStarted() {
+		m.startSeq(ctrlSeqKernelRelease)
+	}
+	return false
+}
+
+func (m *ctrlMiddleware) execReleaseStep(step int) int {
+	if step < 4 {
+		return m.execL2FenceStep(step)
+	}
+	m.comp.State.ReleaseReady = true
+	m.comp.State.CtrlSeq = ctrlSeqNone
+	return 0
+}
+
+// Stop admissions, publish all dirty bytes, then evict every private copy of
+// the written lines, the writer's included: a later kernel on any die reads
+// them from the memory side. The L2 writeback ACK includes its lower-memory
+// write ACK. At step 2, all writers (including demand evictions) have reached
+// the memory-side directory. Each die evicts its copies one written sector at
+// a time from the start of the fence, while the writebacks proceed; step 3
+// waits for the slowest die before the L2s run again.
+func (m *ctrlMiddleware) execL2FenceStep(step int) int {
+	s := &m.comp.State
+	caches := m.comp.Spec.L2Caches
+	switch step {
+	case 0:
+		s.FenceStart = m.comp.CurrentTime()
+		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdDrain, nil, 0)
+	case 1:
+		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdFlush, nil, 0)
+	case 2:
+		if s.CtrlSeq == ctrlSeqKernelRelease && s.ReleaseTaskID != 0 {
+			m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.ReleaseTaskID, Kind: tasks.MilestoneKindDependency,
+				What: "L2 writebacks acknowledged"})
+		}
+		release := m.comp.Resources.XCDDirectory.Take()
+		s.EvictionEnd = s.FenceStart + m.evictionTime(release)
+		count := 0
+		for _, dst := range caches {
+			if lines := release.Stale[dst]; len(lines) > 0 {
+				count += m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), []messaging.RemotePort{dst},
+					memcontrolprotocol.CmdInvalidate, lines, 0)
+			}
+		}
+		return count
+	case 3:
+		if m.comp.CurrentTime() < s.EvictionEnd {
+			m.comp.TickAt(s.EvictionEnd)
+			return stepNotReady
+		}
+		if s.CtrlSeq == ctrlSeqKernelRelease && s.ReleaseTaskID != 0 {
+			m.comp.TaskTracker().AddMilestone(tasks.Milestone{TaskID: s.ReleaseTaskID, Kind: tasks.MilestoneKindDependency,
+				What: "private L2 copies evicted"})
+		}
+		return m.enqueueCtrlReqs(&s.PendingCacheReqs, m.toCaches(), caches, memcontrolprotocol.CmdEnable, nil, 0)
+	default:
+		panic("invalid L2 fence step")
+	}
+}
+
+// evictionTime is how long the slowest die takes to evict its copies.
+func (m *ctrlMiddleware) evictionTime(release xcd.Release) timing.VTimeInPicoSec {
+	spec := &m.comp.Spec
+	slowest := 0
+
+	for die := range release.Peer {
+		held, fresh := release.Held[die], release.New[die]
+		if limit := spec.WriterEvictionSectorLimit; limit > 0 {
+			held = min(held, limit)
+			fresh = min(fresh, limit-held)
+		}
+
+		slowest = max(slowest, held*spec.HeldLineEvictionPicoseconds+
+			fresh*spec.NewLineEvictionPicoseconds+release.Peer[die]*spec.PeerEvictionPicoseconds)
+	}
+
+	return timing.VTimeInPicoSec(slowest)
 }
 
 func (m *ctrlMiddleware) execFlushStep(step int) int {
@@ -372,6 +576,9 @@ func (m *ctrlMiddleware) execFlushStep(step int) int {
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.comp.Spec.L2Caches, memcontrolprotocol.CmdInvalidate, nil, 0)
 	case 6:
+		if directory := m.comp.Resources.XCDDirectory; directory != nil {
+			directory.Cleared()
+		}
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.allCaches(), memcontrolprotocol.CmdEnable, nil, 0)
 	case 7:
@@ -406,3 +613,46 @@ func (m *ctrlMiddleware) enqueueCtrlReqs(
 }
 
 func (m *ctrlMiddleware) Handle(timing.Event) bool { return m.Tick() }
+
+// execCopyStep cleans dirty bytes before either direction. Only a host write
+// discards lines. L1 and MALL are write-through, so maintenance there only
+// invalidates; the L2 flush reaches DRAM before a partial-line overwrite.
+// As for any noncoherent mover, streams must order device accesses to these
+// lines around the transfer. The control ACK does not reserve the lines.
+func (m *ctrlMiddleware) execCopyStep(step int, copyReq protocol.FlushReq) int {
+	s := &m.comp.State
+	span := memcontrolprotocol.AddressRange{Start: copyReq.Address, End: copyReq.Address + copyReq.ByteSize}
+	issue := func(dsts []messaging.RemotePort, command memcontrolprotocol.Command) int {
+		for _, dst := range dsts {
+			s.PendingCacheReqs = append(s.PendingCacheReqs, messaging.Msg{
+				ID: m.comp.NewID(), Src: m.toCaches().AsRemote(), Dst: dst,
+				Payload: memcontrolprotocol.Req{Command: command, HasRange: true, Range: span}})
+		}
+		return len(dsts)
+	}
+	switch step {
+	case 0:
+		if !copyReq.ReadOnly {
+			return issue(m.l1Caches(), memcontrolprotocol.CmdInvalidate)
+		}
+	case 1:
+		return issue(m.comp.Spec.L2Caches, memcontrolprotocol.CmdFlush)
+	case 2:
+		if !copyReq.ReadOnly {
+			return issue(m.comp.Spec.L2Caches, memcontrolprotocol.CmdInvalidate)
+		}
+	case 3:
+		if !copyReq.ReadOnly {
+			if d := m.comp.Resources.XCDDirectory; d != nil {
+				d.Invalidated(span.Start, span.End)
+			}
+			return issue(m.comp.Spec.MALLCaches, memcontrolprotocol.CmdInvalidate)
+		}
+	case 4:
+		s.PendingDriverRsps = append(s.PendingDriverRsps, driverRspFlushDone)
+		s.CtrlSeq = ctrlSeqNone
+	default:
+		panic("invalid copy maintenance step")
+	}
+	return 0
+}

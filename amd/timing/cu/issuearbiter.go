@@ -3,6 +3,7 @@ package cu
 import (
 	"strings"
 
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
@@ -14,6 +15,10 @@ type IssueArbiter struct {
 
 	// rotation serves one SIMD per cycle instead of all of them.
 	rotation bool
+
+	// fairVectorMem lets only the waiting wavefront that least recently issued
+	// a vector memory instruction issue the next one, on its SIMD's turn.
+	fairVectorMem bool
 }
 
 // NewIssueArbiter returns a newly created IssueArbiter
@@ -32,12 +37,12 @@ func (a *IssueArbiter) Arbitrate(
 
 	wfToIssue := make([]*Wavefront, 0)
 	if a.rotation {
-		return a.arbitratePool(wfPools[a.cu.servedSIMD()], wfToIssue)
+		return a.arbitratePool(wfPools, a.cu.servedSIMD(), wfToIssue)
 	}
 
 	for i := 0; i < len(wfPools); i++ {
 		simdID := (a.state().LastSIMD + i) % len(wfPools)
-		wfToIssue = a.arbitratePool(wfPools[simdID], wfToIssue)
+		wfToIssue = a.arbitratePool(wfPools, simdID, wfToIssue)
 	}
 
 	a.state().LastSIMD = (a.state().LastSIMD + 1) % len(wfPools)
@@ -56,9 +61,12 @@ const simdTurnVALUSlots = 2
 // ready one issues. With rotation, the VALU instructions share the VALU slots
 // of the SIMD's turn.
 func (a *IssueArbiter) arbitratePool(
-	wfPool *WavefrontPool,
+	wfPools []*WavefrontPool,
+	simdID int,
 	wfToIssue []*Wavefront,
 ) []*Wavefront {
+	wfPool := wfPools[simdID]
+	var vectorTurn waveHandle
 	typeMask := make([]bool, 7)
 	valuSlots := simdTurnVALUSlots
 	for _, handle := range wfPool.ids() {
@@ -71,12 +79,22 @@ func (a *IssueArbiter) arbitratePool(
 		if next == nil {
 			continue
 		}
-		if a.cu.sccBranchWaits(wf, next) {
+		if a.cu.sccBranchWaits(wf, next) || a.cu.waitsForOrderedVector(wf, next) {
 			continue
 		}
 		if a.scoreboardEnabled && wf.scoreboard() != nil {
 			sb := wf.scoreboard()
 			if sb.HasHazard(next) {
+				continue
+			}
+		}
+
+		// Only compare all SIMDs if this turn can issue vector memory.
+		if a.rotation && a.fairVectorMem && next.ExeUnit == insts.ExeUnitVMem {
+			if vectorTurn == 0 {
+				vectorTurn = a.fairVectorWave(wfPools)
+			}
+			if handle != vectorTurn {
 				continue
 			}
 		}
@@ -96,6 +114,35 @@ func (a *IssueArbiter) arbitratePool(
 	}
 
 	return wfToIssue
+}
+
+// fairVectorWave returns the wavefront, among those ready to issue a vector
+// memory instruction, whose previous one issued longest ago. The SIMD served
+// now breaks ties, so an uncontended wavefront never waits for another's turn.
+func (a *IssueArbiter) fairVectorWave(wfPools []*WavefrontPool) waveHandle {
+	var best waveHandle
+	var bestAt timing.VTimeInPicoSec
+	served := a.cu.servedSIMD()
+	for i := range wfPools {
+		pool := wfPools[(served+i)%len(wfPools)]
+		for _, handle := range pool.ids() {
+			wf := pool.cu.wave(handle)
+			if wf.execution().State != wavefront.WfReady {
+				continue
+			}
+			next := wf.NextInst()
+			if next == nil || next.ExeUnit != insts.ExeUnitVMem || a.cu.waitsForOrderedVector(wf, next) {
+				continue
+			}
+			if a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next) {
+				continue
+			}
+			if at := wf.state().VectorIssuedAt; best == 0 || at < bestAt {
+				best, bestAt = handle, at
+			}
+		}
+	}
+	return best
 }
 
 // valuSlotsTaken returns how many of the VALU slots of a SIMD's turn the
@@ -171,7 +218,7 @@ func isOneVReg(o *insts.Operand) bool {
 // and the wake-ups for issue turns both ask it.
 func (cu *ComputeUnit) sccBranchWaits(wf *Wavefront, next *insts.Inst) bool {
 	notBefore := wf.execution().SCCBranchNotBefore
-	if !isSCCBranch(next) || cu.CurrentTime() >= notBefore {
+	if !readsScalarALUResult(next) || cu.CurrentTime() >= notBefore {
 		return false
 	}
 

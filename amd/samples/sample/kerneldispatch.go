@@ -23,11 +23,12 @@ type kernelDispatchRow struct {
 type kernelDispatchRecorder struct {
 	tasks.NopObserver
 	recorder datarecording.DataRecorder
+	flush    bool
 }
 
 func (r *reporter) injectKernelDispatchRecorder(s *simulation.Simulation) {
 	r.dataRecorder.CreateTable(kernelDispatchTable, kernelDispatchRow{})
-	observer := &kernelDispatchRecorder{recorder: r.dataRecorder}
+	observer := &kernelDispatchRecorder{recorder: r.dataRecorder, flush: *flushKernelDispatches}
 	for _, component := range s.Components() {
 		if processor, ok := component.(*cp.Comp); ok {
 			s.TaskTracker().Subscribe(observer, processor)
@@ -46,7 +47,7 @@ func (r *kernelDispatchRecorder) TaskEnded(task tasks.Task) {
 		return
 	}
 	req, ok := msg.Payload.(protocol.LaunchKernelReq)
-	if !ok {
+	if !ok || req.InternalCopy {
 		return
 	}
 
@@ -57,4 +58,7 @@ func (r *kernelDispatchRecorder) TaskEnded(task tasks.Task) {
 		GroupX: packet.WorkgroupSizeX, GroupY: packet.WorkgroupSizeY, GroupZ: packet.WorkgroupSizeZ,
 		StartPS: int64(task.StartTime), EndPS: int64(task.EndTime),
 	})
+	if r.flush {
+		r.recorder.Flush()
+	}
 }

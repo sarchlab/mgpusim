@@ -179,6 +179,17 @@ type GridBuilderState struct {
 	X, Y, Z       int
 }
 
+// Seek positions the cursor at a flattened work-group index without allocating
+// or issuing any IDs for the skipped work-groups. X varies fastest.
+func (s *GridBuilderState) Seek(index uint64) {
+	p := s.Packet.Packet
+	nx := (uint64(p.GridSizeX)-1)/uint64(p.WorkgroupSizeX) + 1
+	ny := (uint64(p.GridSizeY)-1)/uint64(p.WorkgroupSizeY) + 1
+	s.X = int(index % nx)
+	s.Y = int(index / nx % ny)
+	s.Z = int(index / nx / ny)
+}
+
 func (b *gridBuilderImpl) Snapshot() GridBuilderState {
 	return GridBuilderState{
 		CodeObject:    insts.CodeObjectMetadataSnapshot(b.hsaco),

@@ -9,11 +9,11 @@
 // thread. The benchmark launches the selected kernel once and, with
 // verification, compares every thread's result with a CPU reference.
 //
-// The three embedded code objects are the exact bytes the MI300X hardware
-// timing collection ran: ROCm 10.2.0 builds of gpu_benchmarks commit cd5f922
-// (kernel sources identical to main 8355c041). Their sources are not copied
-// here; rebuild them from gpu_benchmarks. They hold gfx942 code only, so the
-// benchmark must be run with `-arch cdna3`.
+// The embedded gfx942 code objects are ROCm 10.2.0 builds of GPU Benchmarks.
+// The two instruction_cost objects come from cd5f922. The loop_wait object
+// adds the entry_offset kernels used for the fixed-clock layout sweep. Its
+// native source revision is recorded in mi300x-loop-wait-layout.json.gz.
+// Run these samples with -arch cdna3.
 package loopkernels
 
 import (

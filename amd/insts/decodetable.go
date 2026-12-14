@@ -906,7 +906,7 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addInstType(&InstType{"s_ff0_i32_b32", 14, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
 	d.addInstType(&InstType{"s_ff0_i32_b64", 15, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
 	d.addInstType(&InstType{"s_ff1_i32_b32", 16, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
-	d.addInstType(&InstType{"s_ff1_i32_b64", 17, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
+	d.addInstType(&InstType{"s_ff1_i32_b64", 17, FormatTable[SOP1], 0, ExeUnitScalar, 32, 64, 0, 0, 0})
 	d.addInstType(&InstType{"s_flbit_i32_b32", 18, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
 	d.addInstType(&InstType{"s_flbit_i32_b64", 19, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
 	d.addInstType(&InstType{"s_flbit_i32", 20, FormatTable[SOP1], 0, ExeUnitScalar, 32, 32, 0, 0, 0})
@@ -1083,16 +1083,33 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addInstType(&InstType{"ds_read_b96", 254, FormatTable[DS], 0, ExeUnitLDS, 0, 0, 0, 0, 0})
 	d.addInstType(&InstType{"ds_read_b128", 255, FormatTable[DS], 0, ExeUnitLDS, 128, 0, 0, 0, 0})
 
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_dword", BufferLoadDWord, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0,
+	})
 	d.addCDNA3InstType(&InstType{"v_and_or_b32", 513, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})
 	d.addCDNA3InstType(&InstType{"v_frexp_mant_f32_e64", 372, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_pk_mov_b32", 947, FormatTable[VOP3a], 0, ExeUnitVALU, 64, 64, 64, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_cvt_i32_f64", 3, FormatTable[VOP1], 0, ExeUnitVALU, 32, 64, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_rsq_f64_e32", 38, FormatTable[VOP1], 0, ExeUnitVALU, 64, 64, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_cvt_f64_f32_e64", 336, FormatTable[VOP3a], 0, ExeUnitVALU, 64, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_cmp_class_f64_e32", 18, FormatTable[VOPC], 0, ExeUnitVALU, 32, 64, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_rndne_f64", 25, FormatTable[VOP1], 0, ExeUnitVALU, 64, 64, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_cvt_i32_f32_e64", 328, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_xad_u32", 499, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})
 	d.addCDNA3InstType(&InstType{"v_ldexp_f64", 644, FormatTable[VOP3a], 0, ExeUnitVALU, 64, 64, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_cmp_eq_u64", 18, FormatTable[SOPC], 0, ExeUnitScalar, 0, 64, 64, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_cmp_lg_u64", 19, FormatTable[SOPC], 0, ExeUnitScalar, 0, 64, 64, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_cmpst_rtn_b32", 48, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"s_bcnt1_i32_b64", 13, FormatTable[SOP1], 0, ExeUnitScalar, 32, 64, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"global_atomic_add", 66, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"global_atomic_add_f32", 77, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_max3_f16", 503, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})
+	d.addCDNA3InstType(&InstType{"v_accvgpr_mov_b32", 82, FormatTable[VOP1], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_add_u32", 0, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_add_f32", 21, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_read2st64_b64", 120, FormatTable[DS], 0, ExeUnitLDS, 128, 0, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_write2st64_b64", 79, FormatTable[DS], 0, ExeUnitLDS, 0, 64, 64, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_read_u8", 58, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read2st64_b32", 56, FormatTable[DS], 0, ExeUnitLDS, 64, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_write_b64", 77, FormatTable[DS], 0, ExeUnitLDS, 0, 64, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_write_b96", 222, FormatTable[DS], 0, ExeUnitLDS, 0, 96, 0, 0, 0})
@@ -1103,6 +1120,66 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"s_lshl3_add_u32", 48, FormatTable[SOP2], 0, ExeUnitScalar, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_lshl4_add_u32", 49, FormatTable[SOP2], 0, ExeUnitScalar, 32, 32, 32, 0, 0})
 
+	d.addCDNA3InstType(&InstType{"s_atomic_dec", 140, FormatTable[SMEM], 0, ExeUnitScalar, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"s_swappc_b64", 30, FormatTable[SOP1], 0, ExeUnitBranch, 64, 64, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_mul_u32_u24_e64", 264, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_accvgpr_read_b32", 984, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_fmac_f32_e64", 315, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_cvt_pk_fp8_f32", 674, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_sub_i32", 669, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_swizzle_b32", 61, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_permute_b32", 62, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_add_i32", 668, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_fma_mix_f32", 928, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})
+	d.addCDNA3InstType(&InstType{"v_accvgpr_write_b32", 985, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f64_16x16x4_f64", 1006, FormatTable[VOP3a], 0, ExeUnitVALU, 256, 64, 64, 256, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_32x32x2_f32", 964, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 32, 32, 512, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_16x16x4_f32", 965, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 32, 32, 128, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_32x32x8_f16", 972, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 64, 64, 512, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_32x32x8_bf16", 992, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 64, 64, 512, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_16x16x16_bf16", 993, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 64, 64, 128, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_16x16x32_fp8_fp8", 1011, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 64, 64, 128, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_32x32x16_fp8_fp8", 1015, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 64, 64, 512, 0})
+	d.addCDNA3InstType(&InstType{"v_mfma_f32_16x16x16_f16", 973, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 64, 64, 128, 0})
+	d.addCDNA3InstType(&InstType{"ds_bpermute_b32", 63, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_write_b16", 31, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_write_b16_d16_hi", 85, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_read_u16", 60, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_read_u16_d16_hi", 91, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_ushort", BufferLoadUShort, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_dwordx2", BufferLoadDWordX2, FormatTable[MUBUF], 0, ExeUnitVMem, 64, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_ubyte_d16", BufferLoadUByteD16, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_ubyte_d16_hi", BufferLoadUByteD16Hi, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_store_dword", BufferStoreDWord, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_store_dwordx2", BufferStoreDWordX2, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_store_dwordx4", BufferStoreDWordX4, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_short_d16", BufferLoadShortD16, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_short_d16_hi", BufferLoadShortD16Hi, FormatTable[MUBUF], 0, ExeUnitVMem, 32, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_load_dwordx4", BufferLoadDWordX4, FormatTable[MUBUF], 0, ExeUnitVMem, 128, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_store_byte", BufferStoreByte, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{
+		"buffer_store_short", BufferStoreShort, FormatTable[MUBUF], 0, ExeUnitVMem, 0, 32, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_cvt_u32_f64", 21, FormatTable[VOP1], 0, ExeUnitVALU, 32, 64, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_add_u32_e64", 308, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0})
 	// These gfx942 encodings reuse opcodes with different GCN3 semantics.
 	d.addCDNA3InstType(&InstType{"v_fmac_f64_e32", 4, FormatTable[VOP2], 0, ExeUnitVALU, 64, 64, 64, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_cvt_f64_u32", 22, FormatTable[VOP1], 0, ExeUnitVALU, 64, 32, 0, 0, 0})

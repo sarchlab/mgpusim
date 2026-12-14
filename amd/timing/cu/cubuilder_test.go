@@ -140,5 +140,15 @@ var _ = Describe("Builder", func() {
 		}).To(PanicWith(ContainSubstring("divides the cache line size")))
 		// Line fetch keeps its capacity rule.
 		Expect(build("GPU.CU[5]", 0, 100, 0)).NotTo(Panic())
+		// The wait of an indirect jump holds a block request.
+		jump := func(name string, block, cycles int) func() {
+			spec := DefaultSpec()
+			spec.InstBlockByteSize, spec.InstBufByteSize = block, 2*max(block, 128)
+			spec.IndirectJumpFetchCycles = cycles
+			return func() { MakeBuilder().WithSpec(spec).WithSimulation(reg).Build(name) }
+		}
+		Expect(jump("GPU.CU[10]", 0, 4)).To(PanicWith(ContainSubstring("IndirectJumpFetchCycles")))
+		Expect(jump("GPU.CU[11]", 32, -1)).To(PanicWith(ContainSubstring("IndirectJumpFetchCycles")))
+		Expect(jump("GPU.CU[12]", 32, 4)).NotTo(Panic())
 	})
 })

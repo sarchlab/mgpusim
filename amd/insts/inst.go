@@ -60,6 +60,10 @@ type Inst struct {
 	OpSelHi             int // VOP3P: bits 59-60 for packed instructions
 	Offset0             uint32
 	Offset1             uint32
+	SC1                 bool // gfx942 FLAT scope high bit
+	BufferLDS           bool // gfx942 BUFFER_LOAD_DWORD writes LDS at M0 + 4*lane
+	BufferOffen         bool // MUBUF vector byte offset instead of index
+	NonTemporal         bool // gfx942 vector-memory NT policy hint
 	SystemLevelCoherent bool
 	GlobalLevelCoherent bool
 	TextureFailEnable   bool
@@ -69,7 +73,12 @@ type Inst struct {
 	VMCNT               int
 	LKGMCNT             int
 
-	//Fields for SDWA extensions
+	DPPControl  uint16
+	DPPRowMask  uint8
+	DPPBankMask uint8 // nonzero for supported DPP operations
+	DPPBound    bool
+
+	// Fields for SDWA extensions
 	IsSdwa    bool
 	DstSel    SDWASelect
 	DstUnused SDWAUnused
@@ -89,7 +98,7 @@ type Inst struct {
 // taken from a register, as S_SETPC_B64 does, instead of at an offset from the
 // next instruction.
 func (i *Inst) AssignsPC() bool {
-	return i.FormatType == SOP1 && i.Opcode == 29
+	return i.FormatType == SOP1 && (i.Opcode == 29 || i.Opcode == 30)
 }
 
 // NewInst creates a zero-filled instruction

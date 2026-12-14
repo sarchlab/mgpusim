@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -159,6 +160,57 @@ func TestCoalescingPenaltyCountsWithoutOtherProgress(t *testing.T) {
 	}
 	if f.unit.state().Stall != 0 || len(f.unit.state().Waiting) != 0 {
 		t.Fatal("coalescing penalty stranded a request")
+	}
+}
+
+func TestDwordCoalescingAtL1(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		opcode  byte
+		wantTag bool
+	}{
+		{"legacy-dword", false, 20, false},
+		{"dword", true, 20, true},
+		{"byte", true, 16, false},
+		{"two-dwords", true, 21, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := vmuTimingSpec(2, 2, 8, 32)
+			spec.DwordCoalescingAtL1 = tc.enabled
+			f := newVMUFixture(t, spec)
+			w := f.flatWave()
+			w.setTestInst(lifecycleInstruction(t, f.c, []byte{0, 0, tc.opcode << 2, 0xdc, 0, 0, 0, 0}))
+			w.SetEXEC(1 << 3)
+			f.useCoalescedRead(w, f.c.comp.NewID())
+			f.unit.coalescer.(*fakeCoalescer).toReturn[0].laneInfo = []vectorMemAccessLaneInfo{
+				{laneID: 3, reg: insts.VReg(0), regCount: 1},
+			}
+			if !f.unit.executeVectorLoad(w) {
+				t.Fatal("load was not admitted")
+			}
+			access := f.unit.state().Waiting[0]
+			check := func(f *vmuFixture) {
+				t.Helper()
+				for _, a := range []VectorAccessState{f.unit.state().Waiting[0], f.c.vectorTransactionByID(access.Read.ID)} {
+					if a.L1TagTiming != tc.wantTag || (f.unit.computeCoalescingPenalty(a) == 0) != tc.wantTag {
+						t.Fatalf("opcode %d: tag timing %t, CU penalty %d", tc.opcode, a.L1TagTiming, f.unit.computeCoalescingPenalty(a))
+					}
+				}
+			}
+			check(f)
+			if tc.wantTag {
+				path := filepath.Join(t.TempDir(), "admitted.tar.gz")
+				if err := f.simulation.SaveCheckpoint(path); err != nil {
+					t.Fatal(err)
+				}
+				restored := newVMUFixture(t, spec)
+				if err := restored.simulation.LoadCheckpoint(path); err != nil {
+					t.Fatal(err)
+				}
+				check(restored)
+			}
+		})
 	}
 }
 

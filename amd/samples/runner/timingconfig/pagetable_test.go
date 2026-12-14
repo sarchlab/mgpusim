@@ -16,6 +16,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/hooking"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 )
 
 type pteTraffic struct {
@@ -150,6 +151,8 @@ func componentPageBits(c any) (uint64, bool) {
 		return uint64(c.Spec.Log2PageSize), true
 	case *tlb.Comp:
 		return c.Spec.Log2PageSize, true
+	case *vectorat.Comp:
+		return c.Spec.Log2PageSize, true
 	case *addresstranslator.Comp:
 		return c.Spec.Log2PageSize, true
 	case *mmu.Comp:
@@ -201,7 +204,11 @@ func TestRemotePTEUsesOrdinaryL2AfterWalkCache(t *testing.T) {
 		t.Run(gpu.name, func(t *testing.T) {
 			p := buildMigrationPlatform(t, gpu.name, defaultPlatform)
 			walker := p.walkers["GPU[2].GMMU"]
-			h := &walkerBankTraffic{t: t, mapper: p.rdmas["GPU[2].RDMA"].Spec.LocalModules,
+			mapper := p.rdmas["GPU[2].RDMA"].Spec.LocalModules
+			if gpu.name == "mi300x" {
+				mapper = walker.Spec.Memory
+			}
+			h := &walkerBankTraffic{t: t, mapper: mapper,
 				pending: make(map[uint64]messaging.RemotePort)}
 			walker.Ports.Memory.AcceptHook(h)
 			io := &pteTraffic{}
@@ -234,5 +241,34 @@ func TestRemotePTEUsesOrdinaryL2AfterWalkCache(t *testing.T) {
 					io.reads-beforeIO, h.reads-before, len(h.pending))
 			}
 		})
+	}
+}
+
+func TestMI300XVectorChaseFourGiBAllocation(t *testing.T) {
+	const size = 4 * mem.GB
+	p := buildMigrationPlatform(t, "mi300x", func(b Builder) Builder {
+		return b.WithNumGPUs(1).WithMI300XMemoryBytes(2 * size)
+	})
+	rt := p.driver.Resources.Runtime
+	ctx := rt.Init()
+	queue := rt.CreateCommandQueue(ctx)
+	pid := rt.QueuePID(queue)
+	host := rt.AllocateHostBuffer(queue, int(size))
+	lastHostPage, ok := p.driver.Resources.PageTable.Find(pid, uint64(host.Address)+size-1)
+	if !ok || rt.DeviceIDByPAddr(lastHostPage.PAddr) != 0 {
+		t.Fatal("4 GiB staging allocation must fit in host memory")
+	}
+	chain := rt.AllocateMemory(ctx, size)
+	result := rt.AllocateMemory(ctx, 512)
+	base, _ := rt.PageTablePool(1)
+	if base != 2*size {
+		t.Fatalf("GPU physical base %#x, want %#x", base, 2*size)
+	}
+	local := p.walkers["GPU[1].GMMU"].Spec.Memory
+	for _, addr := range []uint64{uint64(chain), uint64(chain) + size - 1, uint64(result)} {
+		page, ok := p.driver.Resources.PageTable.Find(pid, addr)
+		if !ok || rt.DeviceIDByPAddr(page.PAddr) != 1 || local.Find(page.PAddr) == local.Fallback {
+			t.Fatalf("virtual address %#x lacks a local GPU mapping: %+v", addr, page)
+		}
 	}
 }

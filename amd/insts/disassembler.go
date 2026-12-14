@@ -20,7 +20,7 @@ func extractBits(number uint32, lo uint8, hi uint8) uint32 {
 }
 
 func extractBit(number uint32, bitPosition uint8) uint32 {
-	return number & uint32(bitPosition)
+	return number >> bitPosition & 1
 }
 
 func (f *Format) retrieveOpcode(firstFourBytes uint32) Opcode {
@@ -65,6 +65,10 @@ func (d *Disassembler) addInstType(info *InstType) {
 // differs from the legacy instruction in the shared table.
 func (d *Disassembler) addCDNA3InstType(info *InstType) {
 	table := d.decodeTables[info.Format.FormatType]
+	if table == nil {
+		table = newDecodeTable()
+		d.decodeTables[info.Format.FormatType] = table
+	}
 	if table.cdna3 == nil {
 		table.cdna3 = make(map[Opcode]*InstType)
 	}
@@ -164,6 +168,15 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
+	if d.IsCDNA3 && src0Value == 250 {
+		return decodeRowDPP(inst, bytes, buf)
+	}
+	if d.IsCDNA3 && src0Value == 249 && inst.Opcode == 8 {
+		return decodeSDWAInt8(inst, bytes, buf)
+	}
+	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
+		return decodeSDWAF16(inst, bytes, buf)
+	}
 
 	inst.Src0, _ = getOperand(uint16(src0Value))
 	if inst.Src0.OperandType == LiteralConstant {
@@ -179,6 +192,12 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 
 	dstValue := extractBits(bytes, 17, 24)
 	switch inst.Opcode {
+	case 82: // v_accvgpr_mov_b32
+		if src0Value < 256 {
+			return fmt.Errorf("expected accumulator source for v_accvgpr_mov_b32")
+		}
+		inst.Dst = NewVRegOperand(int(dstValue), int(dstValue), 1)
+		inst.Src0.Accumulator, inst.Dst.Accumulator = true, true
 	case 2: // v_readfirstlane_b32
 		inst.Dst, _ = getOperand(uint16(dstValue))
 	default:
@@ -240,6 +259,9 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	operandBits := uint16(extractBits(bytes, 0, 8))
+	if d.IsCDNA3 && operandBits == 250 {
+		return decodeRowDPP(inst, bytes, buf)
+	}
 	if operandBits == 249 {
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
@@ -422,7 +444,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	case 23, 36: // v_madmk / v_fmamk: D = S0 * K + S1
 		inst.Imm = true
 		inst.ByteSize += 4
-		inst.Src2 = &Operand{0, LiteralConstant, nil, 0, 0, 0, 0}
+		inst.Src2 = &Operand{OperandType: LiteralConstant}
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
 		}
@@ -431,7 +453,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	case 24, 37: // v_madak / v_fmaak: D = S0 * S1 + K
 		inst.Imm = true
 		inst.ByteSize += 4
-		inst.Src2 = &Operand{0, LiteralConstant, nil, 0, 0, 0, 0}
+		inst.Src2 = &Operand{OperandType: LiteralConstant}
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
 		}
@@ -448,6 +470,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 	if d.IsCDNA3 {
 		inst.Segment = extractBits(bytesLo, 14, 15)
+		inst.SC1 = bytesLo&(1<<25) != 0
 	}
 	// CDNA3 SEG=0 is FLAT, SEG=1 is SCRATCH, and SEG=2 is GLOBAL.
 	// AMD MI300 ISA section 10.1: FLAT has a 12-bit unsigned offset and
@@ -462,16 +485,15 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 		inst.Offset0 = rawOffset
 	}
 
-	if extractBits(bytesLo, 17, 17) != 0 {
-		inst.SystemLevelCoherent = true
-	}
+	policyBit := extractBits(bytesLo, 17, 17) != 0
+	inst.NonTemporal = d.IsCDNA3 && policyBit
+	inst.SystemLevelCoherent = !d.IsCDNA3 && policyBit
 
-	if extractBits(bytesLo, 16, 16) != 0 {
-		inst.GlobalLevelCoherent = true
-	}
-
-	if extractBits(bytesHi, 23, 23) != 0 {
-		inst.TextureFailEnable = true
+	inst.GlobalLevelCoherent = bytesLo&(1<<16) != 0
+	acc := d.IsCDNA3 && bytesHi&(1<<23) != 0
+	inst.TextureFailEnable = !d.IsCDNA3 && bytesHi&(1<<23) != 0
+	if acc && (inst.Segment != 2 || inst.Opcode != 23 || bytesHi>>24 > 252) {
+		return fmt.Errorf("unsupported FLAT accumulator form %#x/%#x", bytesLo, bytesHi)
 	}
 
 	bits := int(extractBits(bytesHi, 0, 7))
@@ -499,10 +521,22 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 	bits = int(extractBits(bytesHi, 24, 31))
 	inst.Dst = NewVRegOperand(bits, bits, 0)
+	inst.Dst.Accumulator = acc
 	bits = int(extractBits(bytesHi, 8, 15))
 	inst.Data = NewVRegOperand(bits, bits, 0)
 
+	return setFlatOperands(inst)
+}
+
+func setFlatOperands(inst *Inst) error {
 	switch inst.Opcode {
+	case 66, 77:
+		if inst.Segment != 2 {
+			return fmt.Errorf("unsupported atomic segment %d", inst.Segment)
+		}
+		if !inst.GlobalLevelCoherent {
+			inst.Dst = nil
+		}
 	case 21, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93:
 		inst.Data.RegCount = 2
 		inst.Dst.RegCount = 2
@@ -544,7 +578,7 @@ func (d *Disassembler) decodeSMEM(inst *Inst, buf []byte) error {
 	}
 
 	switch inst.Opcode {
-	case 0:
+	case 0, 16, 140:
 		inst.Data.RegCount = 1
 	case 1, 9, 17, 25:
 		inst.Data.RegCount = 2
@@ -579,7 +613,37 @@ func (d *Disassembler) decodeSOPP(inst *Inst, buf []byte) error {
 	return nil
 }
 
+// CDNA3 unsigned equality with a byte selected from src0, a full
+// vector src1 and an explicit SGPR pair destination.
+func decodeSDWACompare(inst *Inst, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("incomplete VOPC SDWA")
+	}
+	lo, hi := binary.LittleEndian.Uint32(buf), binary.LittleEndian.Uint32(buf[4:])
+	dst := int(hi >> 8 & 127)
+	switch inst.Opcode {
+	case 0xaa, 0xad, 0xca, 0xcd:
+	default:
+		return fmt.Errorf("unsupported VOPC SDWA opcode %#x", inst.Opcode)
+	}
+	if hi&0xfffc8000 != 0x06008000 || dst > 100 || dst%2 != 0 {
+		return fmt.Errorf("unsupported VOPC SDWA modifiers %#x", hi)
+	}
+	a, b := int(hi&255), int(lo>>9&255)
+	inst.IsSdwa = true
+	inst.ByteSize = 8
+	inst.Dst = NewSRegOperand(dst, dst, 2)
+	inst.Src0 = NewVRegOperand(a, a, 1)
+	inst.Src1 = NewVRegOperand(b, b, 1)
+	inst.Src0Sel = SDWASelectByte0 << ((hi >> 16 & 3) * 8)
+	inst.Src1Sel = SDWASelectDWord
+	return nil
+}
+
 func (d *Disassembler) decodeVOPC(inst *Inst, buf []byte) error {
+	if d.IsCDNA3 && binary.LittleEndian.Uint32(buf)&511 == 249 {
+		return decodeSDWACompare(inst, buf)
+	}
 	bytes := binary.LittleEndian.Uint32(buf)
 	inst.Src0, _ = getOperand(uint16(extractBits(bytes, 0, 8)))
 	if inst.Src0.OperandType == LiteralConstant {
@@ -691,8 +755,16 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	bytesLo := binary.LittleEndian.Uint32(buf)
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
+	switch inst.Opcode {
+	case 964, 965, 972, 973, 984, 985, 992, 993, 1006, 1011, 1015:
+		return decodeMatrix(inst, bytesLo, bytesHi)
+	case 503: // Unmodified, low-half v_max3_f16.
+		if bytesLo&0xff00 != 0 || bytesHi>>27 != 0 {
+			return fmt.Errorf("unsupported v_max3_f16 modifiers")
+		}
+	}
 	bits := int(extractBits(bytesLo, 0, 7))
-	if inst.Opcode <= 255 {
+	if inst.Opcode <= 255 || inst.Opcode == 649 {
 		inst.Dst, _ = getOperand(uint16(bits))
 	} else {
 		inst.Dst = NewVRegOperand(bits, bits, 0)
@@ -712,9 +784,11 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	if inst.SRC0Width == 64 {
 		inst.Src0.RegCount = 2
 	}
-	inst.Src1, _ = getOperand(uint16(extractBits(bytesHi, 9, 17)))
-	if inst.SRC1Width == 64 {
-		inst.Src1.RegCount = 2
+	if inst.SRC1Width != 0 {
+		inst.Src1, _ = getOperand(uint16(extractBits(bytesHi, 9, 17)))
+		if inst.SRC1Width == 64 {
+			inst.Src1.RegCount = 2
+		}
 	}
 
 	if inst.SRC2Width != 0 {
@@ -728,9 +802,16 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	inst.Neg = int(extractBits(bytesHi, 29, 31))
 	d.parseNeg(inst, inst.Neg)
 
+	decodeOpSel(inst, bytesLo, bytesHi)
+	return nil
+}
+
+func decodeOpSel(inst *Inst, bytesLo, bytesHi uint32) {
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
-	case 910, 929, 930, 944:
+	case 674: // V_CVT_PK_FP8_F32 selects the destination half with OP_SEL[3].
+		inst.OpSel = int(extractBits(bytesLo, 11, 14))
+	case 910, 928, 929, 930, 944:
 		inst.OpSel = int(extractBits(bytesLo, 11, 13))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28)) |
 			(int(extractBits(bytesLo, 14, 14)) << 2)
@@ -738,8 +819,6 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 		inst.OpSel = int(extractBits(bytesLo, 11, 12))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28))
 	}
-
-	return nil
 }
 
 func (d *Disassembler) parseNeg(inst *Inst, neg int) {
@@ -807,6 +886,23 @@ func (d *Disassembler) decodeSOP1(inst *Inst, buf []byte) error {
 
 func (d *Disassembler) decodeSOPK(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
+	if d.IsCDNA3 && inst.Opcode == 20 {
+		// S_SETREG_IMM32_B32 has a second dword and no SGPR destination.
+		// Only HW_REG_MODE.FP16_OVFL, used by the FP8 packer, is modeled.
+		inst.ByteSize = 8
+		if len(buf) < inst.ByteSize {
+			return errors.New("incomplete s_setreg_imm32_b32")
+		}
+		value := binary.LittleEndian.Uint32(buf[4:])
+		if bytes != 0xba0005c1 || value > 1 {
+			return &UnsupportedInstError{
+				ByteSize: inst.ByteSize,
+				Reason:   fmt.Sprintf("unsupported s_setreg_imm32_b32 %#x, %#x", bytes, value),
+			}
+		}
+		inst.Src0 = NewIntOperand(0, int64(value))
+		return nil
+	}
 	inst.SImm16 = NewIntOperand(0, int64(extractBits(bytes, 0, 15)))
 	inst.Dst, _ = getOperand(uint16(extractBits(bytes, 16, 22)))
 	return nil
@@ -819,6 +915,10 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 	inst.Offset0 = extractBits(bytesLo, 0, 7)
 	inst.Offset1 = extractBits(bytesLo, 8, 15)
 	d.combineDSOffsets(inst)
+	// gfx942 offsets >= 0xc000 select rotate or FFT, not a quad swizzle.
+	if d.IsCDNA3 && inst.Opcode == 61 && inst.Offset0 >= 0xc000 {
+		return fmt.Errorf("unsupported DS_SWIZZLE_B32 rotate or FFT offset %#x", inst.Offset0)
+	}
 
 	gdsBit := extractBit(bytesLo, 16)
 	if gdsBit != 0 {
@@ -845,7 +945,20 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 		inst.Dst = NewVRegOperand(dstBits, dstBits, 1)
 		d.setRegCountFromWidth(inst.Dst, inst.DSTWidth)
 	}
-
+	if d.IsCDNA3 && extractBit(bytesLo, 25) != 0 {
+		switch inst.Opcode {
+		case 54, 58, 120, 255:
+			inst.Dst.Accumulator = true
+		case 0, 21:
+			inst.Data.Accumulator = true
+		case 79:
+			inst.Data.Accumulator, inst.Data1.Accumulator = true, true
+		case 48:
+			inst.Dst.Accumulator = true
+			inst.Data.Accumulator = true
+			inst.Data1.Accumulator = true
+		}
+	}
 	return nil
 }
 
@@ -904,6 +1017,8 @@ func (d *Disassembler) Decode(buf []byte) (*Inst, error) {
 		err = d.decodeVOP2(inst, buf)
 	case VOP1:
 		err = d.decodeVOP1(inst, buf)
+	case MUBUF:
+		err = decodeBuffer(inst, buf)
 	case FLAT:
 		err = d.decodeFLAT(inst, buf)
 	case SOPP:
@@ -1090,4 +1205,52 @@ func (d *Disassembler) initFormatList() {
 		func(i, j int) bool {
 			return d.formatList[i].Mask > d.formatList[j].Mask
 		})
+}
+
+func decodeSDWAInt8(inst *Inst, bytes uint32, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("incomplete V_CVT_I32_F32 SDWA")
+	}
+	ext := binary.LittleEndian.Uint32(buf[4:])
+	if ext & ^uint32(0x3ff) != 0x60000 {
+		return fmt.Errorf("unsupported V_CVT_I32_F32 SDWA modifiers %#x", ext)
+	}
+	inst.IsSdwa = true
+	inst.ByteSize = 8
+	inst.Src0Sel = SDWASelectDWord
+	inst.DstSel = SDWASelectByte0 << ((ext >> 8 & 3) * 8)
+	inst.DstUnused = SDWAUnusedPad
+	inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
+	inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
+	return nil
+}
+
+func decodeSDWAF16(inst *Inst, bytes uint32, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("no enough bytes")
+	}
+	ext := binary.LittleEndian.Uint32(buf[4:])
+	// The half-precision operand selects either word. The other uses a full dword.
+	src, dst := ext>>16&7, ext>>8&7
+	unused := ext >> 11 & 3
+	if inst.Opcode == 11 {
+		src, dst = dst, src
+	}
+	if ext&0xfff8e000 != 0 || src != 6 || dst < 4 || dst > 5 || unused > 2 {
+		return fmt.Errorf("unsupported f16 conversion SDWA modifiers %#x", ext)
+	}
+	inst.ByteSize = 8
+	inst.IsSdwa = true
+	inst.Src0Sel = SDWASelectDWord
+	inst.DstSel = SDWASelectWord0
+	if dst == 5 {
+		inst.DstSel = SDWASelectWord1
+	}
+	if inst.Opcode == 11 {
+		inst.Src0Sel, inst.DstSel = inst.DstSel, inst.Src0Sel
+	}
+	inst.DstUnused = SDWAUnused(unused)
+	inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
+	inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
+	return nil
 }

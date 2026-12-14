@@ -1,0 +1,16 @@
+{
+  "exe_sha256": "11d26d57065685b432a96a80c752318acda615cace22eec32c4fe10aedce5c95",
+  "compiler_record": "HIP version: 7.17.26434-0000000\nAMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /opt/rocm/core-10.2/lib/llvm/bin\nConfiguration file: /opt/rocm/core-10.2/lib/llvm/bin/clang++.cfg\n",
+  "embedded": {
+    "h2d_prepare": {
+      "size": 4312,
+      "sha256": "aaaeb4ec682e8d880234a175beb6adecb2c753c6d3408f6d79108a2e3e353546",
+      "ELF_section_index": 25
+    },
+    "global_memory_read": {
+      "size": 4328,
+      "sha256": "75ddb2664eba081f0ac3c67a00bf942ecb85f7c6e5a789b22f72da71d2c695d9",
+      "ELF_section_index": 25
+    }
+  }
+}

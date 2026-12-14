@@ -113,12 +113,12 @@ func prepareTimingCheckpoint(t *testing.T, a arch.Type, path string) {
 		}
 		for _, c := range s.Components() {
 			if comp, ok := c.(*cu.Comp); ok {
-				if len(comp.State.Vector) > 0 {
+				if count := len(comp.State.Vector) + comp.State.Texture.InFlight; count > 0 {
 					reached = true
 					t.Logf(
 						"checkpoint at %d ps with %d vector memory accesses in flight",
 						e.CurrentTime(),
-						len(comp.State.Vector),
+						count,
 					)
 					break
 				}

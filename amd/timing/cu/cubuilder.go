@@ -111,6 +111,9 @@ func (b *Builder) validateBlockFetch() {
 	if block < 0 || b.spec.InstBlockFetchCycles < 0 || b.spec.InstPrefetchLines < 0 {
 		panic("cu: InstBlockByteSize, InstBlockFetchCycles, and InstPrefetchLines must be non-negative")
 	}
+	if b.spec.IndirectJumpFetchCycles < 0 || (block == 0 && b.spec.IndirectJumpFetchCycles != 0) {
+		panic("cu: IndirectJumpFetchCycles must be non-negative and requires InstBlockByteSize")
+	}
 	if b.spec.InstPrefetchLines > 0 && b.spec.InstPrefetchMem == "" {
 		panic("cu: InstPrefetchLines requires InstPrefetchMem")
 	}
@@ -151,6 +154,7 @@ func (b *Builder) equipScheduler(cu *ComputeUnit) {
 	issueArbitor := NewIssueArbiter(cu)
 	issueArbitor.scoreboardEnabled = b.spec.RegisterScoreboard
 	issueArbitor.rotation = b.spec.IssueRotation
+	issueArbitor.fairVectorMem = b.spec.Texture.FairIssue
 	scheduler := NewScheduler(cu, fetchArbitor, issueArbitor)
 	scheduler.scoreboardEnabled = b.spec.RegisterScoreboard
 	scheduler.uniformVALUCycles = b.spec.UniformVALUCycles
@@ -222,17 +226,25 @@ func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 	vectorMemDecoder.index = 3
 	cu.VectorMemDecoder = vectorMemDecoder
 
+	vectorLine := b.spec.Log2VectorCachelineSize
+	if vectorLine == 0 {
+		vectorLine = b.spec.Log2CachelineSize
+	}
 	coalescer := &defaultCoalescer{
 		ids:               cu.comp,
-		log2CacheLineSize: b.spec.Log2CachelineSize,
+		log2CacheLineSize: vectorLine,
 	}
-	vectorMemoryUnit := NewVectorMemoryUnit(cu, coalescer)
-	vectorMemoryUnit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
-	vectorMemoryUnit.sharedAperture = b.resources.ALU.ArchName() == "CDNA3"
-	cu.VectorMemUnit = vectorMemoryUnit
+	if b.spec.Texture.enabled() {
+		cu.VectorMemUnit = &textureUnit{cu: cu, addresses: *coalescer}
+	} else {
+		unit := NewVectorMemoryUnit(cu, coalescer)
+		unit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
+		unit.sharedAperture = b.resources.ALU.ArchName() == "CDNA3"
+		cu.VectorMemUnit = unit
+	}
 
 	for i := 0; i < b.spec.SIMDCount; i++ {
-		vectorMemDecoder.AddExecutionUnit(vectorMemoryUnit)
+		vectorMemDecoder.AddExecutionUnit(cu.VectorMemUnit)
 	}
 }
 

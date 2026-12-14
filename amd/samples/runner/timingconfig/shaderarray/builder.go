@@ -7,6 +7,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache"
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/rob"
 	"github.com/sarchlab/akita/v5/mem/vm/addresstranslator"
@@ -16,9 +17,14 @@ import (
 	directconnection "github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
+	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 )
 
 // Port buffer sizes. The CU port sizes mirror the v4 CU builder; the other
@@ -31,7 +37,8 @@ const (
 	cuScalarMemBufSize = 32
 	cuVectorMemBufSize = 64
 
-	ctrlPortBufSize = 1
+	vectorROBRequestDepth = 2
+	ctrlPortBufSize       = 1
 )
 
 // ShaderArray is the externally visible handle of a built shader array. It
@@ -42,32 +49,62 @@ type ShaderArray struct {
 
 	CUs []*cu.Comp
 
-	L1VROBs   []*rob.Comp
-	L1VATs    []*addresstranslator.Comp
-	L1VCaches []*writethroughcache.Comp
-	L1VTLBs   []*tlb.Comp
+	L1VROBs       []*rob.Comp
+	L1VBatchROBs  []*vectorrob.Comp
+	L1VATs        []*addresstranslator.Comp
+	L1VBatchATs   []*vectorat.Comp
+	L1VCaches     []*writethroughcache.Comp
+	TextureCaches []*vectorcache.Comp
+	L1VTLBs       []*tlb.Comp
 
 	L1SROB   *rob.Comp
 	L1SAT    *addresstranslator.Comp
 	L1SCache *writethroughcache.Comp
 	L1STLB   *tlb.Comp
 
-	L1IROB   *rob.Comp
-	L1IAT    *addresstranslator.Comp
-	L1ICache *writethroughcache.Comp
-	L1ITLB   *tlb.Comp
+	L1IROB *rob.Comp
+	L1IAT  *addresstranslator.Comp
+	// L1ICache is the instruction cache, unless the builder was given an
+	// instruction cache of its own (WithInstructionCache): then InstCache is.
+	L1ICache  *writethroughcache.Comp
+	InstCache *instcache.Comp
+	L1ITLB    *tlb.Comp
+}
+
+// InstructionCachePorts returns the Top, Bottom and Control ports of the
+// instruction cache.
+func (sa *ShaderArray) InstructionCachePorts() (top, bottom, control messaging.Port) {
+	if sa.InstCache != nil {
+		p := sa.InstCache.Ports
+		return p.Top, p.Bottom, p.Control
+	}
+	p := sa.L1ICache.Ports
+
+	return p.Top, p.Bottom, p.Control
+}
+
+// VectorCachePorts returns the selected vector cache's Top, Bottom and Control ports.
+func (sa *ShaderArray) VectorCachePorts(i int) (top, bottom, control messaging.Port) {
+	if len(sa.TextureCaches) > 0 {
+		p := sa.TextureCaches[i].Ports
+		return p.Top, p.Bottom, p.Control
+	}
+	p := sa.L1VCaches[i].Ports
+	return p.Top, p.Bottom, p.Control
 }
 
 // Builder builds a shader array.
 type Builder struct {
-	sampler    *sampling.SampledEngine
-	simulation *simulation.Simulation
+	coherentScalar messaging.RemotePort
+	sampler        *sampling.SampledEngine
+	simulation     *simulation.Simulation
 
 	gpuID                     uint64
 	name                      string
 	numCUs                    int
 	freq                      timing.Freq
 	log2CacheLineSize         uint64
+	log2VectorCacheLineSize   uint64
 	log2PageSize              uint64
 	wfPoolSize                int
 	vgprCount                 []int
@@ -76,20 +113,35 @@ type Builder struct {
 	vecMemTransPipelineStages int
 	vecMemTransPipelineWidth  int
 	cuMemPipelineBufferSize   int
+	l1vSetIndexing            cache.SetIndexing
+	l1vNumWays                int
+	l1vTLBSets, l1vTLBWays    int
 	l1vCacheSize              uint64
 	l1vBankLatency            int
+	l1vReadSlots, l1vMSHRs    int
+	l1vStoreTarget            messaging.RemotePort
+	l1vThroughMemory          mem.AddressMapper
+	l1vThroughEntries         int
+	l1vTagBanks               cache.TagBanks
+	l1vTagWindow              int
+	l1vTagCapacity            int
 	memPipelineBufferSize     int
 	maxCoalescingPenalty      int
+	texture                   cu.TextureSpec
 	registerScoreboard        bool
 	issueRotation             bool
 	valuIssueOverlap          bool
 	uniformVALUCycles         bool
 	sccToBranchCycles         int
+	indirectJumpFetchCycles   int
 	instBlockByteSize         int
 	instBlocks                int
 	instBlockFetchCycles      int
 	instPrefetchLines         int
+	l1iCacheSize              uint64
+	l1iNumWays                int
 	l1iBankLatency            int
+	instCache                 *instcache.Spec
 	l1AddressMapper           *mem.AddressMapper
 	l1TLBAddressMapper        *mem.AddressMapper
 	aluBuilder                func() emu.ALU
@@ -106,10 +158,18 @@ func (b Builder) WithSampler(s *sampling.SampledEngine) Builder { b.sampler = s;
 // MakeBuilder creates a new builder.
 func MakeBuilder() Builder {
 	return Builder{
-		numCUs:            4,
-		freq:              1 * timing.GHz,
-		log2CacheLineSize: 6,
-		log2PageSize:      12,
+		numCUs:                  4,
+		freq:                    1 * timing.GHz,
+		log2CacheLineSize:       6,
+		log2VectorCacheLineSize: 6,
+		l1vNumWays:              4,
+		l1vReadSlots:            128,
+		l1vMSHRs:                128,
+		l1vTLBSets:              4,
+		l1vTLBWays:              64,
+		l1iCacheSize:            32 * mem.KB,
+		l1iNumWays:              4,
+		log2PageSize:            12,
 	}
 }
 
@@ -140,6 +200,13 @@ func (b Builder) WithFreq(freq timing.Freq) Builder {
 // WithLog2CacheLineSize sets the log2 cache line size to use.
 func (b Builder) WithLog2CacheLineSize(log2CacheLineSize uint64) Builder {
 	b.log2CacheLineSize = log2CacheLineSize
+	b.log2VectorCacheLineSize = log2CacheLineSize
+	return b
+}
+
+// WithLog2VectorCacheLineSize sets the line size of both the coalescer and L1V.
+func (b Builder) WithLog2VectorCacheLineSize(size uint64) Builder {
+	b.log2VectorCacheLineSize = size
 	return b
 }
 
@@ -232,9 +299,63 @@ func (b Builder) WithCUMemPipelineBufferSize(n int) Builder {
 	return b
 }
 
+// WithL1VTLBGeometry sets the number of sets and ways in each vector L1 TLB.
+func (b Builder) WithL1VTLBGeometry(sets, ways int) Builder {
+	if sets < 1 || ways < 1 {
+		panic("invalid vector L1 TLB geometry")
+	}
+	b.l1vTLBSets, b.l1vTLBWays = sets, ways
+	return b
+}
+
+// WithL1VSetIndexing selects how vector L1 maps a cache line to a set.
+func (b Builder) WithL1VSetIndexing(indexing cache.SetIndexing) Builder {
+	b.l1vSetIndexing = indexing
+	return b
+}
+
+// WithL1VNumWays sets the associativity of each vector L1 cache.
+func (b Builder) WithL1VNumWays(ways int) Builder {
+	if ways <= 0 {
+		panic("nonpositive L1V associativity")
+	}
+	b.l1vNumWays = ways
+	return b
+}
+
 // WithL1VCacheSize sets the L1V cache size per CU in bytes.
 func (b Builder) WithL1VCacheSize(size uint64) Builder {
 	b.l1vCacheSize = size
+	return b
+}
+
+// WithL1VTagBanks configures vector directory lookup and input arbitration.
+// Enabled tag banks take over the CU coalescing timing for single-dword reads.
+func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Builder {
+	b.l1vTagBanks = banks
+	b.l1vTagWindow = window
+	b.l1vTagCapacity = capacity
+	return b
+}
+
+// WithL1VThroughMemory connects device-scope stores to shared memory.
+func (b Builder) WithL1VThroughMemory(dst mem.AddressMapper, entries int) Builder {
+	b.l1vThroughMemory, b.l1vThroughEntries = dst, entries
+	return b
+}
+
+// WithL1VStoreTarget routes gathered store sectors through a common link.
+func (b Builder) WithL1VStoreTarget(target messaging.RemotePort) Builder {
+	b.l1vStoreTarget = target
+	return b
+}
+
+// WithL1VReadCapacity sets the vector request slots and outstanding line fills.
+func (b Builder) WithL1VReadCapacity(slots, fills int) Builder {
+	if slots < 1 || fills < 1 {
+		panic("nonpositive vector cache capacity")
+	}
+	b.l1vReadSlots, b.l1vMSHRs = slots, fills
 	return b
 }
 
@@ -249,6 +370,12 @@ func (b Builder) WithL1VBankLatency(latency int) Builder {
 // memory transactions, improving throughput for bandwidth-limited workloads.
 func (b Builder) WithMemPipelineBufferSize(size int) Builder {
 	b.memPipelineBufferSize = size
+	return b
+}
+
+// WithTexture configures the CU TA/TD pipelines and the matching vector ROB.
+func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
+	b.texture = spec
 	return b
 }
 
@@ -294,6 +421,14 @@ func (b Builder) WithSCCToBranchCycles(n int) Builder {
 	return b
 }
 
+// WithIndirectJumpFetchCycles sets the number of cycles an indirect jump waits
+// after its redirect before its target block is requested. It requires
+// WithInstBlockFetch.
+func (b Builder) WithIndirectJumpFetchCycles(n int) Builder {
+	b.indirectJumpFetchCycles = n
+	return b
+}
+
 // WithInstBlockFetch makes each wavefront fetch its instructions in blocks of
 // blockBytes, into an instruction buffer of the given number of blocks, with
 // at least the given number of cycles between two block requests.
@@ -309,6 +444,25 @@ func (b Builder) WithInstBlockFetch(blockBytes, blocks, cycles int) Builder {
 // WithInstBlockFetch.
 func (b Builder) WithInstPrefetchLines(n int) Builder {
 	b.instPrefetchLines = n
+	return b
+}
+
+// WithL1IGeometry sets the byte capacity and associativity of the shared instruction cache.
+func (b Builder) WithL1IGeometry(bytes uint64, ways int) Builder {
+	if ways <= 0 || bytes == 0 {
+		panic("invalid L1I geometry")
+	}
+	b.l1iCacheSize, b.l1iNumWays = bytes, ways
+	return b
+}
+
+// WithInstructionCache replaces the L1 instruction cache with an
+// instcache.Comp of the given configuration, which holds its lines in its own
+// organization and reads ahead by itself. Its Freq and Bottom are set by the
+// builder. It excludes WithInstPrefetchLines: the compute units then request
+// only the blocks they execute.
+func (b Builder) WithInstructionCache(spec instcache.Spec) Builder {
+	b.instCache = &spec
 	return b
 }
 
@@ -337,9 +491,16 @@ func (b *Builder) buildPort(
 	name string,
 	bufSize int,
 ) messaging.Port {
+	return b.buildDirectionalPort(comp, name, bufSize, bufSize)
+}
+
+func (b *Builder) buildDirectionalPort(
+	comp interface{ BindPort(string, messaging.Port) },
+	name string, incoming, outgoing int,
+) messaging.Port {
 	port := twowaybuffered.MakeBuilder().
 		WithSimulation(b.simulation).
-		WithSpec(twowaybuffered.Spec{IncomingCapacity: bufSize, OutgoingCapacity: bufSize}).
+		WithSpec(twowaybuffered.Spec{IncomingCapacity: incoming, OutgoingCapacity: outgoing}).
 		Build()
 	comp.BindPort(name, port)
 
@@ -377,23 +538,28 @@ func (b *Builder) connectComponents() {
 func (b *Builder) connectVectorMem() {
 	for i := range b.numCUs {
 		cuComp := b.sa.CUs[i]
-		robComp := b.sa.L1VROBs[i]
-		atComp := b.sa.L1VATs[i]
+		robTop, robBottom := b.vectorROBPorts(i)
+		atTop, atBottom, atTranslation := b.vectorATPorts(i)
 		tlbComp := b.sa.L1VTLBs[i]
-		l1v := b.sa.L1VCaches[i]
+		l1v, _, _ := b.sa.VectorCachePorts(i)
+
+		vectorPort := cuComp.Ports.VectorMem
+		if len(cuComp.Ports.VectorBatch) != 0 {
+			vectorPort = cuComp.Ports.VectorBatch[0]
+		}
+		b.connectWithDirectConnection(vectorPort, robTop)
+		if b.texture.StorePairEntries > 0 {
+			b.connectWithDirectConnection(cuComp.Ports.StoreData[0], b.sa.L1VBatchATs[i].Ports.StoreData[0])
+		}
 
 		b.connectWithDirectConnection(
-			cuComp.Ports.VectorMem,
-			robComp.Ports.Top)
+			robBottom, atTop)
 
 		b.connectWithDirectConnection(
-			robComp.Ports.Bottom, atComp.Ports.Top)
+			atTranslation, tlbComp.Ports.Top)
 
 		b.connectWithDirectConnection(
-			atComp.Ports.Translation, tlbComp.Ports.Top)
-
-		b.connectWithDirectConnection(
-			l1v.Ports.Top, atComp.Ports.Bottom)
+			l1v, atBottom)
 	}
 }
 
@@ -425,17 +591,17 @@ func (b *Builder) connectInstMem() {
 	robComp := b.sa.L1IROB
 	atComp := b.sa.L1IAT
 	tlbComp := b.sa.L1ITLB
-	l1i := b.sa.L1ICache
+	l1iTopPort, l1iBottomPort, _ := b.sa.InstructionCachePorts()
 
 	// Instruction prefetches go to the L1I directly: their responses are
 	// dropped, so they do not wait in the reorder buffer behind fetches.
-	l1iTop := []messaging.Port{robComp.Ports.Bottom, l1i.Ports.Top}
+	l1iTop := []messaging.Port{robComp.Ports.Bottom, l1iTopPort}
 	for _, cuComp := range b.sa.CUs {
 		l1iTop = append(l1iTop, cuComp.Ports.InstPrefetch...)
 	}
 	b.connectWithDirectConnection(l1iTop...)
 	b.connectWithDirectConnection(
-		l1i.Ports.Bottom, atComp.Ports.Top)
+		l1iBottomPort, atComp.Ports.Top)
 	b.connectWithDirectConnection(
 		atComp.Ports.Translation, tlbComp.Ports.Top)
 
@@ -465,6 +631,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec := cu.DefaultSpec()
 	spec.Freq = b.freq
 	spec.Log2CachelineSize = b.log2CacheLineSize
+	spec.Log2VectorCachelineSize = b.log2VectorCacheLineSize
 
 	if b.wfPoolSize > 0 {
 		spec.WfPoolSize = b.wfPoolSize
@@ -498,6 +665,8 @@ func (b *Builder) cuSpec() cu.Spec {
 		spec.MaxCoalescingPenalty = b.maxCoalescingPenalty
 	}
 
+	spec.Texture = b.texture
+	spec.DwordCoalescingAtL1 = b.l1vTagBanks.Enabled()
 	spec.RegisterScoreboard = b.registerScoreboard
 	spec.IssueRotation = b.issueRotation
 	spec.VALUIssueOverlap = b.valuIssueOverlap
@@ -507,6 +676,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	// example, is rejected there rather than quietly dropped here.
 	spec.InstBlockByteSize = b.instBlockByteSize
 	spec.InstBlockFetchCycles = b.instBlockFetchCycles
+	spec.IndirectJumpFetchCycles = b.indirectJumpFetchCycles
 	spec.InstPrefetchLines = b.instPrefetchLines
 	if b.instBlockByteSize > 0 {
 		spec.InstBufByteSize = b.instBlockByteSize * b.instBlocks
@@ -519,14 +689,20 @@ func (b *Builder) buildCUs() {
 	spec := b.cuSpec()
 	spec.InstMem = b.sa.L1IROB.Ports.Top.AsRemote()
 	if spec.InstPrefetchLines > 0 {
-		spec.InstPrefetchMem = b.sa.L1ICache.Ports.Top.AsRemote()
+		top, _, _ := b.sa.InstructionCachePorts()
+		spec.InstPrefetchMem = top.AsRemote()
 	}
 	spec.ScalarMem = b.sa.L1SROB.Ports.Top.AsRemote()
+	spec.CoherentScalar = b.coherentScalar
 
 	for i := 0; i < b.numCUs; i++ {
 		cuName := fmt.Sprintf("%s.CU[%d]", b.name, i)
 
-		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VROBs[i].Ports.Top.AsRemote()}}
+		robTop, _ := b.vectorROBPorts(i)
+		spec.VectorMemModules = mem.AddressMapper{Destinations: []messaging.RemotePort{robTop.AsRemote()}}
+		if b.texture.StorePairEntries > 0 {
+			spec.StoreDataTarget = b.sa.L1VBatchATs[i].Ports.StoreData[0].AsRemote()
+		}
 		resources := cu.Resources{Sampler: b.sampler}
 		if b.aluBuilder != nil {
 			resources.ALU = b.aluBuilder()
@@ -547,8 +723,17 @@ func (b *Builder) buildCUs() {
 			b.buildPort(computeUnit, cu.InstPrefetchPortName, cuInstMemBufSize)
 		}
 		b.buildPort(computeUnit, cu.ScalarMemPortName, cuScalarMemBufSize)
+		if spec.CoherentScalar != "" {
+			b.buildPort(computeUnit, "CoherentScalar[0]", cuScalarMemBufSize)
+		}
 		b.buildPort(computeUnit, cu.VectorMemPortName, cuVectorMemBufSize)
+		if b.texture != (cu.TextureSpec{}) {
+			computeUnit.BindPort(cu.VectorBatchPortName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
+		}
 
+		if b.texture.StorePairEntries > 0 {
+			b.buildPort(computeUnit, "StoreData[0]", 1)
+		}
 		b.sa.CUs = append(b.sa.CUs, computeUnit)
 	}
 }
@@ -575,9 +760,30 @@ func (b *Builder) buildROB(
 	return robComp
 }
 
+func (b *Builder) vectorROBPorts(i int) (messaging.Port, messaging.Port) {
+	if len(b.sa.L1VBatchROBs) != 0 {
+		ports := b.sa.L1VBatchROBs[i].Ports
+		return ports.Top, ports.Bottom
+	}
+	ports := b.sa.L1VROBs[i].Ports
+	return ports.Top, ports.Bottom
+}
+
 func (b *Builder) buildL1VReorderBuffers() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VROB[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			spec := vectorrob.DefaultSpec()
+			spec.Freq, spec.BufferSize, spec.NumReqPerCycle = b.freq, 512, b.texture.BatchWidth
+			spec.Bottom = b.sa.L1VBatchATs[i].Ports.Top.AsRemote()
+			r := modeling.MakeBuilder[*vectorrob.Comp](spec).WithSimulation(b.simulation).Build(name)
+			replyDepth := 2 * spec.NumReqPerCycle
+			b.buildDirectionalPort(r, "Top", vectorROBRequestDepth, replyDepth)
+			b.buildDirectionalPort(r, "Bottom", replyDepth, vectorROBRequestDepth)
+			b.buildPort(r, "Control", ctrlPortBufSize)
+			b.sa.L1VBatchROBs = append(b.sa.L1VBatchROBs, r)
+			continue
+		}
 		robComp := b.buildROB(name, 512, 32,
 			b.sa.L1VATs[i].Ports.Top.AsRemote())
 		b.sa.L1VROBs = append(b.sa.L1VROBs, robComp)
@@ -609,9 +815,57 @@ func (b *Builder) buildAT(
 	return at
 }
 
+func (b *Builder) vectorATPorts(i int) (messaging.Port, messaging.Port, messaging.Port) {
+	if len(b.sa.L1VBatchATs) > 0 {
+		p := b.sa.L1VBatchATs[i].Ports
+		return p.Top, p.Bottom, p.Translation
+	}
+	p := b.sa.L1VATs[i].Ports
+	return p.Top, p.Bottom, p.Translation
+}
+
+// A store payload meets its address at the L1 data banks: the AT-to-L1 link,
+// the directory, and the bank latency with its queue cycle after translation.
+func (b *Builder) l1vStoreBankLatency() int {
+	bank := 20
+	if b.l1vBankLatency > 0 {
+		bank = b.l1vBankLatency
+	}
+	const link, directory, queue = 1, 2, 1
+	return link + directory + bank + queue
+}
+
 func (b *Builder) buildL1VAddressTranslators() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VAddrTrans[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			spec := vectorat.DefaultSpec()
+			spec.Freq, spec.DeviceID = b.freq, b.gpuID
+			spec.Log2LineSize, spec.Log2PageSize = b.log2VectorCacheLineSize, b.log2PageSize
+			spec.BatchWidth = b.texture.BatchWidth
+			spec.StorePairEntries = b.texture.StorePairEntries
+			spec.StoreAddressEntries = b.texture.StoreAddressEntries
+			spec.StoreDataEntries = b.texture.StoreDataEntries
+			spec.StoreDataSerial = b.texture.StoreDataSerial
+			spec.StoreLanesPerBeat = b.texture.StoreLanesPerBeat
+			if spec.StoreDataSerial {
+				spec.StoreBankLatency = b.l1vStoreBankLatency()
+			}
+			spec.ReadBanks = b.texture.L1ReadBanks
+			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
+			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.TextureCaches[i].Ports.Top.AsRemote()}}
+			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
+			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)
+			b.buildPort(at, "Top", 1)
+			b.buildPort(at, "Bottom", spec.Width)
+			b.buildPort(at, "Translation", spec.Width)
+			b.buildPort(at, "Control", ctrlPortBufSize)
+			if spec.StorePairEntries > 0 {
+				b.buildPort(at, "StoreData[0]", 1)
+			}
+			b.sa.L1VBatchATs = append(b.sa.L1VBatchATs, at)
+			continue
+		}
 		at := b.buildAT(name, 32,
 			&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}},
 			&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}})
@@ -654,7 +908,7 @@ func (b *Builder) buildL1VTLBs() {
 		// already at the last stage is never decremented (akita
 		// v5.0.0-beta.2 queueing.Pipeline), so the request deadlocks.
 		// Latency=2 is the minimum functional value.
-		tlbComp := b.buildTLB(name, 4, 64, 64, 32, 2)
+		tlbComp := b.buildTLB(name, b.l1vTLBSets, b.l1vTLBWays, 64, 32, 2)
 		b.sa.L1VTLBs = append(b.sa.L1VTLBs, tlbComp)
 	}
 }
@@ -698,21 +952,64 @@ func (b *Builder) buildL1VCaches() {
 	spec.WritePolicy = "write-around" // v4: writearound package
 	spec.BankLatency = l1vBankLatency
 	spec.NumBanks = 4
-	spec.Log2BlockSize = b.log2CacheLineSize
-	spec.NumWays = 4
-	spec.NumMSHREntries = 128
+	spec.Log2BlockSize = b.log2VectorCacheLineSize
+	spec.NumWays = b.l1vNumWays
+	if b.l1vSetIndexing != (cache.SetIndexing{}) {
+		spec.SetIndexing = b.l1vSetIndexing
+	}
+	spec.NumMSHREntries = b.l1vMSHRs
 	spec.NumReqPerCycle = 8
 	spec.DirectoryWidth = spec.NumReqPerCycle
+	if b.l1vTagBanks.Enabled() && b.texture == (cu.TextureSpec{}) {
+		spec.TagBanks = b.l1vTagBanks
+		spec.DirAdmitWindow = b.l1vTagWindow
+		spec.DirAdmitQueueCapacity = b.l1vTagCapacity
+		spec.DirPipelineStall = queueing.PipelineStallLastStageBlocking
+	}
 	spec.BankWidth = spec.NumReqPerCycle
-	spec.MaxInFlightRequests = 128
+	spec.MaxInFlightRequests = b.l1vReadSlots
 	spec.NumSets = int((l1vSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
 	spec.DirLatency = 2 // v4 writearound default
 
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VCache[%d]", b.name, i)
+		if b.texture != (cu.TextureSpec{}) {
+			b.sa.TextureCaches = append(b.sa.TextureCaches, b.buildTextureCache(name, spec))
+			continue
+		}
 		cache := b.buildL1Cache(name, spec, b.l1AddressMapper)
 		b.sa.L1VCaches = append(b.sa.L1VCaches, cache)
 	}
+}
+
+// The texture path retains the geometry and timing of the physical L1 it replaces.
+// Its directory and each storage bank accept NumReqPerCycle requests per cycle,
+// the same width configured for BankWidth and DirectoryWidth in buildL1VCaches.
+func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *vectorcache.Comp {
+	cfg := vectorcache.Spec{
+		Freq: spec.Freq, Bottom: *b.l1AddressMapper, Log2BlockSize: spec.Log2BlockSize,
+		NumSets: spec.NumSets, NumWays: spec.NumWays, NumBanks: spec.NumBanks, SetIndexing: spec.SetIndexing,
+		DirLatency: spec.DirLatency, BankLatency: spec.BankLatency, NumReqPerCycle: spec.NumReqPerCycle,
+		MaxInFlightRequests: spec.MaxInFlightRequests, NumMSHREntries: spec.NumMSHREntries,
+		StoreTarget: b.l1vStoreTarget, ThroughMemory: b.l1vThroughMemory,
+		ThroughEntries:     b.l1vThroughEntries,
+		PackStoreLines:     b.l1vStoreTarget != "" && spec.Log2BlockSize == 7,
+		StoreBufferEntries: b.texture.StoreBufferEntries, SectorIssueInterval: b.texture.StoreSectorInterval,
+		StoreAcksPerCycle:  b.texture.StoreAcksPerCycle,
+		SetPortStoreCycles: b.texture.SetPortStoreCycles, SetPortReadCycles: b.texture.SetPortReadCycles,
+		SetPortTemporalMiss:  b.texture.SetPortTemporalMiss,
+		NTReadReturnPipeline: b.texture.NTReadReturnPipeline,
+	}
+	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
+	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).
+		WithResources(vectorcache.Resources{Storage: storage}).Build(name)
+	for _, p := range []string{"Top", "Bottom", "Control"} {
+		b.buildPort(l1, p, cfg.NumReqPerCycle)
+	}
+	if len(cfg.ThroughMemory.Destinations) > 0 {
+		b.buildPort(l1, "Through[0]", cfg.NumReqPerCycle)
+	}
+	return l1
 }
 
 func (b *Builder) buildL1SReorderBuffer() {
@@ -758,8 +1055,8 @@ func (b *Builder) buildL1SCache() {
 
 func (b *Builder) buildL1IReorderBuffer() {
 	name := fmt.Sprintf("%s.L1IROB", b.name)
-	b.sa.L1IROB = b.buildROB(name, 128, 4,
-		b.sa.L1ICache.Ports.Top.AsRemote())
+	top, _, _ := b.sa.InstructionCachePorts()
+	b.sa.L1IROB = b.buildROB(name, 128, 4, top.AsRemote())
 }
 
 func (b *Builder) buildL1IAddressTranslator() {
@@ -775,6 +1072,12 @@ func (b *Builder) buildL1ITLB() {
 }
 
 func (b *Builder) buildL1ICache() {
+	name := fmt.Sprintf("%s.L1ICache", b.name)
+	if b.instCache != nil {
+		b.sa.InstCache = b.buildInstructionCache(name, *b.instCache)
+		return
+	}
+
 	spec := writethroughcache.DefaultSpec()
 	spec.Freq = b.freq
 	spec.WritePolicy = "write-through" // v4: writethrough package
@@ -784,19 +1087,42 @@ func (b *Builder) buildL1ICache() {
 	}
 	spec.NumBanks = 1
 	spec.Log2BlockSize = b.log2CacheLineSize
-	spec.NumWays = 4
+	spec.NumWays = b.l1iNumWays
 	spec.NumMSHREntries = 16
 	spec.NumReqPerCycle = 4
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle
-	spec.NumSets = int((32 * mem.KB) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
+	spec.NumSets = int(b.l1iCacheSize / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
 	spec.MaxInFlightRequests = 16 // v4 writethrough default
 	// v4 writethrough had a 0-cycle directory stage. The v5 directory
 	// pipeline needs at least 1 stage (a 0-stage pipeline never releases
 	// items), so this adds one cycle of directory latency vs v4.
 	spec.DirLatency = 1
 
-	name := fmt.Sprintf("%s.L1ICache", b.name)
 	b.sa.L1ICache = b.buildL1Cache(name, spec,
 		&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1IAT.Ports.Top.AsRemote()}})
+}
+
+func (b *Builder) buildInstructionCache(name string, spec instcache.Spec) *instcache.Comp {
+	if b.instPrefetchLines > 0 {
+		panic("shaderarray: an instruction cache that reads ahead excludes compute-unit prefetch")
+	}
+	spec.Freq = b.freq
+	spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1IAT.Ports.Top.AsRemote()}}
+	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).
+		WithCapacity(spec.Lines.ByteSize()).Build(name + ".Storage")
+	l1i := modeling.MakeBuilder[*instcache.Comp](spec).WithSimulation(b.simulation).
+		WithResources(instcache.Resources{Storage: storage}).Build(name)
+	// The lower port holds a whole read-ahead window with its fetched line.
+	b.buildPort(l1i, "Top", spec.NumReqPerCycle)
+	b.buildPort(l1i, "Bottom", max(spec.NumReqPerCycle, spec.Lines.ReadAheadLines+1))
+	b.buildPort(l1i, "Control", spec.NumReqPerCycle)
+
+	return l1i
+}
+
+// WithCoherentScalar supplies a shared destination for device-scope scalar operations.
+func (b Builder) WithCoherentScalar(dst messaging.RemotePort) Builder {
+	b.coherentScalar = dst
+	return b
 }

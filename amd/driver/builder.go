@@ -12,7 +12,8 @@ import (
 // GPUs cannot migrate pages sets the policy to PageMigrationNone.
 func DefaultSpec() Spec {
 	return Spec{
-		Freq: timing.GHz,
+		MaxHostCopyPiecesPerGPU: 1024,
+		Freq:                    timing.GHz,
 		PageMigration: PageMigrationSpec{
 			Policy:                 PageMigrationFault,
 			BatchSize:              256,

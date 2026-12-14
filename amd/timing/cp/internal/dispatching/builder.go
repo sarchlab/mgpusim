@@ -2,6 +2,8 @@ package dispatching
 
 import (
 	monitoring2 "github.com/sarchlab/akita/v5/monitoring"
+	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
@@ -10,6 +12,10 @@ import (
 
 // A Builder can build dispatchers
 type Builder struct {
+	release func(messaging.Msg, uint64) bool
+
+	xcdPorts                       []messaging.Port
+	xcdBusy                        func() []int
 	state                          func() *State
 	sampler                        *sampling.SampledEngine
 	cp                             Parent
@@ -27,6 +33,9 @@ type Builder struct {
 	wavefrontDispatchCycles        int
 	wavefrontsPerDispatchPeriod    int
 	minWorkGroupDispatchCycles     int
+	cursorStride                   int
+	kernelFloorCycles              int
+	cyclePeriod                    timing.VTimeInPicoSec
 }
 
 // WithSampler shares the simulation's recoverable wavefront sampling state.
@@ -70,6 +79,17 @@ func (b Builder) WithPortSource(ps PortSource) Builder {
 	return b
 }
 
+// WithXCDDispatchPorts supplies the independent local links of a partitioned GPU.
+// Other configurations use the single CU link.
+func (b Builder) WithXCDDispatchPorts(ports []messaging.Port, busy func() []int) Builder {
+	b.xcdPorts = ports
+	b.xcdBusy = busy
+	return b
+}
+
+// WithRelease gates the kernel response on the CP's acknowledged release.
+func (b Builder) WithRelease(f func(messaging.Msg, uint64) bool) Builder { b.release = f; return b }
+
 // WithRespondingPortName sets the name of the port that the dispatcher sends
 // kernel-completion responses through.
 func (b Builder) WithRespondingPortName(name string) Builder {
@@ -112,6 +132,28 @@ func (b Builder) WithPerDieDispatchRate(cycles, wavefronts, minWorkGroupCycles i
 	b.wavefrontDispatchCycles = cycles
 	b.wavefrontsPerDispatchPeriod = max(1, wavefronts)
 	b.minWorkGroupDispatchCycles = minWorkGroupCycles
+	return b
+}
+
+// WithPerDieCursorStride makes each die's cursor continue across kernels in
+// steps of stride CUs (see perDieAlgorithm). Zero starts every kernel on the
+// die's first CU.
+func (b Builder) WithPerDieCursorStride(stride int) Builder {
+	if stride < 0 {
+		panic("dispatching: the per-die cursor stride must be non-negative")
+	}
+	b.cursorStride = stride
+	return b
+}
+
+// WithKernelFloor keeps a kernel from completing earlier than cycles of the
+// given period after it started dispatching. Zero cycles disables the floor.
+func (b Builder) WithKernelFloor(cycles int, period timing.VTimeInPicoSec) Builder {
+	if cycles < 0 || cycles > 0 && period == 0 {
+		panic("dispatching: the kernel floor needs non-negative cycles and a cycle period")
+	}
+	b.kernelFloorCycles = cycles
+	b.cyclePeriod = period
 	return b
 }
 
@@ -161,20 +203,17 @@ func (b Builder) Build(name string) Dispatcher {
 		b.state = func() *State { return &s }
 	}
 	d := &DispatcherImpl{
-		state:               b.state,
-		sampler:             b.sampler,
-		name:                name,
-		cp:                  b.cp,
-		portSource:          b.portSource,
-		respondingPortName:  b.respondingPortName,
-		dispatchingPortName: b.dispatchingPortName,
-		latencyTable: []int{
-			0,          // 0 WFs
-			0, 0, 0, 0, // 1-4 WFs
-			0, 0, 0, 0, // 5-8 WFs
-			0, 0, 0, 0, // 9-12 WFs
-			0, 0, 0, 0, // 13-16 WFs
-		},
+		release:                        b.release,
+		xcdPorts:                       b.xcdPorts,
+		xcdBusy:                        b.xcdBusy,
+		state:                          b.state,
+		sampler:                        b.sampler,
+		name:                           name,
+		cp:                             b.cp,
+		portSource:                     b.portSource,
+		respondingPortName:             b.respondingPortName,
+		dispatchingPortName:            b.dispatchingPortName,
+		latencyTable:                   make([]int, 17),
 		constantKernelOverhead:         b.constantKernelOverhead,
 		constantKernelLaunchOverhead:   b.constantKernelLaunchOverhead,
 		subsequentKernelLaunchOverhead: b.subsequentKernelLaunchOverhead,
@@ -183,8 +222,15 @@ func (b Builder) Build(name string) Dispatcher {
 		wavefrontDispatchCycles:        b.wavefrontDispatchCycles,
 		wavefrontsPerDispatchPeriod:    b.wavefrontsPerDispatchPeriod,
 		minWorkGroupDispatchCycles:     b.minWorkGroupDispatchCycles,
+		kernelFloorCycles:              b.kernelFloorCycles,
+		cyclePeriod:                    b.cyclePeriod,
 	}
 
+	b.setAlgorithm(d)
+	return d
+}
+
+func (b Builder) setAlgorithm(d *DispatcherImpl) {
 	switch b.alg {
 	case "round-robin":
 		d.alg = &roundRobinAlgorithm{
@@ -206,10 +252,11 @@ func (b Builder) Build(name string) Dispatcher {
 		}
 	case "per-die":
 		d.alg = &perDieAlgorithm{
-			ids:     b.cp,
-			state:   func() *AlgorithmState { return &b.state().Algorithm },
-			cuPool:  b.cuResourcePool,
-			numDies: b.numDies,
+			ids:          b.cp,
+			state:        func() *AlgorithmState { return &b.state().Algorithm },
+			cuPool:       b.cuResourcePool,
+			numDies:      b.numDies,
+			cursorStride: b.cursorStride,
 		}
 	default:
 		panic("unknown dispatching algorithm " + b.alg)
@@ -218,8 +265,6 @@ func (b Builder) Build(name string) Dispatcher {
 	if da, ok := d.alg.(dieAwareAlgorithm); ok {
 		d.dieAware = da
 	}
-
-	return d
 }
 
 // NewState initializes a dispatcher before any runtime work is admitted.

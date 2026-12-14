@@ -20,14 +20,15 @@ type Wavefront struct {
 	AtBarrier bool
 	inst      *insts.Inst
 
-	pc       uint64
-	exec     uint64
-	scc      byte
-	vcc      uint64
-	M0       uint32
-	SRegFile []byte
-	VRegFile []byte
-	LDS      []byte
+	pc                uint64
+	exec              uint64
+	scc               byte
+	fp16OverflowClamp bool
+	vcc               uint64
+	M0                uint32
+	SRegFile          []byte
+	VRegFile          []byte
+	LDS               []byte
 }
 
 // NewWavefront returns the Wavefront that wraps the nativeWf
@@ -36,7 +37,11 @@ func NewWavefront(nativeWf *kernels.Wavefront) *Wavefront {
 	wf.Wavefront = nativeWf
 
 	wf.SRegFile = make([]byte, 4*102)
-	wf.VRegFile = make([]byte, 4*64*256)
+	words := 256
+	if nativeWf != nil && nativeWf.CodeObject != nil && nativeWf.CodeObject.KernelCodeObjectMeta != nil {
+		words = max(words, int(nativeWf.CodeObject.WIVgprCount))
+	}
+	wf.VRegFile = make([]byte, 4*64*words)
 
 	return wf
 }
@@ -70,6 +75,11 @@ func (wf *Wavefront) EXEC() uint64 {
 func (wf *Wavefront) SetEXEC(v uint64) {
 	wf.exec = v
 }
+
+// FP16OverflowClamp reads the per-wave MODE.FP16_OVFL bit used by FP8 conversion.
+func (wf *Wavefront) FP16OverflowClamp() bool { return wf.fp16OverflowClamp }
+
+func (wf *Wavefront) SetFP16OverflowClamp(v bool) { wf.fp16OverflowClamp = v }
 
 // SCC returns the scalar condition code
 func (wf *Wavefront) SCC() byte {
@@ -111,7 +121,7 @@ func (wf *Wavefront) readRegOperand(
 	reg *insts.Reg, regCount int, laneID int,
 ) uint64 {
 	if reg.IsVReg() {
-		offset := laneID*256*4 + reg.RegIndex()*4
+		offset := laneID*(len(wf.VRegFile)/64) + reg.RegIndex()*4
 		return readFromRegFile(wf.VRegFile, offset, reg.ByteSize, regCount)
 	}
 
@@ -137,6 +147,8 @@ func (wf *Wavefront) readRegOperand(
 		return wf.vcc
 	case insts.EXEC:
 		return wf.exec
+	case insts.EXECHI:
+		return wf.exec >> 32
 	case insts.EXECLO:
 		if regCount == 2 {
 			return wf.exec
@@ -156,10 +168,18 @@ func (wf *Wavefront) readRegOperand(
 	return binary.LittleEndian.Uint64(buf)
 }
 
+func (wf *Wavefront) accumulator(op *insts.Operand, lane int) []byte {
+	start := lane*(len(wf.VRegFile)/64) + 4*(wf.CodeObject.AccumulatorOffset()+op.Register.RegIndex())
+	return wf.VRegFile[start : start+4*op.RegCount]
+}
+
 // ReadOperand reads the value of an operand
 func (wf *Wavefront) ReadOperand(operand *insts.Operand, laneID int) uint64 {
 	switch operand.OperandType {
 	case insts.RegOperand:
+		if operand.Accumulator {
+			return readFromRegFile(wf.accumulator(operand, laneID), 0, 4, operand.RegCount)
+		}
 		return wf.readRegOperand(operand.Register, operand.RegCount, laneID)
 	case insts.IntOperand:
 		return uint64(operand.IntValue)
@@ -185,13 +205,16 @@ func (wf *Wavefront) WriteOperand(operand *insts.Operand, laneID int, value uint
 	}
 
 	data := insts.Uint64ToBytes(value)
-	wf.WriteReg(operand.Register, operand.RegCount, laneID, data[:numBytes])
+	wf.WriteOperandBytes(operand, laneID, data[:numBytes])
 }
 
 // ReadOperandBytes reads the raw bytes of an operand
 func (wf *Wavefront) ReadOperandBytes(operand *insts.Operand, laneID int, byteCount int) []byte {
 	switch operand.OperandType {
 	case insts.RegOperand:
+		if operand.Accumulator {
+			return append([]byte(nil), wf.accumulator(operand, laneID)[:byteCount]...)
+		}
 		buf := wf.ReadReg(operand.Register, operand.RegCount, laneID)
 		if len(buf) > byteCount {
 			return buf[:byteCount]
@@ -218,6 +241,10 @@ func (wf *Wavefront) WriteOperandBytes(operand *insts.Operand, laneID int, data 
 		log.Panicf("Cannot write to non-register operand: %s", operand.String())
 	}
 
+	if operand.Accumulator {
+		copy(wf.accumulator(operand, laneID), data)
+		return
+	}
 	wf.WriteReg(operand.Register, operand.RegCount, laneID, data)
 }
 
@@ -228,7 +255,7 @@ func (wf *Wavefront) SRegValue(i int) uint32 {
 
 // VRegValue returns the value of v(i) of a certain lain
 func (wf *Wavefront) VRegValue(lane int, i int) uint32 {
-	offset := lane*1024 + i*4
+	offset := lane*(len(wf.VRegFile)/64) + i*4
 	return insts.BytesToUint32(wf.VRegFile[offset : offset+4])
 }
 
@@ -242,13 +269,13 @@ func (wf *Wavefront) ReadReg(reg *insts.Reg, regCount int, laneID int) []byte {
 	}
 
 	// There are some concerns in terms of reading VCC and EXEC (64 or 32? And how to decide?)
-	var buf [32]byte
+	var buf [64]byte
 	value := buf[:numBytes]
 	if reg.IsSReg() {
 		offset := reg.RegIndex() * 4
 		copy(value, wf.SRegFile[offset:offset+numBytes])
 	} else if reg.IsVReg() {
-		offset := laneID*256*4 + reg.RegIndex()*4
+		offset := laneID*(len(wf.VRegFile)/64) + reg.RegIndex()*4
 		copy(value, wf.VRegFile[offset:offset+numBytes])
 	} else if reg.RegType == insts.SCC {
 		value[0] = wf.scc
@@ -305,7 +332,7 @@ func (wf *Wavefront) WriteReg(
 		offset := reg.RegIndex() * 4
 		copy(wf.SRegFile[offset:offset+numBytes], data)
 	} else if reg.IsVReg() {
-		offset := laneID*256*4 + reg.RegIndex()*4
+		offset := laneID*(len(wf.VRegFile)/64) + reg.RegIndex()*4
 		copy(wf.VRegFile[offset:offset+numBytes], data)
 	} else if reg.RegType == insts.SCC {
 		wf.scc = data[0]
@@ -344,4 +371,10 @@ func (wf *Wavefront) WriteReg(
 	} else {
 		log.Panicf("Register type %s not supported", reg.Name)
 	}
+}
+
+// AccumulatorRange returns the gfx942 unified register interval reserved for AGPRs.
+func (wf *Wavefront) AccumulatorRange() (int, int) {
+	co := wf.CodeObject
+	return co.AccumulatorOffset(), int(co.WIVgprCount)
 }

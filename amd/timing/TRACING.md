@@ -4,7 +4,7 @@ MGPUSim builds its simulation through Akita's `simulation.Simulation`, which is
 the registrar for every component and port. `RegisterComponent` auto-attaches
 the vis `DBTracer` (`CollectTrace`) and `RegisterPort` auto-attaches the
 incoming- and outgoing-buffer tracers. So every timing component — the CU, the
-Command Processor, the DMA engine, the dispatchers, the RDMA engine — and the
+Command Processor, the host data mover, the dispatchers, the RDMA engine — and the
 reused Akita `mem/` hierarchy (caches, TLBs, address translators, ROBs, DRAM)
 are traced when `-trace-vis` is on, and every port gets free buffer-queueing
 tasks. This document covers the **MGPUSim-authored** instrumentation; the
@@ -19,8 +19,8 @@ and `MilestoneKindWork`).
 | Component | req_in | req_out | internal tasks |
 |---|---|---|---|
 | CU | MapWGReq (per work-group) | inst fetch, scalar/vector mem | `wavefront`, `inst`, `fetch`, SIMD `pipeline` |
-| Command Processor | LaunchKernelReq, MemCopy, FlushReq | cloned MemCopy → DMA | — |
-| DMA | MemCopy | per-unit Read/Write → mem | — |
+| Command Processor | LaunchKernelReq, HostCopyReq, FlushReq | data move → HostMover | — |
+| HostMover | data move | per-unit Read/Write → mem | — |
 | Dispatcher | — | MapWGReq → CU | — |
 | RDMA | forwarded request | forwarded clone | — |
 
@@ -41,6 +41,10 @@ completion message can be sent.
 There is no CU flush/replay teardown. See `slots_test.go` and `lifecycle_test.go`
 for completion ordering, tracking-disabled execution, and backpressure coverage.
 The CP's ordinary cache `FlushReq` req_in closes when the flush-done response is sent.
+On MI300X the launch request stays open through the XCD L2 release. Dependency
+milestones identify when the final work-group permits the release and when
+all dirty writebacks have been acknowledged. The task closes after the
+private caches are enabled and the CP sends the completion signal.
 
 ## Milestones (blocked-time attribution)
 
@@ -51,10 +55,8 @@ reason. Admission waits hang on the port's incoming-buffer task (via
 
 | Component | Milestone | Kind | Marks |
 |---|---|---|---|
-| DMA | `processing slot` | hardware_resource | waited for a concurrency slot (buffer task) |
-| DMA | `ToMem` | data | waited for the memory round trip (req_in) |
 | CP | `dispatcher` | hardware_resource | waited for a free dispatcher (buffer task) |
-| CP | `ToDMA` | network_busy | waited for the downstream DMA port (buffer task) |
+| CP | `ToHostMover` | network_busy | waited for the downstream host mover port (buffer task) |
 | RDMA | `remote` | data | waited for the round trip to the other side (req_in) |
 | CU | `vmem-inflight` | hardware_resource | waited for an in-flight vector-mem slot (inst) |
 | CU | `coalesce` | work | coalescing/transaction-issue, until the first vector-mem transaction is ready to send, backed by a `pipeline` subtask (inst) |
@@ -62,7 +64,7 @@ reason. Admission waits hang on the port's incoming-buffer task (via
 | CU | `s_waitcnt` | data | S_WAITCNT waited for outstanding memory (inst) |
 | CU | `s_endpgm` | data | S_ENDPGM drained outstanding memory (inst) |
 
-A vector-memory `inst` task is tiled into three phases: `vmem-inflight`
+On the conventional vector path, the vector-memory `inst` task is tiled into three phases: `vmem-inflight`
 (`hardware_resource`, the in-flight slot is acquired at execute) → `coalesce`
 (`work`, until the first transaction is ready to send) → `vmem` (`data`, the
 last response returns, at the task end). The `coalesce` interval is the unit
@@ -72,6 +74,21 @@ milestone backed by a child `pipeline`/`coalesce` subtask that spans it (per the
 "work ⇒ subtask" coverage rule). The request is not yet outstanding before the
 first send, so that interval must not be attributed to the data wait — the
 `data` interval then lines up exactly with the child `req_out` transaction bars.
+
+On the MI300X grouped path, each batch has a `pipeline` task named
+`<CU>.TA` from entry through successful send. Its work milestone marks the
+head reaching the exit. Subsequent intervals can end on an in-flight slot
+becoming available (`hardware_resource`) or the output port becoming available
+(`network_busy`). The CU starts `req_out` tasks for the envelope and each member
+when the batch issues, and ends them when TD accepts the matching reply. These
+intervals include the ROB, address translation, memory and return transport.
+
+The `<CU>.TD` task spans response admission through retirement. Its work
+milestone marks the first service at the TD exit, and its
+`<CU>.VGPR-writeback` milestone marks completion of that group's writeback.
+The final group ends the instruction. At most one batch retires per CU cycle,
+including a store batch that has no VGPR destinations. See
+[MI300X vector memory](../../docs/mi300x-vector-memory.md) for timing and wiring.
 
 Each component package has a `milestone_tracing_test.go` (or equivalent)
 asserting its milestones with a recording tracer.

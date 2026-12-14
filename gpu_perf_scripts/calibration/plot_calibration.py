@@ -31,6 +31,7 @@ import matplotlib
 matplotlib.use("Agg")  # headless / CI
 import matplotlib.pyplot as plt  # noqa: E402
 
+from release.benchmark_names import canonical_name
 from calib_common import parse_ns, ns_label, ns_slug, xparse  # noqa: E402
 
 try:
@@ -50,7 +51,7 @@ def read_groups(path, y_field, y_scale=1.0):
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
             try:
-                bench = r["benchmark"]
+                bench = canonical_name(r["benchmark"])
                 ns = r.get("non_scaling_json", "{}") or "{}"
                 x = xparse(r["scaling_param_value"])
                 y = float(r[y_field]) * y_scale

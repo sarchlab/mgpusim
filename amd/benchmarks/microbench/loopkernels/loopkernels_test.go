@@ -52,6 +52,11 @@ func everyKernel() map[string]Kernel {
 			}
 		}
 	}
+	for _, layout := range LoopWaitEntryLayouts {
+		kernel, err := LoopWaitKernel(layout, "v_add_u32", 2, 64)
+		Expect(err).NotTo(HaveOccurred())
+		kernels[kernel.Name] = kernel
+	}
 	return kernels
 }
 
@@ -91,7 +96,7 @@ var _ = Describe("Kernel selection", func() {
 			}
 		}
 		Expect(kernels).To(HaveLen(total))
-		Expect(total).To(Equal(404))
+		Expect(total).To(Equal(469))
 	})
 
 	It("selects ic_empty for zero copies of any body", func() {
@@ -166,6 +171,9 @@ var _ = Describe("Kernel selection", func() {
 		Entry("instruction_cost body size", func() (Kernel, error) {
 			return InstructionCostKernel("v_fma_f32", "chained", 3, 1)
 		}, "ops_per_iter 3"),
+		Entry("unsupported offset body", func() (Kernel, error) {
+			return LoopWaitKernel("entry_offset_16", "v_fma_f32", 2, 64)
+		}, "requires v_add_u32 and ops_per_iter 2"),
 		Entry("unknown layout", func() (Kernel, error) {
 			return LoopWaitKernel("head_offset_4", "v_fma_f32", 4, 1)
 		}, `no layout "head_offset_4"`),

@@ -27,8 +27,8 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVMULF32(state)
 	case 6:
 		u.runVMULI32I24(state)
-	case 8:
-		u.runVMULU32U24(state)
+	case 8, 38, 39, 41:
+		u.runNarrowUnsigned(state)
 	case 10:
 		u.runVMINF32(state)
 	case 11:
@@ -71,8 +71,8 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVSUBBU32(state)
 	case 30:
 		u.runVSUBBREVU32(state)
-	case 38:
-		u.runVADDU16(state)
+	case 31, 45:
+		u.runHalfArithmetic(state)
 	case 42:
 		u.runVLSHLREVB16(state)
 	case 43:
@@ -98,11 +98,16 @@ func (u *ALU) runVCNDMASKB32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		if (vcc & (1 << uint(i))) > 0 {
-			state.WriteOperand(inst.Dst, i, state.ReadOperand(inst.Src1, i))
-		} else {
-			state.WriteOperand(inst.Dst, i, state.ReadOperand(inst.Src0, i))
+		operand, sel, extend := inst.Src0, inst.Src0Sel, inst.Src0Sext
+		if vcc&(1<<uint(i)) != 0 {
+			operand, sel, extend = inst.Src1, inst.Src1Sel, inst.Src1Sext
 		}
+		result := uint32(state.ReadOperand(operand, i))
+		if inst.IsSdwa {
+			result = u.sdwaRead(result, sel, extend)
+			result = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, i, uint64(result))
 	}
 }
 
@@ -182,16 +187,36 @@ func (u *ALU) runVMULI32I24(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runVMULU32U24(state emu.InstEmuState) {
+// SDWA selects each input before the opcode narrows it to 16 or 24 bits.
+func (u *ALU) runNarrowUnsigned(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
+	for lane := range 64 {
+		if exec&(1<<lane) == 0 {
 			continue
 		}
-		src0 := uint32(state.ReadOperand(inst.Src0, i)) & 0x00FFFFFF
-		src1 := uint32(state.ReadOperand(inst.Src1, i)) & 0x00FFFFFF
-		state.WriteOperand(inst.Dst, i, uint64(src0*src1))
+		a := uint32(state.ReadOperand(inst.Src0, lane))
+		b := uint32(state.ReadOperand(inst.Src1, lane))
+		if inst.IsSdwa {
+			a = u.sdwaRead(a, inst.Src0Sel, inst.Src0Sext)
+			b = u.sdwaRead(b, inst.Src1Sel, inst.Src1Sext)
+		}
+		var result uint32
+		switch inst.Opcode {
+		case 8, 264: // v_mul_u32_u24, VOP2 and VOP3
+			result = (a & 0xffffff) * (b & 0xffffff)
+		case 38: // v_add_u16
+			result = uint32(uint16(a + b))
+		case 39: // v_sub_u16
+			result = uint32(uint16(a - b))
+		case 41: // v_mul_lo_u16
+			result = uint32(uint16(a * b))
+		}
+		if inst.IsSdwa {
+			old := uint32(state.ReadOperand(inst.Dst, lane))
+			result = u.sdwaDstSelect(old, result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(result))
 	}
 }
 
@@ -216,8 +241,8 @@ func (u *ALU) runVMAXF32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
+		src0 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)))
+		src1 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src1, i), 1, inst)))
 		dst := float32(math.Max(float64(src0), float64(src1)))
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
 	}
@@ -346,9 +371,17 @@ func (u *ALU) runVLSHLREVB32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src0 := uint32(state.ReadOperand(inst.Src0, i)) & 0x1F
-		src1 := uint32(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src1<<src0))
+		shift := uint32(state.ReadOperand(inst.Src0, i))
+		value := uint32(state.ReadOperand(inst.Src1, i))
+		if inst.IsSdwa {
+			shift = u.sdwaRead(shift, inst.Src0Sel, inst.Src0Sext)
+			value = u.sdwaRead(value, inst.Src1Sel, inst.Src1Sext)
+		}
+		result := value << (shift & 31)
+		if inst.IsSdwa {
+			result = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, i, uint64(result))
 	}
 }
 
@@ -599,20 +632,6 @@ func (u *ALU) runVSUBBREVU32(state emu.InstEmuState) {
 	state.SetVCC(vcc)
 }
 
-// runVADDU16 implements v_add_u16 (16-bit unsigned integer addition)
-func (u *ALU) runVADDU16(state emu.InstEmuState) {
-	inst := state.Inst()
-	exec := state.EXEC()
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
-			continue
-		}
-		src0 := uint16(state.ReadOperand(inst.Src0, i))
-		src1 := uint16(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src0+src1))
-	}
-}
-
 func (u *ALU) runVLSHLREVB16(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
@@ -693,8 +712,8 @@ func (u *ALU) runVFMACF32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
+		src0 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)))
+		src1 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src1, i), 1, inst)))
 		dst := math.Float32frombits(uint32(state.ReadOperand(inst.Dst, i)))
 		dst = bitops.FMAF32(src0, src1, dst)
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
@@ -711,6 +730,53 @@ func (u *ALU) runVADDU32(state emu.InstEmuState) {
 		}
 		src0 := uint32(state.ReadOperand(inst.Src0, i))
 		src1 := uint32(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src0+src1))
+		sum := src0 + src1
+		if inst.Clamp && sum < src0 {
+			sum = math.MaxUint32
+		}
+		state.WriteOperand(inst.Dst, i, uint64(sum))
 	}
+}
+
+// The unmodified half instructions read and write the low 16 bits.
+func (u *ALU) runHalfArithmetic(state emu.InstEmuState) {
+	i := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		read := func(src *insts.Operand, sel insts.SDWASelect) float32 {
+			if src.OperandType == insts.FloatOperand {
+				return math.Float32frombits(uint32(state.ReadOperand(src, lane)))
+			}
+			value := uint32(state.ReadOperand(src, lane))
+			if i.IsSdwa {
+				value = u.sdwaSrcSelect(value, sel)
+			}
+			return float16ToFloat32(uint16(value))
+		}
+		a, b := read(i.Src0, i.Src0Sel), read(i.Src1, i.Src1Sel)
+		result := a + b
+		if i.Opcode != 31 {
+			result = maxNumber(a, b)
+			if i.Src2 != nil {
+				result = maxNumber(result, read(i.Src2, 0))
+			}
+		}
+		bits := uint32(float32ToFloat16(result))
+		if i.IsSdwa {
+			bits = u.sdwaDstSelect(uint32(state.ReadOperand(i.Dst, lane)), bits, i.DstSel, i.DstUnused)
+		}
+		state.WriteOperand(i.Dst, lane, uint64(bits))
+	}
+}
+
+func maxNumber(a, b float32) float32 {
+	if math.IsNaN(float64(a)) {
+		return b
+	}
+	if math.IsNaN(float64(b)) {
+		return a
+	}
+	return max(a, b)
 }

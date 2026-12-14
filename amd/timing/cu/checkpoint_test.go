@@ -8,6 +8,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/mgpusim/v5/amd/emu/cdna3"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -106,12 +107,21 @@ func checkpointCUAndSimulation(t *testing.T, tracking bool, specs ...Spec) (*Com
 	}
 	comp := builderCU.Build("CU")
 	names := []string{DispatchPortName, InstMemPortName, ScalarMemPortName, VectorMemPortName}
+	if spec.CoherentScalar != "" {
+		names = append(names, "CoherentScalar[0]")
+	}
+	if spec.Texture.enabled() {
+		names = append(names, VectorBatchPortName)
+	}
 	if spec.InstPrefetchLines > 0 {
 		names = append(names, InstPrefetchPortName)
 	}
 	for _, name := range names {
 		comp.BindPort(name, twowaybuffered.MakeBuilder().WithSimulation(simulation).
 			WithSpec(twowaybuffered.Spec{IncomingCapacity: 4, OutgoingCapacity: 4}).Build())
+	}
+	if spec.CoherentScalar != "" {
+		direct.NewConnection("Coherent", simulation, spec.Freq).BindPort(comp.Ports.CoherentScalar[0])
 	}
 	simulation.Initialize()
 	return MiddlewareOf(comp), simulation
@@ -226,8 +236,7 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	wf.execution().InstBuffer = make([]byte, 64)
 	wf.execution().State = wavefront.WfRunning
 	wf.execution().InFlightInsts = 1
-	scoreboard := wf.scoreboard()
-	scoreboard.VGPRBusyUntil[7] = 9
+	markRegBusy(wf.scoreboard(), vReg(7), 9)
 	original.comp.State.InstTasks[wf.execution().InstID] = 0
 	original.comp.State.SIMDs[0].Slots = []SIMDSlotState{
 		{WF: handleOf(wf), Cycles: 2, Inst: wf.execution().InstID},
@@ -246,7 +255,7 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	if view.scoreboard() != &restored.comp.State.Waves[slotIndex(canonical.Waves[0])].Scoreboard {
 		t.Fatal("scoreboard is not canonical")
 	}
-	if view.scoreboard().VGPRBusyUntil[7] != 9 {
+	if view.scoreboard().VGPRBusyUntil[7] != 9 || view.scoreboard().MaxBusy != 9 {
 		t.Fatal("scoreboard progress was lost")
 	}
 	unit := restored.SIMDUnit[0].(*SIMDUnit)

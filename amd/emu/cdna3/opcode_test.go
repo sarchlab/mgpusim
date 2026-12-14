@@ -209,3 +209,53 @@ func TestVOP1Opcode56VMOVB64(t *testing.T) {
 		t.Fatalf("inactive lane was overwritten: got %#x", got)
 	}
 }
+
+func TestVOP3AMaskedBitCount(t *testing.T) {
+	// Sparse masks and accumulators are lane-specific. Lane 1 is inactive,
+	// but bit 1 of an active lane's source still contributes to its count.
+	lanes := []struct {
+		lane                         int
+		mask, add, wantLow, wantHigh uint32
+	}{
+		{0, 0xffffffff, 7, 7, 7},
+		{1, 0xffffffff, 1, 99, 99},
+		{2, 0x7, 10, 12, 10},
+		{31, 0x80000003, 20, 22, 20},
+		{32, 0x80000003, 20, 23, 20},
+		{33, 0x80000003, 20, 23, 21},
+		{63, 0x80000003, 0xffffffff, 2, 1},
+	}
+	for _, op := range []struct {
+		name   string
+		opcode insts.Opcode
+	}{
+		{"low", 652}, {"high", 653},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			state := newMockInstState()
+			state.inst.FormatType = insts.VOP3a
+			state.inst.Opcode = op.opcode
+			state.inst.Src0 = &insts.Operand{}
+			state.inst.Src1 = &insts.Operand{}
+			state.inst.Dst = &insts.Operand{}
+			for _, tc := range lanes {
+				if tc.lane != 1 {
+					state.exec |= uint64(1) << tc.lane
+				}
+				state.setOperand(state.inst.Src0, tc.lane, uint64(tc.mask))
+				state.setOperand(state.inst.Src1, tc.lane, uint64(tc.add))
+				state.setOperand(state.inst.Dst, tc.lane, 99)
+			}
+			NewALU(nil).Run(state)
+			for _, tc := range lanes {
+				want := tc.wantLow
+				if op.opcode == 653 {
+					want = tc.wantHigh
+				}
+				if got := state.ReadOperand(state.inst.Dst, tc.lane); got != uint64(want) {
+					t.Errorf("lane %d: got %d, want %d", tc.lane, got, want)
+				}
+			}
+		})
+	}
+}

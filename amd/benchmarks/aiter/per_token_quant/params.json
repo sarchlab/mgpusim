@@ -1,0 +1,64 @@
+{
+  "benchmark": "aiter_per_token_quant",
+  "tier": 3,
+  "suite": "vendor_library",
+  "platforms": [
+    "rocm"
+  ],
+  "description": "AITER dynamic per-token BF16 quantization with FP32 row scales.",
+  "scaling_param": {
+    "name": "rows",
+    "description": "Number of token rows",
+    "type": "int",
+    "values": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128,
+      256,
+      512,
+      1024,
+      2048
+    ]
+  },
+  "non_scaling_params": [
+    {
+      "name": "width",
+      "type": "int",
+      "description": "Input elements per token",
+      "default": 1024,
+      "values": [
+        1024,
+        4096,
+        8192
+      ]
+    },
+    {
+      "name": "dtype",
+      "type": "enum",
+      "description": "Output type (FP8 E4M3 FNUZ or signed INT8)",
+      "default": "fp8",
+      "values": [
+        "fp8",
+        "int8"
+      ]
+    },
+    {
+      "name": "vector_add_warmup",
+      "type": "enum",
+      "description": "Run the vector warmer before each measured call",
+      "default": "true",
+      "values": [
+        "true",
+        "false"
+      ]
+    }
+  ],
+  "kernels": [
+    "aiter_per_token_quant"
+  ]
+}

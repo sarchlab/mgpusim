@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/runtime/internal"
 )
 
 // QueueCount returns the number of registered streams for Driver's ordered scan.
@@ -22,6 +23,11 @@ func (r *Runtime) DeviceCUCount(gpu int) int { return r.config.Devices[gpu-1].CU
 
 // DeviceIDByPAddr resolves the physical owner for Driver's copy requests.
 func (r *Runtime) DeviceIDByPAddr(addr uint64) int { return r.allocator.GetDeviceIDByPAddr(addr) }
+
+// IsHostPAddr reports whether a physical address is in the memory of the CPU.
+func (r *Runtime) IsHostPAddr(addr uint64) bool {
+	return r.devices[r.DeviceIDByPAddr(addr)].Type == internal.DeviceTypeCPU
+}
 
 // AllocateFrame takes a physical page on GPU gpu for a page that migrates
 // there; the caller maps it in the page table. The frame comes from the
@@ -41,14 +47,14 @@ func (r *Runtime) AllocateFrame(gpu int) uint64 {
 // host copy that is submitted through any of them uses the memory of all.
 // What the caches hold of an allocation therefore belongs to the address
 // space, not to the context that made the allocation.
-func (r *Runtime) sharedBuffers(pid vm.PID, visit func(b *buffer)) {
+func (r *Runtime) sharedBuffers(pid vm.PID, visit func(*contextData, *buffer)) {
 	for i := range r.state.Contexts {
 		c := &r.state.Contexts[i]
 		if c.PID != pid {
 			continue
 		}
 		for j := range c.Buffers {
-			visit(&c.Buffers[j])
+			visit(c, &c.Buffers[j])
 		}
 	}
 }
@@ -56,7 +62,7 @@ func (r *Runtime) sharedBuffers(pid vm.PID, visit func(b *buffer)) {
 // markRangeDirty marks the allocations of an address space that have a byte
 // of a range dirty.
 func (r *Runtime) markRangeDirty(pid vm.PID, addr, size uint64) {
-	r.sharedBuffers(pid, func(b *buffer) {
+	r.sharedBuffers(pid, func(_ *contextData, b *buffer) {
 		if b.overlaps(addr, size) {
 			b.Dirty = true
 		}
@@ -64,9 +70,13 @@ func (r *Runtime) markRangeDirty(pid vm.PID, addr, size uint64) {
 }
 
 // MarkBuffersDirty records the effects of a submitted kernel: it may have
-// written any allocation in the address space of its context.
+// written any published allocation in the address space of its context.
 func (r *Runtime) MarkBuffersDirty(ctx Context) {
-	r.sharedBuffers(r.context(ctx).PID, func(b *buffer) { b.Dirty = true })
+	r.sharedBuffers(r.context(ctx).PID, func(owner *contextData, b *buffer) {
+		if owner.PendingMetadata[b.Address] == 0 {
+			b.Dirty = true
+		}
+	})
 }
 
 // NeedsFlush reports whether a Driver copy overlaps a dirty allocation: one
@@ -75,7 +85,7 @@ func (r *Runtime) MarkBuffersDirty(ctx Context) {
 // allocation.
 func (r *Runtime) NeedsFlush(ctx Context, addr Ptr, size uint64) bool {
 	dirty := false
-	r.sharedBuffers(r.context(ctx).PID, func(b *buffer) {
+	r.sharedBuffers(r.context(ctx).PID, func(_ *contextData, b *buffer) {
 		dirty = dirty || b.Dirty && b.overlaps(uint64(addr), size)
 	})
 	return dirty

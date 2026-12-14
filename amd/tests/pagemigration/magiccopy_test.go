@@ -9,10 +9,10 @@ import "testing"
 // therefore not the ones of a coherent copy; a simulation that needs those
 // uses timed copies.
 
-// A magic download does not see what is only in a cache, and a magic upload
-// does not reach a line that a cache has: a dirty line of the L2 is written
-// back over it later.
-func TestAMagicCopyDoesNotSeeTheDirtyLinesOfTheL2(t *testing.T) {
+// A magic download reads the current contents of DRAM. MI300X publishes
+// kernel stores there at release, while R9 Nano can retain dirty lines in L2.
+// A subsequent magic upload bypasses the caches on both platforms.
+func TestMagicDownloadReflectsPublishedMemory(t *testing.T) {
 	for _, gpuType := range platforms {
 		t.Run(gpuType, func(t *testing.T) {
 			s := newSystem(t, gpuType, magicCopies)
@@ -22,33 +22,30 @@ func TestAMagicCopyDoesNotSeeTheDirtyLinesOfTheL2(t *testing.T) {
 			written := ramp(1, floats)
 			uploaded := ramp(5000, floats)
 
-			// GPU 1 writes a unified buffer with a kernel. The lines are dirty
-			// in its L2, and the global storage does not have them.
+			// GPU 1 writes a unified buffer with a kernel. The platform
+			// determines whether its release writes the result back.
 			staging := s.local(1, floats*floatBytes)
 			shared := s.unified(floats * floatBytes)
 			s.upload(staging, written)
 			s.touch(1, shared, staging, floats)
 			s.run()
 
-			if !s.dirtyInL2(s.page(shared).PAddr, floats*floatBytes) {
-				t.Fatal("the kernel output is in memory already; the test needs dirty L2 lines")
-			}
+			s.requirePostKernelStorage(s.page(shared).PAddr, written)
 
-			// The download returns the zeros of the global storage, not what
-			// the kernel wrote.
-			mustEqualFloats(t, "the download of what the kernel wrote",
-				s.download(shared, floats), make([]float32, floats))
+			wantDownload := make([]float32, floats)
+			if gpuType == "mi300x" {
+				wantDownload = written
+			}
+			mustEqualFloats(t, "the download of what the kernel wrote", s.download(shared, floats), wantDownload)
 
 			// The host uploads other data. The global storage has it now, so
-			// the host reads it back, while the L2 of GPU 1 keeps the dirty
-			// lines of the kernel.
+			// the host reads it back, while GPU caches keep the kernel data.
 			s.upload(shared, uploaded)
 			mustEqualFloats(t, "the download of the upload", s.download(shared, floats), uploaded)
 
 			// GPU 2 reads the buffer, so the page migrates. The migration
-			// writes the dirty lines back, over the upload, and copies the
-			// page below the L2: the page has what the kernel wrote, and the
-			// upload is gone.
+			// copies the kernel data from the MALL on MI300X, or from DRAM
+			// after R9 Nano writes back its dirty L2.
 			sink := s.local(2, floats*floatBytes)
 			s.touch(2, sink, shared, floats)
 			s.run()

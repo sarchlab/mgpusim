@@ -8,7 +8,6 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
-	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
 
@@ -35,8 +34,7 @@ type pendingWGCompletion struct {
 // the work-groups, and responds with protocol.WGCompletionMsg.
 type cuProcessor struct {
 	comp *Comp
-	// Atomic-work-group scratch, cleared before and after every execution.
-	wfs       map[*kernels.WorkGroup][]*Wavefront
+	// Scratch scoped to one workgroup slice within one event.
 	instCache map[uint64]*insts.Inst
 }
 
@@ -81,85 +79,61 @@ func (p *cuProcessor) collectMapWGReqs(
 	return progress
 }
 
-func (p *cuProcessor) runEmulation(
-	comp *Comp,
-	now timing.VTimeInPicoSec,
-) bool {
-	if len(comp.State.QueuedWGs) == 0 {
+// A functional GPU has one emulation CU. Run independent groups to
+// completion in the common case, but rotate long-running groups so a
+// consumer cannot block execution of a resident producer.
+func (p *cuProcessor) runEmulation(comp *Comp, now timing.VTimeInPicoSec) bool {
+	s := &comp.State
+	if len(s.QueuedWGs) == 0 && len(s.Suspended) == 0 {
 		return false
 	}
-
-	if now < comp.State.NextEmulationAt {
-		comp.WakeAt(comp.State.NextEmulationAt)
+	if now < s.NextEmulationAt {
+		comp.WakeAt(s.NextEmulationAt)
 		return false
 	}
-
-	for len(comp.State.QueuedWGs) > 0 {
-		req := comp.State.QueuedWGs[0]
-		comp.State.QueuedWGs = comp.State.QueuedWGs[1:]
-		p.runWG(comp, req, now)
+	pending := s.Suspended
+	s.Suspended = nil
+	resident := 0
+	for _, group := range pending {
+		resident += p.runWG(comp, group, now)
 	}
-
+	for len(s.QueuedWGs) > 0 {
+		req := s.QueuedWGs[0]
+		n := len(req.Payload.(protocol.MapWGReq).WorkGroup.Wavefronts)
+		if resident+n > maxResidentWaves {
+			if n > maxResidentWaves {
+				panic("workgroup exceeds emulation wave capacity")
+			}
+			break
+		}
+		s.QueuedWGs[0] = messaging.Msg{}
+		s.QueuedWGs = s.QueuedWGs[1:]
+		resident += p.runWG(comp, suspendedGroup{Req: req}, now)
+	}
+	if len(s.Suspended) > 0 {
+		// The next batch boundary also lets requests from other CUs and the
+		// dispatcher arrive, without scheduling a tight per-cycle retry.
+		s.NextEmulationAt = now + psPerSecond
+		comp.WakeAt(s.NextEmulationAt)
+	}
 	return true
 }
 
-func (p *cuProcessor) runWG(
-	comp *Comp,
-	req messaging.Msg,
-	now timing.VTimeInPicoSec,
-) {
-	wg, err := req.Payload.(protocol.MapWGReq).WorkGroup.Restore()
-	if err != nil {
-		panic(err)
-	}
-	// Work-groups execute atomically. Scratch decoding never crosses an event,
-	// process address space, code reload, or checkpoint restore.
+func (p *cuProcessor) runWG(comp *Comp, group suspendedGroup, now timing.VTimeInPicoSec) int {
 	clear(p.instCache)
 	defer clear(p.instCache)
-	p.wfs[wg] = nil
-	defer delete(p.wfs, wg)
-	p.initWfs(wg, req)
-
-	alu := comp.Resources.ALU
-	for !p.isAllWfCompleted(wg) {
-		for _, wf := range p.wfs[wg] {
-			alu.SetLDS(wf.LDS)
-			p.runWfUntilBarrier(comp, wf)
-		}
-		p.resolveBarrier(wg)
+	waves := group.restore(p)
+	if !p.executeGroup(comp, waves) {
+		group.save(waves)
+		comp.State.Suspended = append(comp.State.Suspended, group)
+		return len(waves)
 	}
-
 	completeAt := comp.Spec.Freq.NextTick(now)
 	comp.State.PendingCompletions = append(comp.State.PendingCompletions, pendingWGCompletion{
-		CompleteAt: completeAt,
-		ReqID:      req.ID,
-		Dst:        req.Src,
+		CompleteAt: completeAt, ReqID: group.Req.ID, Dst: group.Req.Src,
 	})
 	comp.WakeAt(completeAt)
-}
-
-func (p *cuProcessor) initWfs(
-	wg *kernels.WorkGroup,
-	req messaging.Msg,
-) {
-	lds := p.initLDS(req)
-
-	for _, wf := range wg.Wavefronts {
-		managedWf := NewWavefront(wf)
-		managedWf.LDS = lds
-		managedWf.pid = req.Payload.(protocol.MapWGReq).PID
-		p.wfs[wg] = append(p.wfs[wg], managedWf)
-	}
-
-	for _, managedWf := range p.wfs[wg] {
-		p.initWfRegs(managedWf)
-	}
-}
-
-func (p *cuProcessor) initLDS(req messaging.Msg) []byte {
-	ldsSize := req.Payload.(protocol.MapWGReq).WorkGroup.Packet.Packet.GroupSegmentSize
-	lds := make([]byte, ldsSize)
-	return lds
+	return 0
 }
 
 //nolint:funlen,gocyclo
@@ -229,6 +203,11 @@ func (p *cuProcessor) initWfRegs(wf *Wavefront) {
 		SGPRPtr += 4
 	}
 
+	// The kernarg compatibility prologue leaves the preloading slots
+	// reserved. Place system SGPRs after all user SGPRs.
+	if co.MachineVersionMajor == 9 {
+		SGPRPtr = max(SGPRPtr, int(co.UserSgprCount())*4)
+	}
 	if co.EnableSgprWorkGroupIDX() {
 		binary.LittleEndian.PutUint32(wf.SRegFile[SGPRPtr:SGPRPtr+4],
 			uint32(wf.WG.IDX))
@@ -293,23 +272,11 @@ func (p *cuProcessor) initWfRegs(wf *Wavefront) {
 	}
 }
 
-func (p *cuProcessor) isAllWfCompleted(wg *kernels.WorkGroup) bool {
-	for _, wf := range p.wfs[wg] {
-		if !wf.Completed {
-			return false
-		}
-	}
-	return true
-}
-
-func (p *cuProcessor) runWfUntilBarrier(comp *Comp, wf *Wavefront) {
-	if wf.Completed {
-		return
-	}
-
+func (p *cuProcessor) runWfUntilBarrier(comp *Comp, wf *Wavefront, budget int) int {
 	resources := comp.Resources
 
-	for {
+	for budget > 0 {
+		budget--
 		pc := wf.PC()
 		inst, ok := p.instCache[pc]
 		if !ok {
@@ -344,6 +311,7 @@ func (p *cuProcessor) runWfUntilBarrier(comp *Comp, wf *Wavefront) {
 		p.executeInst(comp.Resources.ALU, wf)
 		p.logInst(comp, wf, inst)
 	}
+	return budget
 }
 
 func (p *cuProcessor) logInst(comp *Comp, wf *Wavefront, inst *insts.Inst) {
@@ -357,19 +325,6 @@ func (p *cuProcessor) logInst(comp *Comp, wf *Wavefront, inst *insts.Inst) {
 
 func (p *cuProcessor) executeInst(alu ALU, wf *Wavefront) {
 	alu.Run(wf)
-}
-
-func (p *cuProcessor) resolveBarrier(wg *kernels.WorkGroup) {
-	if p.isAllWfCompleted(wg) {
-		return
-	}
-
-	for _, wf := range p.wfs[wg] {
-		if !wf.AtBarrier {
-			log.Panic("not all wavefronts at barrier")
-		}
-		wf.AtBarrier = false
-	}
 }
 
 // completeWorkGroups retires the pending work-group completions that have

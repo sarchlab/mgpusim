@@ -10,15 +10,13 @@ import (
 	"runtime/debug"
 	"testing"
 
-	"github.com/sarchlab/akita/v5/mem/vm"
 	simulation "github.com/sarchlab/akita/v5/sim"
-	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/emusystem"
 )
 
-func trainingSystem(t *testing.T) (*simulation.Simulation, *runner.Runner, *Benchmark, *vm.PageTable) {
+func trainingSystem(t *testing.T) (*simulation.Simulation, *runner.Runner, *Benchmark, *gpuruntime.Runtime) {
 	t.Helper()
 	s := simulation.MakeBuilder().WithTaskTracking().Build()
 	rt := emusystem.MakeBuilder().WithSimulation(s).Build()
@@ -37,13 +35,40 @@ func trainingSystem(t *testing.T) (*simulation.Simulation, *runner.Runner, *Benc
 			t.Error(err)
 		}
 	})
-	for _, c := range s.Components() {
-		if d, ok := c.(*driver.Comp); ok {
-			return s, r, b, d.Resources.PageTable
+	return s, r, b, rt
+}
+
+// allocated reports whether the runtime still records an allocation at an
+// address. The page of a small allocation stays mapped while other
+// allocations share it, so the record, not the mapping, tells.
+func allocated(t *testing.T, rt *gpuruntime.Runtime, p gpuruntime.Ptr) bool {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := rt.SaveCheckpoint(&buf); err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Envelope struct {
+			State struct {
+				Contexts []struct {
+					Buffers []struct {
+						Address gpuruntime.Ptr `json:"Address"`
+					} `json:"Buffers"`
+				} `json:"Contexts"`
+			} `json:"State"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range saved.Envelope.State.Contexts {
+		for _, b := range c.Buffers {
+			if b.Address == p {
+				return true
+			}
 		}
 	}
-	t.Fatal("Driver missing")
-	return nil, nil, nil, nil
+	return false
 }
 func finishTraining(t *testing.T, s *simulation.Simulation, r *runner.Runner, b *Benchmark, path string) {
 	t.Helper()
@@ -93,7 +118,7 @@ func TestTrainingFreshProcessDeferredFree(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "pending-free.tar.gz")
 	if !t.Run("uninterrupted", func(t *testing.T) {
-		s, r, b, pt := trainingSystem(t)
+		s, r, b, rt := trainingSystem(t)
 		var pending []gpuruntime.Ptr
 		for i := 0; i < 15; i++ {
 			if _, err := r.Step(); err != nil {
@@ -109,20 +134,29 @@ func TestTrainingFreshProcessDeferredFree(t *testing.T) {
 			t.Fatal("never reached a forward batch with pending frees")
 		}
 		for _, p := range pending {
-			if _, ok := pt.Find(1, uint64(p)); !ok {
+			if !allocated(t, rt, p) {
 				t.Fatalf("allocation %x released before its batch completed", p)
 			}
 		}
 		if err := r.SaveCheckpoint(path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.Step(); err != nil {
+		// Drain the batch and complete the operator's step by hand, before
+		// the next forward pass allocates: a released address can be handed
+		// out again at once, so it is checked while nothing else can hold it.
+		if err := s.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.trainer.TensorOperators[0].CompleteStep(); err != nil {
 			t.Fatal(err)
 		}
 		for _, p := range pending {
-			if _, ok := pt.Find(1, uint64(p)); ok {
+			if allocated(t, rt, p) {
 				t.Fatalf("allocation %x was not released after its batch completed", p)
 			}
+		}
+		if _, err := r.Step(); err != nil {
+			t.Fatal(err)
 		}
 		finishTraining(t, s, r, b, path+".uninterrupted")
 	}) {

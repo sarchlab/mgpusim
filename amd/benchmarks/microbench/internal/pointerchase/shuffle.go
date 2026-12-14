@@ -1,10 +1,11 @@
-package cachelatency
+// Package pointerchase builds the permutation used by the HIP pointer chases.
+package pointerchase
 
 import "math"
 
-// shuffledOrdinals reproduces libstdc++ std::shuffle with std::mt19937.
+// ShuffledOrdinals reproduces libstdc++ std::shuffle with std::mt19937.
 // libstdc++ draws a pair of swap indices together when both fit in one draw.
-func shuffledOrdinals(size int, seed uint32) []uint32 {
+func ShuffledOrdinals(size int, seed uint32) []uint32 {
 	order := make([]uint32, size)
 	for i := range order {
 		order[i] = uint32(i)

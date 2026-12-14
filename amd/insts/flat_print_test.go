@@ -2,6 +2,7 @@ package insts_test
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -49,5 +50,23 @@ func TestFlatAndGlobalPrinting(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestGFX942SC1(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	for _, word := range []uint32{0xde5c8000, 0xde7c8000} {
+		buf := make([]byte, 8)
+		binary.LittleEndian.PutUint32(buf, word)
+		binary.LittleEndian.PutUint32(buf[4:], 0x067f0204)
+		i, err := d.Decode(buf)
+		if err != nil || !i.SC1 || i.NonTemporal {
+			t.Fatalf("decoding %#x: %v, %v", word, i, err)
+		}
+		got := insts.NewInstPrinter(nil).Print(i)
+		if !strings.HasSuffix(got, " sc1") {
+			t.Fatalf("lost sc1: %q", got)
+		}
 	}
 }
