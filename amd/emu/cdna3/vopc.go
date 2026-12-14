@@ -45,10 +45,8 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		u.runVCmpNeqF32(state)
 	case 0x4e:
 		u.runVCmpNltF32(state)
-	case 0x6b:
-		u.runVCmpUnorderedF64(state, false, nil)
-	case 0x6e:
-		u.runVCmpUnorderedF64(state, true, nil)
+	case 0x6b, 0x6e:
+		u.runVCmpF64(state, nil)
 	// i16 comparisons
 	case 0xa4:
 		u.runVCmpGtI16(state)
@@ -76,8 +74,8 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		u.runVCmpNeU32(state)
 	case 0xce:
 		u.runVCmpGeU32(state)
-	case 0xe3:
-		u.runVCmpLeI64(state)
+	case 0xe3, 0xe4:
+		u.runVCmpSigned64(state)
 	// u64 comparisons (0xe8-0xef range)
 	case 0xe8:
 		u.runVCmpFU64(state)
@@ -706,7 +704,7 @@ func (u *ALU) runVCmpClassF32(state emu.InstEmuState) {
 	state.SetVCC(vcc)
 }
 
-func (u *ALU) runVCmpUnorderedF64(state emu.InstEmuState, negateLess bool, dst *insts.Operand) {
+func (u *ALU) runVCmpF64(state emu.InstEmuState, dst *insts.Operand) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	var vcc uint64
@@ -716,11 +714,14 @@ func (u *ALU) runVCmpUnorderedF64(state emu.InstEmuState, negateLess bool, dst *
 		}
 		src0 := math.Float64frombits(readModifiedF64(state, inst.Src0, i, 0))
 		src1 := math.Float64frombits(readModifiedF64(state, inst.Src1, i, 1))
-		// Swapping arguments exchanges NGT and NLT without changing NaN handling.
-		if negateLess {
-			src0, src1 = src1, src0
+		match := src0 == src1
+		switch inst.Opcode {
+		case 0x6b:
+			match = !(src0 > src1)
+		case 0x6e:
+			match = !(src0 < src1)
 		}
-		if !(src0 > src1) {
+		if match {
 			vcc |= 1 << uint(i)
 		}
 	}
@@ -731,7 +732,7 @@ func (u *ALU) runVCmpUnorderedF64(state emu.InstEmuState, negateLess bool, dst *
 	}
 }
 
-func (u *ALU) runVCmpLeI64(state emu.InstEmuState) {
+func (u *ALU) runVCmpSigned64(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	var vcc uint64
@@ -741,7 +742,7 @@ func (u *ALU) runVCmpLeI64(state emu.InstEmuState) {
 		}
 		src0 := int64(state.ReadOperand(inst.Src0, i))
 		src1 := int64(state.ReadOperand(inst.Src1, i))
-		if src0 <= src1 {
+		if (src0 <= src1) == (inst.Opcode == 0xe3) {
 			vcc |= 1 << uint(i)
 		}
 	}

@@ -120,3 +120,40 @@ func runMFMA(state emu.InstEmuState) {
 		state.WriteOperandBytes(dst, lane, result[:dst.RegCount*4])
 	}
 }
+
+// Each gfx942 FP64 lane supplies one A and B element. A lane holds
+// four outputs separated by four rows, unlike the consecutive FP32
+// outputs. See ROCm/amd_matrix_instruction_calculator for this layout.
+func runMFMAF64(state emu.InstEmuState) {
+	inst := state.Inst()
+	for _, op := range []*insts.Operand{inst.Src0, inst.Src1, inst.Src2, inst.Dst} {
+		checkAccumulator(state, op)
+	}
+	var a, b [16][4]float64
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		a[lane%16][lane/16] = math.Float64frombits(state.ReadOperand(inst.Src0, lane))
+		b[lane%16][lane/16] = math.Float64frombits(state.ReadOperand(inst.Src1, lane))
+	}
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		var result [32]byte
+		if inst.Src2.OperandType == insts.RegOperand {
+			copy(result[:], state.ReadOperandBytes(inst.Src2, lane, len(result)))
+		}
+		for j := range 4 {
+			row, col := lane/16+4*j, lane%16
+			data := result[j*8:]
+			sum := math.Float64frombits(binary.LittleEndian.Uint64(data))
+			for k := range 4 {
+				sum = math.FMA(a[row][k], b[col][k], sum)
+			}
+			binary.LittleEndian.PutUint64(data, math.Float64bits(sum))
+		}
+		state.WriteOperandBytes(inst.Dst, lane, result[:])
+	}
+}

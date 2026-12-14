@@ -2,7 +2,6 @@ package cdna3
 
 import (
 	"encoding/binary"
-	"log"
 	"math/bits"
 
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
@@ -25,9 +24,13 @@ func (u *ALU) runDS(state emu.InstEmuState) {
 		for n, off := range access.Offsets[:access.Count] {
 			begin := int(base + off)
 			end := begin + access.Bytes
+			// MI300 ISA section 3.6: out-of-range LDS writes are discarded,
+			// and reads return zero. Tensile uses this for masked reduction lanes.
 			if end > len(lds) {
-				log.Panicf("%s: LDS address %#x + %d exceeds LDS size %d (lane %d)",
-					inst.InstName, begin, access.Bytes, len(lds), lane)
+				if !access.Write {
+					clear(result[n*access.Bytes:][:access.Bytes])
+				}
+				continue
 			}
 			if inst.Opcode == 85 {
 				binary.LittleEndian.PutUint16(lds[begin:end], uint16(state.ReadOperand(inst.Data, lane)>>16))

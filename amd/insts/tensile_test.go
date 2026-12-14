@@ -48,3 +48,15 @@ func TestInferEntrySizeIgnoresLabels(t *testing.T) {
 		t.Fatal(syms)
 	}
 }
+
+func TestPackedWorkGroupIDs(t *testing.T) {
+	for _, rsrc := range []uint32{0x284, 0xa84} {
+		var kd [64]byte
+		binary.LittleEndian.PutUint32(kd[8:], 140)
+		binary.LittleEndian.PutUint32(kd[52:], rsrc)
+		co := parseV5KernelDescriptor(kd[:], efAMDGPUMachGFX942)
+		if !co.EnableSgprWorkGroupIDX() || co.EnableSgprWorkGroupIDY() || !co.EnableSgprWorkGroupIDZ() || co.UserSgprCount() != 2 {
+			t.Fatalf("rocBLAS requires X in s2 and Z in s3, got %#x", co.ComputePgmRsrc2)
+		}
+	}
+}
