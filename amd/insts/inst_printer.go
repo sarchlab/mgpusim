@@ -358,6 +358,9 @@ func (p *InstPrinter) bufferString(i *Inst) string {
 		mode = "offen"
 	}
 	s := fmt.Sprintf("%s %s, %s, %s, %s %s", i.InstName, op, i.Addr, i.Base, i.Offset, mode)
+	if i.BufferLDS {
+		s = fmt.Sprintf("%s %s, %s, %s %s lds", i.InstName, i.Addr, i.Base, i.Offset, mode)
+	}
 	if i.Offset0 != 0 {
 		s += fmt.Sprintf(" offset:%d", i.Offset0)
 	}

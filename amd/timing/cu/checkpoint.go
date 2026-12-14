@@ -156,7 +156,11 @@ func (cu *ComputeUnit) scalarState(v *ScalarMemAccessInfo) ScalarAccessState {
 func (cu *ComputeUnit) vectorState(v VectorMemAccessInfo) VectorAccessState {
 	s := VectorAccessState{Read: v.Read, Write: v.Write, WF: cu.useWave(v.Wavefront), Inst: v.InstID}
 	for _, l := range v.laneInfo {
-		s.Lanes = append(s.Lanes, LaneState{l.laneID, l.reg.RegType, l.regCount, l.addrOffsetInCacheLine})
+		lane := LaneState{Lane: l.laneID, Count: l.regCount, Offset: l.addrOffsetInCacheLine}
+		if l.reg != nil {
+			lane.Register = l.reg.RegType
+		}
+		s.Lanes = append(s.Lanes, lane)
 	}
 	return s
 }

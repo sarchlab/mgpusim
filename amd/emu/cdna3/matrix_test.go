@@ -302,3 +302,25 @@ func TestBFloatMatrixAccumulatorInput(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectBufferLoad(t *testing.T) {
+	w := newMatrixWave()
+	mem := halfwordMemory{1, 2, 3, 4, 5, 6, 7, 8}
+	w.alu = NewALU(&mem)
+	lds := make([]byte, 256)
+	w.alu.SetLDS(lds)
+	w.SetEXEC(5)
+	w.M0 = 0x10010
+	w.WriteOperand(insts.NewSRegOperand(0, 14, 1), 0, 8)
+	w.WriteOperand(insts.NewVRegOperand(0, 38, 1), 0, 4)
+	w.WriteOperand(insts.NewVRegOperand(0, 38, 1), 2, 8)
+	w.WriteOperand(insts.NewVRegOperand(0, 0, 1), 0, 0xdeadbeef)
+	binary.LittleEndian.PutUint64(lds[20:], ^uint64(0))
+	w.run(t, 0xe0511000, 0x80030026)
+	if got := insts.NewInstPrinter(nil).Print(w.current); got != "buffer_load_dword v38, s[12:15], 0 offen lds" {
+		t.Fatal(got)
+	}
+	if binary.LittleEndian.Uint32(lds[16:]) != 0x08070605 || binary.LittleEndian.Uint64(lds[20:]) != 0xffffffff || w.VRegValue(0, 0) != 0xdeadbeef {
+		t.Fatal("wrong LDS write or VGPR clobber")
+	}
+}

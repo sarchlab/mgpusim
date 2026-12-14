@@ -60,6 +60,7 @@ type LaneState struct {
 	Offset   uint64
 }
 type VectorAccessState struct {
+	LDSBase     uint32 // M0 captured at issue for direct LDS reads
 	Read, Write messaging.Msg
 	WF          waveHandle
 	Inst        uint64

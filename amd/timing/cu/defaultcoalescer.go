@@ -223,7 +223,10 @@ func (c defaultCoalescer) addLaneInfo(
 				break
 			}
 			addr := addresses[i] + uint64(j*4)
-			reg := insts.VReg(inst.Dst.Register.RegIndex() + j)
+			var reg *insts.Reg
+			if !inst.BufferLDS {
+				reg = insts.VReg(inst.Dst.Register.RegIndex() + j)
+			}
 			if c.isInSameCacheLine(addr, req.Payload.(memprotocol.ReadReq).Address) {
 				laneInfo := vectorMemAccessLaneInfo{
 					laneID:                int(i),

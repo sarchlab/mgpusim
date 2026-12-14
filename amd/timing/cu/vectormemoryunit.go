@@ -280,6 +280,10 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 	for word, lanes := range zeroLanes {
 		for ; lanes != 0; lanes &= lanes - 1 {
 			lane := bits.TrailingZeros64(lanes)
+			if wave.Inst().BufferLDS {
+				insts.WriteBufferLDS(wave.group().state().LDS, wave.execution().M0, lane, []byte{0, 0, 0, 0})
+				continue
+			}
 			idx := wave.Inst().Dst.Register.RegIndex() + word
 			wave.WriteOperand(insts.NewVRegOperand(idx, idx, 1), lane, 0)
 		}
@@ -319,6 +323,9 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 		// above rejects a batch, a retry allocates newer IDs; admitted IDs
 		// therefore increase monotonically.
 		access := u.cu.vectorState(t)
+		if wave.Inst().BufferLDS {
+			access.LDSBase = wave.execution().M0
+		}
 		access.L1TagTiming = useL1TagTiming
 		u.cu.admitVector(access)
 		u.state().Waiting = append(u.state().Waiting, access)

@@ -55,8 +55,12 @@ func (u *textureUnit) writeback() bool {
 	s.TD.Pop()
 	s.InFlight -= b.slots()
 	if b.Task != 0 {
+		suffix := ".VGPR-writeback"
+		if u.cu.instruction(b.Inst).BufferLDS {
+			suffix = ".LDS-writeback"
+		}
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
-			TaskID: b.Task, Kind: tasks.MilestoneKindHardwareResource, What: u.cu.comp.Name() + ".VGPR-writeback",
+			TaskID: b.Task, Kind: tasks.MilestoneKindHardwareResource, What: u.cu.comp.Name() + suffix,
 		})
 		u.cu.comp.TaskTracker().EndTask(b.Task)
 	}
@@ -92,8 +96,9 @@ func (u *textureUnit) completeTextureInstruction(b textureBatch) {
 func (u *textureUnit) writeBoundsZeros(b textureBatch, budget int) bool {
 	s := u.state()
 	w := u.cu.wave(b.Wave).execution()
-	dst := u.cu.instruction(b.Inst).Dst
-	words := max(1, dst.RegCount)
+	inst := u.cu.instruction(b.Inst)
+	dst := inst.Dst
+	_, words := textureAccessShape(inst)
 	var zero [4]byte
 	for s.Destination < 64*words {
 		mask := b.ZeroLanes & (^uint64(0) << (s.Destination / words))
@@ -109,9 +114,13 @@ func (u *textureUnit) writeBoundsZeros(b textureBatch, budget int) bool {
 		if !laneMasked(b.ZeroWords[word], uint(lane)) {
 			continue
 		}
-		u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{
-			Reg: insts.VReg(dst.Register.RegIndex() + word), RegCount: 1, WaveOffset: w.VRegOffset, LaneID: lane, Data: zero[:],
-		})
+		if inst.BufferLDS {
+			insts.WriteBufferLDS(u.cu.wave(b.Wave).group().state().LDS, b.LDSBase, lane, zero[:])
+		} else {
+			u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{
+				Reg: insts.VReg(dst.Register.RegIndex() + word), RegCount: 1, WaveOffset: w.VRegOffset, LaneID: lane, Data: zero[:],
+			})
+		}
 		budget--
 	}
 	s.Destination = 0
@@ -138,6 +147,10 @@ func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bo
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int8(value[0]))))
 	case inst.FormatType == insts.FLAT && inst.Opcode == 19:
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int16(binary.LittleEndian.Uint16(value[:])))))
+	}
+	if inst.BufferLDS {
+		insts.WriteBufferLDS(u.cu.wave(b.Wave).group().state().LDS, b.LDSBase, d.Lane, value[:])
+		return true
 	}
 	w := u.cu.wave(b.Wave).execution()
 	u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{Reg: insts.VReg(d.Register), RegCount: 1,
