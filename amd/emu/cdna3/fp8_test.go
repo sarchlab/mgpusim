@@ -1,6 +1,7 @@
 package cdna3
 
 import (
+	"errors"
 	"math"
 	"testing"
 
@@ -63,9 +64,21 @@ func TestModeFP8Overflow(t *testing.T) {
 	if w.VRegValue(0, 5) != 0x8080 {
 		t.Fatal("expected default FNUZ overflow after clearing MODE.FP16_OVFL")
 	}
-	for _, code := range [][]byte{{0xc1, 5, 0, 0xba}, {0xc2, 5, 0, 0xba, 1, 0, 0, 0}} {
-		if _, err := w.decoder.Decode(code); err == nil {
-			t.Fatal("accepted invalid or unsupported mode write")
+}
+
+func TestModeWriteDecodeErrors(t *testing.T) {
+	decoder := insts.NewDisassembler()
+	decoder.IsCDNA3 = true
+	for _, code := range [][]byte{
+		{0xc2, 5, 0, 0xba, 1, 0, 0, 0}, // unsupported register
+		{0xc1, 5, 0, 0xba, 2, 0, 0, 0}, // unsupported immediate
+	} {
+		var unsupported *insts.UnsupportedInstError
+		if _, err := decoder.Decode(code[:4]); err == nil || errors.As(err, &unsupported) {
+			t.Errorf("partial write %x must wait for the next word, got %v", code[:4], err)
+		}
+		if _, err := decoder.Decode(code); !errors.As(err, &unsupported) || unsupported.ByteSize != len(code) {
+			t.Errorf("complete write %x must report an unsupported 8-byte instruction, got %v", code, err)
 		}
 	}
 }

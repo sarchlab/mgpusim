@@ -103,9 +103,11 @@ jobs:
         env:
           IDS: ${{ steps.tier5.outputs.ids }}
         run: |
-          python -m pip install -r requirements.txt
+          python -m venv "$RUNNER_TEMP/tier5-venv"
+          weights_python="$RUNNER_TEMP/tier5-venv/bin/python"
+          "$weights_python" -m pip install -r requirements.txt
           read -ra cases <<< "$IDS"
-          python weights.py --bundle "$TIER5_BUNDLE" --ids "${cases[@]}"
+          "$weights_python" weights.py --bundle "$TIER5_BUNDLE" --ids "${cases[@]}"
       - name: Build benchmark and run series
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
