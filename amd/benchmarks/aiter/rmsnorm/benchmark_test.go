@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
@@ -104,14 +105,14 @@ func checkVerification(t *testing.T, dtype, mode string) {
 	}
 	if mode == "add" {
 		residual[0] ^= 1
-		if p.verify(out, residual) == nil {
-			t.Fatal("accepted wrong residual")
+		if err := p.verify(out, residual); err == nil || !strings.Contains(err.Error(), " mismatch:") {
+			t.Fatalf("expected residual mismatch, got %v", err)
 		}
 		residual[0] ^= 1
 	}
 	binary.LittleEndian.PutUint16(out[6:], 0x7fff)
-	if p.verify(out, residual) == nil {
-		t.Fatal("accepted NaN")
+	if err := p.verify(out, residual); err == nil || !strings.Contains(err.Error(), " mismatch:") {
+		t.Fatalf("expected output mismatch for NaN, got %v", err)
 	}
 }
 

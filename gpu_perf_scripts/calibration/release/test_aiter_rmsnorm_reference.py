@@ -2,16 +2,37 @@
 
 from argparse import Namespace
 from contextlib import redirect_stdout
+import gzip
+from hashlib import sha256
 import io
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from build_aiter_rmsnorm_reference import CATALOG, FIXED, SAMPLE, build_series, configurations, signature
+from build_aiter_rmsnorm_reference import CATALOG, FIXED, PARAMS, SAMPLE, build_series, configurations, signature
 from workflow import REFERENCES, case_points, plan, read_reference, series_ids
 
 
 class RMSNormTests(unittest.TestCase):
+    def test_checked_in_dispatches(self):
+        source = Path(__file__).with_name("mi300x-aiter-rmsnorm.json.gz")
+        with gzip.open(source, "rt") as stream:
+            data = json.load(stream)
+        catalog = json.loads(CATALOG.read_text())
+        self.assertEqual(data["object_sha256"], catalog["sha256"])
+        self.assertEqual(data["benchmark_revision"], catalog["gpu_benchmarks"])
+        self.assertEqual(data["manifest_sha256"], sha256(PARAMS.read_bytes()).hexdigest())
+        symbols = {k["trace"]: k["symbol"] for k in catalog["kernels"]}
+        kernels = {(k["dtype"], k["mode"], k["width"]): k["trace"] for k in catalog["kernels"]}
+        for series in data["series"]:
+            for case in series["cases"]:
+                key = (case["x"], *(series["parameters"][k] for k in FIXED))
+                expected = signature(key, kernels)
+                (call,) = case["launches"]
+                self.assertEqual(call[:-1], expected)
+                self.assertEqual(series["kernel_symbols"], {symbols[expected[0]]: expected[0]})
+
     def test_release_plan(self):
         reference = read_reference(REFERENCES)
         captured = io.StringIO()

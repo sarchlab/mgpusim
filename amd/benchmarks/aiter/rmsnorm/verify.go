@@ -12,7 +12,7 @@ import (
 func (p Parameters) verify(out, residual []byte) error {
 	size := 2 * p.Rows * p.Hidden
 	if len(out) != size || (p.Mode == "add" && len(residual) != size) {
-		return fmt.Errorf("invalid RMSNorm result length")
+		return fmt.Errorf("RMSNorm result length mismatch")
 	}
 	tol := .002
 	if p.DType == "bf16" {
@@ -31,7 +31,7 @@ func (p Parameters) verify(out, residual []byte) error {
 				v += librarydata.Value(i, 3)
 				got := librarydata.OutputValue(residual[2*i:], p.DType)
 				if got != float64(v) {
-					return fmt.Errorf("residual[%d,%d]: got %g, want %g", r, c, got, v)
+					return fmt.Errorf("residual[%d,%d] mismatch: got %g, want %g", r, c, got, v)
 				}
 			}
 			z[c] = float64(v)
@@ -42,7 +42,7 @@ func (p Parameters) verify(out, residual []byte) error {
 			want := float64(float32(val) * inv * (1 + librarydata.Value(c, 2)))
 			got := librarydata.OutputValue(out[2*(r*p.Hidden+c):], p.DType)
 			if !(math.Abs(got-want) <= tol*(1+math.Abs(want))) {
-				return fmt.Errorf("output[%d,%d]: got %g, want %g", r, c, got, want)
+				return fmt.Errorf("output[%d,%d] mismatch: got %g, want %g", r, c, got, want)
 			}
 		}
 	}
