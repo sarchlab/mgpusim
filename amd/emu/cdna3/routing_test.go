@@ -1,0 +1,89 @@
+package cdna3
+
+import (
+	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+)
+
+func TestTokenRouting(t *testing.T) {
+	w := newMatrixWave()
+	for lane := range 64 {
+		w.WriteOperand(insts.NewVRegOperand(0, 4, 1), lane, uint64(lane+1))
+	}
+	w.run(t, 0xd87a401f, 0x05000004) // DS_SWIZZLE SWAP 16 within each half-wave
+	for lane := range 64 {
+		if got := w.VRegValue(lane, 5); got != uint32((lane^16)+1) {
+			t.Fatal(lane, got)
+		}
+	}
+	w.run(t, 0x7e0a02fa, 0xf5090404) // row_shl:4 with alternating banks
+	for lane := range 64 {
+		expected := lane + 5
+		if lane&4 != 0 {
+			expected = (lane ^ 16) + 1
+		}
+		if got := w.VRegValue(lane, 5); got != uint32(expected) {
+			t.Fatal(lane, got)
+		}
+	}
+	w.run(t, 0x7e0802fa, 0xff00b104) // in-place swap of adjacent lanes
+	if w.VRegValue(0, 4) != 2 || w.VRegValue(1, 4) != 1 {
+		t.Fatal("quad permute")
+	}
+	w.SetEXEC(1)
+	w.run(t, 0xd2890004, 0x00017f04) // readlane ignores EXEC
+	if w.SRegValue(4) != 63 {
+		t.Fatal("readlane")
+	}
+	w.SetVCC(1 << 44)
+	w.run(t, 0xbe84116a, 0)
+	if w.SRegValue(4) != 44 {
+		t.Fatal("scalar FF1")
+	}
+	w.run(t, 0x7e065d0e, 0)
+	if w.VRegValue(0, 3) != 0xffffffff {
+		t.Fatal("zero vector FFBL")
+	}
+}
+
+func TestDPPArithmetic(t *testing.T) {
+	w := newMatrixWave()
+	for lane := range 64 {
+		w.WriteOperand(insts.NewVRegOperand(0, 4, 1), lane, f32bits(float32(64-lane)))
+	}
+	w.run(t, 0x160808fa, 0xff094204) // max with lane 15 or 47
+	w.run(t, 0x160808fa, 0xff094304) // max with lane 31
+	if w.VRegValue(63, 4) != uint32(f32bits(49)) {
+		t.Fatal("cross-row max")
+	}
+	w.run(t, 0x020808fa, 0xff08b104)
+	if w.VRegValue(0, 4) != uint32(f32bits(127)) {
+		t.Fatal("quad add")
+	}
+	w.WriteOperand(insts.NewVRegOperand(0, 7, 1), 0, f32bits(-4.5))
+	w.run(t, 0x7e1210f9, 0x00060107)
+	if w.VRegValue(0, 9) != 0xfc00 {
+		t.Fatal("byte conversion")
+	}
+}
+
+func TestRoutingCompares(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(3)
+	w.WriteOperand(insts.NewVRegOperand(0, 2, 2), 1, 1<<63)
+	w.WriteOperand(insts.NewSRegOperand(0, 8, 2), 0, ^uint64(0))
+	w.run(t, 0xd0e10002, 0x00020408)
+	if w.SRegValue(2) != 1 {
+		t.Fatal("signed comparison")
+	}
+	w.WriteOperand(insts.NewVRegOperand(0, 14, 2), 1, 1<<63)
+	w.run(t, 0xd0ed0004, 0x00021c80)
+	if w.SRegValue(4) != 2 {
+		t.Fatal("nonzero high dword")
+	}
+	w.run(t, 0xd1110009, 0x0000109f)
+	if w.VRegValue(0, 9) != 0xffffffff {
+		t.Fatal("signed shift")
+	}
+}

@@ -73,8 +73,9 @@ type Inst struct {
 	VMCNT               int
 	LKGMCNT             int
 
-	DPPControl uint16 // gfx942 DPP row control (zero for ordinary instructions)
-	DPPBound   bool
+	DPPControl  uint16
+	DPPBankMask uint8 // nonzero for supported DPP operations
+	DPPBound    bool
 
 	// Fields for SDWA extensions
 	IsSdwa    bool

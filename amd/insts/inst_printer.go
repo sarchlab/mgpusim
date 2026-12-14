@@ -20,7 +20,7 @@ func NewInstPrinter(file *elf.File) *InstPrinter {
 //
 //nolint:gocyclo
 func (p *InstPrinter) Print(i *Inst) string {
-	if i.DPPControl != 0 {
+	if i.DPPBankMask != 0 {
 		return rowDPPString(i)
 	}
 	switch i.FormatType {
@@ -249,6 +249,9 @@ func (p *InstPrinter) vop3aString(i *Inst) string {
 		i.Src1Neg,
 		i.Src1Abs)
 
+	if i.Opcode == 674 && i.OpSel&8 != 0 {
+		s += " op_sel:[0,0,1]"
+	}
 	if i.Src2 == nil {
 		return s
 	}

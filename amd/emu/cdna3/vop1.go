@@ -72,6 +72,12 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runBFREVB32(state)
 	case 45:
 		u.runVFFBHU32(state)
+	case 46:
+		for lane := range 64 {
+			if state.EXEC()&(1<<lane) != 0 {
+				state.WriteOperand(inst.Dst, lane, firstSetBit(state.ReadOperand(inst.Src0, lane)&0xffffffff))
+			}
+		}
 	case 51:
 		u.runFrexpF32(state, true)
 	case 52:
@@ -212,8 +218,11 @@ func (u *ALU) runVCVTI32F32(state emu.InstEmuState) {
 		}
 		bits := applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)
 		src := math.Float32frombits(uint32(bits))
-		dst := int32FromFloat(float64(src))
-		state.WriteOperand(inst.Dst, i, uint64(emu.Int32ToBits(dst)))
+		dst := emu.Int32ToBits(int32FromFloat(float64(src)))
+		if inst.IsSdwa {
+			dst = u.sdwaDstSelect(0, dst, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, i, uint64(dst))
 	}
 }
 

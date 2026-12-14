@@ -171,6 +171,23 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	if d.IsCDNA3 && src0Value == 250 {
 		return decodeRowDPP(inst, bytes, buf)
 	}
+	if d.IsCDNA3 && src0Value == 249 && inst.Opcode == 8 {
+		if len(buf) < 8 {
+			return errors.New("incomplete V_CVT_I32_F32 SDWA")
+		}
+		ext := binary.LittleEndian.Uint32(buf[4:])
+		if ext & ^uint32(0x3ff) != 0x60000 {
+			return fmt.Errorf("unsupported V_CVT_I32_F32 SDWA modifiers %#x", ext)
+		}
+		inst.IsSdwa = true
+		inst.ByteSize = 8
+		inst.Src0Sel = SDWASelectDWord
+		inst.DstSel = SDWASelectByte0 << ((ext >> 8 & 3) * 8)
+		inst.DstUnused = SDWAUnusedPad
+		inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
+		inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
+		return nil
+	}
 	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
 		return decodeSDWAF16(inst, bytes, buf)
 	}
@@ -710,7 +727,7 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 		return decodeMatrix(inst, bytesLo, bytesHi)
 	}
 	bits := int(extractBits(bytesLo, 0, 7))
-	if inst.Opcode <= 255 {
+	if inst.Opcode <= 255 || inst.Opcode == 649 {
 		inst.Dst, _ = getOperand(uint16(bits))
 	} else {
 		inst.Dst = NewVRegOperand(bits, bits, 0)
@@ -748,6 +765,8 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
+	case 674: // V_CVT_PK_FP8_F32 selects the destination half with OP_SEL[3].
+		inst.OpSel = int(extractBits(bytesLo, 11, 14))
 	case 910, 928, 929, 930, 944:
 		inst.OpSel = int(extractBits(bytesLo, 11, 13))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28)) |

@@ -107,8 +107,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVCmpLgU32VOP3a(state)
 	case 206, 222: // v_cmp[x]_ge_u32
 		u.runVCmpGeU32VOP3a(state)
-	case 233: // 0xE9
-		u.runVCmpLtU64VOP3a(state)
+	case 225, 233, 237:
+		u.runVCmp64VOP3a(state)
 	case 256:
 		u.runVCNDMASKB32VOP3a(state)
 	case 257:
@@ -119,12 +119,19 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMULF32VOP3a(state)
 	case 264:
 		u.runVMULU32U24(state)
+	case 273:
+		u.runVASHRREVI32(state)
 	case 267:
 		u.runVMAXF32(state)
 	case 315:
 		u.runVFMACF32(state)
 	case 493:
 		runPermute(state)
+	case 649:
+		lane := int(state.ReadOperand(inst.Src1, 0) & 63)
+		state.WriteOperand(inst.Dst, 0, state.ReadOperand(inst.Src0, lane))
+	case 674:
+		runPackFP8(state)
 	case 650: // v_writelane_b32 ignores EXEC
 		lane := int(state.ReadOperand(inst.Src1, 0) & 63)
 		state.WriteOperand(inst.Dst, lane, state.ReadOperand(inst.Src0, 0))
@@ -882,7 +889,7 @@ func (u *ALU) runVCmpGeU32VOP3a(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runVCmpLtU64VOP3a(state emu.InstEmuState) {
+func (u *ALU) runVCmp64VOP3a(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	var dst uint64
@@ -892,7 +899,13 @@ func (u *ALU) runVCmpLtU64VOP3a(state emu.InstEmuState) {
 		}
 		src0 := state.ReadOperand(inst.Src0, i)
 		src1 := state.ReadOperand(inst.Src1, i)
-		if src0 < src1 {
+		match := src0 < src1
+		if inst.Opcode == 225 {
+			match = int64(src0) < int64(src1)
+		} else if inst.Opcode == 237 {
+			match = src0 != src1
+		}
+		if match {
 			dst |= 1 << uint(i)
 		}
 	}
