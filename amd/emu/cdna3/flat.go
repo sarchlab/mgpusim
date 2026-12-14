@@ -92,14 +92,10 @@ func (u *ALU) runFlat(state emu.InstEmuState) {
 		u.runFlatLoadUShort(state)
 	case 20, 21, 22, 23:
 		u.runFlatLoadDWords(state, uint64(inst.Opcode-19))
-	case 28:
-		u.runFlatStoreDWord(state)
-	case 29:
-		u.runFlatStoreDWordX2(state)
-	case 30:
-		u.runFlatStoreDWordX3(state)
-	case 31:
-		u.runFlatStoreDWordX4(state)
+	case 26:
+		u.runFlatStore(state, 2)
+	case 28, 29, 30, 31:
+		u.runFlatStore(state, 4*int(inst.Opcode-27))
 	default:
 		log.Panicf("Opcode %d for FLAT format is not implemented", inst.Opcode)
 	}
@@ -189,7 +185,7 @@ func (u *ALU) runFlatLoadDWords(state emu.InstEmuState, dwords uint64) {
 	}
 }
 
-func (u *ALU) runFlatStoreDWord(state emu.InstEmuState) {
+func (u *ALU) runFlatStore(state emu.InstEmuState, size int) {
 	inst := state.Inst()
 	pid := state.PID()
 	exec := state.EXEC()
@@ -201,58 +197,7 @@ func (u *ALU) runFlatStoreDWord(state emu.InstEmuState) {
 		}
 
 		addr := u.flatAddrWithScalar(state, i, hasSAddr, scalarBase)
-		data := state.ReadOperandBytes(inst.Data, i, 4)
-		u.writeFlat(inst, pid, addr, data)
-	}
-}
-
-func (u *ALU) runFlatStoreDWordX2(state emu.InstEmuState) {
-	inst := state.Inst()
-	pid := state.PID()
-	exec := state.EXEC()
-	hasSAddr, scalarBase := u.flatPrecomputeScalarBase(state)
-
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
-			continue
-		}
-
-		addr := u.flatAddrWithScalar(state, i, hasSAddr, scalarBase)
-		data := state.ReadOperandBytes(inst.Data, i, 8)
-		u.writeFlat(inst, pid, addr, data)
-	}
-}
-
-func (u *ALU) runFlatStoreDWordX3(state emu.InstEmuState) {
-	inst := state.Inst()
-	pid := state.PID()
-	exec := state.EXEC()
-	hasSAddr, scalarBase := u.flatPrecomputeScalarBase(state)
-
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
-			continue
-		}
-
-		addr := u.flatAddrWithScalar(state, i, hasSAddr, scalarBase)
-		data := state.ReadOperandBytes(inst.Data, i, 12)
-		u.writeFlat(inst, pid, addr, data)
-	}
-}
-
-func (u *ALU) runFlatStoreDWordX4(state emu.InstEmuState) {
-	inst := state.Inst()
-	pid := state.PID()
-	exec := state.EXEC()
-	hasSAddr, scalarBase := u.flatPrecomputeScalarBase(state)
-
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
-			continue
-		}
-
-		addr := u.flatAddrWithScalar(state, i, hasSAddr, scalarBase)
-		data := state.ReadOperandBytes(inst.Data, i, 16)
+		data := state.ReadOperandBytes(inst.Data, i, size)
 		u.writeFlat(inst, pid, addr, data)
 	}
 }

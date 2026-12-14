@@ -66,16 +66,3 @@ func (p Parameters) outputType() string {
 	}
 	return p.DType
 }
-
-func byteWidth(dtype string) int {
-	switch dtype {
-	case "fp8":
-		return 1
-	case "fp16", "bf16":
-		return 2
-	case "fp32":
-		return 4
-	default:
-		panic("unknown hipBLASLt element type")
-	}
-}

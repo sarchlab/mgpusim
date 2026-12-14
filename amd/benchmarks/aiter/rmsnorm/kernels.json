@@ -1,0 +1,62 @@
+{
+  "sha256": "beb5ae198d8b4594c7b0004a1397d39306dff5547cdc5dd6e741e5a6859a2d84",
+  "gpu_benchmarks": "dcd4b464d9347abe0c8249cfb0ec40faeafe0aee",
+  "kernels": [
+    {
+      "dtype": "fp16",
+      "mode": "plain",
+      "width": 1,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16_Li1ELb0EEELb0EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<_Float16, 1, false>, false>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "fp16",
+      "mode": "add",
+      "width": 1,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16_Li1ELb0EEELb1EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<_Float16, 1, false>, true>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "fp16",
+      "mode": "plain",
+      "width": 8,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16_Li8ELb0EEELb0EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<_Float16, 8, false>, false>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "fp16",
+      "mode": "add",
+      "width": 8,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16_Li8ELb0EEELb1EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<_Float16, 8, false>, true>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "bf16",
+      "mode": "plain",
+      "width": 1,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16bLi1ELb0EEELb0EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<std::bfloat16_t, 1, false>, false>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "bf16",
+      "mode": "add",
+      "width": 1,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16bLi1ELb0EEELb1EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<std::bfloat16_t, 1, false>, true>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "bf16",
+      "mode": "plain",
+      "width": 8,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16bLi8ELb0EEELb0EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<std::bfloat16_t, 8, false>, false>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    },
+    {
+      "dtype": "bf16",
+      "mode": "add",
+      "width": 8,
+      "symbol": "_ZN5aiter19rmsnorm_opus_kernelINS_19rmsnorm_opus_traitsIDF16bLi8ELb0EEELb1EEEvPvPKvS5_S3_S3_fiiii",
+      "trace": "void aiter::rmsnorm_opus_kernel<aiter::rmsnorm_opus_traits<std::bfloat16_t, 8, false>, true>(void*, void const*, void const*, void*, void*, float, int, int, int, int)"
+    }
+  ]
+}

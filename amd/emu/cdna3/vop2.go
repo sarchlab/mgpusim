@@ -98,11 +98,16 @@ func (u *ALU) runVCNDMASKB32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		if (vcc & (1 << uint(i))) > 0 {
-			state.WriteOperand(inst.Dst, i, state.ReadOperand(inst.Src1, i))
-		} else {
-			state.WriteOperand(inst.Dst, i, state.ReadOperand(inst.Src0, i))
+		operand, sel, extend := inst.Src0, inst.Src0Sel, inst.Src0Sext
+		if vcc&(1<<uint(i)) != 0 {
+			operand, sel, extend = inst.Src1, inst.Src1Sel, inst.Src1Sext
 		}
+		result := uint32(state.ReadOperand(operand, i))
+		if inst.IsSdwa {
+			result = u.sdwaRead(result, sel, extend)
+			result = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, i, uint64(result))
 	}
 }
 
@@ -346,9 +351,17 @@ func (u *ALU) runVLSHLREVB32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src0 := uint32(state.ReadOperand(inst.Src0, i)) & 0x1F
-		src1 := uint32(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src1<<src0))
+		shift := uint32(state.ReadOperand(inst.Src0, i))
+		value := uint32(state.ReadOperand(inst.Src1, i))
+		if inst.IsSdwa {
+			shift = u.sdwaRead(shift, inst.Src0Sel, inst.Src0Sext)
+			value = u.sdwaRead(value, inst.Src1Sel, inst.Src1Sext)
+		}
+		result := value << (shift & 31)
+		if inst.IsSdwa {
+			result = u.sdwaDstSelect(uint32(state.ReadOperand(inst.Dst, i)), result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, i, uint64(result))
 	}
 }
 
