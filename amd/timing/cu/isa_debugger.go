@@ -141,10 +141,11 @@ func (h *ISADebugger) getVRegValue(
 ) uint32 {
 	registerFile := h.cu.VRegFile[wf.execution().SIMDID]
 	regRead := RegisterAccess{}
-	regRead.Reg = insts.VReg(regIndex)
+	// The upper half of the unified file has no encoded VGPR identifiers.
+	regRead.Reg = insts.VReg(0)
 	regRead.RegCount = 1
 	regRead.LaneID = laneID
-	regRead.WaveOffset = wf.execution().VRegOffset
+	regRead.WaveOffset = wf.execution().VRegOffset + 4*regIndex
 	regRead.Data = make([]byte, 4)
 	registerFile.Read(regRead)
 

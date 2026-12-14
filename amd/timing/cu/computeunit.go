@@ -13,6 +13,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -161,6 +162,12 @@ func (cu *ComputeUnit) processInput() bool {
 		madeProgress = cu.processInputFromInstPrefetch() || madeProgress
 	}
 	madeProgress = cu.processInputFromScalarMem() || madeProgress
+	if len(cu.comp.Ports.CoherentScalar) != 0 {
+		if rsp, ok := cu.comp.Ports.CoherentScalar[0].RetrieveIncoming(); ok {
+			cu.handleScalarDataLoadReturn(rsp)
+			madeProgress = true
+		}
+	}
 	if !cu.comp.Spec.Texture.enabled() {
 		madeProgress = cu.processInputFromVectorMem() || madeProgress
 	}
@@ -474,13 +481,20 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	req := info.Req
 
 	wf := cu.wave(info.WF)
-	access := RegisterAccess{
-		WaveOffset: wf.execution().SRegOffset,
-		Reg:        insts.Regs[info.Register],
-		RegCount:   len(rsp.Payload.(memprotocol.DataReadyRsp).Data) / 4,
-		Data:       rsp.Payload.(memprotocol.DataReadyRsp).Data,
+	if info.Register != insts.InvalidRegType {
+		var data []byte
+		switch r := rsp.Payload.(type) {
+		case memprotocol.DataReadyRsp:
+			data = r.Data
+		case scalaratomic.Response:
+			data = insts.Uint32ToBytes(r.Value)
+		default:
+			panic("cu: unknown scalar response")
+		}
+		cu.SRegFile.Write(RegisterAccess{
+			WaveOffset: wf.execution().SRegOffset, Reg: insts.Regs[info.Register], RegCount: len(data) / 4, Data: data,
+		})
 	}
-	cu.SRegFile.Write(access)
 
 	cu.comp.State.Scalar = append(
 		cu.comp.State.Scalar[:matchIdx],

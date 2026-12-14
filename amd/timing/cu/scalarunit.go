@@ -8,6 +8,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 )
 
 // A ScalarUnit performs Scalar operations
@@ -138,7 +139,14 @@ func (u *ScalarUnit) executeSMEMInst() bool {
 	inst := u.cu.wave(u.state().Stages.Exec).Inst()
 	switch inst.Opcode {
 	case 0:
+		if inst.GlobalLevelCoherent && u.cu.comp.Spec.CoherentScalar != "" {
+			return u.executeCoherent(scalaratomic.Load)
+		}
 		return u.executeSMEMLoad(4)
+	case 16:
+		return u.executeCoherent(scalaratomic.Store)
+	case 140:
+		return u.executeCoherent(scalaratomic.Decrement)
 	case 1:
 		return u.executeSMEMLoad(8)
 	case 2:
@@ -267,3 +275,34 @@ func (u *ScalarUnit) sendRequest() bool {
 }
 
 func (u *ScalarUnit) state() *ScalarUnitState { return &u.cu.comp.State.ScalarUnit }
+
+func (u *ScalarUnit) executeCoherent(op scalaratomic.Operation) bool {
+	c := u.cu.comp
+	if c.Spec.CoherentScalar == "" {
+		panic("cu: scalar store or atomic requires the coherent scalar path")
+	}
+	port := c.Ports.CoherentScalar[0]
+	if !port.CanSend() {
+		return false
+	}
+	w := u.cu.wave(u.state().Stages.Exec)
+	inst := w.Inst()
+	payload := scalaratomic.Request{
+		Address: w.ReadOperand(inst.Base, 0) + w.ReadOperand(inst.Offset, 0), PID: w.PID(), Op: op}
+	if op != scalaratomic.Load {
+		payload.Value = uint32(w.ReadOperand(inst.Data, 0))
+	}
+	req := messaging.Msg{ID: c.NewID(), Src: port.AsRemote(), Dst: c.Spec.CoherentScalar, Payload: payload}
+	info := ScalarAccessState{Req: req, WF: w.handle, Inst: w.InstID()}
+	if op == scalaratomic.Load || op == scalaratomic.Decrement && inst.GlobalLevelCoherent {
+		info.Register = inst.Data.Register.RegType
+	}
+	c.State.Scalar = append(c.State.Scalar, info)
+	u.cu.startRequest(req, c.State.InstTasks[w.InstID()])
+	port.Send(req)
+	u.endIssueSubtask(w.InstID())
+	w.execution().OutstandingScalarMemAccess++
+	u.cu.UpdatePCAndSetReady(w)
+	u.state().Stages.Exec = 0
+	return true
+}

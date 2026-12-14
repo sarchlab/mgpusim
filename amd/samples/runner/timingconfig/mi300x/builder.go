@@ -15,6 +15,7 @@ import (
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
+	"github.com/sarchlab/akita/v5/mem/vm/addresstranslator"
 	"github.com/sarchlab/akita/v5/mem/vm/mmu"
 	"github.com/sarchlab/akita/v5/mem/vm/pagetablemmu"
 	"github.com/sarchlab/akita/v5/mem/vm/tlb"
@@ -35,6 +36,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 )
 
 // MI300X hardware configuration constants.
@@ -88,10 +90,12 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
-	texture    cu.TextureSpec
-	sampler    *sampling.SampledEngine
-	simulation *simulation.Simulation
-	monitor    *monitoring2.Monitor
+	coherentScalar *scalaratomic.Comp
+	coherentAT     *addresstranslator.Comp
+	texture        cu.TextureSpec
+	sampler        *sampling.SampledEngine
+	simulation     *simulation.Simulation
+	monitor        *monitoring2.Monitor
 
 	gpuID                          uint64
 	name                           string
@@ -428,6 +432,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 		b.translation = b.walker.Ports.Top.AsRemote()
 	}
 	b.buildL2TLB()
+	b.buildCoherentScalar()
 	b.buildSAs()
 	b.buildCP()
 
@@ -614,6 +619,7 @@ func (b *Builder) connectL2AndMALL() {
 	}
 
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
+	b.l2ToMALLConnection.BindPort(b.coherentAT.Ports.Bottom)
 
 	// Page copies go around the L2 on both ends but still go
 	// through the MALL: the data mover of this GPU writes
@@ -648,6 +654,7 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	tlbConn := directconnection.NewConnection(b.name+".L1TLBToL2TLB", b.simulation, b.freq)
 
 	tlbConn.BindPort(b.l2TLBs[0].Ports.Top)
+	tlbConn.BindPort(b.coherentAT.Ports.Translation)
 	tlbConn.BindPort(b.cp.Ports.ToKernelObjectTLB[0])
 
 	for _, sa := range b.sas {
@@ -673,6 +680,7 @@ func (b *Builder) buildSAs() {
 	}
 
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
+		WithCoherentScalar(b.coherentScalar.Ports.Top.AsRemote()).
 		WithSimulation(b.simulation).
 		WithFreq(b.freq).
 		WithGPUID(b.gpuID).
@@ -759,6 +767,7 @@ func (b *Builder) buildSAs() {
 	for i := 0; i < b.numShaderArray; i++ {
 		b.buildSA(saBuilder, i)
 	}
+	b.connectCoherentScalar()
 }
 
 // instructionCacheSpec is the measured MI300X instruction cache (see
@@ -1219,6 +1228,7 @@ func (b *Builder) buildCP() {
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
 	b.setComputePeers(&spec)
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
+	ats = append(ats, b.coherentAT.Ports.Control)
 	spec.AddressTranslators = gpubuilder.RemotePorts(ats)
 	spec.TLBs = gpubuilder.RemotePorts(tlbs)
 	if b.dataMover != nil {
@@ -1260,6 +1270,7 @@ func (b *Builder) buildDataMover() {
 // page migration.
 func (b *Builder) connectCPWithMigrationPeers() {
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
+	ats = append(ats, b.coherentAT.Ports.Control)
 	for _, port := range append(ats, tlbs...) {
 		b.internalConn.BindPort(port)
 	}
@@ -1316,4 +1327,37 @@ func (b *Builder) setComputePeers(spec *cp.Spec) {
 	for _, c := range b.l2Caches {
 		spec.L2Caches = append(spec.L2Caches, c.Ports.Control.AsRemote())
 	}
+}
+
+// Scalar atomics and their polling loads share one serialization point
+// across XCDs. Translation and memory service still use the GPU's TLB and MALL.
+func (b *Builder) buildCoherentScalar() {
+	at := addresstranslator.DefaultSpec()
+	at.Freq, at.DeviceID, at.Log2PageSize = b.freq, b.gpuID, b.log2PageSize
+	at.Bottom = b.sharedMemory
+	at.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.l2TLBs[0].Ports.Top.AsRemote()}}
+	b.coherentAT = modeling.MakeBuilder[*addresstranslator.Comp](at).WithSimulation(b.simulation).
+		Build(b.name + ".CoherentScalarAT")
+	for _, name := range []string{"Top", "Bottom", "Translation", "Control"} {
+		b.buildPort(b.coherentAT, name, 32)
+	}
+	spec := scalaratomic.DefaultSpec()
+	spec.Freq, spec.Memory = b.freq, b.coherentAT.Ports.Top.AsRemote()
+	b.coherentScalar = modeling.MakeBuilder[*scalaratomic.Comp](spec).WithSimulation(b.simulation).
+		Build(b.name + ".CoherentScalar")
+	b.buildPort(b.coherentScalar, "Top", 64)
+	b.buildPort(b.coherentScalar, "Bottom", 32)
+}
+
+func (b *Builder) connectCoherentScalar() {
+	access := directconnection.NewConnection(b.name+".CoherentScalarConn", b.simulation, b.freq)
+	access.BindPort(b.coherentScalar.Ports.Top)
+	for _, sa := range b.sas {
+		for _, c := range sa.CUs {
+			access.BindPort(c.Ports.CoherentScalar[0])
+		}
+	}
+	translation := directconnection.NewConnection(b.name+".CoherentScalarToAT", b.simulation, b.freq)
+	translation.BindPort(b.coherentScalar.Ports.Bottom)
+	translation.BindPort(b.coherentAT.Ports.Top)
 }

@@ -37,10 +37,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			var members []textureMember
 			for lane := first; lane < last; lane += step {
 				if laneMasked(mask, uint(lane)) {
-					valid := words
-					for valid > 0 && laneMasked(zeros[valid-1], uint(lane)) {
-						valid--
-					}
+					valid := zeros.validWords(words, lane)
 					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}

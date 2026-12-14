@@ -95,8 +95,9 @@ func (sa *ShaderArray) VectorCachePorts(i int) (top, bottom, control messaging.P
 
 // Builder builds a shader array.
 type Builder struct {
-	sampler    *sampling.SampledEngine
-	simulation *simulation.Simulation
+	coherentScalar messaging.RemotePort
+	sampler        *sampling.SampledEngine
+	simulation     *simulation.Simulation
 
 	gpuID                     uint64
 	name                      string
@@ -692,6 +693,7 @@ func (b *Builder) buildCUs() {
 		spec.InstPrefetchMem = top.AsRemote()
 	}
 	spec.ScalarMem = b.sa.L1SROB.Ports.Top.AsRemote()
+	spec.CoherentScalar = b.coherentScalar
 
 	for i := 0; i < b.numCUs; i++ {
 		cuName := fmt.Sprintf("%s.CU[%d]", b.name, i)
@@ -721,6 +723,9 @@ func (b *Builder) buildCUs() {
 			b.buildPort(computeUnit, cu.InstPrefetchPortName, cuInstMemBufSize)
 		}
 		b.buildPort(computeUnit, cu.ScalarMemPortName, cuScalarMemBufSize)
+		if spec.CoherentScalar != "" {
+			b.buildPort(computeUnit, "CoherentScalar[0]", cuScalarMemBufSize)
+		}
 		b.buildPort(computeUnit, cu.VectorMemPortName, cuVectorMemBufSize)
 		if b.texture != (cu.TextureSpec{}) {
 			computeUnit.BindPort(cu.VectorBatchPortName, cu.NewTAOutputPort(b.simulation, cuVectorMemBufSize))
@@ -1114,4 +1119,10 @@ func (b *Builder) buildInstructionCache(name string, spec instcache.Spec) *instc
 	b.buildPort(l1i, "Control", spec.NumReqPerCycle)
 
 	return l1i
+}
+
+// WithCoherentScalar supplies a shared destination for device-scope scalar operations.
+func (b Builder) WithCoherentScalar(dst messaging.RemotePort) Builder {
+	b.coherentScalar = dst
+	return b
 }
