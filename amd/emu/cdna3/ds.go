@@ -11,8 +11,8 @@ import (
 
 func (u *ALU) runDS(state emu.InstEmuState) {
 	inst := state.Inst()
-	if inst.Opcode == 63 {
-		runBPermute(state)
+	if inst.Opcode == 62 || inst.Opcode == 63 {
+		runPermuteLanes(state)
 		return
 	}
 	access := inst.LDSAccess()
@@ -51,18 +51,25 @@ func (u *ALU) runDS(state emu.InstEmuState) {
 
 // Snapshot the active source lanes before writing any destination. Inactive
 // source lanes contribute zero, even when data and destination alias.
-func runBPermute(state emu.InstEmuState) {
+func runPermuteLanes(state emu.InstEmuState) {
 	inst := state.Inst()
 	var data [64]uint64
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) != 0 {
-			data[lane] = state.ReadOperand(inst.Data, lane)
+			target := lane
+			if inst.Opcode == 62 {
+				target = int((uint32(state.ReadOperand(inst.Addr, lane)) + inst.Offset0) >> 2 & 63)
+			}
+			data[target] = state.ReadOperand(inst.Data, lane)
 		}
 	}
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) != 0 {
-			addr := uint32(state.ReadOperand(inst.Addr, lane)) + inst.Offset0
-			state.WriteOperand(inst.Dst, lane, data[addr>>2&63])
+			source := lane
+			if inst.Opcode == 63 {
+				source = int((uint32(state.ReadOperand(inst.Addr, lane)) + inst.Offset0) >> 2 & 63)
+			}
+			state.WriteOperand(inst.Dst, lane, data[source])
 		}
 	}
 }

@@ -168,6 +168,9 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
+	if d.IsCDNA3 && src0Value == 250 {
+		return decodeRowDPP(inst, bytes, buf)
+	}
 	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
 		return decodeSDWAF16(inst, bytes, buf)
 	}
@@ -247,6 +250,9 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	operandBits := uint16(extractBits(bytes, 0, 8))
+	if d.IsCDNA3 && operandBits == 250 {
+		return decodeRowDPP(inst, bytes, buf)
+	}
 	if operandBits == 249 {
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")

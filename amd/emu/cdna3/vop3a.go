@@ -125,8 +125,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVFMACF32(state)
 	case 493:
 		runPermute(state)
-	case 668:
-		runSignedAdd(state)
+	case 668, 669:
+		runSignedAddSub(state)
 	case 308:
 		u.runVADDU32(state)
 	case 309: // v_sub_u32 (VOP3a clamp form)
@@ -1733,13 +1733,17 @@ func (u *ALU) runVPKADDF32(state emu.InstEmuState) {
 	}
 }
 
-func runSignedAdd(state emu.InstEmuState) {
+func runSignedAddSub(state emu.InstEmuState) {
 	inst := state.Inst()
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) == 0 {
 			continue
 		}
-		sum := int64(int32(state.ReadOperand(inst.Src0, lane))) + int64(int32(state.ReadOperand(inst.Src1, lane)))
+		rhs := int64(int32(state.ReadOperand(inst.Src1, lane)))
+		if inst.Opcode == 669 {
+			rhs = -rhs
+		}
+		sum := int64(int32(state.ReadOperand(inst.Src0, lane))) + rhs
 		if inst.Clamp {
 			sum = max(math.MinInt32, min(math.MaxInt32, sum))
 		}

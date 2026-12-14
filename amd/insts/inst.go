@@ -73,19 +73,21 @@ type Inst struct {
 	LKGMCNT             int
 
 	//Fields for SDWA extensions
-	IsSdwa    bool
-	DstSel    SDWASelect
-	DstUnused SDWAUnused
-	Src0Sel   SDWASelect
-	Src0Sext  bool
-	Src0Neg   bool
-	Src0Abs   bool
-	Src1Sel   SDWASelect
-	Src1Sext  bool
-	Src1Neg   bool
-	Src1Abs   bool
-	Src2Neg   bool
-	Src2Abs   bool
+	DPPControl uint16 // gfx942 DPP row control (zero for ordinary instructions)
+	DPPBound   bool
+	IsSdwa     bool
+	DstSel     SDWASelect
+	DstUnused  SDWAUnused
+	Src0Sel    SDWASelect
+	Src0Sext   bool
+	Src0Neg    bool
+	Src0Abs    bool
+	Src1Sel    SDWASelect
+	Src1Sext   bool
+	Src1Neg    bool
+	Src1Abs    bool
+	Src2Neg    bool
+	Src2Abs    bool
 }
 
 // AssignsPC reports whether the instruction continues at an absolute address

@@ -40,6 +40,10 @@ func (u *ALU) LDS() []byte {
 func (u *ALU) Run(state emu.InstEmuState) {
 	inst := state.Inst()
 
+	if inst.DPPControl != 0 {
+		runRowDPP(state)
+		return
+	}
 	switch inst.FormatType {
 	case insts.SOP1:
 		u.runSOP1(state)

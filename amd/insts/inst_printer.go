@@ -20,6 +20,9 @@ func NewInstPrinter(file *elf.File) *InstPrinter {
 //
 //nolint:gocyclo
 func (p *InstPrinter) Print(i *Inst) string {
+	if i.DPPControl != 0 {
+		return rowDPPString(i)
+	}
 	switch i.FormatType {
 	case SOP2:
 		return p.sop2String(i)
