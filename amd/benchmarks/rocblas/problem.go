@@ -5,12 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	_ "embed"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"sync"
 
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarydata"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarykernel"
 )
@@ -57,21 +55,10 @@ var catalog = sync.OnceValues(func() (map[Parameters]*solution, error) {
 				if len(l.Args) != 140 {
 					return nil, fmt.Errorf("unexpected SGEMV kernarg size %d", len(l.Args))
 				}
-				args := make([]byte, 400)
-				copy(args, l.Args)
-				dims := benchmarks.NewGFX942LaunchDimensions(l.Grid, l.Workgroup)
-				if _, err := binary.Encode(args[144:], binary.LittleEndian, dims); err != nil {
+				if err := l.AddImplicitDimensions(); err != nil {
 					return nil, err
 				}
-				n := uint16(1)
-				if l.Grid[1] > 1 {
-					n = 2
-				}
-				if l.Grid[2] > 1 {
-					n = 3
-				}
-				binary.LittleEndian.PutUint16(args[208:], n)
-				l.Args = args
+				continue
 			}
 			if err := l.Validate(); err != nil {
 				return nil, fmt.Errorf("rocBLAS %+v: %w", s.Parameters, err)

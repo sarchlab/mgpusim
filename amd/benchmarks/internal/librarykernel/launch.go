@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -29,6 +30,7 @@ type Launch struct {
 type Pointer struct {
 	Offset int    `json:"offset"`
 	Buffer string `json:"buffer"`
+	Addend uint64 `json:"addend,omitempty"`
 }
 
 func (l Launch) Validate() error {
@@ -53,13 +55,13 @@ func (l Launch) Arguments(buffers map[string]rt.Ptr) ([]byte, error) {
 	args := bytes.Clone(l.Args)
 	for _, p := range l.Pointers {
 		b, ok := buffers[p.Buffer]
-		if !ok || b == 0 || p.Offset < 0 || p.Offset > len(args)-8 {
+		if !ok || b == 0 || p.Addend > ^uint64(b) || p.Offset < 0 || p.Offset > len(args)-8 {
 			return nil, fmt.Errorf("invalid library relocation %+v", p)
 		}
 		if binary.LittleEndian.Uint64(args[p.Offset:]) != 0 {
 			return nil, fmt.Errorf("expected empty pointer slot at %d", p.Offset)
 		}
-		binary.LittleEndian.PutUint64(args[p.Offset:], uint64(b))
+		binary.LittleEndian.PutUint64(args[p.Offset:], uint64(b)+p.Addend)
 	}
 	return args, nil
 }
@@ -107,4 +109,29 @@ func (l Launch) Code(dir string) (*insts.KernelCodeObject, error) {
 	}
 	co.GroupSegmentByteSize += l.DynamicLDS
 	return co, nil
+}
+
+// AddImplicitDimensions appends the 256-byte gfx942 implicit argument
+// segment for kernels with hidden_block_count_x at the next 8-byte boundary.
+func (l *Launch) AddImplicitDimensions() error {
+	if err := l.Validate(); err != nil {
+		return err
+	}
+	offset := (len(l.Args) + 7) &^ 7
+	args := make([]byte, offset+256)
+	copy(args, l.Args)
+	dims := benchmarks.NewGFX942LaunchDimensions(l.Grid, l.Workgroup)
+	if _, err := binary.Encode(args[offset:], binary.LittleEndian, dims); err != nil {
+		return err
+	}
+	n := uint16(1)
+	if l.Grid[1] > 1 {
+		n = 2
+	}
+	if l.Grid[2] > 1 {
+		n = 3
+	}
+	binary.LittleEndian.PutUint16(args[offset+64:], n)
+	l.Args = args
+	return nil
 }
