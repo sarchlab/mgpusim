@@ -284,23 +284,28 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
-Each series has a `kind`, `micro` or `full`, which must be the same for every
-series of a benchmark. The report shows the kinds as two groups, "Micro
-benchmarks" and "Full benchmarks", and its accuracy summary covers the full
-benchmarks by default. The default v1.2 plan covers 55,171 configurations
-and 511,649 dispatch points across 843 jobs in four matrices.
+Each benchmark belongs to a single group (`micro`, `full` or `library`).
+Full benchmarks remain the headline group for accuracy summaries.
+The default v1.2 plan covers 56,151 configurations and 512,629 dispatch
+points across 899 jobs in four matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
 | Full | 34 | 110 | 2,039 | 454,469 |
+| Library | 1 | 56 | 980 | 980 |
+
+Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md) series
+has one 5.5-hour job. Only these jobs fetch the pinned gfx942 code objects.
+Dispatch matching uses the complete kernel name and launch geometry. For
+the report's 200-byte kernel field, names above that limit use a UTF-8
+prefix of up to 134 bytes, two dots and the SHA-256 digest of the full name.
 
 The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
-loop-head layout sweeps, declare `micro` directly. Both groups are declared even in a run limited to one benchmark.
-In such a run of a micro benchmark the default summary is empty until its group
-is selected.
+loop-head layout sweeps, declare `micro` directly. All groups are declared even for a single benchmark.
+For a micro or library preview, select its group to see the summary.
 
 The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. The release

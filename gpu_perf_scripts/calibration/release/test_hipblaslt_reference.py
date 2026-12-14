@@ -4,9 +4,13 @@ import gzip
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from build_hipblaslt_reference import FIXED, MANIFEST, SAMPLE, build_series, configurations, validate_selection
-from workflow import BUDGET_SECONDS, matrix_batches, matrix_jobs
+from workflow import (
+    BUDGET_SECONDS, REFERENCES, case_points, matrix_batches, matrix_jobs,
+    read_reference, report_kernel_name, series_ids,
+)
 
 
 def fixture_rows():
@@ -19,6 +23,43 @@ def fixture_rows():
 
 
 class HipBLASLtTests(unittest.TestCase):
+    def test_default_release_covers_every_case_once(self):
+        reference = read_reference(REFERENCES)
+        batches = matrix_batches(matrix_jobs(reference, None))
+        jobs = [job for batch in batches for job in batch["jobs"] if job["sample"] == SAMPLE]
+        self.assertEqual(len(jobs), 56)
+        keys = []
+        names = {}
+        for job in jobs:
+            self.assertNotIn("part", job)
+            (i,) = series_ids(job["series"])
+            row = reference["series"][i]
+            self.assertEqual((row["kind"], row["benchmark"]), ("library", SAMPLE))
+            for case in row["cases"]:
+                keys.append((case["x"], *(row["parameters"][f] for f in FIXED)))
+                (launch,) = case["launches"]
+                name = launch[0]
+                label = report_kernel_name(name)
+                self.assertLessEqual(len(label.encode()), 200)
+                self.assertEqual(names.setdefault(label, name), name)
+        self.assertCountEqual(keys, configurations())
+
+    def test_full_matching_before_compacting_the_report_key(self):
+        name = "x" + "é" * 100
+        self.assertEqual(report_kernel_name(name[:-1]), name[:-1])
+        self.assertLessEqual(len(report_kernel_name(name).encode()), 200)
+        row = {"benchmark": SAMPLE, "kind": "library", "parameters": {}}
+        case = {"x": 64, "launches": [[name, 1, 1, 1, 1, 1, 1, 2000]]}
+        result = {"status": "complete", "launches": [["sim", 1, 1, 1, 1, 1, 1, 1900]]}
+        with patch("workflow.kernel_names", return_value={"sim": name}):
+            (ok,) = case_points(row, case, result)
+        with patch("workflow.kernel_names", return_value={"sim": name + "x"}):
+            (mismatch,) = case_points(row, case, result)
+        self.assertEqual(ok["launch"], mismatch["launch"])
+        self.assertEqual(ok["values"], {"mi300x": 2000, "mgpusim": 1900})
+        self.assertIsNone(mismatch["values"]["mgpusim"])
+        self.assertEqual(mismatch["statuses"]["mgpusim"]["state"], "unsupported")
+
     def test_measured_plan(self):
         with gzip.open(Path(__file__).with_name("mi300x-hipblaslt.json.gz")) as source:
             reference = json.load(source)

@@ -59,7 +59,8 @@ def align(db, key, apply=False):
            WHERE b.run_id = %s GROUP BY b.key""", (old, rid)
     ).fetchall()
     plan = classify({name for name, _ in counts})
-    expected = {g: sum(n for name, n in counts if plan[name] == g) for g in GROUPS}
+    # The historical split has exactly two groups, regardless of newer tiers.
+    expected = {g: sum(n for name, n in counts if plan[name] == g) for g in ("micro", "full")}
     if not all(expected.values()):
         raise ValueError(f"Empty target group in {key}")
     if apply:

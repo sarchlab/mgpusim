@@ -18,14 +18,14 @@ func main() {
 	flag.StringVar(&p.Transpose, "transpose", "NN", "Logical transpose flags for A and B: NN, NT, TN or TT.")
 	flag.StringVar(&p.Epilogue, "epilogue", "none", "Output operation: none, bias or bias_gelu.")
 	flag.IntVar(&p.BatchCount, "batch-count", 1, "Strided batch count: 1, 8 or 32.")
-	catalog := flag.String("catalog", os.Getenv("HIPBLASLT_CATALOG"), "Directory of gfx942 solutions and code objects.")
+	catalog := flag.String("catalog", os.Getenv("HIPBLASLT_CATALOG"), "Directory of extracted gfx942 code objects.")
 	flag.Parse()
 	if err := p.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	if *catalog == "" {
-		fmt.Fprintln(os.Stderr, "set -catalog or HIPBLASLT_CATALOG to the gfx942 solution directory")
+		fmt.Fprintln(os.Stderr, "set -catalog or HIPBLASLT_CATALOG to the gfx942 code object directory")
 		os.Exit(2)
 	}
 	cfg := sample.ParseConfig()
