@@ -416,3 +416,31 @@ func TestMFMA32x32x2F32(t *testing.T) {
 		}
 	}
 }
+
+func TestDSRead2ST64B64(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(3)
+	lds := make([]byte, 8+20*512+8)
+	binary.LittleEndian.PutUint64(lds[8+16*512:], 0x123456789abcdef)
+	binary.LittleEndian.PutUint64(lds[8+20*512:], 0xfedcba987654321)
+	w.alu.SetLDS(lds)
+	for lane := range 2 {
+		w.WriteOperand(insts.NewVRegOperand(0, 1, 1), lane, uint64(8+lane*4*512))
+	}
+	for _, acc := range []uint32{0, 1} {
+		// ds_read2st64_b64 v[4:7] (or a[4:7]), v1 offset0:16 offset1:20
+		w.run(t, 0xd8f01410|acc<<25, 0x04000001)
+		dst := w.current.Dst
+		if dst.RegCount != 4 || dst.Accumulator != (acc == 1) {
+			t.Fatal(dst)
+		}
+		for lane, expected := range [][2]uint64{{0x123456789abcdef, 0xfedcba987654321}, {0xfedcba987654321, 0}} {
+			raw := w.ReadOperandBytes(dst, lane, 16)
+			for i, want := range expected {
+				if got := binary.LittleEndian.Uint64(raw[8*i:]); got != want {
+					t.Fatalf("lane %d pair %d: got %#x want %#x", lane, i, got, want)
+				}
+			}
+		}
+	}
+}
