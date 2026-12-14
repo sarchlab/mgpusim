@@ -55,6 +55,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	u.vop3aPreprocess(state)
 
 	switch inst.Opcode {
+	case 0x27:
+		state.WriteOperand(inst.Dst, 0, orderedHalfMask(state))
 	case 336:
 		u.runVCVTF64F32(state)
 	case 98, 107, 109, 110:
@@ -197,7 +199,9 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		runAccumulatorMove(state)
 	case 1006:
 		runMFMAF64(state)
-	case 964, 965, 972, 973, 992, 993, 1011:
+	case 503:
+		u.runHalfArithmetic(state)
+	case 964, 965, 972, 973, 992, 993, 1011, 1015:
 		runMFMA(state)
 	case 944:
 		u.runVPKFMAF32(state)

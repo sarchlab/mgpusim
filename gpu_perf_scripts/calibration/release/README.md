@@ -284,16 +284,17 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
-Each benchmark belongs to a single group (`micro`, `full` or `library`).
+Each benchmark belongs to a single group (`micro`, `full`, `library` or `dsl`).
 Full benchmarks remain the headline group for accuracy summaries.
-The default v1.2 plan covers 57,380 configurations and 514,058 dispatch
-points across 964 jobs in four matrices.
+The default v1.2 plan covers 60,072 configurations and 517,278 dispatch
+points across 1,180 jobs in five matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
 | Full | 34 | 110 | 2,039 | 454,469 |
 | Library | 13 | 121 | 2,209 | 2,409 |
+| GPU DSL | 13 | 216 | 2,692 | 3,220 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocBLAS](../../../amd/benchmarks/rocblas/README.md),
@@ -302,7 +303,8 @@ Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocPRIM](../../../amd/benchmarks/rocprim/README.md),
 [rocSPARSE](../../../amd/benchmarks/rocsparse/README.md),
 [AITER RMSNorm](../../../amd/benchmarks/aiter/rmsnorm/README.md),
-[other AITER workloads](../../../amd/benchmarks/aiter/README.md) series
+[other AITER workloads](../../../amd/benchmarks/aiter/README.md) and
+[Tier 4 DSL](../../../amd/benchmarks/tier4/README.md) series
 has one 5.5-hour job. Only these jobs fetch the corresponding pinned gfx942 code objects.
 Dispatch matching uses the complete kernel name and launch geometry. For
 the report's 200-byte kernel field, names above that limit use a UTF-8
@@ -312,7 +314,7 @@ The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
 loop-head layout sweeps, declare `micro` directly. All groups are declared even for a single benchmark.
-For a micro or library preview, select its group to see the summary.
+For a micro, library or DSL preview, select its group to see the summary.
 
 The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. The release

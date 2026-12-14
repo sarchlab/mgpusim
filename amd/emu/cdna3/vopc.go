@@ -17,8 +17,9 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		return
 	}
 	switch inst.Opcode {
-	// f32 special comparisons
-	case 0x10:
+	case 0x27:
+		state.SetVCC(orderedHalfMask(state))
+	case 0x10: // v_cmp_class_f32
 		u.runVCmpClassF32(state)
 	// f32 comparisons (0x40-0x4f range)
 	case 0x41:
@@ -824,4 +825,19 @@ func compareByte(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(i.Dst, 0, mask)
+}
+
+// Sign and absolute-value modifiers cannot change whether a half is NaN.
+func orderedHalfMask(state emu.InstEmuState) uint64 {
+	inst := state.Inst()
+	var result uint64
+	for active := state.EXEC(); active != 0; active &= active - 1 {
+		lane := bits.TrailingZeros64(active)
+		a := state.ReadOperand(inst.Src0, lane)
+		b := state.ReadOperand(inst.Src1, lane)
+		if a&0x7fff <= 0x7c00 && b&0x7fff <= 0x7c00 {
+			result |= 1 << lane
+		}
+	}
+	return result
 }

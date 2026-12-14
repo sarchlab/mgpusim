@@ -15,7 +15,8 @@ func (cu *ComputeUnit) orderedCandidate(i *insts.Inst) bool {
 	if i.FormatType != insts.FLAT || i.Segment != 2 {
 		return false
 	}
-	return i.Opcode == 66 || cu.comp.Spec.CoherentScalar != "" && i.SC1 && (i.Opcode == 21 || i.Opcode == 29)
+	return i.Opcode == 66 || i.Opcode == 77 ||
+		cu.comp.Spec.CoherentScalar != "" && i.SC1 && (i.Opcode == 21 || i.Opcode == 29)
 }
 
 // Partial vmcnt waits assume completions in issue order. The coherent
@@ -37,7 +38,7 @@ func (cu *ComputeUnit) orderedGlobal(w *Wavefront) bool {
 	if !cu.orderedCandidate(i) {
 		return false
 	}
-	if i.Opcode == 66 {
+	if i.Opcode == 66 || i.Opcode == 77 {
 		return true
 	}
 	for active := w.EXEC(); active != 0; active &= active - 1 {
@@ -76,8 +77,11 @@ func (cu *ComputeUnit) issueGlobalLane(w *Wavefront) bool {
 	addr := defaultCoalescer{}.readFlatAddr(w.emulation(), i, lane)
 	payload := scalaratomic.Request{PID: w.PID(), Address: addr}
 	switch i.Opcode {
-	case 66:
+	case 66, 77:
 		payload.Op = scalaratomic.Add
+		if i.Opcode == 77 {
+			payload.Op = scalaratomic.AddF32
+		}
 		payload.Value = uint32(w.ReadOperand(i.Data, lane))
 	case 21:
 		payload.Op = scalaratomic.LoadPair

@@ -97,7 +97,8 @@ BASELINE_SOURCES = {
        "mi300x-miopen.json.gz",
        "mi300x-rocfft.json.gz",
        "mi300x-rocsparse.json.gz",
-       "mi300x-rocprim.json.gz"),
+       "mi300x-rocprim.json.gz",
+       "mi300x-tier4.json.gz"),
 }
 
 
@@ -113,6 +114,7 @@ GROUPS = {
     "micro": {"name": "Micro benchmarks"},
     "full": {"name": "Full benchmarks", "headline": True},
     "library": {"name": "Library benchmarks"},
+    "dsl": {"name": "GPU DSL benchmarks"},
 }
 COMMON = [
     "-arch=cdna3",

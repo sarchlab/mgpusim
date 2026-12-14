@@ -192,6 +192,12 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 
 	dstValue := extractBits(bytes, 17, 24)
 	switch inst.Opcode {
+	case 82: // v_accvgpr_mov_b32
+		if src0Value < 256 {
+			return fmt.Errorf("expected accumulator source for v_accvgpr_mov_b32")
+		}
+		inst.Dst = NewVRegOperand(int(dstValue), int(dstValue), 1)
+		inst.Src0.Accumulator, inst.Dst.Accumulator = true, true
 	case 2: // v_readfirstlane_b32
 		inst.Dst, _ = getOperand(uint16(dstValue))
 	default:
@@ -524,7 +530,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 func setFlatOperands(inst *Inst) error {
 	switch inst.Opcode {
-	case 66:
+	case 66, 77:
 		if inst.Segment != 2 {
 			return fmt.Errorf("unsupported atomic segment %d", inst.Segment)
 		}
@@ -750,8 +756,12 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
 	switch inst.Opcode {
-	case 964, 965, 972, 973, 984, 985, 992, 993, 1006, 1011:
+	case 964, 965, 972, 973, 984, 985, 992, 993, 1006, 1011, 1015:
 		return decodeMatrix(inst, bytesLo, bytesHi)
+	case 503: // Unmodified, low-half v_max3_f16.
+		if bytesLo&0xff00 != 0 || bytesHi>>27 != 0 {
+			return fmt.Errorf("unsupported v_max3_f16 modifiers")
+		}
 	}
 	bits := int(extractBits(bytesLo, 0, 7))
 	if inst.Opcode <= 255 || inst.Opcode == 649 {
@@ -792,6 +802,11 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	inst.Neg = int(extractBits(bytesHi, 29, 31))
 	d.parseNeg(inst, inst.Neg)
 
+	decodeOpSel(inst, bytesLo, bytesHi)
+	return nil
+}
+
+func decodeOpSel(inst *Inst, bytesLo, bytesHi uint32) {
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
 	case 674: // V_CVT_PK_FP8_F32 selects the destination half with OP_SEL[3].
@@ -804,8 +819,6 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 		inst.OpSel = int(extractBits(bytesLo, 11, 12))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28))
 	}
-
-	return nil
 }
 
 func (d *Disassembler) parseNeg(inst *Inst, neg int) {
@@ -917,10 +930,12 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 	}
 	if d.IsCDNA3 && extractBit(bytesLo, 25) != 0 {
 		switch inst.Opcode {
-		case 54, 120:
+		case 54, 58, 120, 255:
 			inst.Dst.Accumulator = true
 		case 0, 21:
 			inst.Data.Accumulator = true
+		case 79:
+			inst.Data.Accumulator, inst.Data1.Accumulator = true, true
 		case 48:
 			inst.Dst.Accumulator = true
 			inst.Data.Accumulator = true

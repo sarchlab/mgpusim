@@ -59,7 +59,7 @@ func matrixInput(op insts.Opcode, x uint64, j int) float32 {
 		return math.Float32frombits(uint32(x))
 	case 992, 993:
 		return math.Float32frombits(uint32(x>>(16*j)) << 16)
-	case 1011:
+	case 1011, 1015:
 		return fp8ToFloat32(byte(x >> (8 * j)))
 	default:
 		return float16ToFloat32(uint16(x >> (16 * j)))
@@ -78,17 +78,7 @@ func runMFMA(state emu.InstEmuState) {
 	checkAccumulator(state, c)
 	dst := inst.Dst
 	checkAccumulator(state, dst)
-	side, packed := 16, 4
-	switch inst.Opcode {
-	case 964:
-		side, packed = 32, 1
-	case 965:
-		packed = 1
-	case 972, 992:
-		side = 32
-	case 1011:
-		packed = 8
-	}
+	side, packed := matrixShape(inst.Opcode)
 	var a, b [32][32]float32
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) == 0 {
@@ -121,6 +111,23 @@ func runMFMA(state emu.InstEmuState) {
 		}
 		state.WriteOperandBytes(dst, lane, result[:dst.RegCount*4])
 	}
+}
+
+func matrixShape(opcode insts.Opcode) (int, int) {
+	side, packed := 16, 4
+	switch opcode {
+	case 964:
+		side, packed = 32, 1
+	case 965:
+		packed = 1
+	case 972, 992:
+		side = 32
+	case 1011:
+		packed = 8
+	case 1015:
+		side, packed = 32, 8
+	}
+	return side, packed
 }
 
 // Each gfx942 FP64 lane supplies one A and B element. A lane holds

@@ -62,7 +62,7 @@ func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 		a.Bytes, stride = 4, 4
 	case 15, 56:
 		a.Bytes, stride = 4, 256
-	case 30:
+	case 30, 58:
 		a.Bytes = 1
 	case 31, 60, 85, 91:
 		a.Bytes = 2
@@ -70,7 +70,7 @@ func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 		a.Bytes = 8
 	case 78, 119:
 		a.Bytes, stride = 8, 8
-	case 120: // DS_READ2ST64_B64 scales both offsets by 64 qwords.
+	case 79, 120: // Paired ST64 qword accesses scale both offsets by 64 qwords.
 		a.Bytes, stride = 8, 64*8
 	case 222, 254:
 		a.Bytes = 12

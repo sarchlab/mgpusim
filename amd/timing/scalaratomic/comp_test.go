@@ -112,3 +112,22 @@ func TestStorePairWritesBothDwords(t *testing.T) {
 		PID: 3, Address: 64, Data: []byte{0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55},
 	}))
 }
+
+func TestF32Atomic(t *testing.T) {
+	g := gomega.NewWithT(t)
+	_, c := atomicFixture(t)
+	// Add 0.5 to 1.0. The atomic response must retain the pre-add value.
+	r := Request{PID: 1, Address: 32, Op: AddF32, Value: 0x3f000000}
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU0", Payload: r})
+	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+	read, _ := c.Ports.Bottom.RetrieveOutgoing()
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID,
+		Payload: memprotocol.DataReadyRsp{Data: []byte{0, 0, 0x80, 0x3f}}})
+	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+	write, _ := c.Ports.Bottom.RetrieveOutgoing()
+	g.Expect(write.Payload).To(gomega.Equal(memprotocol.WriteReq{PID: 1, Address: 32, Data: []byte{0, 0, 0xc0, 0x3f}}))
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: write.ID, Payload: memprotocol.WriteDoneRsp{}})
+	g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+	rsp, _ := c.Ports.Top.RetrieveOutgoing()
+	g.Expect(rsp.Payload).To(gomega.Equal(Response{Value: 0x3f800000}))
+}

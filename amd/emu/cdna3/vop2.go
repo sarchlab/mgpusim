@@ -71,6 +71,8 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVSUBBU32(state)
 	case 30:
 		u.runVSUBBREVU32(state)
+	case 31, 45:
+		u.runHalfArithmetic(state)
 	case 38:
 		u.runVADDU16(state)
 	case 42:
@@ -730,4 +732,47 @@ func (u *ALU) runVADDU32(state emu.InstEmuState) {
 		}
 		state.WriteOperand(inst.Dst, i, uint64(sum))
 	}
+}
+
+// The unmodified half instructions read and write the low 16 bits.
+func (u *ALU) runHalfArithmetic(state emu.InstEmuState) {
+	i := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		read := func(src *insts.Operand, sel insts.SDWASelect) float32 {
+			if src.OperandType == insts.FloatOperand {
+				return math.Float32frombits(uint32(state.ReadOperand(src, lane)))
+			}
+			value := uint32(state.ReadOperand(src, lane))
+			if i.IsSdwa {
+				value = u.sdwaSrcSelect(value, sel)
+			}
+			return float16ToFloat32(uint16(value))
+		}
+		a, b := read(i.Src0, i.Src0Sel), read(i.Src1, i.Src1Sel)
+		result := a + b
+		if i.Opcode != 31 {
+			result = maxNumber(a, b)
+			if i.Src2 != nil {
+				result = maxNumber(result, read(i.Src2, 0))
+			}
+		}
+		bits := uint32(float32ToFloat16(result))
+		if i.IsSdwa {
+			bits = u.sdwaDstSelect(uint32(state.ReadOperand(i.Dst, lane)), bits, i.DstSel, i.DstUnused)
+		}
+		state.WriteOperand(i.Dst, lane, uint64(bits))
+	}
+}
+
+func maxNumber(a, b float32) float32 {
+	if math.IsNaN(float64(a)) {
+		return b
+	}
+	if math.IsNaN(float64(b)) {
+		return a
+	}
+	return max(a, b)
 }

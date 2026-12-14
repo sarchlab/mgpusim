@@ -45,7 +45,9 @@ func (u *ALU) runDS(state emu.InstEmuState) {
 				copy(result[n*access.Bytes:], lds[begin:end])
 			}
 		}
-		if access.Bytes == 2 && !access.Write {
+		if access.Bytes == 1 && !access.Write {
+			state.WriteOperand(inst.Dst, lane, uint64(result[0]))
+		} else if access.Bytes == 2 && !access.Write {
 			value := uint32(binary.LittleEndian.Uint16(result[:]))
 			if inst.Opcode == 91 {
 				value <<= 16

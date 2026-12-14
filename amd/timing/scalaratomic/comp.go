@@ -5,6 +5,7 @@ package scalaratomic
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -16,6 +17,7 @@ import (
 
 type Operation uint8
 
+// Requests may be checkpointed in flight. Append new operations to preserve existing values.
 const (
 	Load Operation = iota
 	Store
@@ -23,6 +25,7 @@ const (
 	Add
 	LoadPair
 	StorePair
+	AddF32
 )
 
 type Request struct {
@@ -103,7 +106,7 @@ func (a *access) issue() bool {
 		return false
 	}
 	r := msg.Payload.(Request)
-	if r.Address%r.width() != 0 || r.Op > StorePair {
+	if r.Address%r.width() != 0 || r.Op > AddF32 {
 		panic("scalaratomic: invalid dword access")
 	}
 	// Keep a word locked through the write acknowledgement. Other words
@@ -149,7 +152,7 @@ func (a *access) respond() bool {
 		panic("scalaratomic: unknown response")
 	}
 	t := &c.State.Pending[i]
-	update := (t.Request.Op == Decrement || t.Request.Op == Add) && !t.Writing
+	update := (t.Request.Op == Decrement || t.Request.Op == Add || t.Request.Op == AddF32) && !t.Writing
 	if update && !c.Ports.Bottom.CanSend() || !update && !c.Ports.Top.CanSend() {
 		return false
 	}
@@ -164,10 +167,15 @@ func (a *access) respond() bool {
 	}
 	if update {
 		value := t.Request.Value
-		if t.Request.Op == Add {
+		switch t.Request.Op {
+		case Add:
 			value += t.Old
-		} else if t.Old != 0 && t.Old <= value {
-			value = t.Old - 1
+		case AddF32:
+			value = math.Float32bits(math.Float32frombits(t.Old) + math.Float32frombits(value))
+		case Decrement:
+			if t.Old != 0 && t.Old <= value {
+				value = t.Old - 1
+			}
 		}
 		a.send(t, true, value)
 		return true

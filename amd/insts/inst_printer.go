@@ -89,7 +89,7 @@ func (p *InstPrinter) flatString(i *Inst) string {
 	} else if i.Opcode >= 24 && i.Opcode <= 31 {
 		s = instName + " " + i.Addr.String() + ", " + i.Data.String()
 	}
-	if i.Opcode == 66 {
+	if i.Opcode == 66 || i.Opcode == 77 {
 		s = instName + " "
 		if i.Dst != nil {
 			s += i.Dst.String() + ", "
@@ -104,7 +104,7 @@ func (p *InstPrinter) flatString(i *Inst) string {
 			s += ", " + NewSRegOperand(index, index, 2).String()
 		}
 	}
-	if i.Opcode == 66 && i.GlobalLevelCoherent {
+	if (i.Opcode == 66 || i.Opcode == 77) && i.GlobalLevelCoherent {
 		s += " sc0"
 	}
 	if i.SC1 {
