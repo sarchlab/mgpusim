@@ -10,14 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/blas"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
 func TestBindPointers(t *testing.T) {
 	buf := map[string]rt.Ptr{"A": 0x100000000, "D": 0x200000000}
-	l := launch{Args: make([]byte, 20), Pointers: []pointer{{4, "A"}, {12, "D"}}}
+	l := blas.Launch{Args: make([]byte, 20), Pointers: []blas.Pointer{{Offset: 4, Buffer: "A"}, {Offset: 12, Buffer: "D"}}}
 	l.Args[0] = 42
-	args, err := l.arguments(buf)
+	args, err := l.Arguments(buf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,9 +26,9 @@ func TestBindPointers(t *testing.T) {
 		args[0] != 42 || !bytes.Equal(l.Args[4:], make([]byte, 16)) {
 		t.Fatalf("bad relocation: %x / %x", args, l.Args)
 	}
-	for _, bad := range []pointer{{-1, "A"}, {13, "A"}, {4, "B"}, {0, "A"}} {
-		l.Pointers = []pointer{bad}
-		if _, err = l.arguments(buf); err == nil {
+	for _, bad := range []blas.Pointer{{Offset: -1, Buffer: "A"}, {Offset: 13, Buffer: "A"}, {Offset: 4, Buffer: "B"}, {Offset: 0, Buffer: "A"}} {
+		l.Pointers = []blas.Pointer{bad}
+		if _, err = l.Arguments(buf); err == nil {
 			t.Fatalf("accepted invalid relocation %+v", bad)
 		}
 	}
@@ -54,7 +55,7 @@ func TestExtractedObjects(t *testing.T) {
 			}
 			continue
 		}
-		code, err := s.code(dir)
+		code, err := s.Code(dir)
 		if err != nil {
 			t.Errorf("%+v: %v", p, err)
 			continue
@@ -103,7 +104,7 @@ func TestCatalogRelocations(t *testing.T) {
 			buffers["bias"] = 0x800000
 			required["bias"] = true
 		}
-		args, err := s.arguments(buffers)
+		args, err := s.Arguments(buffers)
 		if err != nil {
 			t.Fatalf("%+v: %s", p, err)
 		}
@@ -128,38 +129,38 @@ func TestRejectInvalidSolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []func(*launch){
-		func(l *launch) { l.Grid[2] = 0 },
-		func(l *launch) { l.Workgroup[1] = 0 },
-		func(l *launch) { l.Workgroup[0] = 2048; l.Grid[0] = 2048 },
-		func(l *launch) { l.Workgroup[0] = 64; l.Grid[0] = 63 },
-		func(l *launch) { l.Kernel = "" },
-		func(l *launch) { l.Pointers = nil },
-		func(l *launch) { l.ObjectSHA256 = "0011" },
+	for _, change := range []func(*blas.Launch){
+		func(l *blas.Launch) { l.Grid[2] = 0 },
+		func(l *blas.Launch) { l.Workgroup[1] = 0 },
+		func(l *blas.Launch) { l.Workgroup[0] = 2048; l.Grid[0] = 2048 },
+		func(l *blas.Launch) { l.Workgroup[0] = 64; l.Grid[0] = 63 },
+		func(l *blas.Launch) { l.Kernel = "" },
+		func(l *blas.Launch) { l.Pointers = nil },
+		func(l *blas.Launch) { l.ObjectSHA256 = "0011" },
 	} {
-		bad := s.launch
+		bad := s.Launch
 		change(&bad)
-		if bad.validate() == nil {
+		if bad.Validate() == nil {
 			t.Errorf("accepted invalid launch %+v", bad)
 		}
 	}
 	dir := t.TempDir()
-	if _, err = s.code(dir); err == nil {
+	if _, err = s.Code(dir); err == nil {
 		t.Fatal("accepted missing object")
 	}
 	file := filepath.Join(dir, s.ObjectSHA256+".co")
 	if err = os.WriteFile(file, []byte("incomplete"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.code(dir); err == nil || !strings.Contains(err.Error(), "SHA256") {
+	if _, err = s.Code(dir); err == nil || !strings.Contains(err.Error(), "SHA256") {
 		t.Fatalf("expected digest mismatch, got %v", err)
 	}
-	bad := s.launch
+	bad := s.Launch
 	bad.ObjectSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("incomplete")))
 	if err = os.Rename(file, filepath.Join(dir, bad.ObjectSHA256+".co")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = bad.code(dir); err == nil {
+	if _, err = bad.Code(dir); err == nil {
 		t.Fatal("accepted invalid ELF")
 	}
 }
