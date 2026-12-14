@@ -96,7 +96,8 @@ BASELINE_SOURCES = {
        "mi300x-rocblas.json.gz",
        "mi300x-miopen.json.gz",
        "mi300x-rocfft.json.gz",
-       "mi300x-rocsparse.json.gz"),
+       "mi300x-rocsparse.json.gz",
+       "mi300x-rocprim.json.gz"),
 }
 
 

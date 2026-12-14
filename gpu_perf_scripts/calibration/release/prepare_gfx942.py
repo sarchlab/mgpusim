@@ -11,6 +11,7 @@ DIGESTS = {
     "rocblas": "33917cf09d85410efd726818be7b50df19ca91dda8c753da0002e03e768a86fa",
     "miopen": "4324ffc90e08831b2016e86b567ec01a3e79c83aaa74c79d1a0122f4f07f76a6",
     "rocfft": "41d13dd5fa96667f2970960d45edf65c6a7e292e6b7068f9936a2beeccdfd6b0",
+    "rocprim": "cb20624bc47592b99eef27aadccbc965b1ee012055e2731e6d5383500771d1c9",
     "rocsparse": "ecf80f2083784cc195ca6fa05b9c000440c8af407cdf61c9a3bcfad0d2d861cd",
 }
 
