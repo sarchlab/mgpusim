@@ -93,12 +93,13 @@ func (b *Benchmark) submit() error {
 	return nil
 }
 
+// The release runner recognizes "verification failed" and retains the dispatch timings.
 func (r *Result) verify(raw []byte) error {
 	width := librarydata.ByteWidth(r.DType)
 	for offset := 0; offset < len(raw); offset += width {
 		v := librarydata.OutputValue(raw[offset:], r.DType)
 		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return fmt.Errorf("%s[%d]: non-finite output", r.Name, offset/width)
+			return fmt.Errorf("verification failed: %s[%d]: non-finite output", r.Name, offset/width)
 		}
 	}
 	e := r.Expected
@@ -106,7 +107,8 @@ func (r *Result) verify(raw []byte) error {
 		got := librarydata.OutputValue(raw[idx*width:], r.DType)
 		want := e.Values[i]
 		if math.Abs(got-want) > e.Atol+e.Rtol*math.Abs(want) {
-			return fmt.Errorf("%s[%d]: got %g, want %g (atol %g, rtol %g)", r.Name, idx, got, want, e.Atol, e.Rtol)
+			return fmt.Errorf("verification failed: %s[%d]: got %g, want %g (atol %g, rtol %g)",
+				r.Name, idx, got, want, e.Atol, e.Rtol)
 		}
 	}
 	return nil

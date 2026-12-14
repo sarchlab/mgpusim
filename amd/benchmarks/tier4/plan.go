@@ -74,6 +74,7 @@ func readPlan(dir string, id int, digest string) (*plan, error) {
 	return p, nil
 }
 
+// bind validates the freshly decoded plan and appends implicit dimensions when requested.
 func (p *plan) bind() error {
 	lengths := make(map[string]uint64)
 	addresses := make(map[string]rt.Ptr)
@@ -138,6 +139,9 @@ func (b buffer) validate() error {
 	case "fp16", "bf16", "fp32", "fp8", "i32":
 	default:
 		return fmt.Errorf("unsupported element type %q", b.DType)
+	}
+	if b.Data != nil && b.Role != "input" {
+		return fmt.Errorf("only metadata inputs may provide initial data")
 	}
 	if b.Data != nil && len(b.Data) != b.bytes() {
 		return fmt.Errorf("metadata length differs from buffer size")

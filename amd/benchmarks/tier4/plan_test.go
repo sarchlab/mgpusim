@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/sim"
@@ -113,14 +114,17 @@ func TestVectorLaunch(t *testing.T) {
 
 func TestBadPlan(t *testing.T) {
 	for name, mutate := range map[string]func(*plan){
-		"size":        func(p *plan) { p.Buffers[0].Elements = -1 },
-		"duplicate":   func(p *plan) { p.Buffers[0].Name = "b" },
-		"bad pointer": func(p *plan) { p.Launches[0].Pointers[0].Addend = 512 },
-		"raw pointer": func(p *plan) { p.Launches[0].Args[8] = 1 },
-		"no output":   func(p *plan) { p.Buffers[2].Expected = nil },
-		"wrong index": func(p *plan) { p.Buffers[2].Expected.Indices[0] = 128 },
-		"wrong case":  func(p *plan) { p.ID = 1 },
-		"wrong grid":  func(p *plan) { p.Launches[0].Grid[0] = 127 },
+		"size":             func(p *plan) { p.Buffers[0].Elements = -1 },
+		"duplicate":        func(p *plan) { p.Buffers[0].Name = "b" },
+		"unbound output":   func(p *plan) { p.Launches[0].Pointers[0].Buffer = "a" },
+		"no output role":   func(p *plan) { p.Buffers[2].Role, p.Buffers[2].Expected = "workspace", nil },
+		"preloaded output": func(p *plan) { p.Buffers[2].Data = make([]byte, 512) },
+		"bad pointer":      func(p *plan) { p.Launches[0].Pointers[0].Addend = 512 },
+		"raw pointer":      func(p *plan) { p.Launches[0].Args[8] = 1 },
+		"no output":        func(p *plan) { p.Buffers[2].Expected = nil },
+		"wrong index":      func(p *plan) { p.Buffers[2].Expected.Indices[0] = 128 },
+		"wrong case":       func(p *plan) { p.ID = 1 },
+		"wrong grid":       func(p *plan) { p.Launches[0].Grid[0] = 127 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, p := vectorFixture(t)
@@ -139,8 +143,9 @@ func TestBadPlan(t *testing.T) {
 func TestVerification(t *testing.T) {
 	r := Result{DType: "fp32", Expected: Expectation{Indices: []int{0}, Values: []float64{2}, Atol: 0.01, Rtol: 0.05}}
 	for _, v := range []float32{0, 1, 2.12, float32(math.Inf(1)), float32(math.NaN())} {
-		if err := r.verify(binary.LittleEndian.AppendUint32(nil, math.Float32bits(v))); err == nil {
-			t.Fatalf("accepted %g", v)
+		err := r.verify(binary.LittleEndian.AppendUint32(nil, math.Float32bits(v)))
+		if err == nil || !strings.Contains(err.Error(), "verification failed") {
+			t.Fatalf("expected verification failure for %g, got %v", v, err)
 		}
 	}
 	if err := r.verify(binary.LittleEndian.AppendUint32(nil, math.Float32bits(2.1))); err != nil {
@@ -174,8 +179,35 @@ func TestUnsampledNonFinite(t *testing.T) {
 		"fp32": {0, 0, 0, 0, 0, 0, 0x80, 0x7f},
 	} {
 		r := Result{DType: dtype, Expected: Expectation{Indices: []int{0}, Values: []float64{0}}}
-		if err := r.verify(raw); err == nil {
-			t.Fatalf("%s: accepted a non-finite value outside sampled indices", dtype)
+		if err := r.verify(raw); err == nil || !strings.Contains(err.Error(), "verification failed") {
+			t.Fatalf("%s: expected verification failure outside sample, got %v", dtype, err)
+		}
+	}
+}
+
+func TestBufferInitialization(t *testing.T) {
+	metadata := buffer{Role: "input", DType: "i32", Elements: 1, Data: []byte{2, 0, 0, 0}}
+	workspace := buffer{Role: "workspace", DType: "fp32", Elements: 1}
+	fp8 := buffer{Role: "input", DType: "fp8", Elements: 2, Seed: 2}
+	for _, b := range []buffer{metadata, workspace, fp8} {
+		if err := b.validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if metadata.bytes() != 4 || !bytes.Equal(metadata.initialBytes(), metadata.Data) ||
+		!bytes.Equal(workspace.initialBytes(), make([]byte, 4)) ||
+		!bytes.Equal(fp8.initialBytes(), librarydata.Input("fp8", 2, 2, 0)) {
+		t.Fatal("wrong buffer initialization")
+	}
+	for _, b := range []buffer{
+		{Role: "input", DType: "i32", Elements: 1},
+		{Role: "input", DType: "i32", Elements: 1, Data: []byte{2}},
+		{Role: "workspace", DType: "fp32", Elements: 1, Data: []byte{2, 0, 0, 0}},
+		{Role: "output", DType: "fp8", Elements: 1, Expected: &Expectation{Indices: []int{0}, Values: []float64{1}}},
+		{Role: "output", DType: "i32", Elements: 1, Expected: &Expectation{Indices: []int{0}, Values: []float64{1}}},
+	} {
+		if b.validate() == nil {
+			t.Fatalf("accepted %+v", b)
 		}
 	}
 }

@@ -126,3 +126,21 @@ func TestHalfReductionHighWord(t *testing.T) {
 		t.Fatalf("high half: got %#x, want 0x4200", got)
 	}
 }
+
+func TestDSAccumulatorPairAndByte(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	lds := make([]byte, 1024)
+	w.alu.SetLDS(lds)
+	first, _ := w.AccumulatorRange()
+	w.WriteOperand(insts.NewVRegOperand(first+2, first+2, 2), 0, 0x1234)
+	w.WriteOperand(insts.NewVRegOperand(first+4, first+4, 2), 0, 0x5678)
+	w.run(t, 0xda9e0100, 0x00040201) // ds_write2st64_b64 v1, a[2:3], a[4:5] offset1:1
+	if binary.LittleEndian.Uint64(lds) != 0x1234 || binary.LittleEndian.Uint64(lds[512:]) != 0x5678 {
+		t.Fatal("DS pair must use both accumulator sources")
+	}
+	w.run(t, 0xda740000, 0x00000001) // ds_read_u8 a0, v1
+	if w.VRegValue(0, first) != 0x34 || w.VRegValue(0, 0) != 0 {
+		t.Fatal("DS byte must target accumulator")
+	}
+}
