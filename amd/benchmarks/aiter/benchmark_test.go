@@ -32,8 +32,12 @@ func TestGeometry(t *testing.T) {
 		}
 	}
 	for _, p := range []Parameters{
-		{Operation: RoPE, Rows: 0, DType: "bf16", Heads: 8}, {Operation: RoPE, Rows: 10, DType: "fp16", Heads: 8}, {Operation: RoPE, Rows: 1, DType: "fp16", Heads: 16},
-		{Operation: SiLU, Rows: 16, DType: "fp32", Width: 4096}, {Operation: SiLU, Rows: 1, DType: "fp16", Width: 8192}, {Operation: SiLU, Rows: 1, DType: "bf16", Heads: 32, Width: 11008},
+		{Operation: RoPE, Rows: 0, DType: "bf16", Heads: 8},
+		{Operation: RoPE, Rows: 10, DType: "fp16", Heads: 8},
+		{Operation: RoPE, Rows: 1, DType: "fp16", Heads: 16},
+		{Operation: SiLU, Rows: 16, DType: "fp32", Width: 4096},
+		{Operation: SiLU, Rows: 1, DType: "fp16", Width: 8192},
+		{Operation: SiLU, Rows: 1, DType: "bf16", Heads: 32, Width: 11008},
 	} {
 		if p.Validate() == nil {
 			t.Fatalf("accepted %+v", p)
@@ -53,7 +57,10 @@ func TestRotaryTables(t *testing.T) {
 
 func TestVerification(t *testing.T) {
 	for _, dtype := range []string{"fp16", "bf16"} {
-		for _, p := range []Parameters{{Operation: RoPE, Rows: 3, DType: dtype, Heads: 8}, {Operation: SiLU, Rows: 3, DType: dtype, Width: 4096}} {
+		for _, p := range []Parameters{
+			{Operation: RoPE, Rows: 3, DType: dtype, Heads: 8},
+			{Operation: SiLU, Rows: 3, DType: dtype, Width: 4096},
+		} {
 			checkOutput(t, p)
 		}
 	}

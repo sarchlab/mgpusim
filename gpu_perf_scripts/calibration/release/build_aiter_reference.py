@@ -11,11 +11,13 @@ from statistics import median
 from build_reference import write
 
 ROOT = Path(__file__).resolve().parents[3] / "amd/benchmarks/aiter"
-# First case ID and all non-scaling axes except the (always on) clock warmer.
+# First case ID, scaling parameter, non-scaling axes except the clock warmer.
 SAMPLES = {
-    "aiter_rmsnorm": (3_010_001, ("hidden", "dtype", "mode")),
-    "aiter_rope": (3_020_001, ("heads", "dtype")),
-    "aiter_silu_and_mul": (3_030_001, ("width", "dtype")),
+    "aiter_rmsnorm": (3_010_001, "rows", ("hidden", "dtype", "mode")),
+    "aiter_rope": (3_020_001, "rows", ("heads", "dtype")),
+    "aiter_silu_and_mul": (3_030_001, "rows", ("width", "dtype")),
+    "aiter_flash_attention": (3_040_001, "tokens", ("kv_heads",)),
+    "aiter_paged_attention": (3_050_001, "context", ("batch",)),
 }
 
 
@@ -28,7 +30,10 @@ def configurations(sample):
     if params["benchmark"] != sample:
         raise ValueError("wrong workload manifest")
     axes = {p["name"]: p["values"] for p in [params["scaling_param"], *params["non_scaling_params"]]}
-    return product(axes["rows"], *(axes[k] for k in SAMPLES[sample][1]))
+    _, axis, fixed = SAMPLES[sample]
+    if params["scaling_param"]["name"] != axis:
+        raise ValueError("wrong scaling axis")
+    return product(axes[axis], *(axes[k] for k in fixed))
 
 
 def kernel_names(sample, catalog):
@@ -37,6 +42,8 @@ def kernel_names(sample, catalog):
         key = (k["dtype"], k["mode"], k["width"]) if sample == "aiter_rmsnorm" else k["dtype"]
         names[key] = k["trace"]
     count = 8 if sample == "aiter_rmsnorm" else 2
+    if sample in ("aiter_flash_attention", "aiter_paged_attention"):
+        count = 1
     if (len(catalog["kernels"]) != count or len(names) != count or len(set(names.values())) != count
             or len({k["symbol"] for k in catalog["kernels"]}) != count):
         raise ValueError(f"expected {count} distinct {sample} specializations")
@@ -44,6 +51,11 @@ def kernel_names(sample, catalog):
 
 
 def signature(sample, key, kernels):
+    if sample == "aiter_flash_attention":
+        return [kernels["bf16"], 512, 8, 1, 512, 1, 1]
+    if sample == "aiter_paged_attention":
+        _, batch = key
+        return [kernels["bf16"], 256, batch, 1, 256, 1, 1]
     if sample == "aiter_rope":
         rows, _, dtype = key
         return [kernels[dtype], 256 * ((rows + 3) // 4), 1, 1, 256, 1, 1]
@@ -62,12 +74,12 @@ def signature(sample, key, kernels):
 
 
 def build_series(sample, records, catalog):
-    first, axes = SAMPLES[sample]
+    first, axis, axes = SAMPLES[sample]
     samples = {key: {} for key in configurations(sample)}
     symbols = {k["trace"]: k["symbol"] for k in catalog["kernels"]}
     kernels = kernel_names(sample, catalog)
     for rec in records:
-        key = (rec["rows"], *(rec[k] for k in axes))
+        key = (rec[axis], *(rec[k] for k in axes))
         rep = rec["repetition"]
         if key not in samples or rep not in range(1, 8) or rec["launch"] != 1:
             raise ValueError(f"unexpected {sample} dispatch at {key}")
@@ -85,16 +97,16 @@ def build_series(sample, records, catalog):
     for i, (key, reps) in enumerate(samples.items(), first):
         if len(reps) != 7:
             raise ValueError(f"expected seven repetitions at {key}")
-        rows, *fixed = key
+        x, *fixed = key
         params = dict(zip(axes, fixed, strict=True))
         dispatch = signature(sample, key, kernels)
         name = dispatch[0]
         group = series.setdefault(tuple(fixed), dict(
-            benchmark=sample, sample=sample, kind="library", axis="rows",
+            benchmark=sample, sample=sample, kind="library", axis=axis,
             parameters=params, kernel_symbols={symbols[name]: name}, cases=[]))
-        args = [f"-rows={rows}", *(f"-{k}={v}" for k, v in params.items())]
+        args = [f"-{axis}={x}", *(f"-{k}={v}" for k, v in params.items())]
         launches = [[*dispatch, median(reps.values())]]
-        group["cases"].append(dict(case=i, x=rows, args=args, clock_warmup="vector_add",
+        group["cases"].append(dict(case=i, x=x, args=args, clock_warmup="vector_add",
                                    repetitions=7, launches=launches))
     return list(series.values())
 

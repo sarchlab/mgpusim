@@ -14,6 +14,7 @@ const (
 )
 
 func (p Parameters) attention() bool { return p.Operation == Paged || p.Operation == Flash }
+
 func (p Parameters) elements() int {
 	if p.attention() {
 		return p.Batch * p.queries() * heads * dim
@@ -91,14 +92,17 @@ func (b *Benchmark) attentionArgs() []byte {
 		binary.LittleEndian.PutUint64(args[5*16:], uint64(b.stage(l)))
 		scale := float32(math.Log2E) / float32(math.Sqrt(dim))
 		binary.LittleEndian.PutUint32(args[8*16:], math.Float32bits(scale))
+		// Table stride, KV heads, Q/physical-block/KV strides, MTP, GQA.
 		scalars(args, 9, b.pages(), 1, width, page*kv, page*kv, 0, heads)
 	} else {
 		binary.LittleEndian.PutUint32(args[5*16:], math.Float32bits(float32(1/math.Sqrt(dim))))
+		// Q strides, GQA, K strides, tuning, LSE, lengths and V/O strides.
 		scalars(args, 6, b.Rows, width, 256*width, dim*2, b.Rows*width, heads/b.KVHeads,
 			kv, dim*2, b.Rows*kv, 5, 0, b.Rows, dim, dim, heads, kv, dim*2, b.Rows*kv, width, dim*2, b.Rows*width)
 	}
 	return args
 }
+
 func (p Parameters) attentionArgSize() int {
 	if p.Operation == Paged {
 		return 272

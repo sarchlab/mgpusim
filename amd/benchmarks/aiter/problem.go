@@ -40,8 +40,9 @@ func (p Parameters) Validate() error {
 		(p.Operation == SiLU && (p.Width == 4096 || p.Width == 11008) && p.Heads == 0)
 	valid = valid && p.KVHeads == 0 && p.Batch == 0 && (p.DType == "fp16" || p.DType == "bf16")
 	if p.attention() {
-		valid = p.DType == "bf16" && p.Heads == 0 && p.Width == 0 && (p.Operation == Flash && p.Batch == 1 && (p.KVHeads == 1 || p.KVHeads == 8) ||
-			p.Operation == Paged && p.KVHeads == 1 && (p.Batch == 1 || p.Batch == 4))
+		valid = p.DType == "bf16" && p.Heads == 0 && p.Width == 0 &&
+			(p.Operation == Flash && p.Batch == 1 && (p.KVHeads == 1 || p.KVHeads == 8) ||
+				p.Operation == Paged && p.KVHeads == 1 && (p.Batch == 1 || p.Batch == 4))
 	}
 	if !valid {
 		return fmt.Errorf("unsupported AITER configuration %+v", p)

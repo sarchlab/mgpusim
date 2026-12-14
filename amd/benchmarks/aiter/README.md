@@ -1,11 +1,11 @@
-# AITER RoPE and SiLU and Mul on MI300X
+# AITER inference kernels on MI300X
 
-These two Tier 3 samples run the original gfx942 code objects extracted from
+The RoPE and SiLU and Mul Tier 3 samples run the original gfx942 code objects extracted from
 the [paired HIP executables](https://github.com/sarchlab/gpu_benchmarks/tree/8da543c4266e6af1859c01a7811fd7cb42f510cd/tier3).
 The Go hosts generate data and launch the selected kernel directly. See
 [RMSNorm](rmsnorm/README.md) for the normalization workloads.
 
-## Configurations
+## RoPE and SiLU and Mul
 
 Each sample has four series combining two shapes and FP16 or BF16. Each
 series sweeps 21 row counts from 1 to 2048 in the paired `params.json`.
@@ -27,7 +27,7 @@ to 4096 output elements and all columns of the first, middle and last rows
 otherwise. The absolute tolerance is `t * (1 + abs(reference))` with
 `t = 0.002` for FP16 and `0.01` for BF16.
 
-## Run from the repository root
+### Run from the repository root
 
 ```sh
 assets=https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1
@@ -50,7 +50,7 @@ ROCm 10.2 emitted demangled RoPE names and mangled SiLU names. The
 arguments and 24 bytes of explicit SiLU arguments followed by 256
 implicit bytes.
 
-## Calibration
+### Calibration
 
 The release planner assigns each series a separate 5.5-hour job.
 Hardware timings are medians of seven counter-free rocprofv3 kernel
@@ -66,4 +66,56 @@ validated JSONL. For SiLU use `--sample aiter_silu_and_mul` and output
 python3 gpu_perf_scripts/calibration/release/build_aiter_reference.py \
   --sample aiter_rope --revision 8da543c4266e6af1859c01a7811fd7cb42f510cd \
   --dispatches measurements.jsonl --output /tmp/mi300x-aiter-rope.json.gz
+```
+
+## Causal prefill and paged decode
+
+Both attention samples execute the original
+[AITER v0.1.32 gfx942 objects](https://github.com/ROCm/aiter/tree/3ac62c8c470be1bb19582c351044d36311e043cf/hsa/gfx942)
+used by [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks/tree/ce38e27fbbb478e021eb2c8631bef69a9aa23d5d/tier3).
+The pinned URL, SHA-256, kernel symbol and rocprofv3 name for each image
+are in the corresponding `kernels.json`. Both workloads use BF16, eight
+query heads and 128 channels per head.
+
+- `aiter_flash_attention` runs causal self-attention on one sequence
+  with one or eight KV heads. Two series sweep 18 lengths from 16 to
+  512 tokens. Each head launches one workgroup of 512 threads.
+- `aiter_paged_attention` runs one decode query per sequence, with one
+  KV head. Batches of one and four each sweep 24 context lengths from 1 to
+  2048 tokens. Each sequence launches one workgroup of 256 threads.
+  Physical KV pages hold 16 tokens. They are ordered in reverse and
+  interleaved across sequences. K uses [block, channel/8, token, 8],
+  V uses [block, token/8, channel, 8], with zero-filled tail slots.
+
+Input values use twice the RMSNorm amplitude, with seeds 1, 2 and 3
+for Q, K and V. Verification computes scaled dot products and a stable
+softmax independently of the packed buffers. It checks all heads and
+channels of the first, middle and last queries for prefill and every
+output for decode, with tolerance `0.015 * (1 + abs(reference))`.
+
+Direct buffer loads use ordinary vector memory requests and write
+their responses into workgroup LDS at the M0 offset captured on issue.
+The timing model uses the existing TD writeback width for these returns
+and does not separately arbitrate their LDS bank usage. The scheduler
+advances past `s_setprio` without changing the wave's issue priority.
+These are limitations when interpreting the timings.
+
+```sh
+base=https://raw.githubusercontent.com/ROCm/aiter/3ac62c8c470be1bb19582c351044d36311e043cf/hsa/gfx942
+export AITER_FLASH_ATTENTION_HSACO=/tmp/aiter_flash_attention.hsaco
+export AITER_PAGED_ATTENTION_HSACO=/tmp/aiter_paged_attention.hsaco
+curl -fsSL -o "$AITER_FLASH_ATTENTION_HSACO" "$base/fmha_v3_fwd/MI300/fwd_hd128_bf16_causal_rtne.co"
+curl -fsSL -o "$AITER_PAGED_ATTENTION_HSACO" "$base/pa/pa_bf16_noquant_gqa8_1tg_4w.co"
+go test ./amd/benchmarks/aiter -run TestAttentionShape -count=1
+go run ./amd/samples/aiter_flash_attention -arch cdna3 -gpu mi300x -disable-rtm   -timing -verify -tokens 16 -kv_heads 8
+go run ./amd/samples/aiter_paged_attention -arch cdna3 -gpu mi300x -disable-rtm   -timing -verify -context 17 -batch 4
+```
+
+Rebuild the two references with the same builder as above, the respective
+sample names and the revision of the hardware launchers. Each input file
+contains seven validated kernel trace dispatches per configuration.
+
+```sh
+python3 gpu_perf_scripts/calibration/release/build_aiter_reference.py   --sample aiter_flash_attention --revision ce38e27fbbb478e021eb2c8631bef69a9aa23d5d   --dispatches flash.jsonl --output /tmp/mi300x-aiter-flash-attention.json.gz
+python3 gpu_perf_scripts/calibration/release/build_aiter_reference.py   --sample aiter_paged_attention --revision ce38e27fbbb478e021eb2c8631bef69a9aa23d5d   --dispatches paged.jsonl --output /tmp/mi300x-aiter-paged-attention.json.gz
 ```
