@@ -1150,11 +1150,19 @@ func (u *ALU) runPackedF16(state emu.InstEmuState) {
 	}
 }
 
-func mixedF16Input(value uint32, source int, inst *insts.Inst) float32 {
+func mixedF16Input(state emu.InstEmuState, lane, source int, operand *insts.Operand) float32 {
+	inst := state.Inst()
+	value := uint32(state.ReadOperand(operand, lane))
 	mask := 1 << source
 	converted := math.Float32frombits(value)
 	if inst.OpSelHi&mask != 0 {
-		converted = packedHalfInput(value, inst.OpSel&mask != 0, false)
+		// Inline FP constants denote values of the selected type, not the
+		// low 16 bits of a binary32 constant.
+		if operand.OperandType == insts.FloatOperand {
+			converted = float16ToFloat32(bitops.Float64ToFloat16(operand.FloatValue))
+		} else {
+			converted = packedHalfInput(value, inst.OpSel&mask != 0, false)
+		}
 	}
 	// For mixed inputs the same encoding controls absolute value.
 	if inst.Abs&mask != 0 {
@@ -1177,9 +1185,9 @@ func (u *ALU) runMixedF16(state emu.InstEmuState) {
 		if exec&(1<<uint(lane)) == 0 {
 			continue
 		}
-		a := mixedF16Input(uint32(state.ReadOperand(inst.Src0, lane)), 0, inst)
-		b := mixedF16Input(uint32(state.ReadOperand(inst.Src1, lane)), 1, inst)
-		c := mixedF16Input(uint32(state.ReadOperand(inst.Src2, lane)), 2, inst)
+		a := mixedF16Input(state, lane, 0, inst.Src0)
+		b := mixedF16Input(state, lane, 1, inst.Src1)
+		c := mixedF16Input(state, lane, 2, inst.Src2)
 		sum := bitops.FMAF32(a, b, c)
 		if inst.Opcode == 928 {
 			if inst.Clamp {
