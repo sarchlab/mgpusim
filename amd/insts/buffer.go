@@ -8,7 +8,13 @@ import (
 // Supported gfx942 MUBUF opcodes.
 const (
 	BufferLoadDWord      Opcode = 20
+	BufferLoadDWordX2    Opcode = 21
 	BufferLoadDWordX4    Opcode = 23
+	BufferStoreDWord     Opcode = 28
+	BufferStoreDWordX2   Opcode = 29
+	BufferStoreDWordX4   Opcode = 31
+	BufferLoadUByteD16   Opcode = 32
+	BufferLoadUByteD16Hi Opcode = 33
 	BufferStoreShort     Opcode = 26
 	BufferLoadShortD16   Opcode = 36
 	BufferLoadShortD16Hi Opcode = 37
@@ -25,13 +31,14 @@ func decodeBuffer(inst *Inst, buf []byte) error {
 	}
 	vaddr, vdst, sbase := int(hi&255), int(hi>>8&255), int(hi>>16&31)*4
 	inst.Addr = NewVRegOperand(vaddr, vaddr, 1)
-	if vdst+inst.DSTWidth/32 > 256 || sbase+4 > 102 || hi>>24 > 101 && (hi>>24 < 128 || hi>>24 > 208) {
+	words := max(1, inst.BufferBytes()/4)
+	if vdst+words > 256 || sbase+4 > 102 || hi>>24 > 101 && (hi>>24 < 128 || hi>>24 > 208) {
 		return fmt.Errorf("unsupported %s register or scalar offset %#x", inst.InstName, hi)
 	}
-	if inst.Opcode == BufferStoreShort {
-		inst.Data = NewVRegOperand(vdst, vdst, 1)
+	if inst.DSTWidth == 0 {
+		inst.Data = NewVRegOperand(vdst, vdst, words)
 	} else {
-		inst.Dst = NewVRegOperand(vdst, vdst, inst.DSTWidth/32)
+		inst.Dst = NewVRegOperand(vdst, vdst, words)
 	}
 	inst.Offset0 = lo & 0xfff
 	inst.GlobalLevelCoherent = lo&(1<<14) != 0
@@ -84,43 +91,61 @@ func (d BufferDescriptor) IndexedAddress(w bufferOperands, inst *Inst, lane int)
 // BufferBytes returns the number of bytes in one lane's MUBUF access.
 func (i *Inst) BufferBytes() int {
 	switch i.Opcode {
+	case BufferLoadUByteD16, BufferLoadUByteD16Hi:
+		return 1
 	case BufferStoreShort, BufferLoadShortD16, BufferLoadShortD16Hi:
 		return 2
-	case BufferLoadDWordX4:
+	case BufferLoadDWordX2, BufferStoreDWordX2:
+		return 8
+	case BufferLoadDWordX4, BufferStoreDWordX4:
 		return 16
-	case BufferLoadDWord:
+	case BufferLoadDWord, BufferStoreDWord:
 		return 4
 	default:
 		panic("unsupported buffer opcode")
 	}
 }
 
-// BufferAddress resolves indexed dwords or linear byte offsets. SOFFSET
-// advances the resource base independently of the vector bounds check.
+// BufferAddress resolves the first component of a lane.
 func (d BufferDescriptor) BufferAddress(w bufferOperands, inst *Inst, lane int) (uint64, bool) {
+	addr, n := d.BufferAccess(w, inst, lane)
+	return addr, n != 0
+}
+
+// BufferAccess returns the address and valid byte count. CDNA3 checks
+// the starting offset of each dword of a wide operation separately. SOFFSET
+// advances the resource base independently of the vector bounds check.
+func (d BufferDescriptor) BufferAccess(w bufferOperands, inst *Inst, lane int) (uint64, int) {
 	if !inst.BufferOffen {
-		return d.IndexedAddress(w, inst, lane)
+		addr, valid := d.IndexedAddress(w, inst, lane)
+		if !valid {
+			return 0, 0
+		}
+		return addr, 4
 	}
 	if d[1]&0xbfff0000 != 0 || d[3]&((1<<23)|(3<<19)) != 0 {
 		panic("unsupported structured or swizzled OFFEN resource")
 	}
 	off := uint64(uint32(w.ReadOperand(inst.Addr, lane))) + uint64(inst.Offset0)
 	if off >= uint64(d[2]) {
-		return 0, false
+		return 0, 0
 	}
 	base := uint64(d[0]) | uint64(d[1]&0xffff)<<32
 	addr := base + uint64(uint32(w.ReadOperand(inst.Offset, 0))) + off
 	if addr%uint64(min(4, inst.BufferBytes())) != 0 {
 		panic("unsupported unaligned buffer access")
 	}
-	return addr, true
+	return addr, min(inst.BufferBytes(), int((uint64(d[2])-off+3)&^3))
 }
 
 // BufferHalfword expands a gfx942 D16 load. MI300X is modeled with SRAM ECC
 // enabled, so the unused half is zero (including for LDS D16 loads).
 func (i *Inst) BufferHalfword(data []byte) uint64 {
-	value := uint64(binary.LittleEndian.Uint16(data))
-	if i.Opcode == BufferLoadShortD16Hi {
+	value := uint64(data[0])
+	if i.BufferBytes() == 2 {
+		value = uint64(binary.LittleEndian.Uint16(data))
+	}
+	if i.Opcode == BufferLoadShortD16Hi || i.Opcode == BufferLoadUByteD16Hi {
 		return value << 16
 	}
 	return value

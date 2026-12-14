@@ -277,11 +277,12 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 	if len(transactions)+len(u.cu.comp.State.Vector) > u.cu.InFlightVectorMemAccessLimit {
 		return false
 	}
-	for zeroLanes != 0 {
-		lane := bits.TrailingZeros64(zeroLanes)
-		var zeros [16]byte
-		wave.WriteOperandBytes(wave.Inst().Dst, lane, zeros[:4*wave.Inst().Dst.RegCount])
-		zeroLanes &^= uint64(1) << lane
+	for word, lanes := range zeroLanes {
+		for ; lanes != 0; lanes &= lanes - 1 {
+			lane := bits.TrailingZeros64(lanes)
+			idx := wave.Inst().Dst.Register.RegIndex() + word
+			wave.WriteOperand(insts.NewVRegOperand(idx, idx, 1), lane, 0)
+		}
 	}
 	if len(transactions) == 0 {
 		u.cu.completeInstruction(wave, wave.InstID())

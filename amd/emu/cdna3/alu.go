@@ -177,20 +177,20 @@ func (u *ALU) runBuffer(state emu.InstEmuState) {
 		if state.EXEC()&(1<<lane) == 0 {
 			continue
 		}
-		addr, valid := descriptor.BufferAddress(state, inst, lane)
+		addr, valid := descriptor.BufferAccess(state, inst, lane)
 		size := inst.BufferBytes()
 		if inst.Data != nil {
-			if valid {
-				u.storageAccessor.Write(state.PID(), addr, state.ReadOperandBytes(inst.Data, lane, size))
+			if valid > 0 {
+				u.storageAccessor.Write(state.PID(), addr, state.ReadOperandBytes(inst.Data, lane, valid))
 			}
 			continue
 		}
 		var zero [16]byte
 		data := zero[:size]
-		if valid {
-			data = u.storageAccessor.Read(state.PID(), addr, uint64(size))
+		if valid > 0 {
+			copy(data, u.storageAccessor.Read(state.PID(), addr, uint64(valid)))
 		}
-		if size == 2 {
+		if size <= 2 {
 			state.WriteOperand(inst.Dst, lane, inst.BufferHalfword(data))
 		} else {
 			state.WriteOperandBytes(inst.Dst, lane, data)

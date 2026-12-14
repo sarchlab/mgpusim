@@ -46,6 +46,8 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	// CoherentScalar targets the device-wide scalar dword path when present.
+	CoherentScalar messaging.RemotePort `json:"coherent_scalar,omitempty"`
 	// StoreDataTarget is the paired vector AT on the optional store-data link.
 	StoreDataTarget messaging.RemotePort `json:"store_data_target,omitempty"`
 	// VectorMemModules selects the destination for vector memory requests.
@@ -263,9 +265,10 @@ type Resources struct {
 // Comp is the timing ComputeUnit component.
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 type Ports struct {
-	StoreData []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata.sender"`
-	Top       messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cu"`
-	InstMem   messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	CoherentScalar []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic.requester"`
+	StoreData      []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/internal/storedata.sender"`
+	Top            messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cu"`
+	InstMem        messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 	// InstPrefetch holds the instruction-prefetch requester port when
 	// Spec.InstPrefetchLines is positive, and nothing otherwise.
 	InstPrefetch []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
@@ -280,6 +283,9 @@ func (m *cuMiddleware) Handle(timing.Event) bool { return m.cu.Tick() }
 func (m *Middlewares) Initialize(c *Comp) {
 	if err := c.Spec.VectorMemModules.Validate(); err != nil {
 		panic("cu: VectorMemModules: " + err.Error())
+	}
+	if len(c.Ports.CoherentScalar) > 1 || (len(c.Ports.CoherentScalar) == 1) != (c.Spec.CoherentScalar != "") {
+		panic("cu: bind one CoherentScalar port when a destination is configured")
 	}
 	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
 	paired := c.Spec.Texture.StorePairEntries > 0

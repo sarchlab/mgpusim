@@ -19,7 +19,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	op := w.emulation()
 	u.addresses.validateVectorMemoryInstruction(op.Inst())
 	size, words := textureAccessShape(op.Inst())
-	addrs, mask := u.addresses.readLaneAddresses(op)
+	addrs, mask, zeros := u.addresses.readLaneAddresses(op)
 	quads := words > 1 && u.cu.comp.Spec.Texture.WideQuads
 	var batches []textureBatch
 	for base := 0; base < 64; base += 16 {
@@ -37,7 +37,8 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			var members []textureMember
 			for lane := first; lane < last; lane += step {
 				if laneMasked(mask, uint(lane)) {
-					members = u.planLane(members, w, lane, addrs[lane], size, words)
+					valid := zeros.validWords(words, lane)
+					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}
 			for len(members) > 0 {
@@ -61,8 +62,8 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	}
 	// BUFFER load lanes outside the descriptor bounds write zero without a
 	// memory request. They share the CU's ordered return and register ports.
-	if zeros := op.EXEC() &^ mask; zeros != 0 && u.addresses.isLoadInst(op.Inst()) {
-		batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, ZeroLanes: zeros})
+	if zeros != (zeroWords{}) && u.addresses.isLoadInst(op.Inst()) {
+		batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, ZeroLanes: zeros[words-1], ZeroWords: zeros})
 	}
 	return batches
 }

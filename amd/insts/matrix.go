@@ -2,7 +2,7 @@ package insts
 
 import "fmt"
 
-// decodeMatrix accepts unmodified VGPR inputs, AGPR accumulation and
+// decodeMatrix accepts unmodified VGPR inputs, VGPR or AGPR accumulation and
 // explicit moves across the two register namespaces.
 func decodeMatrix(inst *Inst, lo, hi uint32) error {
 	dst := int(lo & 255)
@@ -13,20 +13,21 @@ func decodeMatrix(inst *Inst, lo, hi uint32) error {
 		return err
 	}
 	switch inst.Opcode {
-	case 973:
-		if lo&0xff00 != 0x8000 || hi&0xfc020100 != 0x04020100 {
+	case 965, 972, 973, 992, 993, 1011:
+		if lo&0x7f00 != 0 || hi&0xfc020100 != 0x04020100 {
 			return fmt.Errorf("unsupported MFMA operands or modifiers %#x/%#x", lo, hi)
 		}
-		inst.Dst.Accumulator = true
-		inst.Dst.RegCount = 4
-		inst.Src0.RegCount = 2
+		inputs, outputs := inst.SRC0Width/32, inst.DSTWidth/32
+		inst.Dst.Accumulator = lo&0x8000 != 0
+		inst.Dst.RegCount = outputs
+		inst.Src0.RegCount = inputs
 		b, c := int(hi>>9&255), int(hi>>18&255)
-		if inst.Src0.Register.RegIndex() == 255 || b == 255 || c > 252 || dst > 252 {
+		if max(inst.Src0.Register.RegIndex(), b)+inputs > 256 || max(c, dst)+outputs > 256 {
 			return fmt.Errorf("MFMA operand extends past register 255")
 		}
-		inst.Src1 = NewVRegOperand(b, b, 2)
-		inst.Src2 = NewVRegOperand(c, c, 4)
-		inst.Src2.Accumulator = true
+		inst.Src1 = NewVRegOperand(b, b, inputs)
+		inst.Src2 = NewVRegOperand(c, c, outputs)
+		inst.Src2.Accumulator = inst.Dst.Accumulator
 	case 984, 985:
 		constant := inst.Src0.OperandType == IntOperand || inst.Src0.OperandType == FloatOperand
 		if lo&0xff00 != 0x4000 || hi&^uint32(511) != 0x18000000 || hi&511 < 256 && !(inst.Opcode == 985 && constant) {

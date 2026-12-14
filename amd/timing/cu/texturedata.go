@@ -105,10 +105,13 @@ func (u *textureUnit) writeBoundsZeros(b textureBatch, budget int) bool {
 		}
 		lane := bits.TrailingZeros64(mask)
 		word := s.Destination % words
+		s.Destination = lane*words + word + 1
+		if !laneMasked(b.ZeroWords[word], uint(lane)) {
+			continue
+		}
 		u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{
 			Reg: insts.VReg(dst.Register.RegIndex() + word), RegCount: 1, WaveOffset: w.VRegOffset, LaneID: lane, Data: zero[:],
 		})
-		s.Destination = lane*words + word + 1
 		budget--
 	}
 	s.Destination = 0
@@ -129,7 +132,7 @@ func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bo
 		copy(value[:], data)
 	}
 	switch {
-	case inst.FormatType == insts.MUBUF && inst.Opcode == insts.BufferLoadShortD16Hi:
+	case inst.FormatType == insts.MUBUF && inst.BufferBytes() <= 2:
 		binary.LittleEndian.PutUint32(value[:], uint32(inst.BufferHalfword(value[:])))
 	case inst.FormatType == insts.FLAT && inst.Opcode == 17:
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int8(value[0]))))

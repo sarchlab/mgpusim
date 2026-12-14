@@ -163,3 +163,30 @@ func TestRejectInvalidSolution(t *testing.T) {
 		t.Fatal("accepted invalid ELF")
 	}
 }
+
+func TestSpeculativeKTile(t *testing.T) {
+	// The gfx942 PV kernel accesses row 64 of B with a scalar offset
+	// even at K=32. The largest scalar offset selects rows 112..127.
+	p := Parameters{Size: 32, Shape: "pv", DType: "fp16", Transpose: "NN", Epilogue: "none", BatchCount: 1}
+	s, err := p.lookup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := s.inputTailBytes(); a != 96*2 || b != 96*128*2 {
+		t.Fatalf("unexpected trailing storage A=%d B=%d", a, b)
+	}
+	batch := *s
+	batch.BatchCount = 8
+	for trans, want := range map[string][2]int{
+		"NN": {192, 24576}, "NT": {192, 192}, "TN": {6144, 24576}, "TT": {6144, 192},
+	} {
+		batch.Transpose = trans
+		if a, b := batch.inputTailBytes(); [2]int{a, b} != want {
+			t.Fatalf("%s tail %d %d", trans, a, b)
+		}
+	}
+	batch.Size = 128
+	if a, b := batch.inputTailBytes(); a != 0 || b != 0 {
+		t.Fatalf("full tile allocated tail %d %d", a, b)
+	}
+}

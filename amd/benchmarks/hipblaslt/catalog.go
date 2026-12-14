@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -22,6 +23,7 @@ import (
 // A solution describes a particular hipBLASLt algorithm, not a recording
 // of GPU memory. Each pointer slot in Args is empty until launch time.
 type solution struct {
+	depthU int // unroll depth of the selected Tensile kernel
 	Parameters
 	WorkspaceBytes    uint64 `json:"workspace_bytes"`
 	SynchronizerBytes uint64 `json:"synchronizer_bytes"`
@@ -70,6 +72,12 @@ var catalog = sync.OnceValues(func() (map[Parameters]*solution, error) {
 		}
 		if err = s.validate(); err != nil {
 			return nil, fmt.Errorf("hipBLASLt solution %+v: %w", s.Parameters, err)
+		}
+		// The pinned TensileLite symbols encode MT{MacroTile0}x{MacroTile1}x{DepthU}.
+		_, tile, ok := strings.Cut(s.Kernel, "_MT")
+		var x, y int
+		if _, err := fmt.Sscanf(tile, "%dx%dx%d_", &x, &y, &s.depthU); !ok || err != nil || min(x, y, s.depthU) <= 0 {
+			return nil, fmt.Errorf("missing Tensile macro tile for %+v", s.Parameters)
 		}
 		lookup[s.Parameters] = s
 	}
