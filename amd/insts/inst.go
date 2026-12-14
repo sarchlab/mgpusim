@@ -74,6 +74,7 @@ type Inst struct {
 	LKGMCNT             int
 
 	DPPControl  uint16
+	DPPRowMask  uint8
 	DPPBankMask uint8 // nonzero for supported DPP operations
 	DPPBound    bool
 

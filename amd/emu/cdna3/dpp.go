@@ -48,7 +48,7 @@ func runRowDPP(state emu.InstEmuState) {
 		}
 	}
 	for lane := range 64 {
-		if exec&(1<<lane) == 0 || inst.DPPBankMask&(1<<(lane%16/4)) == 0 {
+		if exec&(1<<lane) == 0 || inst.DPPRowMask&(1<<(lane/16)) == 0 || inst.DPPBankMask&(1<<(lane%16/4)) == 0 {
 			continue
 		}
 		src := dppSource(inst.DPPControl, lane)

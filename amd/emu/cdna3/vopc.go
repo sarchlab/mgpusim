@@ -76,7 +76,7 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		u.runVCmpNeU32(state)
 	case 0xce:
 		u.runVCmpGeU32(state)
-	case 0xe3, 0xe4:
+	case 0xe1, 0xe3, 0xe4, 0xe6:
 		u.runVCmpSigned64(state)
 	// u64 comparisons (0xe8-0xef range)
 	case 0xe8:
@@ -784,7 +784,18 @@ func (u *ALU) runVCmpSigned64(state emu.InstEmuState) {
 		}
 		src0 := int64(state.ReadOperand(inst.Src0, i))
 		src1 := int64(state.ReadOperand(inst.Src1, i))
-		if (src0 <= src1) == (inst.Opcode == 0xe3) {
+		var match bool
+		switch inst.Opcode {
+		case 0xe1:
+			match = src0 < src1
+		case 0xe3:
+			match = src0 <= src1
+		case 0xe4:
+			match = src0 > src1
+		case 0xe6:
+			match = src0 >= src1
+		}
+		if match {
 			vcc |= 1 << uint(i)
 		}
 	}

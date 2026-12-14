@@ -186,3 +186,34 @@ func TestLDSOrdersSameWaveReturnsAcrossWidths(t *testing.T) {
 		t.Fatal("ordered return lost the store's value or left waitcnt outstanding")
 	}
 }
+
+func TestLDSCompareAndStoreReturnsAfterContention(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3 = true
+	f := newVMUFixture(t, spec)
+	w := checkpointGroup(f.c).waves()[0]
+	lds := []byte{7, 0, 0, 0}
+	w.group().state().LDS = lds
+	cas := lifecycleInstruction(t, f.c, []byte{0, 0, 0x60, 0xd8, 0, 2, 3, 1})
+	w.setTestInst(cas)
+	f.c.beginInstruction(w, cas.ID)
+	w.SetEXEC(3)
+	for lane := range 2 {
+		w.WriteOperand(cas.Addr, lane, 0)
+		w.WriteOperand(cas.Data, lane, 7)
+		w.WriteOperand(cas.Data1, lane, 9)
+	}
+	f.c.LDSUnit.AcceptWave(w)
+	f.c.LDSUnit.Run()
+	// Address and two data operands take 12 port cycles. Two updates to
+	// one bank are serialized, even though they target the same word.
+	due := uint64(spec.LDSReturnCycles + 12 + 1)
+	f.runUntilCycle(due - 1)
+	if lds[0] != 9 || w.ReadOperand(cas.Dst, 0) != 0 || w.execution().OutstandingScalarMemAccess != 1 {
+		t.Fatal("early return")
+	}
+	f.runUntilCycle(due)
+	if w.ReadOperand(cas.Dst, 0) != 7 || w.ReadOperand(cas.Dst, 1) != 9 || w.execution().OutstandingScalarMemAccess != 0 {
+		t.Fatal("lost old values or wait count")
+	}
+}
