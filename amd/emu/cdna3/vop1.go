@@ -84,6 +84,8 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runFrexpF32(state, false)
 	case 76:
 		u.runLogLegacyF32(state)
+	case 82:
+		runAccumulatorMove(state)
 	default:
 		log.Panicf("Opcode %d for VOP1 format is not implemented", inst.Opcode)
 	}

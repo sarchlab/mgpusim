@@ -59,7 +59,7 @@ func matrixInput(op insts.Opcode, x uint64, j int) float32 {
 		return math.Float32frombits(uint32(x))
 	case 992, 993:
 		return math.Float32frombits(uint32(x>>(16*j)) << 16)
-	case 1011:
+	case 1011, 1015:
 		return fp8ToFloat32(byte(x >> (8 * j)))
 	default:
 		return float16ToFloat32(uint16(x >> (16 * j)))
@@ -88,6 +88,8 @@ func runMFMA(state emu.InstEmuState) {
 		side = 32
 	case 1011:
 		packed = 8
+	case 1015:
+		side, packed = 32, 8
 	}
 	var a, b [32][32]float32
 	for lane := range 64 {

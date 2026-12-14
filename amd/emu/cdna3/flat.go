@@ -3,6 +3,7 @@ package cdna3
 import (
 	"encoding/binary"
 	"log"
+	"math"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
 
@@ -95,7 +96,7 @@ func (u *ALU) runFlat(state emu.InstEmuState) {
 		u.runFlatLoadUShort(state)
 	case 20, 21, 22, 23:
 		u.runFlatLoadDWords(state, uint64(inst.Opcode-19))
-	case 66:
+	case 66, 77:
 		u.globalAtomicAdd(state)
 	case 26:
 		u.runFlatStore(state, 2)
@@ -115,7 +116,11 @@ func (u *ALU) globalAtomicAdd(state emu.InstEmuState) {
 		}
 		addr := u.flatAddrWithScalar(state, lane, hasBase, base)
 		old := binary.LittleEndian.Uint32(u.readFlat(inst, state.PID(), addr, 4))
-		sum := old + uint32(state.ReadOperand(inst.Data, lane))
+		addend := uint32(state.ReadOperand(inst.Data, lane))
+		sum := old + addend
+		if inst.Opcode == 77 {
+			sum = math.Float32bits(math.Float32frombits(old) + math.Float32frombits(addend))
+		}
 		u.writeFlat(inst, state.PID(), addr, binary.LittleEndian.AppendUint32(nil, sum))
 		if inst.Dst != nil {
 			state.WriteOperand(inst.Dst, lane, uint64(old))

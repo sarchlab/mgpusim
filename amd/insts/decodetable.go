@@ -1102,9 +1102,14 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"ds_cmpst_rtn_b32", 48, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_bcnt1_i32_b64", 13, FormatTable[SOP1], 0, ExeUnitScalar, 32, 64, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"global_atomic_add", 66, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"global_atomic_add_f32", 77, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
+	d.addCDNA3InstType(&InstType{"v_max3_f16", 503, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})
+	d.addCDNA3InstType(&InstType{"v_accvgpr_mov_b32", 82, FormatTable[VOP1], 0, ExeUnitVALU, 32, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_add_u32", 0, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_add_f32", 21, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read2st64_b64", 120, FormatTable[DS], 0, ExeUnitLDS, 128, 0, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_write2st64_b64", 79, FormatTable[DS], 0, ExeUnitLDS, 0, 64, 64, 0, 0})
+	d.addCDNA3InstType(&InstType{"ds_read_u8", 58, FormatTable[DS], 0, ExeUnitLDS, 32, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_read2st64_b32", 56, FormatTable[DS], 0, ExeUnitLDS, 64, 0, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_write_b64", 77, FormatTable[DS], 0, ExeUnitLDS, 0, 64, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_write_b96", 222, FormatTable[DS], 0, ExeUnitLDS, 0, 96, 0, 0, 0})
@@ -1141,6 +1146,8 @@ func (d *Disassembler) initializeDecodeTable() {
 		"v_mfma_f32_16x16x16_bf16", 993, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 64, 64, 128, 0})
 	d.addCDNA3InstType(&InstType{
 		"v_mfma_f32_16x16x32_fp8_fp8", 1011, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 64, 64, 128, 0})
+	d.addCDNA3InstType(&InstType{
+		"v_mfma_f32_32x32x16_fp8_fp8", 1015, FormatTable[VOP3a], 0, ExeUnitVALU, 512, 64, 64, 512, 0})
 	d.addCDNA3InstType(&InstType{"v_mfma_f32_16x16x16_f16", 973, FormatTable[VOP3a], 0, ExeUnitVALU, 128, 64, 64, 128, 0})
 	d.addCDNA3InstType(&InstType{"ds_bpermute_b32", 63, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 0, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_write_b16", 31, FormatTable[DS], 0, ExeUnitLDS, 0, 32, 0, 0, 0})
