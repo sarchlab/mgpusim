@@ -7,6 +7,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarydata"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
@@ -59,7 +60,7 @@ func (b *Benchmark) stageWithTail(data []byte, tail int) rt.Ptr {
 
 func (p Parameters) resultBytes() int {
 	m, n, _ := p.dimensions()
-	return m * n * p.BatchCount * byteWidth(p.outputType())
+	return m * n * p.BatchCount * librarydata.ByteWidth(p.outputType())
 }
 
 func (b *Benchmark) prepareBuffers(s *solution) map[string]rt.Ptr {
@@ -67,11 +68,11 @@ func (b *Benchmark) prepareBuffers(s *solution) map[string]rt.Ptr {
 	out := b.outputType()
 	buf := map[string]rt.Ptr{}
 	tailA, tailB := s.inputTailBytes()
-	buf["A"] = b.stageWithTail(input(b.DType, m*k*b.BatchCount, 1), tailA)
-	buf["B"] = b.stageWithTail(input(b.DType, n*k*b.BatchCount, 2), tailB)
+	buf["A"] = b.stageWithTail(librarydata.Input(b.DType, m*k*b.BatchCount, 1, 0), tailA)
+	buf["B"] = b.stageWithTail(librarydata.Input(b.DType, n*k*b.BatchCount, 2, 0), tailB)
 	buf["D"] = b.stage(make([]byte, b.resultBytes()))
 	if b.Epilogue != "none" {
-		buf["bias"] = b.stage(input(out, n, 3))
+		buf["bias"] = b.stage(librarydata.Input(out, n, 3, 0))
 	}
 	if b.DType == "fp8" {
 		one := binary.LittleEndian.AppendUint32(nil, math.Float32bits(1))
@@ -161,6 +162,6 @@ func (s *solution) inputTailBytes() (int, int) {
 	if s.Transpose[1] == 'N' {
 		strideB = n
 	}
-	bytes := partial * byteWidth(s.DType)
+	bytes := partial * librarydata.ByteWidth(s.DType)
 	return bytes * strideA, bytes * strideB
 }

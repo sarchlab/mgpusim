@@ -1,13 +1,14 @@
 package hipblaslt
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/binary"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarydata"
 )
 
 //go:embed cases.tsv
@@ -24,7 +25,7 @@ func TestSuite(t *testing.T) {
 			t.Fatalf("invalid or duplicate row %q", line)
 		}
 		m, n, k := p.dimensions()
-		if m <= 0 || n <= 0 || k <= 0 || p.resultBytes() != m*n*byteWidth(p.outputType())*p.BatchCount {
+		if m <= 0 || n <= 0 || k <= 0 || p.resultBytes() != m*n*librarydata.ByteWidth(p.outputType())*p.BatchCount {
 			t.Fatalf("invalid shape %+v", p)
 		}
 		if p.DType == "fp8" {
@@ -52,27 +53,6 @@ func TestSuite(t *testing.T) {
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("accepted invalid case %+v", bad)
-		}
-	}
-}
-
-func TestGeneratedBytes(t *testing.T) {
-	for dtype, want := range map[string][]byte{
-		"fp8":  {0x38, 0x38, 0x32, 0xb8},
-		"fp16": {0, 0x38, 0, 0x38, 0, 0x35, 0, 0xb8},
-		"bf16": {0, 0x3f, 0, 0x3f, 0xa0, 0x3e, 0, 0xbf},
-		"fp32": {0, 0, 0, 0x3f, 0, 0, 0, 0x3f, 0, 0, 0xa0, 0x3e, 0, 0, 0, 0xbf},
-	} {
-		if got := input(dtype, 4, 1); !bytes.Equal(got, want) {
-			t.Errorf("%s got %x want %x", dtype, got, want)
-		}
-	}
-	for _, dtype := range []string{"fp16", "fp32", "bf16"} {
-		data := input(dtype, 128, 2)
-		for i := range 128 {
-			if outputValue(data[i*byteWidth(dtype):], dtype) != float64(value(i, 2)) {
-				t.Fatal(dtype, i)
-			}
 		}
 	}
 }
