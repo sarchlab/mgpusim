@@ -48,7 +48,11 @@ func (b *Benchmark) alloc(size uint64) rt.Ptr {
 }
 
 func (b *Benchmark) stage(data []byte) rt.Ptr {
-	buf := b.alloc(uint64(len(data)))
+	return b.stageWithTail(data, 0)
+}
+
+func (b *Benchmark) stageWithTail(data []byte, tail int) rt.Ptr {
+	buf := b.alloc(uint64(len(data) + tail))
 	b.Upload(b.runtime, b.Queue, buf, data)
 	return buf
 }
@@ -62,8 +66,9 @@ func (b *Benchmark) prepareBuffers(s *solution) map[string]rt.Ptr {
 	m, n, k := b.dimensions()
 	out := b.outputType()
 	buf := map[string]rt.Ptr{}
-	buf["A"] = b.stage(input(b.DType, m*k*b.BatchCount, 1))
-	buf["B"] = b.stage(input(b.DType, n*k*b.BatchCount, 2))
+	tailA, tailB := s.inputTailBytes()
+	buf["A"] = b.stageWithTail(input(b.DType, m*k*b.BatchCount, 1), tailA)
+	buf["B"] = b.stageWithTail(input(b.DType, n*k*b.BatchCount, 2), tailB)
 	buf["D"] = b.stage(make([]byte, b.resultBytes()))
 	if b.Epilogue != "none" {
 		buf["bias"] = b.stage(input(out, n, 3))
@@ -139,4 +144,23 @@ func (b *Benchmark) Step() error {
 		b.Ended = true
 	}
 	return nil
+}
+
+// Tensile may load the full last K tile before masking unused values.
+// Scalar byte offsets do not participate in MUBUF bounds checks. Keep
+// those speculative reads out of adjacent allocations and future kernarg
+// slots. Reserve only trailing storage, without changing strides, batches
+// or the bytes uploaded for either operand.
+func (s *solution) inputTailBytes() (int, int) {
+	m, n, k := s.dimensions()
+	partial := (s.depthU - k%s.depthU) % s.depthU
+	strideA, strideB := 1, 1
+	if s.Transpose[0] == 'T' {
+		strideA = m
+	}
+	if s.Transpose[1] == 'N' {
+		strideB = n
+	}
+	bytes := partial * byteWidth(s.DType)
+	return bytes * strideA, bytes * strideB
 }
