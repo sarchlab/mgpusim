@@ -157,3 +157,37 @@ func TestAccumulatorAcrossPhysicalBoundary(t *testing.T) {
 		t.Fatal("missing or aliased physical word 267")
 	}
 }
+
+func TestGlobalLoadAccumulator(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3 = true
+	spec.Log2VectorCachelineSize = 6
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 4}
+	f := configuredTextureFixture(t, spec, false)
+	cu := f.u.cu
+	w := checkpointGroup(cu).waves()[0]
+	w.codeObject().Meta.ComputePgmRsrc3 = 63
+	w.codeObject().Meta.WIVgprCount = 512
+	w.setTestInst(lifecycleInstruction(t, cu, []byte{0, 0x80, 0x5c, 0xdc, 0x26, 0, 0xff, 0xfc}))
+	w.SetEXEC(1)
+	cu.beginInstruction(w, w.InstID())
+	w.WriteOperand(w.Inst().Addr, 0, 0x1000)
+	v := insts.NewVRegOperand(0, 255, 1)
+	w.WriteOperand(v, 0, 0xdeadbeef)
+	f.u.AcceptWave(w)
+	for cycle := range 16 {
+		f.at(cycle)
+		f.u.Run()
+		if cycle == 7 {
+			if len(f.p.sent) != 1 {
+				t.Fatalf("unexpected transaction count %d", len(f.p.sent))
+			}
+			f.p.Deliver(f.reply(f.p.sent[0]))
+		}
+	}
+	a := insts.NewVRegOperand(0, 255, 1)
+	a.Accumulator = true
+	if w.ReadOperand(a, 0) != 0x0f0e0d0c || w.ReadOperand(v, 0) != 0xdeadbeef {
+		t.Fatalf("wrong destination a255=%x v255=%x", w.ReadOperand(a, 0), w.ReadOperand(v, 0))
+	}
+}

@@ -152,9 +152,9 @@ func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bo
 		insts.WriteBufferLDS(u.cu.wave(b.Wave).group().state().LDS, b.LDSBase, d.Lane, value[:])
 		return true
 	}
-	w := u.cu.wave(b.Wave).execution()
-	u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{Reg: insts.VReg(d.Register), RegCount: 1,
-		WaveOffset: u.cu.wave(b.Wave).emulation().operandOffset(inst.Dst), LaneID: d.Lane, Data: value[:]})
+	wave := u.cu.wave(b.Wave)
+	u.cu.VRegFile[wave.execution().SIMDID].Write(RegisterAccess{Reg: insts.VReg(d.Register), RegCount: 1,
+		WaveOffset: wave.loadRegisterOffset(inst.Dst), LaneID: d.Lane, Data: value[:]})
 	return true
 }
 

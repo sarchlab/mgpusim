@@ -28,8 +28,9 @@ func runRowDPP(state emu.InstEmuState) {
 			col = n
 		}
 		var value uint64
-		if col >= 0 && col < 16 && state.EXEC()&(1<<(lane&^15+col)) != 0 {
-			value = source[lane&^15+col]
+		src := lane/16*16 + col
+		if col >= 0 && col < 16 && state.EXEC()&(1<<src) != 0 {
+			value = source[src]
 		} else if !inst.DPPBound {
 			continue
 		}

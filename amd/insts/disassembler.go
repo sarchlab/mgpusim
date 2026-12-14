@@ -480,16 +480,11 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	inst.NonTemporal = d.IsCDNA3 && policyBit
 	inst.SystemLevelCoherent = !d.IsCDNA3 && policyBit
 
-	if extractBits(bytesLo, 16, 16) != 0 {
-		inst.GlobalLevelCoherent = true
-	}
-
-	if d.IsCDNA3 && bytesHi&(1<<23) != 0 {
-		if inst.Segment != 2 || inst.Opcode != 23 || bytesHi>>24 > 252 {
-			return fmt.Errorf("unsupported FLAT accumulator form %#x/%#x", bytesLo, bytesHi)
-		}
-	} else if extractBits(bytesHi, 23, 23) != 0 {
-		inst.TextureFailEnable = true
+	inst.GlobalLevelCoherent = bytesLo&(1<<16) != 0
+	acc := d.IsCDNA3 && bytesHi&(1<<23) != 0
+	inst.TextureFailEnable = !d.IsCDNA3 && bytesHi&(1<<23) != 0
+	if acc && (inst.Segment != 2 || inst.Opcode != 23 || bytesHi>>24 > 252) {
+		return fmt.Errorf("unsupported FLAT accumulator form %#x/%#x", bytesLo, bytesHi)
 	}
 
 	bits := int(extractBits(bytesHi, 0, 7))
@@ -517,7 +512,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 	bits = int(extractBits(bytesHi, 24, 31))
 	inst.Dst = NewVRegOperand(bits, bits, 0)
-	inst.Dst.Accumulator = d.IsCDNA3 && bytesHi&(1<<23) != 0
+	inst.Dst.Accumulator = acc
 	bits = int(extractBits(bytesHi, 8, 15))
 	inst.Data = NewVRegOperand(bits, bits, 0)
 

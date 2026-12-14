@@ -320,7 +320,8 @@ func TestDirectBufferLoad(t *testing.T) {
 	if got := insts.NewInstPrinter(nil).Print(w.current); got != "buffer_load_dword v38, s[12:15], 0 offen lds" {
 		t.Fatal(got)
 	}
-	if binary.LittleEndian.Uint32(lds[16:]) != 0x08070605 || binary.LittleEndian.Uint64(lds[20:]) != 0xffffffff || w.VRegValue(0, 0) != 0xdeadbeef {
+	if binary.LittleEndian.Uint32(lds[16:]) != 0x08070605 || binary.LittleEndian.Uint64(lds[20:]) != 0xffffffff ||
+		w.VRegValue(0, 0) != 0xdeadbeef {
 		t.Fatal("wrong LDS write or VGPR clobber")
 	}
 }

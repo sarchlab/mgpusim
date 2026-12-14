@@ -35,11 +35,19 @@ func TestDirectLoadRestore(t *testing.T) {
 		f.at(cycle)
 		f.u.Run()
 	}
-	if len(f.p.sent) != 1 || w.execution().OutstandingVectorMemAccess != 1 || w.execution().OutstandingScalarMemAccess != 0 ||
+	if len(f.p.sent) != 1 || w.execution().OutstandingVectorMemAccess != 1 ||
+		w.execution().OutstandingScalarMemAccess != 0 ||
 		binary.LittleEndian.Uint32(w.group().state().LDS[16:]) != 0xffffffff {
 		t.Fatal("wrong issue, counters or early LDS write")
 	}
 	w.execution().M0 = 64
+	checkLDSRestore(t, f, w, spec)
+}
+
+func checkLDSRestore(t *testing.T, f *textureFixture, w *Wavefront, spec Spec) {
+	t.Helper()
+	cu := f.u.cu
+	v0 := insts.NewVRegOperand(0, 0, 1)
 	var saved bytes.Buffer
 	if err := cu.comp.SaveCheckpoint(&saved); err != nil {
 		t.Fatal(err)
