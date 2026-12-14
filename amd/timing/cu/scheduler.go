@@ -108,7 +108,7 @@ func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
 		}
 
 		inst := wf.NextInst()
-		if inst == nil || s.cu.sccBranchWaits(wf, inst) {
+		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) {
 			continue
 		}
 

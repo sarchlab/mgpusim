@@ -89,6 +89,13 @@ func (p *InstPrinter) flatString(i *Inst) string {
 	} else if i.Opcode >= 24 && i.Opcode <= 31 {
 		s = instName + " " + i.Addr.String() + ", " + i.Data.String()
 	}
+	if i.Opcode == 66 {
+		s = instName + " "
+		if i.Dst != nil {
+			s += i.Dst.String() + ", "
+		}
+		s += i.Addr.String() + ", " + i.Data.String()
+	}
 	if isGlobal && s != "" {
 		if i.SAddr.IntValue == 0x7f {
 			s += ", off"
@@ -96,6 +103,9 @@ func (p *InstPrinter) flatString(i *Inst) string {
 			index := int(i.SAddr.IntValue)
 			s += ", " + NewSRegOperand(index, index, 2).String()
 		}
+	}
+	if i.Opcode == 66 && i.GlobalLevelCoherent {
+		s += " sc0"
 	}
 	if i.SC1 {
 		s += " sc1"
@@ -220,6 +230,10 @@ func (p *InstPrinter) sdwaVOP2String(i *Inst) string {
 }
 
 func (p *InstPrinter) vopcString(i *Inst) string {
+	if i.IsSdwa {
+		return fmt.Sprintf("%s_sdwa %s, %s, %s src0_sel:%s src1_sel:DWORD",
+			strings.TrimSuffix(i.InstName, "_e32"), i.Dst, i.Src0, i.Src1, sdwaSelectString(i.Src0Sel))
+	}
 	dst := "vcc"
 	if strings.Contains(i.InstName, "cmpx") {
 		dst = "exec"
@@ -334,7 +348,7 @@ func (p *InstPrinter) dsString(i *Inst) string {
 	}
 
 	switch i.Opcode {
-	case 13, 21, 48, 54, 254, 255:
+	case 0, 13, 21, 48, 54, 254, 255:
 		if i.Offset0 > 0 {
 			s += fmt.Sprintf(" offset:%d", i.Offset0)
 		}

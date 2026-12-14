@@ -11,7 +11,7 @@ import (
 
 func (u *ALU) runDS(state emu.InstEmuState) {
 	inst := state.Inst()
-	if inst.Opcode == 21 || inst.Opcode == 48 {
+	if inst.Opcode == 0 || inst.Opcode == 21 || inst.Opcode == 48 {
 		u.atomicLDS(state)
 		return
 	}
@@ -69,7 +69,9 @@ func (u *ALU) atomicLDS(state emu.InstEmuState) {
 		if start+4 <= len(lds) {
 			old = binary.LittleEndian.Uint32(lds[start:])
 			data := uint32(state.ReadOperand(inst.Data, lane))
-			if inst.Opcode == 21 {
+			if inst.Opcode == 0 {
+				binary.LittleEndian.PutUint32(lds[start:], old+data)
+			} else if inst.Opcode == 21 {
 				sum := math.Float32frombits(old) + math.Float32frombits(data)
 				binary.LittleEndian.PutUint32(lds[start:], math.Float32bits(sum))
 			} else if old == data {

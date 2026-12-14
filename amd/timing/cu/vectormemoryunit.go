@@ -214,6 +214,15 @@ func (u *VectorMemoryUnit) execute() (madeProgress bool) {
 			return false
 		}
 	case insts.FLAT:
+		if u.cu.orderedGlobal(wave) {
+			if !u.cu.issueGlobalLane(wave) {
+				return false
+			}
+			if wave.state().CoherentIssue.Remaining != 0 {
+				return true
+			}
+			break
+		}
 		ok := u.executeFlatInsts(wave)
 		if !ok {
 			return false

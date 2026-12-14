@@ -239,6 +239,12 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runMixedF16(state)
 	case 520:
 		u.runVLSHLADDU64(state)
+	case 651: // v_bcnt_u32_b32
+		for active := state.EXEC(); active != 0; active &= active - 1 {
+			lane := bits.TrailingZeros64(active)
+			count := uint32(bits.OnesCount32(uint32(state.ReadOperand(inst.Src0, lane))))
+			state.WriteOperand(inst.Dst, lane, uint64(count+uint32(state.ReadOperand(inst.Src1, lane))))
+		}
 	case 652: // v_mbcnt_lo_u32_b32
 		u.runVMBCNT(state, 0)
 	case 653: // v_mbcnt_hi_u32_b32

@@ -1,4 +1,4 @@
-// Package scalaratomic orders coherent scalar dword accesses from all XCDs.
+// Package scalaratomic orders coherent word accesses from all XCDs.
 // The downstream address translator routes them to shared memory, bypassing
 // the non-coherent scalar L1 and per-XCD L2 caches.
 package scalaratomic
@@ -20,16 +20,34 @@ const (
 	Load Operation = iota
 	Store
 	Decrement
+	Add
+	LoadPair
+	StorePair
 )
 
 type Request struct {
-	PID     vm.PID
-	Address uint64
-	Op      Operation
-	Value   uint32
+	PID         vm.PID
+	Address     uint64
+	Op          Operation
+	Value, High uint32
 }
 
-type Response struct{ Value uint32 }
+type Response struct{ Value, High uint32 }
+
+func (r Request) width() uint64 {
+	if r.Op == LoadPair || r.Op == StorePair {
+		return 8
+	}
+	return 4
+}
+
+func (r Request) conflicts(other Request) bool {
+	if r.PID != other.PID {
+		return false
+	}
+	mask := max(r.width(), other.width()) - 1
+	return r.Address&^mask == other.Address&^mask
+}
 
 var Protocol = messaging.DefineProtocol(
 	messaging.RoleDef{Name: "requester", Sends: []any{Request{}}},
@@ -51,7 +69,7 @@ type transaction struct {
 	ID, MemoryID           uint64
 	ParentTask, MemoryTask uint64
 	Source                 messaging.RemotePort
-	Old                    uint32
+	Old, High              uint32
 	Writing                bool
 }
 
@@ -85,19 +103,19 @@ func (a *access) issue() bool {
 		return false
 	}
 	r := msg.Payload.(Request)
-	if r.Address%4 != 0 || r.Op > Decrement {
+	if r.Address%r.width() != 0 || r.Op > StorePair {
 		panic("scalaratomic: invalid dword access")
 	}
 	// Keep a word locked through the write acknowledgement. Other words
 	// can proceed concurrently. The key is a process virtual address.
 	for _, t := range c.State.Pending {
-		if t.Request.Address == r.Address && t.Request.PID == r.PID {
+		if t.Request.conflicts(r) {
 			return false
 		}
 	}
 	c.Ports.Top.RetrieveIncoming()
 	t := transaction{Request: r, ID: msg.ID, Source: msg.Src, ParentTask: c.TaskTracker().StartReqIn(c, msg)}
-	a.send(&t, r.Op == Store, r.Value)
+	a.send(&t, r.Op == Store || r.Op == StorePair, r.Value)
 	c.State.Pending = append(c.State.Pending, t)
 	return true
 }
@@ -107,9 +125,13 @@ func (a *access) send(t *transaction, write bool, value uint32) {
 	r := t.Request
 	req := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Memory}
 	if write {
-		req.Payload = memprotocol.WriteReq{PID: r.PID, Address: r.Address, Data: binary.LittleEndian.AppendUint32(nil, value)}
+		data := binary.LittleEndian.AppendUint32(nil, value)
+		if r.Op == StorePair {
+			data = binary.LittleEndian.AppendUint32(data, r.High)
+		}
+		req.Payload = memprotocol.WriteReq{PID: r.PID, Address: r.Address, Data: data}
 	} else {
-		req.Payload = memprotocol.ReadReq{PID: r.PID, Address: r.Address, AccessByteSize: 4}
+		req.Payload = memprotocol.ReadReq{PID: r.PID, Address: r.Address, AccessByteSize: r.width()}
 	}
 	t.Writing, t.MemoryID = write, req.ID
 	t.MemoryTask = c.TaskTracker().StartReqOut(c, req, t.ParentTask)
@@ -127,25 +149,31 @@ func (a *access) respond() bool {
 		panic("scalaratomic: unknown response")
 	}
 	t := &c.State.Pending[i]
-	update := t.Request.Op == Decrement && !t.Writing
+	update := (t.Request.Op == Decrement || t.Request.Op == Add) && !t.Writing
 	if update && !c.Ports.Bottom.CanSend() || !update && !c.Ports.Top.CanSend() {
 		return false
 	}
 	c.Ports.Bottom.RetrieveIncoming()
 	c.TaskTracker().EndReqOut(t.MemoryTask)
 	if !t.Writing {
-		t.Old = binary.LittleEndian.Uint32(msg.Payload.(memprotocol.DataReadyRsp).Data)
+		data := msg.Payload.(memprotocol.DataReadyRsp).Data
+		t.Old = binary.LittleEndian.Uint32(data)
+		if t.Request.Op == LoadPair {
+			t.High = binary.LittleEndian.Uint32(data[4:])
+		}
 	}
 	if update {
 		value := t.Request.Value
-		if t.Old != 0 && t.Old <= value {
+		if t.Request.Op == Add {
+			value += t.Old
+		} else if t.Old != 0 && t.Old <= value {
 			value = t.Old - 1
 		}
 		a.send(t, true, value)
 		return true
 	}
 	c.Ports.Top.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.Top.AsRemote(), Dst: t.Source,
-		RspTo: t.ID, Payload: Response{Value: t.Old}})
+		RspTo: t.ID, Payload: Response{Value: t.Old, High: t.High}})
 	c.TaskTracker().EndReqIn(t.ParentTask)
 	c.State.Pending = slices.Delete(c.State.Pending, i, i+1)
 	return true

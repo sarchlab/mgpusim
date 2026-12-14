@@ -286,19 +286,20 @@ repetition or its repetitions disagree on the launch sequence.
 
 Each benchmark belongs to a single group (`micro`, `full` or `library`).
 Full benchmarks remain the headline group for accuracy summaries.
-The default v1.2 plan covers 57,316 configurations and 513,949 dispatch
-points across 960 jobs in four matrices.
+The default v1.2 plan covers 57,380 configurations and 514,058 dispatch
+points across 964 jobs in four matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
 | Full | 34 | 110 | 2,039 | 454,469 |
-| Library | 12 | 117 | 2,145 | 2,300 |
+| Library | 13 | 121 | 2,209 | 2,409 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocBLAS](../../../amd/benchmarks/rocblas/README.md),
 [MIOpen](../../../amd/benchmarks/miopen/README.md),
 [rocFFT](../../../amd/benchmarks/rocfft/README.md),
+[rocPRIM](../../../amd/benchmarks/rocprim/README.md),
 [rocSPARSE](../../../amd/benchmarks/rocsparse/README.md),
 [AITER RMSNorm](../../../amd/benchmarks/aiter/rmsnorm/README.md),
 [other AITER workloads](../../../amd/benchmarks/aiter/README.md) series

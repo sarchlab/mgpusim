@@ -18,9 +18,10 @@ type InstructionState struct {
 	ExecutionPending bool
 }
 type WaveState struct {
-	SleepUntil          timing.VTimeInPicoSec // wake time of an issued S_SLEEP
-	VectorReadVisibleAt timing.VTimeInPicoSec // zero-count wait must observe all completed reads
-	VectorIssuedAt      timing.VTimeInPicoSec // issue of its latest vector memory instruction
+	CoherentIssue       struct{ Inst, Remaining uint64 } // active through the final ordered VMEM reply
+	SleepUntil          timing.VTimeInPicoSec            // wake time of an issued S_SLEEP
+	VectorReadVisibleAt timing.VTimeInPicoSec            // zero-count wait must observe all completed reads
+	VectorIssuedAt      timing.VTimeInPicoSec            // issue of its latest vector memory instruction
 	ID                  uint64
 	Generation          uint32
 	Group, Index        int
@@ -48,10 +49,11 @@ type FetchState struct {
 	Prefetch bool
 }
 type ScalarAccessState struct {
-	Req      messaging.Msg
-	WF       waveHandle
-	Inst     uint64
-	Register insts.RegType
+	Req        messaging.Msg
+	WF         waveHandle
+	Inst       uint64
+	Register   insts.RegType
+	VectorLane int // lane + 1 for coherent vector accesses; zero for scalar requests
 }
 type LaneState struct {
 	Lane     int

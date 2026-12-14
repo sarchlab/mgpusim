@@ -479,3 +479,154 @@ func TestCoherentDecrementWaitsForWriteback(t *testing.T) {
 		t.Fatal("wave did not resume after s_waitcnt")
 	}
 }
+
+func TestGlobalAddHoldsBothCountersAcrossEarlyResponse(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	op := lifecycleInstruction(t, c, []byte{0, 0x80, 9, 0xdd, 2, 3, 12, 2})
+	w.setTestInst(op)
+	w.SetEXEC(5)
+	c.beginInstruction(w, w.InstID())
+	port := c.comp.Ports.CoherentScalar[0]
+	for idx, lane := range []int{0, 2} {
+		if !c.issueGlobalLane(w) {
+			t.Fatal("issue", lane)
+		}
+		req, ok := port.RetrieveOutgoing()
+		if !ok || req.Payload.(scalaratomic.Request).Op != scalaratomic.Add {
+			t.Fatal("missing atomic")
+		}
+		port.Deliver(messaging.Msg{ID: c.comp.NewID(), RspTo: req.ID, Payload: scalaratomic.Response{Value: uint32(9 + idx)}})
+		if !c.processInput() || w.ReadOperand(op.Dst, lane) != uint64(9+idx) {
+			t.Fatal("wrong return lane")
+		}
+		if w.execution().OutstandingVectorMemAccess != 1-idx || w.execution().OutstandingScalarMemAccess != 1-idx {
+			t.Fatal("wait counters", idx)
+		}
+	}
+}
+
+func TestOrderedGlobalSelection(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	for _, opcode := range []byte{0x54, 0x74} {
+		for _, sc := range []byte{0xdc, 0xde} {
+			inst := lifecycleInstruction(t, c, []byte{0, 0x80, opcode, sc, 12, 4, 0x7f, 8})
+			w.setTestInst(inst)
+			w.SetEXEC(3)
+			w.WriteOperand(inst.Addr, 0, 0)
+			w.WriteOperand(inst.Addr, 1, 8)
+			if c.orderedGlobal(w) != (sc == 0xde) {
+				t.Fatal("SC1 selection", opcode, sc)
+			}
+			w.WriteOperand(inst.Addr, 1, 12)
+			if c.orderedGlobal(w) {
+				t.Fatal("unaligned pair bypassed coalescer")
+			}
+		}
+	}
+}
+
+// A partial vmcnt wait counts completions, not their identities. If an
+// independent response bypasses an older one, vmcnt(1) would incorrectly
+// allow the consumer of the older load to use stale VGPRs.
+func TestOrderedVectorIssueFence(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	c.WfPools[0].AddWf(w)
+	arb := NewIssueArbiter(c)
+	w.execution().State = wavefront.WfReady
+	w.SetEXEC(1)
+	w.setTestNextInst(lifecycleInstruction(t, c, []byte{0, 0x80, 0x54, 0xde, 12, 0, 0x7f, 8}))
+	w.execution().OutstandingVectorMemAccess = 1
+	if len(arb.Arbitrate(c.WfPools)) != 0 {
+		t.Error("ordered pair overtook an older ordinary load")
+	}
+	w.execution().OutstandingVectorMemAccess = 0
+	if len(arb.Arbitrate(c.WfPools)) != 1 {
+		t.Fatal("older load drained but ordered pair blocked")
+	}
+	w.issueNext()
+	c.beginInstruction(w, w.InstID())
+	if !c.issueGlobalLane(w) {
+		t.Fatal("load pair issue")
+	}
+	req, ok := c.comp.Ports.CoherentScalar[0].RetrieveOutgoing()
+	if !ok {
+		t.Fatal("missing pair")
+	}
+	c.UpdatePCAndSetReady(w)
+	w.setTestNextInst(lifecycleInstruction(t, c, []byte{0, 0x80, 0x50, 0xdc, 12, 0, 0x7f, 4}))
+	if len(arb.Arbitrate(c.WfPools)) != 0 || arb.fairVectorWave(c.WfPools) != 0 {
+		t.Error("younger ordinary load can release vmcnt(1) before the ordered load returns")
+	}
+	c.handleScalarDataLoadReturn(messaging.Msg{RspTo: req.ID, Payload: scalaratomic.Response{Value: 11, High: 19}})
+	if len(arb.Arbitrate(c.WfPools)) != 1 || w.ReadOperand(insts.NewVRegOperand(8, 8, 2), 0) != 19<<32|11 {
+		t.Fatal("pair writeback did not release younger issue")
+	}
+}
+
+func TestOrderedStorePairAcrossCheckpoint(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	inst := lifecycleInstruction(t, c, []byte{0, 0x80, 0x74, 0xde, 12, 4, 0x7f, 0})
+	w.setTestInst(inst)
+	w.SetEXEC(3)
+	for lane := range 2 {
+		w.WriteOperand(inst.Addr, lane, uint64(8*lane))
+		w.WriteOperand(inst.Data, lane, uint64(lane)+3<<32)
+		w.WriteOperand(inst.Dst, lane, 91)
+	}
+	c.beginInstruction(w, w.InstID())
+	u := c.VectorMemUnit.(*VectorMemoryUnit)
+	u.state().Instructions++
+	u.state().InstructionsOutput.Push(vectorMemInst{Handle: w.handle})
+	var ids [2]uint64
+	for lane := range 2 {
+		if !u.execute() {
+			t.Fatal("issue", lane)
+		}
+		req, ok := c.comp.Ports.CoherentScalar[0].RetrieveOutgoing()
+		expected := scalaratomic.Request{PID: w.PID(), Address: uint64(8 * lane),
+			Op: scalaratomic.StorePair, Value: uint32(lane), High: 3}
+		if !ok || req.Payload != expected {
+			t.Fatal("store pair", req)
+		}
+		ids[lane] = req.ID
+		if lane == 0 {
+			c = roundTripCUState(t, c)
+			w = c.wave(w.handle)
+			u = c.VectorMemUnit.(*VectorMemoryUnit)
+		}
+	}
+	for _, id := range ids {
+		c.handleScalarDataLoadReturn(messaging.Msg{RspTo: id, Payload: scalaratomic.Response{Value: 0xff}})
+	}
+	if w.ReadOperand(inst.Dst, 0) != 91 || w.ReadOperand(inst.Dst, 1) != 91 ||
+		w.execution().OutstandingVectorMemAccess != 0 ||
+		w.execution().OutstandingScalarMemAccess != 0 || w.state().CoherentIssue.Inst != 0 {
+		t.Fatal("store overwrote a register or retained a pending request")
+	}
+}
+
+func TestOrderedEmptyMask(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	w.setTestInst(lifecycleInstruction(t, c, []byte{0, 0x80, 9, 0xdd, 2, 3, 12, 2}))
+	w.SetEXEC(0)
+	c.beginInstruction(w, w.InstID())
+	if !c.issueGlobalLane(w) || w.execution().InFlightInsts != 0 || len(c.comp.State.Scalar) != 0 ||
+		w.execution().OutstandingVectorMemAccess != 0 || w.execution().OutstandingScalarMemAccess != 0 {
+		t.Fatal("empty EXEC should retire immediately")
+	}
+}

@@ -95,12 +95,31 @@ func (u *ALU) runFlat(state emu.InstEmuState) {
 		u.runFlatLoadUShort(state)
 	case 20, 21, 22, 23:
 		u.runFlatLoadDWords(state, uint64(inst.Opcode-19))
+	case 66:
+		u.globalAtomicAdd(state)
 	case 26:
 		u.runFlatStore(state, 2)
 	case 28, 29, 30, 31:
 		u.runFlatStore(state, 4*int(inst.Opcode-27))
 	default:
 		log.Panicf("Opcode %d for FLAT format is not implemented", inst.Opcode)
+	}
+}
+
+func (u *ALU) globalAtomicAdd(state emu.InstEmuState) {
+	inst := state.Inst()
+	hasBase, base := u.flatPrecomputeScalarBase(state)
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		addr := u.flatAddrWithScalar(state, lane, hasBase, base)
+		old := binary.LittleEndian.Uint32(u.readFlat(inst, state.PID(), addr, 4))
+		sum := old + uint32(state.ReadOperand(inst.Data, lane))
+		u.writeFlat(inst, state.PID(), addr, binary.LittleEndian.AppendUint32(nil, sum))
+		if inst.Dst != nil {
+			state.WriteOperand(inst.Dst, lane, uint64(old))
+		}
 	}
 }
 

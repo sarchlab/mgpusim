@@ -141,6 +141,8 @@ func (wf *Wavefront) readRegOperand(
 		return wf.vcc
 	case insts.EXEC:
 		return wf.exec
+	case insts.EXECHI:
+		return wf.exec >> 32
 	case insts.EXECLO:
 		if regCount == 2 {
 			return wf.exec

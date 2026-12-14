@@ -61,6 +61,8 @@ func runRowDPP(state emu.InstEmuState) {
 		if inst.Src1 != nil {
 			b := state.ReadOperand(inst.Src1, lane)
 			switch inst.Opcode {
+			case 52:
+				value = uint64(uint32(value) + uint32(b))
 			case 20:
 				value |= b
 			case 1:

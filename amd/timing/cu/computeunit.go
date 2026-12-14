@@ -481,7 +481,13 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	req := info.Req
 
 	wf := cu.wave(info.WF)
-	if info.Register != insts.InvalidRegType {
+	if info.VectorLane != 0 {
+		i := cu.instruction(info.Inst)
+		if info.Req.Payload.(scalaratomic.Request).Op != scalaratomic.StorePair && i.Dst != nil {
+			r := rsp.Payload.(scalaratomic.Response)
+			wf.WriteOperand(i.Dst, info.VectorLane-1, uint64(r.Value)|uint64(r.High)<<32)
+		}
+	} else if info.Register != insts.InvalidRegType {
 		var data []byte
 		switch r := rsp.Payload.(type) {
 		case memprotocol.DataReadyRsp:
@@ -508,9 +514,18 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	// for this instruction is still in flight; releasing the counter earlier
 	// lets the wavefront reuse the destination SGPRs before the remaining
 	// responses overwrite them.
+	if info.VectorLane != 0 && wf.state().CoherentIssue.Remaining != 0 {
+		return
+	}
 	if !cu.hasInFlightScalarMemFor(info.Inst) {
 		wf.execution().OutstandingScalarMemAccess--
-		cu.markInstDataReturned(info.Inst, "smem")
+		if info.VectorLane != 0 {
+			wf.state().CoherentIssue.Inst = 0
+			wf.execution().OutstandingVectorMemAccess--
+			cu.markInstDataReturned(info.Inst, "vmem")
+		} else {
+			cu.markInstDataReturned(info.Inst, "smem")
+		}
 		cu.completeInstruction(wf, info.Inst)
 	}
 }

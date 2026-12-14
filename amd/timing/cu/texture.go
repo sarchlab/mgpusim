@@ -248,6 +248,16 @@ func (u *textureUnit) prepare() bool {
 		s.Wave = 0
 		return true
 	}
+	if u.cu.orderedGlobal(w) {
+		if !u.cu.issueGlobalLane(w) {
+			return false
+		}
+		if w.state().CoherentIssue.Remaining == 0 {
+			u.cu.UpdatePCAndSetReady(w)
+			s.Wave = 0
+		}
+		return true
+	}
 	s.Pending = u.plan(w)
 	if len(s.Pending) == 0 {
 		u.cu.completeInstruction(w, w.InstID())

@@ -151,7 +151,7 @@ func (cu *ComputeUnit) fetchState(v *InstFetchReqInfo) FetchState {
 		Epoch: v.Epoch, Prefetch: v.Prefetch}
 }
 func (cu *ComputeUnit) scalarState(v *ScalarMemAccessInfo) ScalarAccessState {
-	return ScalarAccessState{v.Req, cu.useWave(v.Wavefront), v.InstID, v.DstSGPR.RegType}
+	return ScalarAccessState{Req: v.Req, WF: cu.useWave(v.Wavefront), Inst: v.InstID, Register: v.DstSGPR.RegType}
 }
 func (cu *ComputeUnit) vectorState(v VectorMemAccessInfo) VectorAccessState {
 	s := VectorAccessState{Read: v.Read, Write: v.Write, WF: cu.useWave(v.Wavefront), Inst: v.InstID}
