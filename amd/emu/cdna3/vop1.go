@@ -34,6 +34,8 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runVCVTI32F32(state)
 	case 10:
 		u.runVCVTF16F32(state)
+	case 11:
+		u.runVCVTF32F16(state)
 	case 15:
 		u.runVCVTF32F64(state)
 	case 16:
@@ -597,5 +599,19 @@ func (u *ALU) runTrigF32(state emu.InstEmuState) {
 			}
 			state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(float32(result))))
 		}
+	}
+}
+
+func (u *ALU) runVCVTF32F16(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		x := state.ReadOperand(inst.Src0, lane)
+		if inst.Src0Sel == insts.SDWASelectWord1 {
+			x >>= 16
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(float16ToFloat32(uint16(x)))))
 	}
 }

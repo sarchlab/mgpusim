@@ -162,3 +162,36 @@ func TestGFX942BufferHalfword(t *testing.T) {
 		t.Fatal("invalid high D16 load")
 	}
 }
+
+func TestGFX942Epilogue(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	w.WriteOperand(insts.NewVRegOperand(0, 22, 1), 0, 0x80223344)
+	w.WriteOperand(insts.NewVRegOperand(0, 20, 1), 0, 0x5566ff88)
+	for sel, want := range map[uint64]uint32{0x07020400: 0x80664488, 0x0b0a0908: 0xff0000ff, 0xff0c0d0c: 0xff00ff00} {
+		w.WriteOperand(insts.NewSRegOperand(0, 63, 1), 0, sel)
+		w.run(t, 0xd1ed000c, 0x00fe2916)
+		if w.VRegValue(0, 12) != want || w.VRegValue(1, 12) != 0 {
+			t.Fatalf("permute %#x got %#x", sel, w.VRegValue(0, 12))
+		}
+	}
+	w.WriteOperand(insts.NewVRegOperand(0, 4, 1), 0, 0xc0003c00)
+	w.run(t, 0x7e0816f9, 0x00051604)
+	if w.VRegValue(0, 4) != math.Float32bits(-2) {
+		t.Fatal("high half conversion")
+	}
+	w.run(t, 0xd10b0004, 0x00010104)
+	if w.VRegValue(0, 4) != 0 {
+		t.Fatal("max")
+	}
+	w.WriteOperand(insts.NewSRegOperand(0, 37, 1), 0, f32bits(2))
+	w.WriteOperand(insts.NewVRegOperand(0, 34, 1), 0, 0x40003c00)
+	w.run(t, 0xd3a0001e, 0x147a4425)
+	if w.VRegValue(0, 30) != math.Float32bits(2) {
+		t.Fatal("mixed FMA")
+	}
+	w.run(t, 0xd13b001e, 0x00004b1e)
+	if w.VRegValue(0, 30) != math.Float32bits(6) {
+		t.Fatal("FMAC")
+	}
+}

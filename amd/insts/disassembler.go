@@ -168,7 +168,7 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
-	if d.IsCDNA3 && src0Value == 249 && inst.Opcode == 10 {
+	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
 		return decodeSDWAF16(inst, bytes, buf)
 	}
 
@@ -741,7 +741,7 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
-	case 910, 929, 930, 944:
+	case 910, 928, 929, 930, 944:
 		inst.OpSel = int(extractBits(bytesLo, 11, 13))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28)) |
 			(int(extractBits(bytesLo, 14, 14)) << 2)
@@ -1110,18 +1110,24 @@ func decodeSDWAF16(inst *Inst, bytes uint32, buf []byte) error {
 		return errors.New("no enough bytes")
 	}
 	ext := binary.LittleEndian.Uint32(buf[4:])
-	// Support DWORD sources, WORD_0 or WORD_1 destinations, no input modifiers.
-	dstSel := ext >> 8 & 7
+	// The half-precision operand selects either word. The other uses a full dword.
+	src, dst := ext>>16&7, ext>>8&7
 	unused := ext >> 11 & 3
-	if ext&0xffffe000 != 6<<16 || dstSel < 4 || dstSel > 5 || unused > 2 {
+	if inst.Opcode == 11 {
+		src, dst = dst, src
+	}
+	if ext&0xfff8e000 != 0 || src != 6 || dst < 4 || dst > 5 || unused > 2 {
 		return fmt.Errorf("unsupported f16 conversion SDWA modifiers %#x", ext)
 	}
 	inst.ByteSize = 8
 	inst.IsSdwa = true
 	inst.Src0Sel = SDWASelectDWord
 	inst.DstSel = SDWASelectWord0
-	if dstSel == 5 {
+	if dst == 5 {
 		inst.DstSel = SDWASelectWord1
+	}
+	if inst.Opcode == 11 {
+		inst.Src0Sel, inst.DstSel = inst.DstSel, inst.Src0Sel
 	}
 	inst.DstUnused = SDWAUnused(unused)
 	inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)

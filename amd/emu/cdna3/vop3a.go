@@ -119,6 +119,14 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMULF32VOP3a(state)
 	case 264:
 		u.runVMULU32U24(state)
+	case 267:
+		u.runVMAXF32(state)
+	case 315:
+		u.runVFMACF32(state)
+	case 493:
+		runPermute(state)
+	case 668:
+		runSignedAdd(state)
 	case 308:
 		u.runVADDU32(state)
 	case 309: // v_sub_u32 (VOP3a clamp form)
@@ -213,7 +221,7 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runPackB32F16(state)
 	case 910, 911:
 		u.runPackedF16(state)
-	case 929, 930:
+	case 928, 929, 930:
 		u.runMixedF16(state)
 	case 520:
 		u.runVLSHLADDU64(state)
@@ -221,8 +229,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMBCNT(state, 0)
 	case 653: // v_mbcnt_hi_u32_b32
 		u.runVMBCNT(state, 32)
-	case 655:
-		u.runVLSHLREVB64(state)
+	case 655, 656:
+		u.runLogicalShift64(state)
 	case 657:
 		u.runVASHRREVI64(state)
 	default:
@@ -397,7 +405,7 @@ func (u *ALU) vop3aPreprocess(state emu.InstEmuState) {
 func (u *ALU) vop3aPostprocess(state emu.InstEmuState) {
 	inst := state.Inst()
 
-	if strings.HasPrefix(inst.InstName, "v_pk_") || inst.Opcode == 929 || inst.Opcode == 930 {
+	if strings.HasPrefix(inst.InstName, "v_pk_") || (inst.Opcode >= 928 && inst.Opcode <= 930) {
 		return
 	}
 
@@ -1172,7 +1180,15 @@ func (u *ALU) runMixedF16(state emu.InstEmuState) {
 		a := mixedF16Input(uint32(state.ReadOperand(inst.Src0, lane)), 0, inst)
 		b := mixedF16Input(uint32(state.ReadOperand(inst.Src1, lane)), 1, inst)
 		c := mixedF16Input(uint32(state.ReadOperand(inst.Src2, lane)), 2, inst)
-		converted := float32ToFloat16(bitops.FMAF32(a, b, c))
+		sum := bitops.FMAF32(a, b, c)
+		if inst.Opcode == 928 {
+			if inst.Clamp {
+				sum = max(0, min(1, sum))
+			}
+			state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(sum)))
+			continue
+		}
+		converted := float32ToFloat16(sum)
 		result := clampF16(converted, inst.Clamp)
 		dst := uint32(state.ReadOperand(inst.Dst, lane)) &^ (uint32(0xffff) << shift)
 		state.WriteOperand(inst.Dst, lane, uint64(dst|uint32(result)<<shift))
@@ -1264,7 +1280,7 @@ func (u *ALU) runVMULHIU32(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runVLSHLREVB64(state emu.InstEmuState) {
+func (u *ALU) runLogicalShift64(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
 	for i := 0; i < 64; i++ {
@@ -1273,7 +1289,12 @@ func (u *ALU) runVLSHLREVB64(state emu.InstEmuState) {
 		}
 		shift := state.ReadOperand(inst.Src0, i)
 		src := state.ReadOperand(inst.Src1, i)
-		state.WriteOperand(inst.Dst, i, src<<shift)
+		shift &= 63
+		if inst.Opcode == 656 {
+			state.WriteOperand(inst.Dst, i, src>>shift)
+		} else {
+			state.WriteOperand(inst.Dst, i, src<<shift)
+		}
 	}
 }
 
@@ -1701,5 +1722,47 @@ func (u *ALU) runVPKADDF32(state emu.InstEmuState) {
 		aLo, aHi := readPackedF32Pair(state, inst.Src0, i, 0)
 		bLo, bHi := readPackedF32Pair(state, inst.Src1, i, 1)
 		writePackedF32Pair(state, i, aLo+bLo, aHi+bHi)
+	}
+}
+
+func runSignedAdd(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		sum := int64(int32(state.ReadOperand(inst.Src0, lane))) + int64(int32(state.ReadOperand(inst.Src1, lane)))
+		if inst.Clamp {
+			sum = max(math.MinInt32, min(math.MaxInt32, sum))
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(uint32(sum)))
+	}
+}
+
+// V_PERM_B32 indexes bytes of {src0,src1}, with selectors 8..11
+// broadcasting the sign of the corresponding halfword.
+func runPermute(state emu.InstEmuState) {
+	inst := state.Inst()
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		data := state.ReadOperand(inst.Src0, lane)<<32 | uint64(uint32(state.ReadOperand(inst.Src1, lane)))
+		selectors := state.ReadOperand(inst.Src2, lane)
+		var out uint64
+		for j := range 4 {
+			sel := byte(selectors >> (8 * j))
+			var b byte
+			switch {
+			case sel < 8:
+				b = byte(data >> (8 * sel))
+			case sel < 12:
+				b = byte(data>>(16*(sel-8)+15)) & 1 * 255
+			case sel > 12:
+				b = 255
+			}
+			out |= uint64(b) << (8 * j)
+		}
+		state.WriteOperand(inst.Dst, lane, out)
 	}
 }
