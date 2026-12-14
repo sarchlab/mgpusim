@@ -27,8 +27,8 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVMULF32(state)
 	case 6:
 		u.runVMULI32I24(state)
-	case 8:
-		u.runVMULU32U24(state)
+	case 8, 38, 39, 41:
+		u.runNarrowUnsigned(state)
 	case 10:
 		u.runVMINF32(state)
 	case 11:
@@ -73,8 +73,6 @@ func (u *ALU) runVOP2(state emu.InstEmuState) {
 		u.runVSUBBREVU32(state)
 	case 31, 45:
 		u.runHalfArithmetic(state)
-	case 38:
-		u.runVADDU16(state)
 	case 42:
 		u.runVLSHLREVB16(state)
 	case 43:
@@ -189,16 +187,36 @@ func (u *ALU) runVMULI32I24(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runVMULU32U24(state emu.InstEmuState) {
+// SDWA selects each input before the opcode narrows it to 16 or 24 bits.
+func (u *ALU) runNarrowUnsigned(state emu.InstEmuState) {
 	inst := state.Inst()
 	exec := state.EXEC()
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
+	for lane := range 64 {
+		if exec&(1<<lane) == 0 {
 			continue
 		}
-		src0 := uint32(state.ReadOperand(inst.Src0, i)) & 0x00FFFFFF
-		src1 := uint32(state.ReadOperand(inst.Src1, i)) & 0x00FFFFFF
-		state.WriteOperand(inst.Dst, i, uint64(src0*src1))
+		a := uint32(state.ReadOperand(inst.Src0, lane))
+		b := uint32(state.ReadOperand(inst.Src1, lane))
+		if inst.IsSdwa {
+			a = u.sdwaRead(a, inst.Src0Sel, inst.Src0Sext)
+			b = u.sdwaRead(b, inst.Src1Sel, inst.Src1Sext)
+		}
+		var result uint32
+		switch inst.Opcode {
+		case 8, 264: // v_mul_u32_u24, VOP2 and VOP3
+			result = (a & 0xffffff) * (b & 0xffffff)
+		case 38: // v_add_u16
+			result = uint32(uint16(a + b))
+		case 39: // v_sub_u16
+			result = uint32(uint16(a - b))
+		case 41: // v_mul_lo_u16
+			result = uint32(uint16(a * b))
+		}
+		if inst.IsSdwa {
+			old := uint32(state.ReadOperand(inst.Dst, lane))
+			result = u.sdwaDstSelect(old, result, inst.DstSel, inst.DstUnused)
+		}
+		state.WriteOperand(inst.Dst, lane, uint64(result))
 	}
 }
 
@@ -612,20 +630,6 @@ func (u *ALU) runVSUBBREVU32(state emu.InstEmuState) {
 		}
 	}
 	state.SetVCC(vcc)
-}
-
-// runVADDU16 implements v_add_u16 (16-bit unsigned integer addition)
-func (u *ALU) runVADDU16(state emu.InstEmuState) {
-	inst := state.Inst()
-	exec := state.EXEC()
-	for i := 0; i < 64; i++ {
-		if exec&(1<<uint(i)) == 0 {
-			continue
-		}
-		src0 := uint16(state.ReadOperand(inst.Src0, i))
-		src1 := uint16(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src0+src1))
-	}
 }
 
 func (u *ALU) runVLSHLREVB16(state emu.InstEmuState) {

@@ -122,7 +122,7 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	case 261:
 		u.runVMULF32VOP3a(state)
 	case 264:
-		u.runVMULU32U24(state)
+		u.runNarrowUnsigned(state)
 	case 273:
 		u.runVASHRREVI32(state)
 	case 267:
