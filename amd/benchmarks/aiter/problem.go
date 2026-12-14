@@ -1,4 +1,4 @@
-// Package aiter runs the pinned gfx942 RoPE and gated SiLU kernels.
+// Package aiter runs the pinned gfx942 RoPE, gated SiLU and attention kernels.
 package aiter
 
 import (
@@ -18,24 +18,32 @@ import (
 const (
 	RoPE    = "rope"
 	SiLU    = "silu_and_mul"
+	Flash   = "flash_attention"
+	Paged   = "paged_attention"
 	headDim = 128
 )
 
 type Parameters struct {
-	Operation string
-	Rows      int
-	Heads     int
-	Width     int
-	DType     string
+	Operation      string
+	Rows           int // token count, including the full context for paged decode
+	Heads          int
+	Width          int
+	DType          string
+	KVHeads, Batch int
 }
 
-//go:embed rope/*.json silu_and_mul/*.json
+//go:embed rope/*.json silu_and_mul/*.json flash_attention/*.json paged_attention/*.json
 var manifests embed.FS
 
 func (p Parameters) Validate() error {
 	valid := (p.Operation == RoPE && (p.Heads == 8 || p.Heads == 32) && p.Width == 0) ||
 		(p.Operation == SiLU && (p.Width == 4096 || p.Width == 11008) && p.Heads == 0)
-	if !valid || (p.DType != "fp16" && p.DType != "bf16") {
+	valid = valid && p.KVHeads == 0 && p.Batch == 0 && (p.DType == "fp16" || p.DType == "bf16")
+	if p.attention() {
+		valid = p.DType == "bf16" && p.Heads == 0 && p.Width == 0 && (p.Operation == Flash && p.Batch == 1 && (p.KVHeads == 1 || p.KVHeads == 8) ||
+			p.Operation == Paged && p.KVHeads == 1 && (p.Batch == 1 || p.Batch == 4))
+	}
+	if !valid {
 		return fmt.Errorf("unsupported AITER configuration %+v", p)
 	}
 	raw, err := manifests.ReadFile(p.Operation + "/params.json")
@@ -67,6 +75,12 @@ func (p Parameters) columns() int {
 // below AITER's 304 CU * 8 * 0.5 threshold. Each row uses one wave.
 // Both gate widths select eight waves and a single workgroup per row.
 func (p Parameters) geometry() ([3]uint32, [3]uint16) {
+	if p.Operation == Paged {
+		return [3]uint32{256, uint32(p.Batch), 1}, [3]uint16{256, 1, 1}
+	}
+	if p.Operation == Flash {
+		return [3]uint32{512, heads, 1}, [3]uint16{512, 1, 1}
+	}
 	if p.Operation == RoPE {
 		return [3]uint32{256 * uint32((p.Rows+3)/4), 1, 1}, [3]uint16{256, 1, 1}
 	}
@@ -114,6 +128,9 @@ func (p Parameters) code(path string) (*insts.KernelCodeObject, error) {
 	size := binary.Size(siluArgs{})
 	if p.Operation == RoPE {
 		size = binary.Size(ropeArgs{})
+	}
+	if p.attention() {
+		size = p.attentionArgSize()
 	}
 	for _, k := range catalog.Kernels {
 		if k.DType == p.DType {

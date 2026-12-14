@@ -44,6 +44,9 @@ func (p Parameters) expected(row, col int) float32 {
 }
 
 func (p Parameters) verify(out []byte) error {
+	if p.attention() {
+		return p.verifyAttention(out)
+	}
 	columns := p.columns()
 	if len(out) != 2*p.Rows*columns {
 		return fmt.Errorf("AITER result length mismatch")

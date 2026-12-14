@@ -1,4 +1,4 @@
-// Package aiter runs the AITER RoPE and SiLU samples.
+// Package aiter runs AITER samples.
 package aiter
 
 import (
@@ -15,13 +15,25 @@ import (
 func Run(operation string) {
 	p := aiter.Parameters{Operation: operation}
 	env := "AITER_" + strings.ToUpper(operation) + "_HSACO"
-	flag.IntVar(&p.Rows, "rows", 1, "Number of token rows.")
-	if operation == aiter.RoPE {
-		flag.IntVar(&p.Heads, "heads", 8, "Attention heads per token.")
-	} else {
-		flag.IntVar(&p.Width, "width", 4096, "Output elements per token.")
+	switch operation {
+	case aiter.Paged, aiter.Flash:
+		p.Batch, p.KVHeads, p.DType = 1, 1, "bf16"
+		if operation == aiter.Paged {
+			flag.IntVar(&p.Rows, "context", 16, "Context length per sequence.")
+			flag.IntVar(&p.Batch, "batch", 1, "Number of sequences.")
+		} else {
+			flag.IntVar(&p.Rows, "tokens", 16, "Sequence length.")
+			flag.IntVar(&p.KVHeads, "kv_heads", 1, "Key and value heads.")
+		}
+	default:
+		flag.IntVar(&p.Rows, "rows", 1, "Number of token rows.")
+		if operation == aiter.RoPE {
+			flag.IntVar(&p.Heads, "heads", 8, "Attention heads per token.")
+		} else {
+			flag.IntVar(&p.Width, "width", 4096, "Output elements per token.")
+		}
+		flag.StringVar(&p.DType, "dtype", "fp16", "Tensor format: fp16 or bf16.")
 	}
-	flag.StringVar(&p.DType, "dtype", "fp16", "Tensor format: fp16 or bf16.")
 	object := flag.String("object", os.Getenv(env), "Path to the pinned gfx942 AITER code object.")
 	flag.Parse()
 	if err := p.Validate(); err != nil {

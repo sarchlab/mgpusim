@@ -60,6 +60,11 @@ func (b *Benchmark) submit() error {
 	b.runtime.SelectGPU(b.Context, b.GPUs[0])
 	b.Queue = b.runtime.CreateCommandQueue(b.Context)
 	grid, group := b.geometry()
+	if b.attention() {
+		args := b.attentionArgs()
+		b.runtime.EnqueueLaunchKernel(b.Queue, co, grid, group, &args)
+		return nil
+	}
 	launch := benchmarks.NewGFX942LaunchDimensions(grid, group)
 	n := b.Rows * b.columns()
 	input := n
@@ -93,7 +98,7 @@ func (b *Benchmark) Step() error {
 	if err := b.ReleaseUploads(b.runtime); err != nil {
 		return err
 	}
-	size := b.Rows * b.columns() * 2
+	size := b.elements() * 2
 	switch b.Phase {
 	case 0:
 		if err := b.submit(); err != nil {

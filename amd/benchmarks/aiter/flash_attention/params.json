@@ -1,0 +1,59 @@
+{
+  "benchmark": "aiter_flash_attention",
+  "tier": 3,
+  "suite": "vendor_library",
+  "platforms": [
+    "rocm"
+  ],
+  "description": "AITER causal FlashAttention prefill with eight BF16 query heads, dimension 128.",
+  "scaling_param": {
+    "name": "tokens",
+    "description": "Tokens in each sequence",
+    "type": "int",
+    "values": [
+      16,
+      31,
+      32,
+      33,
+      63,
+      64,
+      65,
+      96,
+      127,
+      128,
+      129,
+      192,
+      255,
+      256,
+      257,
+      384,
+      511,
+      512
+    ]
+  },
+  "non_scaling_params": [
+    {
+      "name": "kv_heads",
+      "type": "int",
+      "description": "KV heads",
+      "default": 1,
+      "values": [
+        1,
+        8
+      ]
+    },
+    {
+      "name": "vector_add_warmup",
+      "type": "enum",
+      "description": "Vector-add warmer before each timed call",
+      "default": "true",
+      "values": [
+        "true",
+        "false"
+      ]
+    }
+  ],
+  "kernels": [
+    "aiter_flash_attention"
+  ]
+}
