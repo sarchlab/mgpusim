@@ -147,3 +147,35 @@ func TestVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The published archive is optional for ordinary source-only unit tests.
+func TestCatalogBindings(t *testing.T) {
+	dir := os.Getenv("TIER4_CATALOG")
+	if dir == "" {
+		t.Skip("set TIER4_CATALOG to test all published launch plans")
+	}
+	for id := range 2692 {
+		p, err := readPlan(dir, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range p.Launches {
+			if _, err := l.Code(filepath.Join(dir, "images")); err != nil {
+				t.Fatalf("case %d: %v", id, err)
+			}
+		}
+	}
+}
+
+func TestUnsampledNonFinite(t *testing.T) {
+	for dtype, raw := range map[string][]byte{
+		"fp16": {0, 0, 0, 0x7c},
+		"bf16": {0, 0, 0xc0, 0xff},
+		"fp32": {0, 0, 0, 0, 0, 0, 0x80, 0x7f},
+	} {
+		r := Result{DType: dtype, Expected: Expectation{Indices: []int{0}, Values: []float64{0}}}
+		if err := r.verify(raw); err == nil {
+			t.Fatalf("%s: accepted a non-finite value outside sampled indices", dtype)
+		}
+	}
+}

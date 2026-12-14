@@ -95,11 +95,17 @@ func (b *Benchmark) submit() error {
 
 func (r *Result) verify(raw []byte) error {
 	width := librarydata.ByteWidth(r.DType)
+	for offset := 0; offset < len(raw); offset += width {
+		v := librarydata.OutputValue(raw[offset:], r.DType)
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("%s[%d]: non-finite output", r.Name, offset/width)
+		}
+	}
 	e := r.Expected
 	for i, idx := range e.Indices {
 		got := librarydata.OutputValue(raw[idx*width:], r.DType)
 		want := e.Values[i]
-		if math.IsNaN(got) || math.IsInf(got, 0) || math.Abs(got-want) > e.Atol+e.Rtol*math.Abs(want) {
+		if math.Abs(got-want) > e.Atol+e.Rtol*math.Abs(want) {
 			return fmt.Errorf("%s[%d]: got %g, want %g (atol %g, rtol %g)", r.Name, idx, got, want, e.Atol, e.Rtol)
 		}
 	}
