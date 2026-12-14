@@ -7,7 +7,6 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling/wakeup"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
-	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 )
 
 // DispatchPortName is the name of the port that connects the emulation
@@ -20,10 +19,11 @@ type Spec struct {
 }
 
 // State retains queued work, completion deadlines and completion state.
-// Each work-group is emulated atomically within one event. Register and LDS
-// scratch values therefore never survive an engine stop between events.
+// Suspended groups include their private register files and shared LDS.
+// Decoder scratch and execution pointers are rebuilt after each yield.
 type State struct {
 	QueuedWGs          []messaging.Msg
+	Suspended          []suspendedGroup
 	PendingCompletions []pendingWGCompletion
 	// NextEmulationAt is the time at which the queued work-groups will be
 	// emulated. Work-groups that arrive before this time are batched into
@@ -59,14 +59,14 @@ type Middlewares struct{ Processor *cuProcessor }
 func (m *Middlewares) Initialize(c *Comp) {
 	m.Processor = &cuProcessor{
 		comp:      c,
-		wfs:       make(map[*kernels.WorkGroup][]*Wavefront),
 		instCache: make(map[uint64]*insts.Inst),
 	}
 }
 
 // DispatcherView adapts an emulation ComputeUnit to the interface that the
 // command processor's resource pool expects from a dispatchable CU. The
-// emulation CU has no resource limits.
+// dispatcher can queue any number of groups. The processor bounds
+// the register files retained across emulation passes.
 type DispatcherView struct {
 	CU *Comp
 }
