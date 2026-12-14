@@ -55,7 +55,9 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	u.vop3aPreprocess(state)
 
 	switch inst.Opcode {
-	case 98, 107, 110:
+	case 336:
+		u.runVCVTF64F32(state)
+	case 98, 107, 109, 110:
 		u.runVCmpF64(state, inst.Dst)
 	case 65: // 0x41 v_cmp_lt_f32
 		u.runVCmpLtF32VOP3a(state)

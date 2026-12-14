@@ -733,9 +733,11 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	if inst.SRC0Width == 64 {
 		inst.Src0.RegCount = 2
 	}
-	inst.Src1, _ = getOperand(uint16(extractBits(bytesHi, 9, 17)))
-	if inst.SRC1Width == 64 {
-		inst.Src1.RegCount = 2
+	if inst.SRC1Width != 0 {
+		inst.Src1, _ = getOperand(uint16(extractBits(bytesHi, 9, 17)))
+		if inst.SRC1Width == 64 {
+			inst.Src1.RegCount = 2
+		}
 	}
 
 	if inst.SRC2Width != 0 {
