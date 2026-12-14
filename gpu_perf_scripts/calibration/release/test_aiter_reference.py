@@ -18,6 +18,7 @@ class AITERTests(unittest.TestCase):
     sizes = {
         "aiter_rmsnorm": (16, 544), "aiter_rope": (4, 84), "aiter_silu_and_mul": (4, 84),
         "aiter_flash_attention": (2, 36), "aiter_paged_attention": (2, 48),
+        "aiter_per_token_quant": (6, 72), "aiter_moe_topk": (2, 24),
     }
 
     @staticmethod
@@ -40,12 +41,14 @@ class AITERTests(unittest.TestCase):
         symbols = {k["trace"]: k["symbol"] for k in catalog["kernels"]}
         kernels = kernel_names(sample, catalog)
         for series in data["series"]:
+            selected = {}
             for case in series["cases"]:
                 key = (case["x"], *(series["parameters"][k] for k in axes))
                 expected = signature(sample, key, kernels)
                 (call,) = case["launches"]
                 self.assertEqual(call[:-1], expected)
-                self.assertEqual(series["kernel_symbols"], {symbols[expected[0]]: expected[0]})
+                selected[symbols[expected[0]]] = expected[0]
+            self.assertEqual(series["kernel_symbols"], selected)
 
     def test_release_plan(self):
         self.assertEqual(set(SAMPLES), set(self.sizes))
@@ -68,14 +71,14 @@ class AITERTests(unittest.TestCase):
             series = reference["series"][i]
             self.assertEqual((series["benchmark"], series["axis"], series["kind"]), (sample, axis, "library"))
             params = series["parameters"]
-            (symbol,) = series["kernel_symbols"]
+            names = {v: k for k, v in series["kernel_symbols"].items()}
             for case in series["cases"]:
                 keys.append((case["x"], *(params[k] for k in axes)))
                 self.assertEqual(case["args"], [f"-{axis}={case['x']}", *(f"-{k}={params[k]}" for k in axes)])
                 self.assertEqual(case["repetitions"], 7)
                 (call,) = case["launches"]
                 self.assertGreater(call[-1], 0)
-                sim = [symbol, *call[1:-1], 300]
+                sim = [names[call[0]], *call[1:-1], 300]
                 result = dict(status="complete", launches=[sim])
                 (point,) = case_points(series, case, result)
                 self.assertEqual(point["values"], {"mi300x": call[-1], "mgpusim": 300})

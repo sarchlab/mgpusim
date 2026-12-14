@@ -18,6 +18,8 @@ SAMPLES = {
     "aiter_silu_and_mul": (3_030_001, "rows", ("width", "dtype")),
     "aiter_flash_attention": (3_040_001, "tokens", ("kv_heads",)),
     "aiter_paged_attention": (3_050_001, "context", ("batch",)),
+    "aiter_per_token_quant": (3_060_001, "rows", ("width", "dtype")),
+    "aiter_moe_topk": (3_070_001, "rows", ("experts", "dtype")),
 }
 
 
@@ -39,11 +41,15 @@ def configurations(sample):
 def kernel_names(sample, catalog):
     names = {}
     for k in catalog["kernels"]:
-        key = (k["dtype"], k["mode"], k["width"]) if sample == "aiter_rmsnorm" else k["dtype"]
+        key = k["dtype"]
+        if sample == "aiter_rmsnorm":
+            key = (k["dtype"], k["mode"], k["width"])
+        if sample in ("aiter_per_token_quant", "aiter_moe_topk"):
+            key = (k["dtype"], k["columns"], k["rows_per_block"])
         names[key] = k["trace"]
-    count = 8 if sample == "aiter_rmsnorm" else 2
-    if sample in ("aiter_flash_attention", "aiter_paged_attention"):
-        count = 1
+    count = {"aiter_rmsnorm": 8, "aiter_rope": 2, "aiter_silu_and_mul": 2,
+             "aiter_flash_attention": 1, "aiter_paged_attention": 1,
+             "aiter_per_token_quant": 8, "aiter_moe_topk": 4}[sample]
     if (len(catalog["kernels"]) != count or len(names) != count or len(set(names.values())) != count
             or len({k["symbol"] for k in catalog["kernels"]}) != count):
         raise ValueError(f"expected {count} distinct {sample} specializations")
@@ -51,6 +57,14 @@ def kernel_names(sample, catalog):
 
 
 def signature(sample, key, kernels):
+    if sample == "aiter_per_token_quant":
+        rows, width, dtype = key
+        packed = 4 if width == 1024 and rows >= 256 else 1
+        return [kernels[dtype, width, packed], 256 * (rows // packed), 1, 1, 256, 1, 1]
+    if sample == "aiter_moe_topk":
+        rows, experts, dtype = key
+        packed = 1 if rows < 1024 else (8 if experts == 8 else 16)
+        return [kernels[dtype, experts, packed], 64 * (rows // packed), 1, 1, 64, 1, 1]
     if sample == "aiter_flash_attention":
         return [kernels["bf16"], 512, 8, 1, 512, 1, 1]
     if sample == "aiter_paged_attention":
@@ -103,7 +117,9 @@ def build_series(sample, records, catalog):
         name = dispatch[0]
         group = series.setdefault(tuple(fixed), dict(
             benchmark=sample, sample=sample, kind="library", axis=axis,
-            parameters=params, kernel_symbols={symbols[name]: name}, cases=[]))
+            parameters=params, kernel_symbols={}, cases=[]))
+        # A row-count threshold can switch the specialization within a series.
+        group["kernel_symbols"][symbols[name]] = name
         args = [f"-{axis}={x}", *(f"-{k}={v}" for k, v in params.items())]
         launches = [[*dispatch, median(reps.values())]]
         group["cases"].append(dict(case=i, x=x, args=args, clock_warmup="vector_add",

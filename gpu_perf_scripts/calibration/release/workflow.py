@@ -91,7 +91,8 @@ BASELINE_SOURCES = {
        "mi300x-l2-index-probe.json.gz", "mi300x-l2-placement.json.gz",
        "mi300x-hipblaslt.json.gz", "mi300x-aiter-rmsnorm.json.gz",
        "mi300x-aiter-rope.json.gz", "mi300x-aiter-silu-and-mul.json.gz",
-       "mi300x-aiter-flash-attention.json.gz", "mi300x-aiter-paged-attention.json.gz"),
+       "mi300x-aiter-flash-attention.json.gz", "mi300x-aiter-paged-attention.json.gz",
+       "mi300x-aiter-per-token-quant.json.gz", "mi300x-aiter-moe-topk.json.gz"),
 }
 
 
