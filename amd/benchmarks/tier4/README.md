@@ -16,7 +16,7 @@ launch catalog and the code objects addressed by their SHA-256 digests.
 export TIER4_CATALOG="$(mktemp -d)"
 asset=tier4-10.2-gfx942.tar.gz
 curl -fL "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier4-kernels-v1/$asset" -o "$TIER4_CATALOG/$asset"
-echo "d7c49a1e1dcb9c2dc148229736394cb16831856a0e16a6ee06798bf10c0bfa09  $TIER4_CATALOG/$asset" | shasum -a 256 -c -
+echo "2a00382563cb49b2dea83d423496fc72c2564ef4bb584550b1f756d304693118  $TIER4_CATALOG/$asset" | shasum -a 256 -c -
 tar -xzf "$TIER4_CATALOG/$asset" -C "$TIER4_CATALOG"
 go test ./amd/benchmarks/tier4 -run TestCatalogBindings
 go run ./amd/samples/tier4 -case=0 -arch=cdna3 -gpu=mi300x -verify -timing -disable-rtm
@@ -45,12 +45,18 @@ checks functional outputs separately from timing accuracy.
 
 ## Rebuild the release inputs
 
-Use the GPU Benchmarks source revision listed in the
-[release reference](../../../gpu_perf_scripts/calibration/release/mi300x-tier4.json.gz)
-and the corresponding sealed catalog. From the MGPUSim root, regenerate
-the case list, then join the seven hardware repetitions to the plans.
+Use the published catalog. The compiled kernels and plans come from
+GPU Benchmarks `3f811bdcb0f21b86c53d4f0118c8101f81abcacf`. The CPU reference
+for the BF16 attention key gradient in case 2499 was corrected in
+`63109cf7d37dc560674198c85c571e6abae88139`. That case was remeasured
+with unchanged device code. The catalog index pins the reference source
+and every launch plan by digest.
+
+From the MGPUSim root, regenerate the case list and join the seven hardware
+repetitions to each plan.
 
 ```sh
+GPU_BENCHMARKS_SHA=3f811bdcb0f21b86c53d4f0118c8101f81abcacf
 python3 "$GPU_BENCHMARKS/tier4/dsl/cases.py" | gzip -n >amd/benchmarks/tier4/cases.jsonl.gz
 release=gpu_perf_scripts/calibration/release
 python3 "$release/build_tier4_reference.py" --catalog "$TIER4_CATALOG" \

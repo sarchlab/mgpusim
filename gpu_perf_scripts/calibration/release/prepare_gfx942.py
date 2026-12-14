@@ -8,7 +8,7 @@ import subprocess
 
 RELEASES = "https://github.com/sarchlab/gpu_benchmarks/releases/download"
 DIGESTS = {
-    "tier4": "d7c49a1e1dcb9c2dc148229736394cb16831856a0e16a6ee06798bf10c0bfa09",
+    "tier4": "2a00382563cb49b2dea83d423496fc72c2564ef4bb584550b1f756d304693118",
     "rocblas": "33917cf09d85410efd726818be7b50df19ca91dda8c753da0002e03e768a86fa",
     "miopen": "4324ffc90e08831b2016e86b567ec01a3e79c83aaa74c79d1a0122f4f07f76a6",
     "rocfft": "41d13dd5fa96667f2970960d45edf65c6a7e292e6b7068f9936a2beeccdfd6b0",

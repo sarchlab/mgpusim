@@ -82,7 +82,14 @@ def build_reference(catalog, dispatches, revision):
     if dispatches.suffix == ".gz":
         raw = gzip.decompress(raw)
     series = build_series(configurations(), (json.loads(line) for line in raw.splitlines()), catalog, revision)
-    return dict(benchmark_revision=revision, device="AMD Instinct MI300X", requested_core_clock_mhz=1680,
+    index_bytes = (catalog / "index.json").read_bytes()
+    index = json.loads(index_bytes)
+    plans = {f'{case["case"] - FIRST_CASE}.json': case["args"][1].removeprefix("-plan-sha256=")
+             for row in series for case in row["cases"]}
+    if index["revision"] != revision or index["catalog"] != plans:
+        raise ValueError("Launch plans differ from the sealed catalog")
+    return dict(benchmark_revision=revision, index_sha256=sha256(index_bytes).hexdigest(),
+                device="AMD Instinct MI300X", requested_core_clock_mhz=1680,
                 vector_add_warmup=True, timer="Median of seven counter-free rocprofv3 --kernel-trace dispatches",
                 manifest_sha256=sha256(gzip.decompress(MANIFEST.read_bytes())).hexdigest(), dispatches_sha256=sha256(raw).hexdigest(),
                 series=series)
@@ -92,7 +99,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--dispatches", type=Path, required=True)
-    parser.add_argument("--revision", required=True, help="Default gpu_benchmarks source commit")
+    parser.add_argument("--revision", required=True, help="GPU Benchmarks kernel compilation commit")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     write(args.output, build_reference(args.catalog, args.dispatches, args.revision))
