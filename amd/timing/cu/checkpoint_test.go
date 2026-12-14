@@ -8,6 +8,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
+	"github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/mgpusim/v5/amd/emu/cdna3"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -106,6 +107,9 @@ func checkpointCUAndSimulation(t *testing.T, tracking bool, specs ...Spec) (*Com
 	}
 	comp := builderCU.Build("CU")
 	names := []string{DispatchPortName, InstMemPortName, ScalarMemPortName, VectorMemPortName}
+	if spec.CoherentScalar != "" {
+		names = append(names, "CoherentScalar[0]")
+	}
 	if spec.Texture.enabled() {
 		names = append(names, VectorBatchPortName)
 	}
@@ -115,6 +119,9 @@ func checkpointCUAndSimulation(t *testing.T, tracking bool, specs ...Spec) (*Com
 	for _, name := range names {
 		comp.BindPort(name, twowaybuffered.MakeBuilder().WithSimulation(simulation).
 			WithSpec(twowaybuffered.Spec{IncomingCapacity: 4, OutgoingCapacity: 4}).Build())
+	}
+	if spec.CoherentScalar != "" {
+		direct.NewConnection("Coherent", simulation, spec.Freq).BindPort(comp.Ports.CoherentScalar[0])
 	}
 	simulation.Initialize()
 	return MiddlewareOf(comp), simulation
