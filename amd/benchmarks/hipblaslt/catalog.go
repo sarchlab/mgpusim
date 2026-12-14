@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/blas"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarykernel"
 )
 
 // A solution describes a particular hipBLASLt algorithm, not a recording
@@ -21,7 +21,7 @@ type solution struct {
 	WorkspaceBytes    uint64 `json:"workspace_bytes"`
 	SynchronizerBytes uint64 `json:"synchronizer_bytes"`
 	StreamKFlagsBytes uint64 `json:"stream_k_flags_bytes"`
-	blas.Launch
+	librarykernel.Launch
 }
 
 //go:embed solutions.json.gz

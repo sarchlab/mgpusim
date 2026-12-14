@@ -1,5 +1,7 @@
-"""Common validation and aggregation of Tier 3 BLAS dispatches."""
+"""Common validation and aggregation of Tier 3 library dispatches."""
 
+import gzip
+import json
 from statistics import median
 
 
@@ -50,3 +52,35 @@ def make_series(rows, keys, sample, fixed_fields, first_case):
         row["cases"].append(dict(case=case, x=size, args=args, clock_warmup="vector_add",
                                  repetitions=7, launches=aggregate(key, samples)))
     return list(series.values())
+
+
+def match_dispatches(series, revision, manifest, fields):
+    """Reject timing captures that do not describe the exact simulated workload."""
+    with gzip.open(manifest.with_name("solutions.json.gz")) as source:
+        catalog = json.load(source)
+    if catalog["gpu_benchmarks"] != revision:
+        raise ValueError("GPU Benchmarks revision differs from the solution catalog")
+    expected = {}
+    for solution in catalog["solutions"]:
+        key = (solution["size"], *(solution[f] for f in fields))
+        if key in expected:
+            raise ValueError(f"Duplicate solution at {key}")
+        expected[key] = solution["launches"]
+    for row in series:
+        fixed = tuple(row["parameters"][field] for field in fields)
+        symbols = {}
+        for case in row["cases"]:
+            key = (case["x"], *fixed)
+            signatures = []
+            for launch in expected.pop(key, []):
+                symbol = launch["kernel"]
+                name = launch["trace"]
+                if symbols.setdefault(symbol, name) != name:
+                    raise ValueError(f"Inconsistent trace name for {symbol}")
+                signatures.append([name, *launch["grid"], *launch["workgroup"]])
+            if [launch[:-1] for launch in case["launches"]] != signatures:
+                raise ValueError(f"Dispatch differs from the gfx942 solution catalog at {key}")
+        if row.setdefault("kernel_symbols", symbols) != symbols:
+            raise ValueError("Kernel name mapping differs from the gfx942 solution catalog")
+    if expected:
+        raise ValueError("Missing configurations from the gfx942 solution catalog")

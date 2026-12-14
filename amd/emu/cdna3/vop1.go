@@ -60,7 +60,7 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 		u.runVRCPIFLAGF32(state)
 	case 36:
 		u.runVRSQF32(state)
-	case 37:
+	case 37, 38:
 		u.runVRCPF64(state)
 	case 39:
 		u.runVSQRTF32(state)
@@ -337,8 +337,8 @@ func (u *ALU) runVCVTF64F32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		dst := float64(src)
+		src := applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)
+		dst := float64(math.Float32frombits(uint32(src)))
 		state.WriteOperand(inst.Dst, i, math.Float64bits(dst))
 	}
 }
@@ -441,7 +441,10 @@ func (u *ALU) runVRCPF64(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src := math.Float64frombits(state.ReadOperand(inst.Src0, i))
+		src := readF64Operand(state, inst.Src0, i)
+		if inst.Opcode == 38 {
+			src = math.Sqrt(src)
+		}
 		dst := 1.0 / src
 		state.WriteOperand(inst.Dst, i, math.Float64bits(dst))
 	}

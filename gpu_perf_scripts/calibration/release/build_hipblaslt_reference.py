@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from blas_reference import make_series
+from library_reference import make_series
 from build_reference import write
 
 SAMPLE = "hipblaslt_gemm"

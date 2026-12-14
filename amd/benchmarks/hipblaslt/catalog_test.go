@@ -10,13 +10,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/blas"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarykernel"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
 func TestBindPointers(t *testing.T) {
 	buf := map[string]rt.Ptr{"A": 0x100000000, "D": 0x200000000}
-	l := blas.Launch{Args: make([]byte, 20), Pointers: []blas.Pointer{{Offset: 4, Buffer: "A"}, {Offset: 12, Buffer: "D"}}}
+	l := librarykernel.Launch{Args: make([]byte, 20),
+		Pointers: []librarykernel.Pointer{{Offset: 4, Buffer: "A"}, {Offset: 12, Buffer: "D"}}}
 	l.Args[0] = 42
 	args, err := l.Arguments(buf)
 	if err != nil {
@@ -26,11 +27,11 @@ func TestBindPointers(t *testing.T) {
 		args[0] != 42 || !bytes.Equal(l.Args[4:], make([]byte, 16)) {
 		t.Fatalf("bad relocation: %x / %x", args, l.Args)
 	}
-	for _, bad := range []blas.Pointer{
+	for _, bad := range []librarykernel.Pointer{
 		{Offset: -1, Buffer: "A"}, {Offset: 13, Buffer: "A"},
 		{Offset: 4, Buffer: "B"}, {Offset: 0, Buffer: "A"},
 	} {
-		l.Pointers = []blas.Pointer{bad}
+		l.Pointers = []librarykernel.Pointer{bad}
 		if _, err = l.Arguments(buf); err == nil {
 			t.Fatalf("accepted invalid relocation %+v", bad)
 		}
@@ -132,14 +133,14 @@ func TestRejectInvalidSolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, change := range []func(*blas.Launch){
-		func(l *blas.Launch) { l.Grid[2] = 0 },
-		func(l *blas.Launch) { l.Workgroup[1] = 0 },
-		func(l *blas.Launch) { l.Workgroup[0] = 2048; l.Grid[0] = 2048 },
-		func(l *blas.Launch) { l.Workgroup[0] = 64; l.Grid[0] = 63 },
-		func(l *blas.Launch) { l.Kernel = "" },
-		func(l *blas.Launch) { l.Pointers = nil },
-		func(l *blas.Launch) { l.ObjectSHA256 = "0011" },
+	for _, change := range []func(*librarykernel.Launch){
+		func(l *librarykernel.Launch) { l.Grid[2] = 0 },
+		func(l *librarykernel.Launch) { l.Workgroup[1] = 0 },
+		func(l *librarykernel.Launch) { l.Workgroup[0] = 2048; l.Grid[0] = 2048 },
+		func(l *librarykernel.Launch) { l.Workgroup[0] = 64; l.Grid[0] = 63 },
+		func(l *librarykernel.Launch) { l.Kernel = "" },
+		func(l *librarykernel.Launch) { l.Pointers = nil },
+		func(l *librarykernel.Launch) { l.ObjectSHA256 = "0011" },
 	} {
 		bad := s.Launch
 		change(&bad)

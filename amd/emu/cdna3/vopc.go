@@ -45,7 +45,9 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 		u.runVCmpNeqF32(state)
 	case 0x4e:
 		u.runVCmpNltF32(state)
-	case 0x6b, 0x6e:
+	case 0x12:
+		u.runVCmpClassF64(state)
+	case 0x6b, 0x6d, 0x6e:
 		u.runVCmpF64(state, nil)
 	// i16 comparisons
 	case 0xa4:
@@ -704,6 +706,44 @@ func (u *ALU) runVCmpClassF32(state emu.InstEmuState) {
 	state.SetVCC(vcc)
 }
 
+// V_CMP_CLASS orders NaNs first, then -Inf through +Inf. Keep raw
+// fraction bits to distinguish signaling and quiet NaNs.
+func f64ClassMask(x uint64) uint64 {
+	exponent, frac := (x>>52)&0x7ff, x&((1<<52)-1)
+	var class uint
+	switch {
+	case exponent == 0x7ff && frac != 0:
+		return 1 << (frac >> 51)
+	case exponent == 0x7ff:
+		class = 9
+	case exponent != 0:
+		class = 8
+	case frac != 0:
+		class = 7
+	default:
+		class = 6
+	}
+	if x>>63 != 0 {
+		class = 11 - class
+	}
+	return 1 << class
+}
+
+func (u *ALU) runVCmpClassF64(state emu.InstEmuState) {
+	inst := state.Inst()
+	var mask uint64
+	for lane := range 64 {
+		if state.EXEC()&(1<<lane) == 0 {
+			continue
+		}
+		x := math.Float64bits(readF64Operand(state, inst.Src0, lane))
+		if f64ClassMask(x)&state.ReadOperand(inst.Src1, lane) != 0 {
+			mask |= 1 << lane
+		}
+	}
+	state.SetVCC(mask)
+}
+
 func (u *ALU) runVCmpF64(state emu.InstEmuState, dst *insts.Operand) {
 	inst := state.Inst()
 	exec := state.EXEC()
@@ -718,6 +758,8 @@ func (u *ALU) runVCmpF64(state emu.InstEmuState, dst *insts.Operand) {
 		switch inst.Opcode {
 		case 0x6b:
 			match = !(src0 > src1)
+		case 0x6d:
+			match = src0 != src1
 		case 0x6e:
 			match = !(src0 < src1)
 		}

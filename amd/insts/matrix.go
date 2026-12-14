@@ -13,7 +13,7 @@ func decodeMatrix(inst *Inst, lo, hi uint32) error {
 		return err
 	}
 	switch inst.Opcode {
-	case 965, 972, 973, 992, 993, 1006, 1011:
+	case 964, 965, 972, 973, 992, 993, 1006, 1011:
 		// With no broadcast or lane-group modifiers, bits 27 and 28
 		// select the two input register files independently.
 		zero := hi>>18&511 == 128
