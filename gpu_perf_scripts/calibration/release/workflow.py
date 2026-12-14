@@ -109,13 +109,11 @@ def reference_paths(version):
 
 REFERENCES = reference_paths(BASELINE_VERSION)
 HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
-# The report groups, by the kind that the reference gives each series. The
-# report's accuracy summary covers the headline group by default.
+# Preserve the collection kind in the reference. Only Tier 1 reports as Micro.
+REPORT_GROUP_BY_KIND = {"micro": "micro", "full": "full", "library": "full", "dsl": "full"}
 GROUPS = {
     "micro": {"name": "Micro benchmarks"},
     "full": {"name": "Full benchmarks", "headline": True},
-    "library": {"name": "Library benchmarks"},
-    "dsl": {"name": "GPU DSL benchmarks"},
 }
 COMMON = [
     "-arch=cdna3",
@@ -157,6 +155,13 @@ PROMOTE = {
 }
 
 
+def report_group(series):
+    kind = series.get("kind")
+    if kind not in REPORT_GROUP_BY_KIND:
+        raise ValueError(f"A series of {series['benchmark']} has kind {kind!r}, expected one of {list(REPORT_GROUP_BY_KIND)}")
+    return REPORT_GROUP_BY_KIND[kind]
+
+
 def read_reference(paths):
     # A series is identified by its position, so the order of the files and of
     # the series within each file must stay stable.
@@ -168,9 +173,8 @@ def read_reference(paths):
     for row in series:
         row["benchmark"] = canonical_name(row["benchmark"])
         row["sample"] = canonical_name(row["sample"])
-        bench, kind = row["benchmark"], row.get("kind")
-        if kind not in GROUPS:
-            raise ValueError(f"A series of {bench} has kind {kind!r}, not one of {list(GROUPS)}")
+        report_group(row)
+        bench, kind = row["benchmark"], row["kind"]
         if kinds.setdefault(bench, kind) != kind:
             raise ValueError(f"{bench} mixes kinds")
     return {"series": series}
@@ -502,6 +506,7 @@ def report_kernel_name(name):
 
 def case_points(series, case, result):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
+    group = report_group(series)
     hardware = case["launches"]
     simulated = result.get("launches", [])
     # Some system demanglers cannot decode gfx942 BF16 template arguments.
@@ -526,7 +531,7 @@ def case_points(series, case, result):
         calls[kernel] = calls.get(kernel, 0) + 1
         point = {
             "benchmark": bench,
-            "group": series["kind"],
+            "group": group,
             "x": case["x"],
             "non_scaling_params": {**fixed, **case.get("parameters", {})},
             "launch": {"kernel": report_kernel_name(kernel), "index": calls[kernel]},

@@ -284,17 +284,18 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
-Each benchmark belongs to a single group (`micro`, `full`, `library` or `dsl`).
-Full benchmarks remain the headline group for accuracy summaries.
+The report has two groups. Tier 1 belongs to Micro benchmarks. Tiers 2
+through 5 belong to Full benchmarks, the headline group for accuracy
+summaries. Reference files retain the original `micro`, `full`, `library`
+and `dsl` kinds. The workflow maps each kind to its group when it writes
+report points.
 The default v1.2 plan covers 60,078 configurations and 522,484 dispatch
 points across 1,186 jobs in five matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
-| Full | 36 | 116 | 2,045 | 459,675 |
-| Library | 13 | 121 | 2,209 | 2,409 |
-| GPU DSL | 13 | 216 | 2,692 | 3,220 |
+| Full | 62 | 453 | 6,946 | 465,304 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocBLAS](../../../amd/benchmarks/rocblas/README.md),
@@ -324,8 +325,9 @@ Unfinished dispatches have null simulator values.
 The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
-loop-head layout sweeps, declare `micro` directly. All groups are declared even for a single benchmark.
-For a micro, library or DSL preview, select its group to see the summary.
+loop-head layout sweeps, declare `micro` directly. Even a single-benchmark
+preview declares both groups. For a Tier 1 preview, select Micro benchmarks
+to see its summary.
 
 The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. The release

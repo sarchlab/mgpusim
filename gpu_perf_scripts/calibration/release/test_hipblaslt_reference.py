@@ -55,6 +55,7 @@ class HipBLASLtTests(unittest.TestCase):
             (ok,) = case_points(row, case, result)
         with patch("workflow.kernel_names", return_value={"sim": name + "x"}):
             (mismatch,) = case_points(row, case, result)
+        self.assertEqual((ok["group"], mismatch["group"]), ("full", "full"))
         self.assertEqual(ok["launch"], mismatch["launch"])
         self.assertEqual(ok["values"], {"mi300x": 2000, "mgpusim": 1900})
         self.assertIsNone(mismatch["values"]["mgpusim"])
