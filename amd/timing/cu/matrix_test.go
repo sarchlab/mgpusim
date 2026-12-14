@@ -44,15 +44,16 @@ func TestAccumulatorScoreboard(t *testing.T) {
 
 func TestTextureBufferOffen(t *testing.T) {
 	for _, tc := range []struct {
-		code byte
-		want []uint32
+		code    byte
+		partial uint32
+		want    []uint32
 	}{
-		{0x80, []uint32{0x7c}},
-		{0x84, []uint32{0x7c0000}},
-		{0x54, []uint32{0x7f7e7d7c, 0x83828180}},
-		{0x90, []uint32{0x7d7c}},
-		{0x94, []uint32{0x7d7c0000}},
-		{0x5c, []uint32{0x7f7e7d7c, 0x83828180, 0x87868584, 0x8b8a8988}},
+		{0x80, 0x88, []uint32{0x7c}},
+		{0x84, 0x880000, []uint32{0x7c0000}},
+		{0x54, 0x8b8a8988, []uint32{0x7f7e7d7c, 0x83828180}},
+		{0x90, 0x8988, []uint32{0x7d7c}},
+		{0x94, 0x89880000, []uint32{0x7d7c0000}},
+		{0x5c, 0x8b8a8988, []uint32{0x7f7e7d7c, 0x83828180, 0x87868584, 0x8b8a8988}},
 	} {
 		spec := DefaultSpec()
 		spec.IsCDNA3 = true
@@ -89,17 +90,7 @@ func TestTextureBufferOffen(t *testing.T) {
 		for j, value := range tc.want {
 			var partial uint32
 			if j == 0 {
-				partial = 0x8b8a8988
-				switch tc.code {
-				case 0x80:
-					partial = 0x88
-				case 0x84:
-					partial = 0x880000
-				case 0x90:
-					partial = 0x8988
-				case 0x94:
-					partial = 0x89880000
-				}
+				partial = tc.partial
 			}
 			for lane, want := range []uint32{value, 0, partial, 0xdeadbeef} {
 				if got := w.ReadOperand(insts.NewVRegOperand(0, 4+j, 1), lane); got != uint64(want) {
