@@ -569,8 +569,7 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	// For V5 code objects, we ensure these are always enabled since
 	// all HIP kernels use workgroup and work-item IDs.
 	// Bit 1-5:  user_sgpr_count → private buffer (4, if present) + kernarg (2)
-	// Bit 7:    enable_sgpr_workgroup_id_x → force enable
-	// Bit 8:    enable_sgpr_workgroup_id_y → force enable
+	// Bits 7-8: default to X and Y unless gfx942 supplies a Z layout.
 	// Bit 9:    enable_sgpr_workgroup_id_z → leave as-is
 	// Bit 11-12: enable_vgpr_workitem_id → force to at least 1 (X+Y)
 	rsrc2 := meta.ComputePgmRsrc2
@@ -592,8 +591,11 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 		userSgpr = origUserSgpr
 	}
 	rsrc2 = (rsrc2 &^ (0x1F << 1)) | (userSgpr << 1)
-	rsrc2 |= (1 << 7) // enable_sgpr_workgroup_id_x
-	rsrc2 |= (1 << 8) // enable_sgpr_workgroup_id_y
+	// When gfx942 explicitly requests Z, preserve the packed system
+	// SGPR layout. Forcing Y inserts a register before Z for X/Z kernels.
+	if machID != efAMDGPUMachGFX942 || rsrc2&(1<<9) == 0 {
+		rsrc2 |= (1 << 7) | (1 << 8)
+	}
 	// Set enable_vgpr_workitem_id to at least 1 (enable X and Y)
 	if (rsrc2>>11)&3 == 0 {
 		rsrc2 = (rsrc2 &^ (3 << 11)) | (1 << 11)

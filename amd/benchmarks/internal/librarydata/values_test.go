@@ -16,7 +16,7 @@ func TestGeneratedBytes(t *testing.T) {
 			t.Errorf("%s got %x want %x", dtype, got, want)
 		}
 	}
-	for _, dtype := range []string{"fp16", "fp32", "bf16"} {
+	for _, dtype := range []string{"fp16", "fp32", "bf16", "fp64"} {
 		data := Input(dtype, 128, 2, 0)
 		for i := range 128 {
 			if OutputValue(data[i*ByteWidth(dtype):], dtype) != float64(Value(i, 2)) {

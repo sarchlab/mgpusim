@@ -325,3 +325,65 @@ func TestDirectBufferLoad(t *testing.T) {
 		t.Fatal("wrong LDS write or VGPR clobber")
 	}
 }
+
+func TestDoubleMatrixAccumulate(t *testing.T) {
+	w := newMatrixWave()
+	for lane := range 64 {
+		k := lane / 16
+		w.WriteOperand(insts.NewVRegOperand(0, 4, 2), lane, math.Float64bits(float64(lane%16+2*k)))
+		w.WriteOperand(insts.NewVRegOperand(0, 6, 2), lane, math.Float64bits(float64(3*(lane%16)+k)))
+	}
+	w.run(t, 0xd3ee8000, 0x02020d04) // a[0:7] <- v[4:5] * v[6:7] + 0
+	w.run(t, 0xd3ee8000, 0x04020d04) // accumulate in place
+	for lane := range 64 {
+		data := w.ReadOperandBytes(w.current.Dst, lane, 32)
+		for j := range 4 {
+			row, col := lane/16+j*4, lane%16
+			var want float64
+			for k := range 4 {
+				want += 2 * float64((row+2*k)*(3*col+k))
+			}
+			if got := math.Float64frombits(binary.LittleEndian.Uint64(data[j*8:])); got != want {
+				t.Fatalf("D[%d,%d]: got %g want %g", row, col, got, want)
+			}
+		}
+	}
+}
+
+func TestDSReadIntoAccumulator(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(3)
+	lds := []byte{7, 0, 0, 0}
+	w.alu.SetLDS(lds)
+	w.WriteOperand(insts.NewVRegOperand(0, 4, 1), 1, 0xf00000)
+	for lane := range 2 {
+		w.WriteOperand(insts.NewVRegOperand(0, 5, 1), lane, 0xcafe)
+	}
+	w.run(t, 0xda6c0000, 0x05000004)
+	for lane, want := range []uint64{7, 0} {
+		if got := w.ReadOperand(w.current.Dst, lane); got != want || w.VRegValue(lane, 5) != 0xcafe {
+			t.Fatalf("lane %d got %d, v5=%#x", lane, got, w.VRegValue(lane, 5))
+		}
+	}
+	w.SetEXEC(2)
+	w.run(t, 0xd81a0000, 0x00000504)
+	if binary.LittleEndian.Uint32(lds) != 7 {
+		t.Fatal("out-of-bounds DS store touched LDS")
+	}
+}
+
+func TestBLAS64BitComparisons(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(3)
+	w.WriteOperand(insts.NewVRegOperand(0, 0, 2), 0, 1<<63)
+	w.WriteOperand(insts.NewVRegOperand(0, 0, 2), 1, math.Float64bits(math.NaN()))
+	w.run(t, 0xd0620002, 0x00020080)
+	if w.SRegValue(2) != 1 {
+		t.Fatal("F64 equality against zero")
+	}
+	w.WriteOperand(insts.NewVRegOperand(0, 2, 2), 1, 1<<63)
+	w.run(t, 0x7dc80400, 0)
+	if w.VCC() != 2 {
+		t.Fatal("I64 signed comparison")
+	}
+}

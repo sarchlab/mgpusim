@@ -26,11 +26,13 @@ func Input(dtype string, elements int, seed uint32, offset float32) []byte {
 // ScaledInput changes the amplitude before adding the operand offset.
 func ScaledInput(dtype string, elements int, seed uint32, scale, offset float32) []byte {
 	// A tiny table avoids repeating the conversion on large matrices.
-	var table [17][4]byte
+	var table [17][8]byte
 	for i := range table {
 		f := offset + scale*float32(i-8)/16
 		bits := math.Float32bits(f)
 		switch dtype {
+		case "fp64":
+			binary.LittleEndian.PutUint64(table[i][:], math.Float64bits(float64(f)))
 		case "fp32":
 			binary.LittleEndian.PutUint32(table[i][:], bits)
 		case "bf16":
@@ -53,9 +55,11 @@ func ScaledInput(dtype string, elements int, seed uint32, scale, offset float32)
 	return out
 }
 
-// OutputValue widens one FP16, BF16 or FP32 output for comparison.
+// OutputValue widens one FP16, BF16, FP32 or FP64 output for comparison.
 func OutputValue(data []byte, dtype string) float64 {
 	switch dtype {
+	case "fp64":
+		return math.Float64frombits(binary.LittleEndian.Uint64(data))
 	case "fp32":
 		return float64(math.Float32frombits(binary.LittleEndian.Uint32(data)))
 	case "bf16":
@@ -81,6 +85,8 @@ func OutputValue(data []byte, dtype string) float64 {
 // ByteWidth returns the storage width of a library element.
 func ByteWidth(dtype string) int {
 	switch dtype {
+	case "fp64":
+		return 8
 	case "fp8":
 		return 1
 	case "fp16", "bf16":

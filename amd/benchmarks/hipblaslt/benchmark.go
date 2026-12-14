@@ -100,13 +100,13 @@ func (b *Benchmark) submit() error {
 	if err != nil {
 		return err
 	}
-	co, err := s.code(b.Catalog)
+	co, err := s.Code(b.Catalog)
 	if err != nil {
 		return err
 	}
 	b.runtime.SelectGPU(b.Context, b.GPUs[0])
 	b.Queue = b.runtime.CreateCommandQueue(b.Context)
-	args, err := s.arguments(b.prepareBuffers(s))
+	args, err := s.Arguments(b.prepareBuffers(s))
 	if err != nil {
 		return err
 	}

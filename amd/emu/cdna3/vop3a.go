@@ -55,8 +55,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	u.vop3aPreprocess(state)
 
 	switch inst.Opcode {
-	case 107, 110:
-		u.runVCmpUnorderedF64(state, inst.Opcode == 110, inst.Dst)
+	case 98, 107, 110:
+		u.runVCmpF64(state, inst.Dst)
 	case 65: // 0x41 v_cmp_lt_f32
 		u.runVCmpLtF32VOP3a(state)
 	case 66: // 0x42 v_cmp_eq_f32
@@ -193,6 +193,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMULHIU32(state)
 	case 984, 985:
 		runAccumulatorMove(state)
+	case 1006:
+		runMFMAF64(state)
 	case 965, 972, 973, 992, 993, 1011:
 		runMFMA(state)
 	case 944:
