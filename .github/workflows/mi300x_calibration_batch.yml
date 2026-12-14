@@ -79,6 +79,17 @@ jobs:
           mkdir gfx942
           tar -xzf kernels.tar.gz -C gfx942
           echo "MIOPEN_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
+      - name: Prepare the pinned rocFFT gfx942 code objects
+        if: matrix.job.sample == 'rocfft'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o kernels.tar.gz \
+            https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/rocfft-10.2-gfx942.tar.gz
+          echo '41d13dd5fa96667f2970960d45edf65c6a7e292e6b7068f9936a2beeccdfd6b0  kernels.tar.gz' | sha256sum --check
+          mkdir gfx942
+          tar -xzf kernels.tar.gz -C gfx942
+          echo "ROCFFT_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
       - name: Prepare the pinned AITER gfx942 code object
         if: startsWith(matrix.job.sample, 'aiter_')
         shell: bash
