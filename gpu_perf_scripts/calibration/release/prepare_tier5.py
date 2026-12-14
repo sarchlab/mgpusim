@@ -19,7 +19,7 @@ def prepare(series, baseline, folder, env, output):
     ids = [case["case"] - FIRST_CASE for case in series["cases"]]
     if series not in baseline["series"] or not ids or min(ids) < 0:
         raise ValueError("Expected one measured inference series")
-    dest = extract(folder, f"{RELEASES}/tier5-kernels-v1", "tier5-10.2-gfx942.tar.gz", digest)
+    dest = extract(folder, f"{RELEASES}/tier5-kernels-v2", "tier5-10.2-gfx942.tar.gz", digest)
     with env.open("a") as f:
         print(f"TIER5_BUNDLE={dest}", file=f)
     with output.open("a") as f:

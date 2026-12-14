@@ -289,13 +289,13 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,078 configurations and 522,484 dispatch
-points across 1,186 jobs in five matrices.
+The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
+points across 1,276 jobs in five matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
-| Full | 62 | 453 | 6,946 | 465,304 |
+| Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocBLAS](../../../amd/benchmarks/rocblas/README.md),
@@ -312,15 +312,16 @@ Dispatch matching uses the complete kernel name and launch geometry. For
 the report's 200-byte kernel field, names above that limit use a UTF-8
 prefix of up to 134 bytes, two dots and the SHA-256 digest of the full name.
 
-The Tier 5 reference adds five TinyStories cases and one SmolLM2 case to
-Full. Each series varies model size at fixed precision, batch and prompt
-length. The six measured cases each contribute one size. CI downloads a
-pinned archive of plans, gfx942 objects and expected outputs. It prepares
-only the selected inputs from upstream checkpoints with the pinned GPU
-Benchmarks helper. Dispatches are paired in launch order because adjacent
-profiler start timestamps can be inverted. A timed-out inference case keeps
-the timings of its matching prefix and marks every point as timed out.
-Unfinished dispatches have null simulator values.
+The Tier 5 reference contributes 168 TinyStories cases and 96 SmolLM2 cases
+to Full, with 408,812 measured dispatches. Its 96 dedicated jobs vary model
+size at fixed precision, batch and prompt length. CI downloads the pinned
+v2 archive of plans, gfx942 objects and expected outputs. Each job prepares
+only its selected inputs from upstream checkpoints using the pinned GPU
+Benchmarks helper in a separate Python virtual environment. Dispatches are
+paired in launch order because adjacent profiler start timestamps can be
+inverted. A timed-out inference case keeps the timings of its matching
+prefix and marks every point as timed out. Unfinished dispatches have null
+simulator values.
 
 The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for

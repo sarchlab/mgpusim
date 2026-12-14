@@ -1,6 +1,7 @@
-"""Check the measured release subset and exercise full-grid planning with isolated fixtures."""
+"""Check the complete measured inference grid and isolated collection validation."""
 
 from argparse import Namespace
+from collections import Counter
 import gzip
 from hashlib import sha256
 from itertools import product
@@ -12,16 +13,19 @@ from unittest.mock import patch
 
 from build_tier5_reference import FIRST_CASE, MANIFEST, build_series, configurations
 from prepare_tier5 import prepare
-from workflow import (BUDGET_SECONDS, REFERENCES, case_points, matrix_batches, matrix_jobs,
-                      plan, read_reference, series_ids)
+from workflow import BUDGET_SECONDS, REFERENCES, case_points, plan, read_reference, series_ids
 
 REVISION = "f" * 40
 ARCHIVE = "a" * 64
-TINY_REVISION = "550f12e998e6d769c8e2c7a0fa78d0dd81c5bade"
-SMOL_REVISION = "34ab3684bc44d91055f6fd7ac02df4c31b8bbb5f"
-# Original manifest ID -> number of dispatches and sum of their MI300X medians in ns.
-MEASURED = {0: (473, 1771199), 3: (473, 1774055), 12: (473, 2404097), 15: (473, 2218070),
-            24: (641, 4475676), 168: (2673, 13639703)}
+INITIAL_REVISION = "550f12e998e6d769c8e2c7a0fa78d0dd81c5bade"
+WEIGHTS_REVISION = "34ab3684bc44d91055f6fd7ac02df4c31b8bbb5f"
+LT_REVISION = "7ce9904e44fc602959edf0b348e8399c72e8eb9b"
+# Each model's dispatch count and sum of MI300X medians in ns across all cases.
+MEASURED = {
+    260000: (19044, 121510980), 15000000: (16016, 134022568),
+    42000000: (30948, 483893059), 110000000: (45748, 1047498851),
+    135000000: (143792, 2343507326), 360000000: (153264, 3942551766),
+}
 
 
 def fixture(folder, cases):
@@ -42,14 +46,15 @@ def fixture(folder, cases):
 
 
 class InferenceReferenceTest(unittest.TestCase):
-    def test_default_release_includes_only_measured_cases(self):
+    def test_default_release_covers_every_case_once(self):
         source = Path(__file__).with_name("mi300x-tier5.json.gz")
         self.assertIn(source, REFERENCES)
         with gzip.open(source) as f:
             baseline = json.load(f)
-        self.assertEqual(baseline["weights_revision"], SMOL_REVISION)
-        self.assertEqual(baseline["archive_sha256"], "a244224a517ea3935ff818c953947ffddb58c18c59636b2578b974ae13255bd3")
-        self.assertEqual([c["plan_revision"] for c in baseline["collections"]], [TINY_REVISION, SMOL_REVISION])
+        self.assertEqual(baseline["weights_revision"], WEIGHTS_REVISION)
+        self.assertEqual(baseline["archive_sha256"], "5a4b8a9a36972178df3d95381ff95cd60aa783f1a96f92dec50ca00198b4c579")
+        self.assertEqual([c["plan_revision"] for c in baseline["collections"]],
+                         [INITIAL_REVISION, WEIGHTS_REVISION, WEIGHTS_REVISION, LT_REVISION])
         manifest = gzip.decompress(MANIFEST.read_bytes())
         self.assertEqual(baseline["manifest_sha256"], sha256(manifest).hexdigest())
         reference = read_reference(REFERENCES)
@@ -60,8 +65,11 @@ class InferenceReferenceTest(unittest.TestCase):
         self.assertLess(len(output["batches"].encode("utf-16-le")), 1024**2)
         names = {"tinystories_inference", "smollm2_inference"}
         jobs = [job for batch in json.loads(output["batches"]) for job in batch["jobs"] if job["sample"] in names]
-        self.assertEqual(len(jobs), len(MEASURED))
+        self.assertEqual(len(jobs), 96)
+        self.assertEqual(BUDGET_SECONDS, 19800)
+        specs = configurations()
         selected = []
+        counts, totals, revisions = Counter(), Counter(), Counter()
         for job in jobs:
             i, = series_ids(job["series"])
             row = reference["series"][i]
@@ -69,31 +77,36 @@ class InferenceReferenceTest(unittest.TestCase):
             self.assertTrue(row["dedicated_job"])
             self.assertEqual(row["kind"], "full")
             self.assertEqual(start.call_args.args[2][job["sample"]]["scaling_param"], "model_size")
-            c, = row["cases"]
-            idx = c["case"] - FIRST_CASE
-            selected.append(idx)
-            self.check_measurement(configurations([idx])[0], job, row, c)
-        self.assertCountEqual(selected, MEASURED.keys())
+            for case in row["cases"]:
+                idx = case["case"] - FIRST_CASE
+                selected.append(idx)
+                self.check_measurement(specs[idx], job, row, case)
+                counts[case["x"]] += len(case["launches"])
+                totals[case["x"]] += sum(launch[-1] for launch in case["launches"])
+                revisions[case["plan_revision"]] += 1
+        self.assertCountEqual(selected, range(264))
+        self.assertEqual({m: (counts[m], totals[m]) for m in counts}, MEASURED)
+        self.assertEqual(revisions, {INITIAL_REVISION: 5, WEIGHTS_REVISION: 108, LT_REVISION: 151})
 
     def check_measurement(self, spec, job, row, case):
-        idx, size = spec["id"], spec["model_size"]
+        size = spec["model_size"]
         self.assertEqual(row["benchmark"], spec["benchmark"])
         self.assertEqual(job["sample"], spec["benchmark"])
         self.assertEqual(row["parameters"], {k: spec[k] for k in ("precision", "batch", "context")})
-        self.assertEqual((case["x"], case["repetitions"], case["generated"]), (size, 7, 8))
-        self.assertEqual(case["plan_revision"], SMOL_REVISION if idx == 168 else TINY_REVISION)
+        self.assertEqual((case["x"], case["repetitions"], case["generated"]), (size, 7, spec["generated"]))
         self.assertEqual(case["args"][:4], [f"-model-size={size}", f"-precision={spec['precision']}",
-                                             f"-batch={spec['batch']}", "-context=16"])
+                                             f"-batch={spec['batch']}", f"-context={spec['context']}"])
         self.assertRegex(case["args"][4], r"^-plan-sha256=[a-f0-9]{64}$")
         self.assertRegex(case["args"][5], r"^-expected-sha256=[a-f0-9]{64}$")
         self.assertEqual(case["args"][6:], ["-flush-kernel-dispatches"])
         launches = case["launches"]
-        self.assertEqual((len(launches), sum(l[-1] for l in launches)), MEASURED[idx])
+        self.assertTrue(launches)
         symbols = {trace: name for name, trace in row["kernel_symbols"].items()}
         sim = [[symbols[trace], *dims, 300] for trace, *dims, _ in launches]
         points = case_points(row, case, dict(status="complete", launches=sim))
         self.assertEqual(len(points), len(launches))
         for point, launch in zip(points, launches):
+            self.assertEqual(point["group"], "full")
             self.assertGreater(launch[-1], 0)
             self.assertEqual(point["values"], {"mi300x": launch[-1], "mgpusim": 300})
             self.assertNotIn("statuses", point)
@@ -109,34 +122,17 @@ class InferenceReferenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             series = build_series(cases, [(REVISION, fixture(folder, cases))], folder)
-        reference = {"series": series}
-        batches = matrix_batches(matrix_jobs(reference, None))
-        self.assertLess(len(json.dumps(batches, separators=(",", ":")).encode("utf-16-le")), 1024**2)
-        jobs = [job for batch in batches for job in batch["jobs"]]
-        self.assertEqual(len(jobs), 96)
-        self.assertEqual(BUDGET_SECONDS, 19800)
+        self.assertEqual(len(series), 96)
         seen = []
-        for job in jobs:
-            i, = series_ids(job["series"])
-            row = reference["series"][i]
+        for row in series:
             self.assertEqual((row["kind"], row["axis"]), ("full", "model_size"))
+            p, b, context = [row["parameters"][k] for k in ("precision", "batch", "context")]
             for c in row["cases"]:
-                entry = cases[c["case"] - FIRST_CASE]
                 m = c["x"]
                 name = "tinystories_inference" if m <= 110000000 else "smollm2_inference"
-                self.assertEqual((entry["benchmark"], row["benchmark"], job["sample"]), (name, name, name))
-                p, b, context = [row["parameters"][k] for k in ("precision", "batch", "context")]
+                self.assertEqual(row["benchmark"], name)
                 seen.append((m, p, b, context))
                 self.assertEqual(c["generated"], min(8, limits[m] - context + 1))
-                self.assertEqual(c["args"][:4], [f"-model-size={m}", f"-precision={p}",
-                                                 f"-batch={b}", f"-context={context}"])
-                self.assertRegex(c["args"][4], r"^-plan-sha256=[a-f0-9]{64}$")
-                self.assertRegex(c["args"][5], r"^-expected-sha256=[a-f0-9]{64}$")
-                self.assertEqual(c["args"][6:], ["-flush-kernel-dispatches"])
-                sim = [["fixture", *l[1:-1], 300] for l in c["launches"]]
-                points = case_points(row, c, dict(status="complete", launches=sim))
-                self.assertEqual([pt["values"] for pt in points], [{"mi300x": 4, "mgpusim": 300}]*2)
-        self.assertEqual(len(seen), 264)
         self.assertCountEqual(seen, expected)
 
     def test_profiler_timestamps_do_not_reorder_dispatches(self):
@@ -199,4 +195,5 @@ class InferenceReferenceTest(unittest.TestCase):
             prepare(series, data, folder, folder/"env", folder/"outputs")
             self.assertEqual((folder/"env").read_text(), f"TIER5_BUNDLE={folder}/gfx942\n")
             self.assertEqual((folder/"outputs").read_text(), f"revision={REVISION}\nids=0 36 72 120\n")
+            self.assertTrue(download.call_args.args[1].endswith("/tier5-kernels-v2"))
             self.assertEqual(download.call_args.args[2:], ("tier5-10.2-gfx942.tar.gz", ARCHIVE))
