@@ -51,6 +51,7 @@ type ExecutionState struct {
 	VCC                        uint64
 	M0                         uint32
 	SCC                        byte
+	FP16OverflowClamp          bool
 	OutstandingScalarMemAccess int
 	OutstandingVectorMemAccess int
 	InFlightInsts              int

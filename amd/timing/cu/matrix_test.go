@@ -102,13 +102,20 @@ func TestTextureBufferOffen(t *testing.T) {
 }
 
 func TestBufferStoreOffen(t *testing.T) {
+	for _, opcode := range []byte{0x60, 0x68} {
+		testBufferStoreOffen(t, opcode)
+	}
+}
+
+func testBufferStoreOffen(t *testing.T, opcode byte) {
+	t.Helper()
 	spec := DefaultSpec()
 	spec.IsCDNA3 = true
 	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 1}
 	f := configuredTextureFixture(t, spec, false)
 	cu := f.u.cu
 	w := checkpointGroup(cu).waves()[0]
-	w.setTestInst(lifecycleInstruction(t, cu, []byte{0, 0x10, 0x68, 0xe0, 1, 4, 3, 0x80}))
+	w.setTestInst(lifecycleInstruction(t, cu, []byte{0, 0x10, opcode, 0xe0, 1, 4, 3, 0x80}))
 	w.SetEXEC(3)
 	var desc [16]byte
 	binary.LittleEndian.PutUint32(desc[:], 0x1000)
@@ -125,11 +132,11 @@ func TestBufferStoreOffen(t *testing.T) {
 	}
 	for _, payload := range []any{batches[0].Members[0].Message.Payload, legacy[0].Payload} {
 		req := payload.(memprotocol.WriteReq)
-		if req.Address != 0x1000 || binary.LittleEndian.Uint16(req.Data[2:]) != 0xbeef {
+		if req.Address != 0x1000 || req.Data[2] != 0xef || opcode == 0x68 && req.Data[3] != 0xbe {
 			t.Fatal("wrong store contents")
 		}
 		for j, dirty := range req.DirtyMask {
-			if dirty != (j == 2 || j == 3) {
+			if dirty != (j == 2 || opcode == 0x68 && j == 3) {
 				t.Fatalf("unexpected mask bit %d", j)
 			}
 		}

@@ -66,5 +66,6 @@ python3 "$release/build_tier4_reference.py" --catalog "$TIER4_CATALOG" \
 
 Each hardware time is the median counter-free rocprofv3 kernel trace
 duration for that dispatch, after a vector-add clock warmup. The report
-uses the `dsl` group. Each of the 216 series has its own 5.5-hour
-simulation budget in the default MI300X release workflow.
+lists these measurements under Full benchmarks. Each of the 216 series
+has its own 5.5-hour simulation budget in the default MI300X release
+workflow.

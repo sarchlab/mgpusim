@@ -284,17 +284,18 @@ collection ran this plan (its SHA-256) and that each case measured the
 launches the plan expects. A case is dropped when it has no successful
 repetition or its repetitions disagree on the launch sequence.
 
-Each benchmark belongs to a single group (`micro`, `full`, `library` or `dsl`).
-Full benchmarks remain the headline group for accuracy summaries.
-The default v1.2 plan covers 60,072 configurations and 517,278 dispatch
-points across 1,180 jobs in five matrices.
+The report has two groups. Tier 1 belongs to Micro benchmarks. Tiers 2
+through 5 belong to Full benchmarks, the headline group for accuracy
+summaries. Reference files retain the original `micro`, `full`, `library`
+and `dsl` kinds. The workflow maps each kind to its group when it writes
+report points.
+The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
+points across 1,276 jobs in five matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
-| Full | 34 | 110 | 2,039 | 454,469 |
-| Library | 13 | 121 | 2,209 | 2,409 |
-| GPU DSL | 13 | 216 | 2,692 | 3,220 |
+| Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocBLAS](../../../amd/benchmarks/rocblas/README.md),
@@ -303,18 +304,31 @@ Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocPRIM](../../../amd/benchmarks/rocprim/README.md),
 [rocSPARSE](../../../amd/benchmarks/rocsparse/README.md),
 [AITER RMSNorm](../../../amd/benchmarks/aiter/rmsnorm/README.md),
-[other AITER workloads](../../../amd/benchmarks/aiter/README.md) and
-[Tier 4 DSL](../../../amd/benchmarks/tier4/README.md) series
+[other AITER workloads](../../../amd/benchmarks/aiter/README.md),
+[Tier 4 DSL](../../../amd/benchmarks/tier4/README.md) and
+[Tier 5 inference](../../../amd/benchmarks/tier5/README.md) series
 has one 5.5-hour job. Only these jobs fetch the corresponding pinned gfx942 code objects.
 Dispatch matching uses the complete kernel name and launch geometry. For
 the report's 200-byte kernel field, names above that limit use a UTF-8
 prefix of up to 134 bytes, two dots and the SHA-256 digest of the full name.
 
+The Tier 5 reference contributes 168 TinyStories cases and 96 SmolLM2 cases
+to Full, with 408,812 measured dispatches. Its 96 dedicated jobs vary model
+size at fixed precision, batch and prompt length. CI downloads the pinned
+v2 archive of plans, gfx942 objects and expected outputs. Each job prepares
+only its selected inputs from upstream checkpoints using the pinned GPU
+Benchmarks helper in a separate Python virtual environment. Dispatches are
+paired in launch order because adjacent profiler start timestamps can be
+inverted. A timed-out inference case keeps the timings of its matching
+prefix and marks every point as timed out. Unfinished dispatches have null
+simulator values.
+
 The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
 full). Specialized microbenchmark collections, including the CU issue and
-loop-head layout sweeps, declare `micro` directly. All groups are declared even for a single benchmark.
-For a micro, library or DSL preview, select its group to see the summary.
+loop-head layout sweeps, declare `micro` directly. Even a single-benchmark
+preview declares both groups. For a Tier 1 preview, select Micro benchmarks
+to see its summary.
 
 The workflow concatenates the sources of the selected baseline in
 `REFERENCES` order. Series IDs are their positions in that list. The release

@@ -53,23 +53,22 @@ func fp8ToFloat32(x byte) float32 {
 	return math.Float32frombits(uint32(x&0x80)<<24 | (uint32(x&127)+119*8)<<20)
 }
 
-func matrixInput(op insts.Opcode, x uint64, j int) float32 {
+func matrixInput(op insts.Opcode, x uint64, j int) matrixElement {
 	switch op {
 	case 964, 965:
-		return math.Float32frombits(uint32(x))
+		return matrixElement{value: math.Float32frombits(uint32(x))}
 	case 992, 993:
-		return math.Float32frombits(uint32(x>>(16*j)) << 16)
+		return splitElement(math.Float32frombits(uint32(x>>(16*j))<<16), -126)
 	case 1011, 1015:
-		return fp8ToFloat32(byte(x >> (8 * j)))
+		return splitElement(fp8ToFloat32(byte(x>>(8*j))), -7)
 	default:
-		return float16ToFloat32(uint16(x >> (16 * j)))
+		return splitElement(float16ToFloat32(uint16(x>>(16*j))), -14)
 	}
 }
 
 // A and B supply adjacent K elements for a row and column respectively.
 // Outputs are interleaved groups of four rows, with a stride of eight
-// between groups on 32x32 tiles. Accumulate in FP32 without modeling
-// hardware-internal reduction rounding.
+// between groups on 32x32 tiles.
 func runMFMA(state emu.InstEmuState) {
 	inst := state.Inst()
 	checkAccumulator(state, inst.Src0)
@@ -79,7 +78,7 @@ func runMFMA(state emu.InstEmuState) {
 	dst := inst.Dst
 	checkAccumulator(state, dst)
 	side, packed := matrixShape(inst.Opcode)
-	var a, b [32][32]float32
+	var a, b [32][32]matrixElement
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) == 0 {
 			continue
@@ -104,8 +103,13 @@ func runMFMA(state emu.InstEmuState) {
 		for j := range dst.RegCount {
 			row, col := lane/side*4+j%4+j/4*8, lane%side
 			sum := math.Float32frombits(binary.LittleEndian.Uint32(sums[4*j:]))
-			for k := range 64 / side * packed {
-				sum += a[row][k] * b[col][k]
+			n := 64 / side * packed
+			if packed == 1 {
+				for k := range n {
+					sum += a[row][k].value * b[col][k].value
+				}
+			} else {
+				sum = matrixDot(a[row][:n], b[col][:n], sum, packed == 8)
 			}
 			binary.LittleEndian.PutUint32(result[4*j:], math.Float32bits(sum))
 		}

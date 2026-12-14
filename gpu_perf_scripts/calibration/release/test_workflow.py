@@ -43,6 +43,7 @@ from workflow import (
     queued_progress,
     read_reference,
     reference_paths,
+    report_group,
     run_key,
     run_series,
     series_ids,
@@ -88,9 +89,17 @@ class PointTest(unittest.TestCase):
         self.assertEqual(unmatched["statuses"]["mgpusim"]["state"], "unsupported")
         self.assertNotIn("symbol", unmatched["statuses"]["mgpusim"])
 
-    def test_the_group_of_a_point_is_the_kind_of_its_series(self):
-        for kind in ("micro", "full"):
-            self.assertEqual(point_for({**SERIES, "kind": kind}, [SIMULATED])["group"], kind)
+    def test_only_tier_one_points_are_micro(self):
+        for kind in ("micro", "full", "library", "dsl"):
+            row = {**SERIES, "kind": kind}
+            expected = "micro" if kind == "micro" else "full"
+            self.assertEqual(point_for(row, [SIMULATED])["group"], expected)
+            skipped = {"status": "unsupported", "reason": SERIES_BUDGET_SKIP_REASON}
+            point, = case_points(row, row["cases"][0], skipped)
+            self.assertEqual(point["group"], expected)
+            self.assertEqual(row["kind"], kind)
+        with self.assertRaisesRegex(ValueError, "example has kind 'other'"):
+            point_for({**SERIES, "kind": "other"}, [SIMULATED])
 
     def test_case_parameters_are_added_to_those_of_the_series(self):
         cases = [
@@ -362,6 +371,17 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(len(benchmarks["full"]), 34)
         self.assertEqual(series, {"micro": 10887, "full": 110})
         self.assertEqual(points, {"micro": 46003, "full": 454469})
+
+    def test_default_report_covers_all_five_tiers_in_two_groups(self):
+        rows = read_reference(REFERENCES)["series"]
+        self.assertEqual(Counter(row["kind"] for row in rows),
+                         {"micro": 12625, "full": 206, "library": 121, "dsl": 216})
+        for group, expected in (("micro", (32, 12625, 53132, 57180)), ("full", (62, 543, 7204, 868910))):
+            selected = [row for row in rows if report_group(row) == group]
+            benchmarks = {row["benchmark"] for row in selected}
+            cases = [case for row in selected for case in row["cases"]]
+            launches = sum(len(case["launches"]) for case in cases)
+            self.assertEqual((len(benchmarks), len(selected), len(cases), launches), expected)
 
     def test_checked_in_references_declare_consistent_hardware_series(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
@@ -722,8 +742,6 @@ class RunTest(unittest.TestCase):
         self.assertEqual(report["groups"], {
             "micro": {"name": "Micro benchmarks"},
             "full": {"name": "Full benchmarks", "headline": True},
-            "library": {"name": "Library benchmarks"},
-            "dsl": {"name": "GPU DSL benchmarks"},
         })
         self.assertEqual(list(benchmarks), ["micro_example"])
 

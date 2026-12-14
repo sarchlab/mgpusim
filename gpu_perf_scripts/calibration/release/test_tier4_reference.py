@@ -46,6 +46,7 @@ class Tier4Test(unittest.TestCase):
                 sim = [[symbols[k.split("(", 1)[0]], *dims, 123] for k, *dims, duration in c["launches"]]
                 points = case_points(row, c, dict(status="complete", launches=sim))
                 for point, launch in zip(points, c["launches"], strict=True):
+                    self.assertEqual(point["group"], "full")
                     self.assertGreater(launch[-1], 0)
                     self.assertEqual(point["values"], {"mi300x": launch[-1], "mgpusim": 123})
         self.assertCountEqual(selected, range(len(cases)))

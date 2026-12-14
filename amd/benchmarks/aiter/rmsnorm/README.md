@@ -52,7 +52,7 @@ kernel traces per configuration, with both GFX limits set to 1680 MHz.
 The vector-add clock warmer is excluded from the measured dispatch and
 the simulation. The host recreates tensor contents without replaying
 the hardware cache state left by warmup. The default release schedules
-one 5.5-hour job per series in the library group.
+one 5.5-hour job per series in the Full benchmarks group.
 
 To rebuild the reference, combine the paired collector's validated
 dispatch JSONL files into `measurements.jsonl` and run:

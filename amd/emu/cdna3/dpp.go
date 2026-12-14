@@ -63,6 +63,8 @@ func runRowDPP(state emu.InstEmuState) {
 			switch inst.Opcode {
 			case 52:
 				value = uint64(uint32(value) + uint32(b))
+			case 12: // v_min_i32
+				value = uint64(uint32(min(int32(value), int32(b))))
 			case 20:
 				value |= b
 			case 1:

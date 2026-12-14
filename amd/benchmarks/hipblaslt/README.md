@@ -119,7 +119,7 @@ The independent library reference is
 Its 56 jobs have the standard 19,800-second limit per series. Only hipBLASLt
 jobs download the [pinned ROCm 10.2 archive](https://github.com/sarchlab/gpu_benchmarks/releases/tag/tier3-kernels-v1)
 and verify its SHA-256 before extracting and checking all 22 code objects.
-The calibration report lists these measurements under Library benchmarks.
+The calibration report lists these measurements under Full benchmarks.
 To check the plan,
 run `python3 -m unittest test_hipblaslt_reference` from that directory
 in the calibration environment.

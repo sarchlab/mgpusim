@@ -13,14 +13,14 @@ import (
 )
 
 func applyF32Modifier(val uint64, srcIdx int, inst *insts.Inst) uint64 {
-	f := math.Float32frombits(uint32(val))
+	x := uint32(val)
 	if inst.Abs&(1<<uint(srcIdx)) != 0 {
-		f = float32(math.Abs(float64(f)))
+		x &^= 1 << 31
 	}
 	if inst.Neg&(1<<uint(srcIdx)) != 0 {
-		f = -f
+		x ^= 1 << 31
 	}
-	return uint64(math.Float32bits(f))
+	return uint64(x)
 }
 
 func applyF64Modifier(val uint64, srcIdx int, inst *insts.Inst) uint64 {
@@ -111,7 +111,7 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVCmpLgU32VOP3a(state)
 	case 206, 222: // v_cmp[x]_ge_u32
 		u.runVCmpGeU32VOP3a(state)
-	case 225, 233, 237:
+	case 225, 233, 234, 237:
 		u.runVCmp64VOP3a(state)
 	case 256:
 		u.runVCNDMASKB32VOP3a(state)
@@ -122,7 +122,7 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	case 261:
 		u.runVMULF32VOP3a(state)
 	case 264:
-		u.runVMULU32U24(state)
+		u.runNarrowUnsigned(state)
 	case 273:
 		u.runVASHRREVI32(state)
 	case 267:
@@ -161,6 +161,15 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVFMAF32(state)
 	case 460:
 		u.runVFMAF64(state)
+	case 462: // v_alignbit_b32
+		for active := state.EXEC(); active != 0; active &= active - 1 {
+			lane := bits.TrailingZeros64(active)
+			hi := state.ReadOperand(inst.Src0, lane)
+			lo := uint32(state.ReadOperand(inst.Src1, lane))
+			shift := state.ReadOperand(inst.Src2, lane) & 31
+			value := uint32((hi<<32 | uint64(lo)) >> shift)
+			state.WriteOperand(inst.Dst, lane, uint64(value))
+		}
 	case 464:
 		u.runVMIN3F32(state)
 	case 465:
@@ -916,6 +925,8 @@ func (u *ALU) runVCmp64VOP3a(state emu.InstEmuState) {
 		match := src0 < src1
 		if inst.Opcode == 225 {
 			match = int64(src0) < int64(src1)
+		} else if inst.Opcode == 234 {
+			match = src0 == src1
 		} else if inst.Opcode == 237 {
 			match = src0 != src1
 		}
@@ -937,9 +948,9 @@ func (u *ALU) runVCNDMASKB32VOP3a(state emu.InstEmuState) {
 		src1 := state.ReadOperand(inst.Src1, i)
 		src2 := state.ReadOperand(inst.Src2, i)
 		if (src2 & (1 << uint(i))) > 0 {
-			state.WriteOperand(inst.Dst, i, src1)
+			state.WriteOperand(inst.Dst, i, applyF32Modifier(src1, 1, inst))
 		} else {
-			state.WriteOperand(inst.Dst, i, src0)
+			state.WriteOperand(inst.Dst, i, applyF32Modifier(src0, 0, inst))
 		}
 	}
 }
@@ -1218,15 +1229,16 @@ func (u *ALU) runMixedF16(state emu.InstEmuState) {
 		a := mixedF16Input(state, lane, 0, inst.Src0)
 		b := mixedF16Input(state, lane, 1, inst.Src1)
 		c := mixedF16Input(state, lane, 2, inst.Src2)
-		sum := bitops.FMAF32(a, b, c)
 		if inst.Opcode == 928 {
+			sum := bitops.FMAF32(a, b, c)
 			if inst.Clamp {
 				sum = max(0, min(1, sum))
 			}
 			state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(sum)))
 			continue
 		}
-		converted := float32ToFloat16(sum)
+		// MIXLO and MIXHI round the fused result directly to the destination half.
+		converted := bitops.FMAF16(a, b, c)
 		result := clampF16(converted, inst.Clamp)
 		dst := uint32(state.ReadOperand(inst.Dst, lane)) &^ (uint32(0xffff) << shift)
 		state.WriteOperand(inst.Dst, lane, uint64(dst|uint32(result)<<shift))

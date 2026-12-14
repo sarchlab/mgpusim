@@ -27,7 +27,22 @@ func float32ToFP8(f float32) byte {
 	return sign | byte(rounded-(127-8)*8)
 }
 
+type overflowMode interface {
+	FP16OverflowClamp() bool
+	SetFP16OverflowClamp(bool)
+}
+
 func runPackFP8(state emu.InstEmuState) {
+	mode, ok := state.(overflowMode)
+	clamp := ok && mode.FP16OverflowClamp()
+	pack := func(bits uint64) uint64 {
+		f := math.Float32frombits(uint32(bits))
+		// MI300 ISA §7.2: clamp signed infinities and overflow, preserving NaN.
+		if clamp {
+			f = min(max(f, -240), 240)
+		}
+		return uint64(float32ToFP8(f))
+	}
 	inst := state.Inst()
 	shift := uint(inst.OpSel&8) * 2
 	for lane := range 64 {
@@ -36,8 +51,7 @@ func runPackFP8(state emu.InstEmuState) {
 		}
 		x := applyF32Modifier(state.ReadOperand(inst.Src0, lane), 0, inst)
 		y := applyF32Modifier(state.ReadOperand(inst.Src1, lane), 1, inst)
-		pair := uint64(float32ToFP8(math.Float32frombits(uint32(x)))) |
-			uint64(float32ToFP8(math.Float32frombits(uint32(y))))<<8
+		pair := pack(x) | pack(y)<<8
 		old := state.ReadOperand(inst.Dst, lane)
 		state.WriteOperand(inst.Dst, lane, (old&^(0xffff<<shift))|pair<<shift)
 	}

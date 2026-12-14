@@ -886,6 +886,23 @@ func (d *Disassembler) decodeSOP1(inst *Inst, buf []byte) error {
 
 func (d *Disassembler) decodeSOPK(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
+	if d.IsCDNA3 && inst.Opcode == 20 {
+		// S_SETREG_IMM32_B32 has a second dword and no SGPR destination.
+		// Only HW_REG_MODE.FP16_OVFL, used by the FP8 packer, is modeled.
+		inst.ByteSize = 8
+		if len(buf) < inst.ByteSize {
+			return errors.New("incomplete s_setreg_imm32_b32")
+		}
+		value := binary.LittleEndian.Uint32(buf[4:])
+		if bytes != 0xba0005c1 || value > 1 {
+			return &UnsupportedInstError{
+				ByteSize: inst.ByteSize,
+				Reason:   fmt.Sprintf("unsupported s_setreg_imm32_b32 %#x, %#x", bytes, value),
+			}
+		}
+		inst.Src0 = NewIntOperand(0, int64(value))
+		return nil
+	}
 	inst.SImm16 = NewIntOperand(0, int64(extractBits(bytes, 0, 15)))
 	inst.Dst, _ = getOperand(uint16(extractBits(bytes, 16, 22)))
 	return nil
