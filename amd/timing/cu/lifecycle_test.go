@@ -479,3 +479,54 @@ func TestCoherentDecrementWaitsForWriteback(t *testing.T) {
 		t.Fatal("wave did not resume after s_waitcnt")
 	}
 }
+
+func TestGlobalAddHoldsBothCountersAcrossEarlyResponse(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	op := lifecycleInstruction(t, c, []byte{0, 0x80, 9, 0xdd, 2, 3, 12, 2})
+	w.setTestInst(op)
+	w.SetEXEC(5)
+	c.beginInstruction(w, w.InstID())
+	port := c.comp.Ports.CoherentScalar[0]
+	for idx, lane := range []int{0, 2} {
+		if !c.issueGlobalLane(w) {
+			t.Fatal("issue", lane)
+		}
+		req, ok := port.RetrieveOutgoing()
+		if !ok || req.Payload.(scalaratomic.Request).Op != scalaratomic.Add {
+			t.Fatal("missing atomic")
+		}
+		port.Deliver(messaging.Msg{ID: c.comp.NewID(), RspTo: req.ID, Payload: scalaratomic.Response{Value: uint32(9 + idx)}})
+		if !c.processInput() || w.ReadOperand(op.Dst, lane) != uint64(9+idx) {
+			t.Fatal("wrong return lane")
+		}
+		if w.execution().OutstandingVectorMemAccess != 1-idx || w.execution().OutstandingScalarMemAccess != 1-idx {
+			t.Fatal("wait counters", idx)
+		}
+	}
+}
+
+func TestOrderedGlobalSelection(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	for _, opcode := range []byte{0x54, 0x74} {
+		for _, sc := range []byte{0xdc, 0xde} {
+			inst := lifecycleInstruction(t, c, []byte{0, 0x80, opcode, sc, 12, 4, 0x7f, 8})
+			w.setTestInst(inst)
+			w.SetEXEC(3)
+			w.WriteOperand(inst.Addr, 0, 0)
+			w.WriteOperand(inst.Addr, 1, 8)
+			if c.orderedGlobal(w) != (sc == 0xde) {
+				t.Fatal("SC1 selection", opcode, sc)
+			}
+			w.WriteOperand(inst.Addr, 1, 12)
+			if c.orderedGlobal(w) {
+				t.Fatal("unaligned pair bypassed coalescer")
+			}
+		}
+	}
+}

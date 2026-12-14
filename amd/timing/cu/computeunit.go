@@ -481,7 +481,12 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	req := info.Req
 
 	wf := cu.wave(info.WF)
-	if info.Register != insts.InvalidRegType {
+	if info.VectorLane != 0 {
+		if i := cu.instruction(info.Inst); i.Opcode != 29 && i.Dst != nil {
+			r := rsp.Payload.(scalaratomic.Response)
+			wf.WriteOperand(i.Dst, info.VectorLane-1, uint64(r.Value)|uint64(r.High)<<32)
+		}
+	} else if info.Register != insts.InvalidRegType {
 		var data []byte
 		switch r := rsp.Payload.(type) {
 		case memprotocol.DataReadyRsp:
@@ -510,7 +515,12 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	// responses overwrite them.
 	if !cu.hasInFlightScalarMemFor(info.Inst) {
 		wf.execution().OutstandingScalarMemAccess--
-		cu.markInstDataReturned(info.Inst, "smem")
+		if info.VectorLane != 0 {
+			wf.execution().OutstandingVectorMemAccess--
+			cu.markInstDataReturned(info.Inst, "vmem")
+		} else {
+			cu.markInstDataReturned(info.Inst, "smem")
+		}
 		cu.completeInstruction(wf, info.Inst)
 	}
 }
@@ -543,6 +553,9 @@ func (cu *ComputeUnit) hasInFlightVectorMemFor(inst uint64) bool {
 // hasInFlightScalarMemFor reports whether any scalar-memory access for the given
 // instruction is still in flight.
 func (cu *ComputeUnit) hasInFlightScalarMemFor(inst uint64) bool {
+	if cu.comp.State.CoherentIssue.Inst == inst {
+		return true
+	}
 	for _, info := range cu.comp.State.Scalar {
 		if info.Inst == inst {
 			return true

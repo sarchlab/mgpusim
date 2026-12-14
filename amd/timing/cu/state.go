@@ -48,10 +48,11 @@ type FetchState struct {
 	Prefetch bool
 }
 type ScalarAccessState struct {
-	Req      messaging.Msg
-	WF       waveHandle
-	Inst     uint64
-	Register insts.RegType
+	Req        messaging.Msg
+	WF         waveHandle
+	Inst       uint64
+	Register   insts.RegType
+	VectorLane int // lane + 1 for coherent vector accesses; zero for scalar requests
 }
 type LaneState struct {
 	Lane     int

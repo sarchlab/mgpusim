@@ -46,7 +46,7 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
-	// CoherentScalar targets the device-wide scalar dword path when present.
+	// CoherentScalar targets the shared device-wide coherent memory path when present.
 	CoherentScalar messaging.RemotePort `json:"coherent_scalar,omitempty"`
 	// StoreDataTarget is the paired vector AT on the optional store-data link.
 	StoreDataTarget messaging.RemotePort `json:"store_data_target,omitempty"`
@@ -231,6 +231,7 @@ type State struct {
 	Pools                                     [][]waveHandle
 	InstFetch                                 []FetchState
 	Scalar                                    []ScalarAccessState
+	CoherentIssue                             struct{ Inst, Remaining uint64 }
 	Vector                                    []VectorAccessState
 	WFTimes                                   map[uint64]timing.VTimeInPicoSec
 	SRegisters                                []byte
