@@ -249,10 +249,13 @@ def timestamp():
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def simulated_launches(path):
+def simulated_launches(path, *, recover=False):
     if not path.is_file():
         return []
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    # A process killed during commit can leave a hot rollback journal.
+    # Allow SQLite to recover the last committed prefix in the job's own DB.
+    mode = "rw" if recover else "ro"
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode, uri=True)) as db:
         locations = db.execute(
             "SELECT DISTINCT Location FROM mgpusim_kernel_dispatches"
         ).fetchall()
@@ -278,10 +281,16 @@ def run_case(binary, case, directory, remaining):
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return {
+            result = {
                 "status": "timeout",
                 "reason": "Series budget expired during this configuration.",
             }
+            if "-flush-kernel-dispatches" in case["args"]:
+                try:
+                    result["launches"] = simulated_launches(directory / "timing.sqlite3", recover=True)
+                except sqlite3.Error:
+                    result["launches"] = []
+            return result
         try:
             launches = simulated_launches(directory / "timing.sqlite3")
         except sqlite3.Error:
@@ -432,7 +441,7 @@ def queued_progress(series_list):
     }
 
 
-def paired_timings(bench, hardware, simulated, demangled, setup=()):
+def paired_timings(bench, hardware, simulated, demangled, setup=(), *, prefix=False):
     # Hardware times only the second dispatch. A vector trace containing
     # just the primer is indistinguishable from one containing just the chase.
     paired = [None] * len(hardware)
@@ -458,7 +467,7 @@ def paired_timings(bench, hardware, simulated, demangled, setup=()):
         simulated = simulated[1:]
     elif bench == "pointer_chasing_vector":
         return paired
-    if len(simulated) == len(hardware):
+    if len(simulated) == len(hardware) or prefix:
         for index, (real, sim) in enumerate(zip(hardware, simulated)):
             if (
                 same_dispatch(real, sim, demangled, benchmark=bench)
@@ -466,6 +475,9 @@ def paired_timings(bench, hardware, simulated, demangled, setup=()):
                 and sim[-1] > 0
             ):
                 paired[index] = sim[-1]
+            elif prefix:
+                # Never resynchronize after a missing or mismatched dispatch.
+                break
     return paired
 
 
@@ -497,10 +509,13 @@ def case_points(series, case, result):
         names = {row[0]: series["kernel_symbols"].get(row[0], "") for row in simulated}
     else:
         names = kernel_names(simulated)
-    paired = paired_timings(bench, hardware, simulated, names, case.get("setup_launches", ()))
+    incremental = "-flush-kernel-dispatches" in case.get("args", ())
+    paired = paired_timings(bench, hardware, simulated, names, case.get("setup_launches", ()),
+                            prefix=incremental and state == "timeout")
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
-    if bench == "empty_kernel" and "launch_sequence" in fixed and any(value is None for value in paired):
+    ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
+    if ordered and any(value is None for value in paired):
         paired = [None] * len(hardware)
     points = []
     # Each point is one dispatch: the k-th call of its kernel in this case.
