@@ -1,6 +1,7 @@
 package cdna3
 
 import (
+	"encoding/binary"
 	"log"
 
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
@@ -19,6 +20,19 @@ func (u *ALU) runSMEM(state emu.InstEmuState) {
 		u.runSLOADDWORDX8(state)
 	case 4:
 		u.runSLOADDWORDX16(state)
+	case 16, 140:
+		address := state.ReadOperand(inst.Base, 0) + state.ReadOperand(inst.Offset, 0)
+		value := uint32(state.ReadOperand(inst.Data, 0))
+		if inst.Opcode == 140 {
+			old := binary.LittleEndian.Uint32(u.storageAccessor.Read(state.PID(), address, 4))
+			if old != 0 && old <= value {
+				value = old - 1
+			}
+			if inst.GlobalLevelCoherent {
+				state.WriteOperand(inst.Data, 0, uint64(old))
+			}
+		}
+		u.storageAccessor.Write(state.PID(), address, binary.LittleEndian.AppendUint32(nil, value))
 	default:
 		log.Panicf("Opcode %d for SMEM format is not implemented", inst.Opcode)
 	}
@@ -78,7 +92,7 @@ func (u *ALU) runSLOADDWORDX16(state emu.InstEmuState) {
 func (u *ALU) runSOPP(state emu.InstEmuState) {
 	inst := state.Inst()
 	switch inst.Opcode {
-	case 0: // S_NOP
+	case 0, 14: // S_NOP, S_SLEEP
 		// Do nothing
 	case 2: // S_CBRANCH
 		u.runSCBRANCH(state)

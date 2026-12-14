@@ -142,7 +142,7 @@ func TestConventionalVectorLineGeometry(t *testing.T) {
 		}
 		lineBytes := 1 << log2
 		txns, zeros := unit.coalescer.generateMemTransactions(w)
-		if zeros != 0 || len(txns) != 256/lineBytes {
+		if zeros != (zeroWords{}) || len(txns) != 256/lineBytes {
 			t.Fatalf("%d B lines: %d dword requests", lineBytes, len(txns))
 		}
 		for i, txn := range txns {
@@ -158,7 +158,7 @@ func TestConventionalVectorLineGeometry(t *testing.T) {
 		w.emulation().WriteOperand(w.Inst().Addr, 0, 127)
 		w.emulation().WriteOperand(w.Inst().Addr, 1, 128)
 		txns, zeros = unit.coalescer.generateMemTransactions(w)
-		if zeros != 0 || len(txns) != 2 || txns[0].Read.Payload.(memprotocol.ReadReq).Address != uint64(128-lineBytes) ||
+		if zeros != (zeroWords{}) || len(txns) != 2 || txns[0].Read.Payload.(memprotocol.ReadReq).Address != uint64(128-lineBytes) ||
 			txns[1].Read.Payload.(memprotocol.ReadReq).Address != 128 {
 			t.Fatalf("%d B lines: incorrect requests at byte 127/128: %+v", lineBytes, txns)
 		}

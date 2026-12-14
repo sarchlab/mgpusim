@@ -19,7 +19,7 @@ import (
 // leaves MaxBusy stale and is not ticked.
 type Scoreboard struct {
 	AccumulatorOffset int      // first physical AGPR in the unified VGPR file
-	VGPRBusyUntil     [256]int // cycle counter for each VGPR
+	VGPRBusyUntil     [512]int // cycle counter for each VGPR
 	SGPRBusyUntil     [102]int // cycle counter for each SGPR
 	SCCBusyUntil      int
 	VCCBusyUntil      int
@@ -112,7 +112,7 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 		if op.Accumulator {
 			base += s.AccumulatorOffset
 		}
-		for i := 0; i < regCount && base+i < 256; i++ {
+		for i := 0; i < regCount && reg.RegIndex()+i < 256; i++ {
 			s.raise(&s.VGPRBusyUntil[base+i], latency)
 		}
 		return
@@ -168,7 +168,7 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 		if op.Accumulator {
 			base += s.AccumulatorOffset
 		}
-		for i := 0; i < regCount && base+i < 256; i++ {
+		for i := 0; i < regCount && reg.RegIndex()+i < 256; i++ {
 			if s.VGPRBusyUntil[base+i] > 0 {
 				return true
 			}
@@ -205,7 +205,7 @@ func (s *Scoreboard) AnyBusy() bool {
 
 // Clear resets all counters to 0.
 func (s *Scoreboard) Clear() {
-	s.VGPRBusyUntil = [256]int{}
+	s.VGPRBusyUntil = [512]int{}
 	s.SGPRBusyUntil = [102]int{}
 	s.SCCBusyUntil = 0
 	s.VCCBusyUntil = 0

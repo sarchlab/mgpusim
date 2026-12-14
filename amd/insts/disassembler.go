@@ -552,7 +552,7 @@ func (d *Disassembler) decodeSMEM(inst *Inst, buf []byte) error {
 	}
 
 	switch inst.Opcode {
-	case 0:
+	case 0, 16, 140:
 		inst.Data.RegCount = 1
 	case 1, 9, 17, 25:
 		inst.Data.RegCount = 2
@@ -699,7 +699,8 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	bytesLo := binary.LittleEndian.Uint32(buf)
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
-	if inst.Opcode == 984 || inst.Opcode == 985 || inst.Opcode == 973 {
+	switch inst.Opcode {
+	case 965, 972, 973, 984, 985, 992, 993, 1011:
 		return decodeMatrix(inst, bytesLo, bytesHi)
 	}
 	bits := int(extractBits(bytesLo, 0, 7))

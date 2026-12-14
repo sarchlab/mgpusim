@@ -96,7 +96,7 @@ func TestGFX942RejectUnsupportedForms(t *testing.T) {
 		lo, hi uint32
 	}{
 		{"MFMA BLGP", 0xd3cd8000, 0x24020d0e},
-		{"MFMA VGPR destination", 0xd3cd0000, 0x04020d0e},
+		{"MFMA VGPR overflow", 0xd3cd00fd, 0x04020d0e},
 		{"ACCVGPR read constant", 0xd3d8400c, 0x18000080},
 		{"SDWA half source", 0x7e1014f9, 0x00041408},
 		{"D16 indexed", 0xe0902000, 0x80030401},

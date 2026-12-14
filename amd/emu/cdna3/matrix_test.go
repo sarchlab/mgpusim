@@ -195,3 +195,90 @@ func TestGFX942Epilogue(t *testing.T) {
 		t.Fatal("FMAC")
 	}
 }
+
+func TestGFX942MatrixFormats(t *testing.T) {
+	for _, tc := range []struct {
+		lo    uint32
+		input uint64
+		width int
+		want  float32
+	}{
+		{0xd3cd0000, 0x3c003c003c003c00, 4, 16},
+		{0xd3e10000, 0x3f803f803f803f80, 4, 16},
+		{0xd3c50000, 0x3f800000, 4, 4},
+		{0xd3f30000, 0x4040404040404040, 4, 32},
+		{0xd3cc8000, 0x3c003c003c003c00, 16, 8},
+		{0xd3e08000, 0x3f803f803f803f80, 16, 8},
+	} {
+		w := newMatrixWave()
+		co := w.CodeObject
+		co.ComputePgmRsrc3, co.WIVgprCount = 62, 272
+		w.Wavefront = emu.NewWavefront(&kernels.Wavefront{CodeObject: co})
+		w.SetEXEC(^uint64(0))
+		for lane := range 64 {
+			w.WriteOperand(insts.NewVRegOperand(0, 14, 2), lane, tc.input)
+			w.WriteOperand(insts.NewVRegOperand(0, 6, 2), lane, tc.input)
+		}
+		w.run(t, tc.lo, 0x04020d0e)
+		base := 0
+		if tc.width == 16 {
+			base = 252
+		}
+		for lane := range 64 {
+			for j := range tc.width {
+				if got := math.Float32frombits(w.VRegValue(lane, base+j)); got != tc.want {
+					t.Fatalf("opcode %#x lane %d word %d got %g", tc.lo, lane, j, got)
+				}
+			}
+		}
+	}
+	if fp8ToFloat32(1) != 0x1p-10 || fp8ToFloat32(0xff) != -240 || !math.IsNaN(float64(fp8ToFloat32(0x80))) {
+		t.Fatal("FNUZ special values")
+	}
+}
+
+func TestGFX942BPermute(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(7)
+	for lane, src := range []int{1, 0, 3, 0} {
+		w.WriteOperand(insts.NewVRegOperand(0, 0, 1), lane, uint64(src*4+192))
+		w.WriteOperand(insts.NewVRegOperand(0, 7, 1), lane, uint64(10+lane))
+	}
+	w.run(t, 0xd87e0040, 0x07000700)
+	for lane, want := range []uint32{11, 10, 0, 13} {
+		if w.VRegValue(lane, 7) != want {
+			t.Fatalf("lane %d", lane)
+		}
+	}
+}
+
+func TestGFX942ComponentBounds(t *testing.T) {
+	w := newMatrixWave()
+	mem := halfwordMemory{1, 2, 3, 4, 5, 6, 7, 8}
+	w.alu = NewALU(&mem)
+	w.SetEXEC(1)
+	w.WriteOperand(insts.NewSRegOperand(0, 14, 1), 0, 4)
+	w.run(t, 0xe0541000, 0x80030401)
+	if w.VRegValue(0, 4) != 0x04030201 || w.VRegValue(0, 5) != 0 {
+		t.Fatal("partial read")
+	}
+	w.WriteOperand(insts.NewVRegOperand(0, 4, 2), 0, 0xffffffffffffffff)
+	w.run(t, 0xe0741000, 0x80030401)
+	if mem != (halfwordMemory{255, 255, 255, 255, 5, 6, 7, 8}) {
+		t.Fatalf("partial store %x", mem)
+	}
+}
+
+func TestGFX942AtomicDec(t *testing.T) {
+	w := newMatrixWave()
+	mem := halfwordMemory{}
+	w.alu = NewALU(&mem)
+	for _, tc := range []struct{ old, want uint32 }{{0, 3}, {5, 3}, {3, 2}, {1, 0}} {
+		binary.LittleEndian.PutUint32(mem[:], tc.old)
+		w.WriteOperand(insts.NewSRegOperand(0, 40, 1), 0, 3)
+		w.run(t, 0xc2330a22, 0)
+		if w.SRegValue(40) != tc.old || binary.LittleEndian.Uint32(mem[:]) != tc.want {
+			t.Fatal(tc)
+		}
+	}
+}

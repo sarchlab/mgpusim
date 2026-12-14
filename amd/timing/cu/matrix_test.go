@@ -47,6 +47,9 @@ func TestTextureBufferOffen(t *testing.T) {
 		code byte
 		want []uint32
 	}{
+		{0x80, []uint32{0x7c}},
+		{0x84, []uint32{0x7c0000}},
+		{0x54, []uint32{0x7f7e7d7c, 0x83828180}},
 		{0x90, []uint32{0x7d7c}},
 		{0x94, []uint32{0x7d7c0000}},
 		{0x5c, []uint32{0x7f7e7d7c, 0x83828180, 0x87868584, 0x8b8a8988}},
@@ -124,5 +127,27 @@ func TestBufferStoreOffen(t *testing.T) {
 				t.Fatalf("unexpected mask bit %d", j)
 			}
 		}
+	}
+}
+
+func TestAccumulatorAcrossPhysicalBoundary(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.RegisterScoreboard = true, true
+	cu, _ := checkpointCUAndSimulation(t, false, spec)
+	w := checkpointGroup(cu).waves()[0]
+	w.codeObject().Meta.ComputePgmRsrc3 = 62
+	w.codeObject().Meta.WIVgprCount = 272
+	cu.WfDispatcher.DispatchWf(w, protocol.WfDispatchLocation{})
+	d, err := cu.Decoder.Decode([]byte{0, 0x80, 0xcc, 0xd3, 0xe, 0xd, 2, 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.scoreboard().MarkBusy(d, 4)
+	v := insts.NewVRegOperand(0, 15, 1)
+	a := insts.NewVRegOperand(0, 15, 1)
+	a.Accumulator = true
+	w.WriteOperand(a, 0, 123)
+	if w.ReadOperand(v, 0) != 0 || w.ReadOperand(a, 0) != 123 || !w.scoreboard().HasHazard(&insts.Inst{Src0: a}) {
+		t.Fatal("missing or aliased physical word 267")
 	}
 }

@@ -162,7 +162,8 @@ type textureBatch struct {
 	ReadDepth      int  // on its last real read batch only
 	HandedOffAt    timing.VTimeInPicoSec
 	Last           bool
-	ZeroLanes      uint64 // local BUFFER bounds result; these lanes issue no memory requests
+	ZeroLanes      uint64 // lanes with at least one out-of-bounds BUFFER component
+	ZeroWords      zeroWords
 }
 
 // Every batch reserves a return record, including local bounds completions.
