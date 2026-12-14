@@ -21,11 +21,11 @@ func (b *Benchmark) loadExpected(p *plan) error {
 	}
 	n := p.Generated * p.Batch
 	if len(b.Expected.Tokens) != n || len(b.Expected.Maxima) != n {
-		return fmt.Errorf("case %d requires %d hardware tokens and maxima", p.ID, n)
+		return fmt.Errorf("case %d requires %d reference tokens and maxima", p.ID, n)
 	}
 	for _, id := range b.Expected.Tokens {
 		if id < 0 || int(id) >= p.Vocab {
-			return fmt.Errorf("hardware token %d outside vocabulary", id)
+			return fmt.Errorf("reference token %d outside vocabulary", id)
 		}
 	}
 	return nil
@@ -53,7 +53,7 @@ func (b *Benchmark) verify(raw []byte) error {
 		}
 		want, peak := b.Expected.Tokens[i], b.Expected.Maxima[i]
 		if token != want || math.Abs(score-peak) > tolerance*(1+math.Abs(peak)) {
-			return fmt.Errorf("step %d row %d: token %d score %g, hardware token %d score %g (simulated score %g)",
+			return fmt.Errorf("step %d row %d: token %d score %g, reference token %d score %g (simulated score %g)",
 				i/b.Batch, i%b.Batch, token, score, want, peak, librarydata.OutputValue(row[2*want:], dtype))
 		}
 	}

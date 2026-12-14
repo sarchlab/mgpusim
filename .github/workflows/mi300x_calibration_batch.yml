@@ -81,6 +81,31 @@ jobs:
           curl -fsSL --retry 3 -o "$image" "$url"
           echo "$digest  $image" | sha256sum --check
           echo "${SAMPLE^^}_HSACO=$image" >> "$GITHUB_ENV"
+      - name: Prepare the pinned Tier 5 plans and gfx942 images
+        id: tier5
+        if: contains(fromJSON('["tinystories_inference","smollm2_inference"]'), matrix.job.sample)
+        env:
+          SERIES: ${{ matrix.job.series }}
+        run: python3 gpu_perf_scripts/calibration/release/prepare_tier5.py "$SERIES"
+      - name: Check out the measured input preparation code
+        if: steps.tier5.outputs.revision != ''
+        uses: actions/checkout@v6
+        with:
+          repository: sarchlab/gpu_benchmarks
+          ref: ${{ steps.tier5.outputs.revision }}
+          path: gpu_benchmarks
+          sparse-checkout: tier5
+          persist-credentials: false
+      - name: Prepare only the inference weights and prompts for this series
+        if: steps.tier5.outputs.revision != ''
+        working-directory: gpu_benchmarks/tier5/llama_common
+        shell: bash
+        env:
+          IDS: ${{ steps.tier5.outputs.ids }}
+        run: |
+          python -m pip install -r requirements.txt
+          read -ra cases <<< "$IDS"
+          python weights.py --bundle "$TIER5_BUNDLE" --ids "${cases[@]}"
       - name: Build benchmark and run series
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}

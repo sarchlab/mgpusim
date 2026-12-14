@@ -149,9 +149,12 @@ func (p *plan) validateLaunches(sizes map[string]int) error {
 				return fmt.Errorf("dispatch %d: pointer outside %s", i, ptr.Buffer)
 			}
 		}
+		if len(used) == 0 && !p.startsStep(l) {
+			return fmt.Errorf("missing prompt or previous tokens at step %d", step)
+		}
 		if l.Op == "argmax" {
-			if !used["kv"] || !used["weights"] || !used["logits"] || !used["prompt"] && step == 0 ||
-				!used["tokens"] && step > 0 || !l.references("tokens") || !l.references("logits") {
+			if !used["kv"] || !used["weights"] || !used["logits"] ||
+				!l.references("tokens", 4*step*p.Batch) || !l.references("logits", 2*step*p.Batch*p.Vocab) {
 				return fmt.Errorf("missing inference dependency at step %d", step)
 			}
 			clear(used)
@@ -168,9 +171,19 @@ func (p *plan) validateLaunches(sizes map[string]int) error {
 	return nil
 }
 
-func (l launch) references(name string) bool {
+func (p *plan) startsStep(l launch) bool {
+	if l.Op != "embed" {
+		return false
+	}
+	if l.Step == 0 {
+		return l.references("prompt", 0)
+	}
+	return l.references("tokens", 4*(l.Step-1)*p.Batch)
+}
+
+func (l launch) references(name string, offset int) bool {
 	for _, ptr := range l.Pointers {
-		if ptr.Buffer == name {
+		if ptr.Buffer == name && ptr.Addend == uint64(offset) {
 			return true
 		}
 	}

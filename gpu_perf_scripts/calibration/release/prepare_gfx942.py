@@ -22,16 +22,20 @@ def release_url(sample):
     return f"{RELEASES}/{tier}-kernels-v1"
 
 
-def prepare(sample, folder, env):
-    expected = DIGESTS[sample]
-    archive = folder / f"{sample}-10.2-gfx942.tar.gz"
-    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", archive, f"{release_url(sample)}/{archive.name}"], check=True)
+def extract(folder, release, filename, expected):
+    archive = folder / filename
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", archive, f"{release}/{archive.name}"], check=True)
     with archive.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != expected:
             raise ValueError(f"Wrong SHA256 for {archive.name}")
     dest = folder / "gfx942"
     dest.mkdir()
     subprocess.run(["tar", "-xzf", archive, "-C", dest], check=True)
+    return dest
+
+
+def prepare(sample, folder, env):
+    dest = extract(folder, release_url(sample), f"{sample}-10.2-gfx942.tar.gz", DIGESTS[sample])
     with env.open("a") as file:
         print(f"{sample.upper()}_CATALOG={dest}", file=file)
 

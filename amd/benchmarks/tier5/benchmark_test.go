@@ -89,7 +89,7 @@ func fixtureStep(t *testing.T, step int, digest string) []launch {
 	}
 	kv, row := ref("kv", 0), ref("logits", 1024*step)
 	return []launch{
-		add("first", kv, ref("weights", 0), input),
+		add("embed", kv, ref("weights", 0), input),
 		add("second", row, kv, input),
 		add("argmax", ref("tokens", 4*step), row, ref("weights", 4)),
 	}
@@ -139,12 +139,14 @@ func TestHostExecution(t *testing.T) {
 
 func TestRejectBadPlan(t *testing.T) {
 	for name, mutate := range map[string]func(*plan){
-		"missing step":    func(p *plan) { p.Launches = p.Launches[:len(p.Launches)-1] },
-		"kv":              func(p *plan) { p.Buffers[2].Name = "scratch" },
-		"output":          func(p *plan) { p.Buffers[4].Bytes-- },
-		"geometry":        func(p *plan) { p.Launches[0].Grid[0]-- },
-		"outside":         func(p *plan) { p.Launches[0].Pointers[1].Addend = 8 },
-		"activation file": func(p *plan) { p.Buffers[4].File = "logits" },
+		"missing step":      func(p *plan) { p.Launches = p.Launches[:len(p.Launches)-1] },
+		"kv":                func(p *plan) { p.Buffers[2].Name = "scratch" },
+		"output":            func(p *plan) { p.Buffers[4].Bytes-- },
+		"geometry":          func(p *plan) { p.Launches[0].Grid[0]-- },
+		"outside":           func(p *plan) { p.Launches[0].Pointers[1].Addend = 8 },
+		"activation file":   func(p *plan) { p.Buffers[4].File = "logits" },
+		"wrong token step":  func(p *plan) { p.Launches[6].Pointers[2].Addend = 0 },
+		"wrong logits step": func(p *plan) { p.Launches[5].Pointers[1].Addend = 0 },
 		"no decode input": func(p *plan) {
 			p.Launches[3].Pointers[2].Buffer = "kv"
 			p.Launches[4].Pointers[2].Buffer = "kv"
@@ -166,8 +168,7 @@ func TestVerifyEveryLogitAndFirstMaximum(t *testing.T) {
 			Parameters: Parameters{Precision: precision, Batch: 1}, Vocab: 3, Tokens: []int32{1},
 			Expected: Expectation{Tokens: []int32{1}, Maxima: []float64{1}},
 		}}
-		one := byte(0x3f)
-		row := []byte{0, 0, 128, one, 128, one}
+		row := []byte{0, 0, 128, 0x3f, 128, 0x3f}
 		if precision == "fp16" {
 			row = []byte{0, 0, 0, 0x3c, 0, 0x3c}
 		}

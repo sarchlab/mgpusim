@@ -56,6 +56,10 @@ time.sleep(60)
         self.assertEqual([p["values"]["mgpusim"] for p in points], [110, 220, 330])
         self.assertTrue(all(p["statuses"]["mgpusim"]["state"] == "timeout" for p in points))
 
+    def test_extra_dispatch_cannot_create_a_program_sum(self):
+        result = dict(status="timeout", reason="expired", launches=SIM + SIM[:1])
+        self.assertTrue(all(p["values"]["mgpusim"] is None for p in case_points(SERIES, CASE, result)))
+
     def test_other_samples_still_require_all_dispatches(self):
         result = dict(status="timeout", reason="expired", launches=SIM[:1])
         points = case_points(SERIES, dict(CASE, args=[]), result)

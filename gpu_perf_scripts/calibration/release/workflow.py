@@ -467,7 +467,7 @@ def paired_timings(bench, hardware, simulated, demangled, setup=(), *, prefix=Fa
         simulated = simulated[1:]
     elif bench == "pointer_chasing_vector":
         return paired
-    if len(simulated) == len(hardware) or prefix:
+    if len(simulated) == len(hardware) or prefix and len(simulated) < len(hardware):
         for index, (real, sim) in enumerate(zip(hardware, simulated)):
             if (
                 same_dispatch(real, sim, demangled, benchmark=bench)
