@@ -5,7 +5,7 @@ by hipBLASLt. Functional and timing tests cover a subset of the pinned
 gfx942 selections, including the size-32 FP16 PV case and size-1 FP16
 projection with split-K, both NN with one batch and no epilogue. The
 catalog lists all 980 inputs independently of execution coverage. The
-default release calibration keeps these jobs disabled.
+default release calibration schedules each of the 56 series separately.
 
 ## Inputs and selection
 
@@ -108,13 +108,15 @@ It does not provide arbitrary physical alias detection, multi-GPU atomic
 ordering, or calibrated atomic throughput. S_SLEEP uses the upper bound
 of the documented delay interval.
 
-## Offline timing reference
+## Release calibration
 
 The independent library reference is
 `gpu_perf_scripts/calibration/release/mi300x-hipblaslt.json.gz`.
-Its 56 jobs have the standard 19,800-second limit per series. The
-`library` group is deliberately absent from the release workflow until
-release calibration is enabled for these jobs. To check the plan,
+Its 56 jobs have the standard 19,800-second limit per series. Only hipBLASLt
+jobs download the [pinned ROCm 10.2 archive](https://github.com/sarchlab/gpu_benchmarks/releases/tag/tier3-kernels-v1)
+and verify its SHA-256 before extracting and checking all 22 code objects.
+The calibration report lists these measurements under Library benchmarks.
+To check the plan,
 run `python3 -m unittest test_hipblaslt_reference` from that directory
 in the calibration environment.
 
@@ -132,7 +134,6 @@ python3 gpu_perf_scripts/calibration/release/build_hipblaslt_reference.py \
   --output /tmp/mi300x-hipblaslt.json.gz
 ```
 
-Run the independent planner checks before enabling the library group in
-the default release workflow. The host uses the same initialized operands
+The host uses the same initialized operands
 as hardware. The hardware-only vector-add clock warmer and profiler markers
 are excluded from the simulated workload.

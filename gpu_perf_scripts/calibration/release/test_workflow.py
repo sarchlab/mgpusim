@@ -708,7 +708,7 @@ class RunTest(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 run_key(tag, "123")
 
-    def test_a_run_of_one_benchmark_declares_both_groups(self):
+    def test_a_run_of_one_benchmark_declares_all_groups(self):
         micro = {**SERIES, "benchmark": "micro_example", "kind": "micro"}
         args = Namespace(benchmark="micro_example", tag="v1", run_id="1", version="v1",
                          revision="sha")
@@ -722,6 +722,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(report["groups"], {
             "micro": {"name": "Micro benchmarks"},
             "full": {"name": "Full benchmarks", "headline": True},
+            "library": {"name": "Library benchmarks"},
         })
         self.assertEqual(list(benchmarks), ["micro_example"])
 

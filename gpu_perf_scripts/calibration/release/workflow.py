@@ -2,6 +2,7 @@
 
 import argparse
 import gzip
+import hashlib
 import json
 import math
 import re
@@ -87,7 +88,8 @@ BASELINE_SOURCES = {
        "mi300x-sequential-scan.json.gz", "mi300x-sequential-scan-controls.json.gz", "mi300x-empty-kernel-relaunch.json.gz",
        "mi300x-empty-kernel-release-fence.json.gz", "mi300x-memory-level-bandwidth.json.gz",
        "mi300x-instruction-pointer-chase.json.gz", "mi300x-instruction-startup.json.gz",
-       "mi300x-l2-index-probe.json.gz", "mi300x-l2-placement.json.gz"),
+       "mi300x-l2-index-probe.json.gz", "mi300x-l2-placement.json.gz",
+       "mi300x-hipblaslt.json.gz"),
 }
 
 
@@ -102,6 +104,7 @@ HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
 GROUPS = {
     "micro": {"name": "Micro benchmarks"},
     "full": {"name": "Full benchmarks", "headline": True},
+    "library": {"name": "Library benchmarks"},
 }
 COMMON = [
     "-arch=cdna3",
@@ -465,6 +468,15 @@ def bounded_reason(reason):
     return kept + ellipsis
 
 
+def report_kernel_name(name):
+    # cr.plots.kernel is limited to 200 bytes. Tensile symbols can exceed
+    # 900. Keep the full symbol for matching and shorten only the plot key.
+    raw = name.encode()
+    if len(raw) <= 200:
+        return name
+    return raw[:134].decode(errors="ignore") + ".." + hashlib.sha256(raw).hexdigest()
+
+
 def case_points(series, case, result):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     hardware = case["launches"]
@@ -485,7 +497,7 @@ def case_points(series, case, result):
             "group": series["kind"],
             "x": case["x"],
             "non_scaling_params": {**fixed, **case.get("parameters", {})},
-            "launch": {"kernel": kernel, "index": calls[kernel]},
+            "launch": {"kernel": report_kernel_name(kernel), "index": calls[kernel]},
             "values": {"mi300x": real[-1], "mgpusim": paired[index]},
         }
         if state == "complete" and paired[index] is None:

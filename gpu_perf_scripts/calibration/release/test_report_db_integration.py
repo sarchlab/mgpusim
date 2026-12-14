@@ -168,7 +168,8 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual(
             self.query("""SELECT g.key, g.name, g.headline FROM cr.groups g
                           JOIN cr.runs r ON r.id = g.run_id WHERE r.key = %s ORDER BY g.id""", key),
-            [("micro", "Micro benchmarks", False), ("full", "Full benchmarks", True)],
+            [("micro", "Micro benchmarks", False), ("full", "Full benchmarks", True),
+             ("library", "Library benchmarks", False)],
         )
 
         timeout = {"status": "timeout", "reason": "Series budget expired during this configuration."}
