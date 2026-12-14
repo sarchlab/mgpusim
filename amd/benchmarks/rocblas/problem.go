@@ -11,8 +11,8 @@ import (
 	"sync"
 
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/blas"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarydata"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarykernel"
 )
 
 type Parameters struct {
@@ -24,9 +24,9 @@ type Parameters struct {
 
 type solution struct {
 	Parameters
-	FlagsBytes     uint64        `json:"flags_bytes"`
-	WorkspaceBytes uint64        `json:"workspace_bytes"`
-	Launches       []blas.Launch `json:"launches"`
+	FlagsBytes     uint64                 `json:"flags_bytes"`
+	WorkspaceBytes uint64                 `json:"workspace_bytes"`
+	Launches       []librarykernel.Launch `json:"launches"`
 }
 
 //go:embed solutions.json.gz

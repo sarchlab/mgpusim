@@ -1,5 +1,5 @@
-// Package blas binds selected gfx942 BLAS kernels to simulated buffers.
-package blas
+// Package librarykernel binds selected gfx942 library kernels to simulated buffers.
+package librarykernel
 
 import (
 	"bytes"
@@ -54,7 +54,7 @@ func (l Launch) Arguments(buffers map[string]rt.Ptr) ([]byte, error) {
 	for _, p := range l.Pointers {
 		b, ok := buffers[p.Buffer]
 		if !ok || b == 0 || p.Offset < 0 || p.Offset > len(args)-8 {
-			return nil, fmt.Errorf("invalid BLAS relocation %+v", p)
+			return nil, fmt.Errorf("invalid library relocation %+v", p)
 		}
 		if binary.LittleEndian.Uint64(args[p.Offset:]) != 0 {
 			return nil, fmt.Errorf("expected empty pointer slot at %d", p.Offset)
@@ -70,7 +70,7 @@ func (l Launch) Code(dir string) (*insts.KernelCodeObject, error) {
 		return nil, err
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(raw)) != l.ObjectSHA256 {
-		return nil, fmt.Errorf("wrong SHA256 for BLAS object %s", l.ObjectSHA256)
+		return nil, fmt.Errorf("wrong SHA256 for library object %s", l.ObjectSHA256)
 	}
 	image, err := elf.NewFile(bytes.NewReader(raw))
 	if err != nil {
