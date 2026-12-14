@@ -482,7 +482,8 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 
 	wf := cu.wave(info.WF)
 	if info.VectorLane != 0 {
-		if i := cu.instruction(info.Inst); i.Opcode != 29 && i.Dst != nil {
+		i := cu.instruction(info.Inst)
+		if info.Req.Payload.(scalaratomic.Request).Op != scalaratomic.StorePair && i.Dst != nil {
 			r := rsp.Payload.(scalaratomic.Response)
 			wf.WriteOperand(i.Dst, info.VectorLane-1, uint64(r.Value)|uint64(r.High)<<32)
 		}
@@ -513,9 +514,13 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	// for this instruction is still in flight; releasing the counter earlier
 	// lets the wavefront reuse the destination SGPRs before the remaining
 	// responses overwrite them.
+	if info.VectorLane != 0 && wf.state().CoherentIssue.Remaining != 0 {
+		return
+	}
 	if !cu.hasInFlightScalarMemFor(info.Inst) {
 		wf.execution().OutstandingScalarMemAccess--
 		if info.VectorLane != 0 {
+			wf.state().CoherentIssue.Inst = 0
 			wf.execution().OutstandingVectorMemAccess--
 			cu.markInstDataReturned(info.Inst, "vmem")
 		} else {
@@ -553,9 +558,6 @@ func (cu *ComputeUnit) hasInFlightVectorMemFor(inst uint64) bool {
 // hasInFlightScalarMemFor reports whether any scalar-memory access for the given
 // instruction is still in flight.
 func (cu *ComputeUnit) hasInFlightScalarMemFor(inst uint64) bool {
-	if cu.comp.State.CoherentIssue.Inst == inst {
-		return true
-	}
 	for _, info := range cu.comp.State.Scalar {
 		if info.Inst == inst {
 			return true

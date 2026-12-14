@@ -79,7 +79,7 @@ func (a *IssueArbiter) arbitratePool(
 		if next == nil {
 			continue
 		}
-		if a.cu.sccBranchWaits(wf, next) {
+		if a.cu.sccBranchWaits(wf, next) || a.cu.waitsForOrderedVector(wf, next) {
 			continue
 		}
 		if a.scoreboardEnabled && wf.scoreboard() != nil {
@@ -131,7 +131,7 @@ func (a *IssueArbiter) fairVectorWave(wfPools []*WavefrontPool) waveHandle {
 				continue
 			}
 			next := wf.NextInst()
-			if next == nil || next.ExeUnit != insts.ExeUnitVMem {
+			if next == nil || next.ExeUnit != insts.ExeUnitVMem || a.cu.waitsForOrderedVector(wf, next) {
 				continue
 			}
 			if a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next) {

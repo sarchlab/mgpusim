@@ -17,6 +17,7 @@ class RocPrimTest(unittest.TestCase):
             data = json.load(source)
         rows, revision = data["series"], data["benchmark_revision"]
         self.assertEqual(len(rows), 4)
+        self.assertEqual(sum(len(c["launches"]) for r in rows for c in r["cases"]), 109)
         self.assertEqual(len(matrix_jobs(data, None)), 4)
         validate_selection(rows, revision)
         cases = []

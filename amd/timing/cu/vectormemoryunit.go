@@ -218,7 +218,7 @@ func (u *VectorMemoryUnit) execute() (madeProgress bool) {
 			if !u.cu.issueGlobalLane(wave) {
 				return false
 			}
-			if u.cu.comp.State.CoherentIssue.Remaining != 0 {
+			if wave.state().CoherentIssue.Remaining != 0 {
 				return true
 			}
 			break

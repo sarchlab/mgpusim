@@ -252,7 +252,7 @@ func (u *textureUnit) prepare() bool {
 		if !u.cu.issueGlobalLane(w) {
 			return false
 		}
-		if u.cu.comp.State.CoherentIssue.Remaining == 0 {
+		if w.state().CoherentIssue.Remaining == 0 {
 			u.cu.UpdatePCAndSetReady(w)
 			s.Wave = 0
 		}

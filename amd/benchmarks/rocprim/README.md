@@ -55,8 +55,8 @@ code object extracted from the hardware executable. Each entry binds
 the ELF symbol, geometry, scalar arguments and the offsets of pointers
 relative to input, output and workspace. The catalog omits process
 addresses and zeros unused closure padding. The four kernels with a
-hidden launch segment get dimensions derived from their grid and
-workgroup. Two independent diagnostics gave the same relocated arguments.
+hidden launch segment have dimensions pre-encoded from their grid and
+workgroup. The manifest test rebuilds and checks these dimensions. Two independent diagnostics gave the same relocated arguments.
 
 The simulator orders global atomic adds and aligned pairs of SC1 global
 dwords through its shared coherent service. In the prefix scan one
@@ -65,3 +65,17 @@ publishes them. A full 64-bit pair is one request. These requests
 bypass per-XCD caches and issue lane by lane. This approximates the
 timing of contended operations. Ordinary vector memory traffic and
 unaligned SC1 pairs retain their existing paths.
+
+
+A wave drains earlier vector accesses before issuing a global atomic
+add or SC1 pair and waits for an ordered operation to complete before
+issuing more vector memory instructions. This preserves partial
+`vmcnt` waits across the separate response paths. The alignment check
+happens after issue, so even an unaligned SC1 pair can wait at issue.
+
+The shared service orders **all** GLOBAL atomic adds, including those
+without SC1. It does not snoop the XCD caches. Mixing ordinary cached
+and ordered operations on the same bytes can expose stale or dirty
+cache lines. This limitation also applies across launches if the L2
+retains a copy. The prefix scan uses aligned SC1 pairs for exchanging
+the ready flag and payload between workgroups.

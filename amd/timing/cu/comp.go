@@ -231,7 +231,6 @@ type State struct {
 	Pools                                     [][]waveHandle
 	InstFetch                                 []FetchState
 	Scalar                                    []ScalarAccessState
-	CoherentIssue                             struct{ Inst, Remaining uint64 }
 	Vector                                    []VectorAccessState
 	WFTimes                                   map[uint64]timing.VTimeInPicoSec
 	SRegisters                                []byte
