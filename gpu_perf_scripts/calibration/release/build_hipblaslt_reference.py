@@ -6,8 +6,8 @@ import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
-from statistics import median
 
+from blas_reference import make_series
 from build_reference import write
 
 SAMPLE = "hipblaslt_gemm"
@@ -24,53 +24,8 @@ def configurations():
                    row["epilogue"], int(row["batch_count"]))
 
 
-def measurements(rows):
-    samples = {key: {} for key in configurations()}
-    for row in rows:
-        key = (row["size"], *(row[field] for field in FIXED))
-        rep, index = row["repetition"], row["launch"]
-        if key not in samples or rep not in range(1, 8) or index < 1:
-            raise ValueError(f"Unexpected dispatch at {key}, repetition {rep}, launch {index}")
-        launches = samples[key].setdefault(rep, {})
-        if index in launches:
-            raise ValueError(f"Duplicate launch {index} at {key}, repetition {rep}")
-        start, end = row["start_ns"], row["end_ns"]
-        if not row["kernel"] or start < 0 or end <= start:
-            raise ValueError(f"Invalid kernel or duration at {key}")
-        grid, group = row["grid"], row["workgroup"]
-        if len(grid) != 3 or len(group) != 3 or min(*grid, *group) <= 0:
-            raise ValueError(f"Invalid geometry at {key}")
-        launches[index] = ([row["kernel"], *grid, *group], end-start)
-    return samples
-
-
-def aggregate(key, repetitions):
-    if len(repetitions) != 7:
-        raise ValueError(f"Expected seven repetitions at {key}, got {len(repetitions)}")
-    count = len(repetitions[1])
-    indices = range(1, count+1)
-    if not count or any(launches.keys() != set(indices) for launches in repetitions.values()):
-        raise ValueError(f"Inconsistent launch indices at {key}")
-    result = []
-    for i in indices:
-        signature = repetitions[1][i][0]
-        if any(launches[i][0] != signature for launches in repetitions.values()):
-            raise ValueError(f"Changed kernel or geometry at {key}, launch {i}")
-        result.append([*signature, median(launches[i][1] for launches in repetitions.values())])
-    return result
-
-
 def build_series(rows):
-    series = {}
-    for case, (key, samples) in enumerate(measurements(rows).items(), FIRST_CASE):
-        size, *fixed = key
-        params = dict(zip(FIXED, fixed, strict=True))
-        row = series.setdefault(tuple(fixed), dict(benchmark=SAMPLE, sample=SAMPLE, kind="library",
-                                                  axis="size", parameters=params, cases=[]))
-        args = [f"-size={size}"] + [f"-{name.replace('_', '-')}={value}" for name, value in params.items()]
-        row["cases"].append(dict(case=case, x=size, args=args, clock_warmup="vector_add",
-                                 repetitions=7, launches=aggregate(key, samples)))
-    return list(series.values())
+    return make_series(rows, configurations(), SAMPLE, FIXED, FIRST_CASE)
 
 
 def validate_selection(series, revision):

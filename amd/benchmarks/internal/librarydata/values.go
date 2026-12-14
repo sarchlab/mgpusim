@@ -55,7 +55,7 @@ func ScaledInput(dtype string, elements int, seed uint32, scale, offset float32)
 	return out
 }
 
-// OutputValue widens one FP16, BF16 FP32 or FP64 output for comparison.
+// OutputValue widens one FP16, BF16, FP32 or FP64 output for comparison.
 func OutputValue(data []byte, dtype string) float64 {
 	switch dtype {
 	case "fp64":

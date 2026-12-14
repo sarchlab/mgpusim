@@ -8,9 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"sync"
 
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/blas"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarydata"
 )
