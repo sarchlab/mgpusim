@@ -58,7 +58,7 @@ jobs:
           python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
           echo "HIPBLASLT_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
       - name: Prepare the pinned library gfx942 archives
-        if: contains(fromJSON('["rocblas","miopen","rocfft","rocsparse","rocprim"]'), matrix.job.sample)
+        if: contains(fromJSON('["rocblas","miopen","rocfft","rocsparse","rocprim","tier4"]'), matrix.job.sample)
         shell: bash
         env:
           SAMPLE: ${{ matrix.job.sample }}

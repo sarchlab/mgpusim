@@ -723,6 +723,7 @@ class RunTest(unittest.TestCase):
             "micro": {"name": "Micro benchmarks"},
             "full": {"name": "Full benchmarks", "headline": True},
             "library": {"name": "Library benchmarks"},
+            "dsl": {"name": "GPU DSL benchmarks"},
         })
         self.assertEqual(list(benchmarks), ["micro_example"])
 

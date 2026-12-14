@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 
-RELEASE = "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1"
+RELEASES = "https://github.com/sarchlab/gpu_benchmarks/releases/download"
 DIGESTS = {
+    "tier4": "656f39a277d97d101c8408ad9ddf4e1654991879d3a4e3639090d4978a1bb733",
     "rocblas": "33917cf09d85410efd726818be7b50df19ca91dda8c753da0002e03e768a86fa",
     "miopen": "4324ffc90e08831b2016e86b567ec01a3e79c83aaa74c79d1a0122f4f07f76a6",
     "rocfft": "41d13dd5fa96667f2970960d45edf65c6a7e292e6b7068f9936a2beeccdfd6b0",
@@ -16,10 +17,15 @@ DIGESTS = {
 }
 
 
+def release_url(sample):
+    tier = "tier4" if sample == "tier4" else "tier3"
+    return f"{RELEASES}/{tier}-kernels-v1"
+
+
 def prepare(sample, folder, env):
     expected = DIGESTS[sample]
     archive = folder / f"{sample}-10.2-gfx942.tar.gz"
-    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", archive, f"{RELEASE}/{archive.name}"], check=True)
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", archive, f"{release_url(sample)}/{archive.name}"], check=True)
     with archive.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != expected:
             raise ValueError(f"Wrong SHA256 for {archive.name}")
