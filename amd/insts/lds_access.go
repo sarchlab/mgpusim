@@ -39,6 +39,9 @@ func (i *Inst) LDSAccess() CDNA3LDSAccess {
 func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 	var stride uint32
 	switch i.Opcode {
+	case 63: // DS_BPERMUTE_B32 returns one word without modifying LDS.
+		a.Bytes = 4
+		return a
 	case 13, 54:
 		a.Bytes = 4
 	case 14, 55:
@@ -47,6 +50,8 @@ func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 		a.Bytes, stride = 4, 256
 	case 30:
 		a.Bytes = 1
+	case 31, 60, 85, 91:
+		a.Bytes = 2
 	case 77, 118:
 		a.Bytes = 8
 	case 78, 119:

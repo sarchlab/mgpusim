@@ -13,6 +13,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -439,4 +440,42 @@ func (p *asyncCompletionProbe) TaskEnded(task tasks.Task) {
 		panic("instruction retired before callback")
 	}
 	p.calls++
+}
+
+func TestCoherentDecrementWaitsForWriteback(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	c := checkpointCU(t, spec)
+	w := checkpointGroup(c).waves()[0]
+	// s_atomic_dec s40, s[68:69], 0x24 glc
+	dec := lifecycleInstruction(t, c, []byte{0x22, 0x0a, 0x33, 0xc2, 0x24, 0, 0, 0})
+	w.setTestInst(dec)
+	w.WriteOperand(dec.Base, 0, 0x100001000)
+	w.WriteOperand(dec.Data, 0, 3)
+	c.beginInstruction(w, w.InstID())
+	c.ScalarUnit.AcceptWave(w)
+	c.ScalarUnit.Run()
+	c.ScalarUnit.Run()
+	port := c.comp.Ports.CoherentScalar[0]
+	req, ok := port.RetrieveOutgoing()
+	want := scalaratomic.Request{PID: w.PID(), Address: 0x100001024, Op: scalaratomic.Decrement, Value: 3}
+	if !ok || req.Dst != spec.CoherentScalar || req.Payload != want || w.execution().OutstandingScalarMemAccess != 1 {
+		t.Fatalf("decrement issue %+v outstanding %d", req, w.execution().OutstandingScalarMemAccess)
+	}
+	// s_waitcnt lgkmcnt(0) must hold this wave until the old counter is visible.
+	w.setTestInst(lifecycleInstruction(t, c, []byte{0x7f, 0xc0, 0x8c, 0xbf}))
+	w.execution().State = wavefront.WfRunning
+	c.beginInstruction(w, w.InstID())
+	s := c.Scheduler.(*SchedulerImpl)
+	s.state().Internal = []waveHandle{w.handle}
+	if s.EvaluateInternalInst() || w.ReadOperand(dec.Data, 0) != 3 {
+		t.Fatal("early wait completion or writeback")
+	}
+	port.Deliver(messaging.Msg{ID: c.comp.NewID(), RspTo: req.ID, Payload: scalaratomic.Response{Value: 2}})
+	if !c.processInput() || w.execution().OutstandingScalarMemAccess != 0 || w.ReadOperand(dec.Data, 0) != 2 {
+		t.Fatal("missing decrement writeback or completion")
+	}
+	if !s.EvaluateInternalInst() || w.execution().State != wavefront.WfReady || w.PC() != 12 {
+		t.Fatal("wave did not resume after s_waitcnt")
+	}
 }

@@ -85,6 +85,17 @@ func (wf *operationWave) SetSCC(v byte) {
 	wf.value.SCC = v
 }
 
+func (wf *operationWave) operandOffset(op *insts.Operand) int {
+	if op.Accumulator {
+		first, _ := wf.AccumulatorRange()
+		return wf.value.VRegOffset + 4*first
+	}
+	if op.Register.IsVReg() {
+		return wf.value.VRegOffset
+	}
+	return wf.value.SRegOffset
+}
+
 // registerBytes borrows a single word or pair from a simple register file.
 // Only value reads and writes use the view. Byte-slice reads still return
 // independent storage, and custom files still receive RegisterAccess calls.
@@ -99,7 +110,7 @@ func (wf *operationWave) registerBytes(op *insts.Operand, lane int) []byte {
 	switch {
 	case reg.IsVReg():
 		file, _ = wf.cu.VRegFile[wf.value.SIMDID].(*SimpleRegisterFile)
-		offset = wf.value.VRegOffset
+		offset = wf.operandOffset(op)
 	case reg.IsSReg():
 		file, _ = wf.cu.SRegFile.(*SimpleRegisterFile)
 	}
@@ -120,10 +131,7 @@ func (wf *operationWave) ReadOperand(operand *insts.Operand, laneID int) uint64 
 			}
 			return binary.LittleEndian.Uint64(data)
 		}
-		waveOffset := wf.value.SRegOffset
-		if operand.Register.IsVReg() {
-			waveOffset = wf.value.VRegOffset
-		}
+		waveOffset := wf.operandOffset(operand)
 		buf := wf.regAccessor().ReadReg(operand.Register, operand.RegCount, laneID, waveOffset)
 		if len(buf) < 8 {
 			padded := make([]byte, 8)
@@ -163,10 +171,7 @@ func (wf *operationWave) WriteOperand(operand *insts.Operand, laneID int, value 
 		numBytes *= operand.RegCount
 	}
 
-	waveOffset := wf.value.SRegOffset
-	if operand.Register.IsVReg() {
-		waveOffset = wf.value.VRegOffset
-	}
+	waveOffset := wf.operandOffset(operand)
 
 	data := insts.Uint64ToBytes(value)
 	wf.regAccessor().WriteReg(operand.Register, operand.RegCount, laneID, waveOffset, data[:numBytes])
@@ -176,10 +181,7 @@ func (wf *operationWave) WriteOperand(operand *insts.Operand, laneID int, value 
 func (wf *operationWave) ReadOperandBytes(operand *insts.Operand, laneID int, byteCount int) []byte {
 	switch operand.OperandType {
 	case insts.RegOperand:
-		waveOffset := wf.value.SRegOffset
-		if operand.Register.IsVReg() {
-			waveOffset = wf.value.VRegOffset
-		}
+		waveOffset := wf.operandOffset(operand)
 		buf := wf.regAccessor().ReadReg(operand.Register, operand.RegCount, laneID, waveOffset)
 		if len(buf) > byteCount {
 			return buf[:byteCount]
@@ -206,12 +208,15 @@ func (wf *operationWave) WriteOperandBytes(operand *insts.Operand, laneID int, d
 		log.Panicf("Cannot write to non-register operand: %s", operand.String())
 	}
 
-	waveOffset := wf.value.SRegOffset
-	if operand.Register.IsVReg() {
-		waveOffset = wf.value.VRegOffset
-	}
+	waveOffset := wf.operandOffset(operand)
 
 	wf.regAccessor().WriteReg(operand.Register, operand.RegCount, laneID, waveOffset, data)
 }
 
 func (wf *operationWave) InstID() uint64 { return wf.value.InstID }
+
+// AccumulatorRange returns the gfx942 unified register interval reserved for AGPRs.
+func (wf *operationWave) AccumulatorRange() (int, int) {
+	co := wf.view.codeObject().Meta
+	return co.AccumulatorOffset(), int(co.WIVgprCount)
+}

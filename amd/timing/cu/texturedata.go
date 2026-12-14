@@ -87,24 +87,32 @@ func (u *textureUnit) completeTextureInstruction(b textureBatch) {
 	u.cu.completeInstruction(w, b.Inst)
 }
 
-// Destination is the next unexamined lane in this local zero-write batch.
+// Destination counts VGPR writes in the zero batch, including all
+// words of each out-of-range BUFFER_LOAD_DWORDX4 lane.
 func (u *textureUnit) writeBoundsZeros(b textureBatch, budget int) bool {
 	s := u.state()
-	mask := b.ZeroLanes & (^uint64(0) << s.Destination)
 	w := u.cu.wave(b.Wave).execution()
-	dst := u.cu.instruction(b.Inst).Dst.Register
+	dst := u.cu.instruction(b.Inst).Dst
+	words := max(1, dst.RegCount)
 	var zero [4]byte
-	for mask != 0 && budget > 0 {
+	for s.Destination < 64*words {
+		mask := b.ZeroLanes & (^uint64(0) << (s.Destination / words))
+		if mask == 0 {
+			break
+		}
+		if budget == 0 {
+			return false
+		}
 		lane := bits.TrailingZeros64(mask)
+		word := s.Destination % words
+		s.Destination = lane*words + word + 1
+		if !laneMasked(b.ZeroWords[word], uint(lane)) {
+			continue
+		}
 		u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{
-			Reg: dst, RegCount: 1, WaveOffset: w.VRegOffset, LaneID: lane, Data: zero[:],
+			Reg: insts.VReg(dst.Register.RegIndex() + word), RegCount: 1, WaveOffset: w.VRegOffset, LaneID: lane, Data: zero[:],
 		})
-		mask &= mask - 1
-		s.Destination = lane + 1
 		budget--
-	}
-	if mask != 0 {
-		return false
 	}
 	s.Destination = 0
 	return true
@@ -123,10 +131,12 @@ func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bo
 	} else {
 		copy(value[:], data)
 	}
-	switch inst.Opcode {
-	case 17:
+	switch {
+	case inst.FormatType == insts.MUBUF && inst.BufferBytes() <= 2:
+		binary.LittleEndian.PutUint32(value[:], uint32(inst.BufferHalfword(value[:])))
+	case inst.FormatType == insts.FLAT && inst.Opcode == 17:
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int8(value[0]))))
-	case 19:
+	case inst.FormatType == insts.FLAT && inst.Opcode == 19:
 		binary.LittleEndian.PutUint32(value[:], uint32(int32(int16(binary.LittleEndian.Uint16(value[:])))))
 	}
 	w := u.cu.wave(b.Wave).execution()

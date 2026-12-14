@@ -42,7 +42,7 @@ func (d *WfDispatcherImpl) DispatchWf(
 	d.initRegisters(wf, co)
 
 	if d.scoreboardEnabled {
-		*wf.scoreboard() = Scoreboard{}
+		*wf.scoreboard() = Scoreboard{AccumulatorOffset: co.Meta.AccumulatorOffset()}
 	}
 }
 
@@ -162,6 +162,11 @@ func (d *WfDispatcherImpl) initRegisters(wf *Wavefront, value *insts.CodeObjectM
 		SGPRPtr += 4
 	}
 
+	// The kernarg compatibility prologue leaves the preloading slots
+	// reserved. Place system SGPRs after all user SGPRs.
+	if co.MachineVersionMajor == 9 {
+		SGPRPtr = max(SGPRPtr, int(co.UserSgprCount())*4)
+	}
 	if co.EnableSgprWorkGroupIDX() {
 		d.cu.SRegFile.Write(RegisterAccess{
 			0, insts.SReg(SGPRPtr / 4), 1, 0, wf.execution().SRegOffset,

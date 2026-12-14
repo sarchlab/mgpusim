@@ -192,6 +192,12 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 		return newKernelCodeObjectFromEntireTextSection(textSectionData)
 	}
 
+	// Tensile assembly entries omit .size. Restrict inference to the requested
+	// linked AMDGPU function, never a local label in its body.
+	if kernelName != "" && executable.Machine == elf.EM_AMDGPU && executable.Type == elf.ET_DYN {
+		inferEntrySize(symbols, kernelName, textSection)
+	}
+
 	// Find kernel symbols (functions in .text section)
 	var kernelSymbols []elf.Symbol
 	for _, sym := range symbols {
@@ -254,9 +260,10 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 			// By checking for V5 descriptors first, we avoid the false
 			// positive entirely: if a .kd symbol exists, the kernel is
 			// definitively V5 and we use the raw .text data as-is.
+			note, target := kernelMetadataNote(kernelName, executable, machID)
 			if v5Meta := findV5KernelDescriptor(
 				kernelName, symbols, executable,
-				rodataSection, rodataSectionData, machID,
+				rodataSection, rodataSectionData, target,
 			); v5Meta != nil {
 				// Override WFSgprCount/WIVgprCount from ELF metadata
 				// symbols if available. The compute_pgm_rsrc1 field
@@ -270,7 +277,7 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 				// The HSA metadata note records the alignment of the kernarg
 				// segment, and for linked gfx942 images, which may omit the
 				// assembler's resource symbols, the register usage too.
-				applyAMDGPUNotes(v5Meta, kernelName, executable, machID)
+				applyAMDGPUNotes(v5Meta, note, target)
 
 				// The kernel_code_entry_byte_offset in the .kd descriptor
 				// is measured from the descriptor's own address to the
@@ -300,6 +307,24 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 
 	log.Fatalf("kernel '%s' not found in ELF file", kernelName)
 	return nil
+}
+
+func inferEntrySize(symbols []elf.Symbol, name string, text *elf.Section) {
+	for i, sym := range symbols {
+		if sym.Name != name || sym.Size != 0 || elf.ST_TYPE(sym.Info) != elf.STT_FUNC ||
+			sym.Value < text.Addr || sym.Value-text.Addr >= text.Size {
+			continue
+		}
+		end := text.Addr + text.Size
+		for _, other := range symbols {
+			if other.Section == sym.Section && elf.ST_TYPE(other.Info) == elf.STT_FUNC &&
+				other.Value > sym.Value && other.Value < end {
+				end = other.Value
+			}
+		}
+		symbols[i].Size = end - sym.Value
+		return
+	}
 }
 
 // overrideRegisterCountsFromSymbols uses ELF metadata symbols to set
@@ -476,32 +501,19 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	// 12:16 - reserved
 	// 16:24 - kernel_code_entry_byte_offset
 	// 24:32 - reserved
-	// 32:40 - reserved
-	// 40:44 - compute_pgm_rsrc3
-	// 44:48 - compute_pgm_rsrc1
-	// 48:52 - compute_pgm_rsrc2
-	// 52:54 - kernel_code_properties
-	// 54:56 - kernarg_preload
-	// 56:60 - reserved
+	// 32:44 - reserved
+	// 44:48 - compute_pgm_rsrc3
+	// 48:52 - compute_pgm_rsrc1
+	// 52:56 - compute_pgm_rsrc2
+	// 56:58 - kernel_code_properties
+	// 58:60 - kernarg_preload
+	// 60:64 - reserved
 
 	meta.GroupSegmentByteSize = binary.LittleEndian.Uint32(data[0:4])
 	meta.PrivateSegmentByteSize = binary.LittleEndian.Uint32(data[4:8])
 	meta.KernargSegmentByteSize = uint64(binary.LittleEndian.Uint32(data[8:12]))
 	meta.KernelCodeEntryByteOffset = binary.LittleEndian.Uint64(data[16:24])
-	meta.ComputePgmRsrc3 = binary.LittleEndian.Uint32(data[40:44])
-	meta.ComputePgmRsrc1 = binary.LittleEndian.Uint32(data[44:48])
-	meta.ComputePgmRsrc2 = binary.LittleEndian.Uint32(data[48:52])
-
-	// Derive WIVgprCount and WFSgprCount from ComputePgmRsrc1.
-	// These are "granulated" counts in the hardware register:
-	//   bits 0-5: granulated_workitem_vgpr_count → actual = (value + 1) * 4
-	//   bits 6-9: granulated_wavefront_sgpr_count → actual = (value + 1) * 8
-	// The resource allocator uses WIVgprCount/WFSgprCount for register
-	// allocation; leaving them at 0 causes all wavefronts to share offset 0.
-	granulatedVgpr := extractBits(meta.ComputePgmRsrc1, 0, 5)
-	granulatedSgpr := extractBits(meta.ComputePgmRsrc1, 6, 9)
-	meta.WIVgprCount = uint16((granulatedVgpr + 1) * 4)
-	meta.WFSgprCount = uint16((granulatedSgpr + 1) * 8)
+	parseV5Resources(meta, data, machID)
 
 	// For V5 (AMDHSA Code Object V4+) kernel descriptors:
 	// The kernel_code_properties field and compute_pgm_rsrc2 may not
@@ -573,6 +585,12 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	if meta.EnableSgprKernargSegmentPtr {
 		userSgpr += kernargPtrSgprs
 	}
+	// Retain the SGPRs reserved for argument preloading. When starting at
+	// byte zero the compatibility prologue reads the arguments itself, but
+	// workgroup IDs still follow the reserved user registers.
+	if machID == efAMDGPUMachGFX942 && binary.LittleEndian.Uint16(data[58:60])&0x7f != 0 {
+		userSgpr = origUserSgpr
+	}
 	rsrc2 = (rsrc2 &^ (0x1F << 1)) | (userSgpr << 1)
 	rsrc2 |= (1 << 7) // enable_sgpr_workgroup_id_x
 	rsrc2 |= (1 << 8) // enable_sgpr_workgroup_id_y
@@ -585,9 +603,39 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	return meta
 }
 
+func parseV5Resources(meta *KernelCodeObjectMeta, data []byte, machID uint32) {
+	// Keep legacy descriptor handling for other targets.
+	resources := data[40:]
+	if machID == efAMDGPUMachGFX942 {
+		resources = data[44:]
+	}
+	meta.ComputePgmRsrc3 = binary.LittleEndian.Uint32(resources)
+	meta.ComputePgmRsrc1 = binary.LittleEndian.Uint32(resources[4:])
+	meta.ComputePgmRsrc2 = binary.LittleEndian.Uint32(resources[8:])
+
+	// Derive WIVgprCount and WFSgprCount from ComputePgmRsrc1.
+	// These are "granulated" counts in the hardware register:
+	//   bits 0-5: VGPR blocks of 8 on gfx942 (unified VGPR/AGPR), otherwise 4 here
+	//   bits 6-9: granulated_wavefront_sgpr_count → actual = (value + 1) * 8
+	// The resource allocator uses WIVgprCount/WFSgprCount for register
+	// allocation; leaving them at 0 causes all wavefronts to share offset 0.
+	granulatedVgpr := extractBits(meta.ComputePgmRsrc1, 0, 5)
+	granulatedSgpr := extractBits(meta.ComputePgmRsrc1, 6, 9)
+	meta.WIVgprCount = uint16((granulatedVgpr + 1) * 4)
+	if machID == efAMDGPUMachGFX942 {
+		meta.WIVgprCount *= 2
+	}
+	meta.WFSgprCount = uint16((granulatedSgpr + 1) * 8)
+}
+
 // InstructionData returns the instruction binaries in the KernelCodeObject
 func (o *KernelCodeObject) InstructionData() []byte {
 	return o.Data
+}
+
+// AccumulatorOffset is the first AGPR relative to v0 on gfx942.
+func (h *KernelCodeObjectMeta) AccumulatorOffset() int {
+	return 4 * (1 + int(h.ComputePgmRsrc3&0x3f))
 }
 
 // WorkItemVgprCount returns the number of VGPRs used by each work-item

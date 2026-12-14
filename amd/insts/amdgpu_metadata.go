@@ -15,10 +15,11 @@ type amdGPUKernelMetadata struct {
 	// Name is .name, the source name of the kernel, and Symbol is .symbol,
 	// the ELF symbol of its kernel descriptor: "<kernel>.kd". The two can
 	// differ.
-	Name   string `msgpack:".name"`
-	Symbol string `msgpack:".symbol"`
-	SGPR   uint16 `msgpack:".sgpr_count"`
-	VGPR   uint16 `msgpack:".vgpr_count"`
+	Name        string `msgpack:".name"`
+	Symbol      string `msgpack:".symbol"`
+	SGPR        uint16 `msgpack:".sgpr_count"`
+	VGPR        uint16 `msgpack:".vgpr_count"`
+	KernargSize uint32 `msgpack:".kernarg_segment_size"`
 	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
 	// segment in bytes, a power of two.
 	KernargAlign uint64 `msgpack:".kernarg_segment_align"`
@@ -40,17 +41,14 @@ type amdGPUCodeObjectMetadata struct {
 	Kernels []amdGPUKernelMetadata `msgpack:"amdhsa.kernels"`
 }
 
-// applyAMDGPUNotes takes what the HSA metadata note of a code object records
-// about the kernel whose entry symbol is name, found by its descriptor
-// symbol: the alignment of its kernarg segment, for every machine, and for
-// gfx942, whose linked images may omit the assembler's resource symbols, the
-// register usage too.
-func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, machID uint32) {
-	const efAMDGPUMachGFX942 = 0x4c
-	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN {
-		return
-	}
+const efAMDGPUMachGFX942 = 0x4c
 
+// Look up the target before decoding the descriptor. The open-ELF API
+// does not expose e_flags, but its HSA note still identifies gfx942.
+func kernelMetadataNote(name string, file *elf.File, machID uint32) (amdGPUKernelMetadata, uint32) {
+	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN {
+		return amdGPUKernelMetadata{}, machID
+	}
 	for _, section := range file.Sections {
 		if section.Type != elf.SHT_NOTE {
 			continue
@@ -64,23 +62,29 @@ func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, m
 		// A section can hold several metadata records, as a linked image
 		// does; the kernel may be described in any of them.
 		for _, note := range amdGPUCodeObjectMetadataInNotes(data, file.ByteOrder) {
-			// The opened ELF API cannot recover e_flags. The metadata target
-			// identifies gfx942 even if the original ELF header is unavailable.
-			target, _, _ := strings.Cut(note.Target, ":")
-			gfx942 := machID == efAMDGPUMachGFX942 || machID == 0 && strings.HasSuffix(target, "-gfx942")
 			for _, kernel := range note.Kernels {
-				if !kernel.describes(name) {
-					continue
+				if kernel.describes(name) {
+					target, _, _ := strings.Cut(note.Target, ":")
+					if machID == 0 && strings.HasSuffix(target, "-gfx942") {
+						machID = efAMDGPUMachGFX942
+					}
+					return kernel, machID
 				}
-				if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
-					meta.KernargSegmentAlign = align
-				}
-				if gfx942 {
-					applyAMDGPUMetadataCounts(meta, kernel)
-				}
-				return
 			}
 		}
+	}
+	return amdGPUKernelMetadata{}, machID
+}
+
+// applyAMDGPUNotes uses HSA alignment on all targets and the resource
+// counts on gfx942, where linked images can omit assembler symbols.
+func applyAMDGPUNotes(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata, machID uint32) {
+	if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
+		meta.KernargSegmentAlign = align
+	}
+	if machID == efAMDGPUMachGFX942 {
+		applyKernargSize(meta, kernel)
+		applyAMDGPUMetadataCounts(meta, kernel)
 	}
 }
 
@@ -124,5 +128,17 @@ func applyAMDGPUMetadataCounts(meta *KernelCodeObjectMeta, kernel amdGPUKernelMe
 	}
 	if vgprs <= 512 {
 		meta.WIVgprCount = max(meta.WIVgprCount, uint16(vgprs))
+	}
+}
+
+func applyKernargSize(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata) {
+	// Some linked Tensile images declare the argument block
+	// only in the HSA note, leaving the descriptor size zero.
+	if meta.KernargSegmentByteSize == 0 && kernel.KernargSize != 0 {
+		meta.KernargSegmentByteSize = uint64(kernel.KernargSize)
+		meta.EnableSgprKernargSegmentPtr = true
+		if meta.UserSgprCount() < 2 {
+			meta.ComputePgmRsrc2 = (meta.ComputePgmRsrc2 &^ 0x3e) | 4
+		}
 	}
 }

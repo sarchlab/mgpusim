@@ -168,6 +168,9 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
+	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
+		return decodeSDWAF16(inst, bytes, buf)
+	}
 
 	inst.Src0, _ = getOperand(uint16(src0Value))
 	if inst.Src0.OperandType == LiteralConstant {
@@ -426,7 +429,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	case 23, 36: // v_madmk / v_fmamk: D = S0 * K + S1
 		inst.Imm = true
 		inst.ByteSize += 4
-		inst.Src2 = &Operand{0, LiteralConstant, nil, 0, 0, 0, 0}
+		inst.Src2 = &Operand{OperandType: LiteralConstant}
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
 		}
@@ -435,7 +438,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	case 24, 37: // v_madak / v_fmaak: D = S0 * S1 + K
 		inst.Imm = true
 		inst.ByteSize += 4
-		inst.Src2 = &Operand{0, LiteralConstant, nil, 0, 0, 0, 0}
+		inst.Src2 = &Operand{OperandType: LiteralConstant}
 		if len(buf) < 8 {
 			return errors.New("no enough bytes")
 		}
@@ -549,7 +552,7 @@ func (d *Disassembler) decodeSMEM(inst *Inst, buf []byte) error {
 	}
 
 	switch inst.Opcode {
-	case 0:
+	case 0, 16, 140:
 		inst.Data.RegCount = 1
 	case 1, 9, 17, 25:
 		inst.Data.RegCount = 2
@@ -696,6 +699,10 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	bytesLo := binary.LittleEndian.Uint32(buf)
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
+	switch inst.Opcode {
+	case 965, 972, 973, 984, 985, 992, 993, 1011:
+		return decodeMatrix(inst, bytesLo, bytesHi)
+	}
 	bits := int(extractBits(bytesLo, 0, 7))
 	if inst.Opcode <= 255 {
 		inst.Dst, _ = getOperand(uint16(bits))
@@ -735,7 +742,7 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
-	case 910, 929, 930, 944:
+	case 910, 928, 929, 930, 944:
 		inst.OpSel = int(extractBits(bytesLo, 11, 13))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28)) |
 			(int(extractBits(bytesLo, 14, 14)) << 2)
@@ -910,7 +917,7 @@ func (d *Disassembler) Decode(buf []byte) (*Inst, error) {
 	case VOP1:
 		err = d.decodeVOP1(inst, buf)
 	case MUBUF:
-		err = decodeIndexedBufferLoad(inst, buf)
+		err = decodeBuffer(inst, buf)
 	case FLAT:
 		err = d.decodeFLAT(inst, buf)
 	case SOPP:
@@ -1097,4 +1104,34 @@ func (d *Disassembler) initFormatList() {
 		func(i, j int) bool {
 			return d.formatList[i].Mask > d.formatList[j].Mask
 		})
+}
+
+func decodeSDWAF16(inst *Inst, bytes uint32, buf []byte) error {
+	if len(buf) < 8 {
+		return errors.New("no enough bytes")
+	}
+	ext := binary.LittleEndian.Uint32(buf[4:])
+	// The half-precision operand selects either word. The other uses a full dword.
+	src, dst := ext>>16&7, ext>>8&7
+	unused := ext >> 11 & 3
+	if inst.Opcode == 11 {
+		src, dst = dst, src
+	}
+	if ext&0xfff8e000 != 0 || src != 6 || dst < 4 || dst > 5 || unused > 2 {
+		return fmt.Errorf("unsupported f16 conversion SDWA modifiers %#x", ext)
+	}
+	inst.ByteSize = 8
+	inst.IsSdwa = true
+	inst.Src0Sel = SDWASelectDWord
+	inst.DstSel = SDWASelectWord0
+	if dst == 5 {
+		inst.DstSel = SDWASelectWord1
+	}
+	if inst.Opcode == 11 {
+		inst.Src0Sel, inst.DstSel = inst.DstSel, inst.Src0Sel
+	}
+	inst.DstUnused = SDWAUnused(unused)
+	inst.Src0 = NewVRegOperand(int(ext&255), int(ext&255), 1)
+	inst.Dst = NewVRegOperand(int(bytes>>17&255), int(bytes>>17&255), 1)
+	return nil
 }

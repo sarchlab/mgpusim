@@ -206,10 +206,11 @@ func (u *VectorMemoryUnit) execute() (madeProgress bool) {
 	}
 	switch inst.FormatType {
 	case insts.MUBUF:
-		if inst.Opcode != insts.BufferLoadDWord {
-			log.Panicf("unsupported MUBUF opcode %d", inst.Opcode)
-		}
-		if !u.executeVectorLoad(wave) {
+		if inst.Data != nil {
+			if !u.executeVectorStore(wave) {
+				return false
+			}
+		} else if !u.executeVectorLoad(wave) {
 			return false
 		}
 	case insts.FLAT:
@@ -260,7 +261,7 @@ func (u *VectorMemoryUnit) executeFlatInsts(
 	case 16, 17, 18, 19, 20, 21, 22, 23: // FLAT_LOAD_BYTE
 		return u.executeVectorLoad(wavefront)
 	case 24, 25, 26, 27, 28, 29, 30, 31:
-		return u.executeFlatStore(wavefront)
+		return u.executeVectorStore(wavefront)
 	default:
 		log.Panicf("Opcode %d for format FLAT is not supported.", inst.Opcode)
 	}
@@ -276,10 +277,12 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 	if len(transactions)+len(u.cu.comp.State.Vector) > u.cu.InFlightVectorMemAccessLimit {
 		return false
 	}
-	for zeroLanes != 0 {
-		lane := bits.TrailingZeros64(zeroLanes)
-		wave.WriteOperand(wave.Inst().Dst, lane, 0)
-		zeroLanes &^= uint64(1) << lane
+	for word, lanes := range zeroLanes {
+		for ; lanes != 0; lanes &= lanes - 1 {
+			lane := bits.TrailingZeros64(lanes)
+			idx := wave.Inst().Dst.Register.RegIndex() + word
+			wave.WriteOperand(insts.NewVRegOperand(idx, idx, 1), lane, 0)
+		}
 	}
 	if len(transactions) == 0 {
 		u.cu.completeInstruction(wave, wave.InstID())
@@ -324,7 +327,7 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 	return true
 }
 
-func (u *VectorMemoryUnit) executeFlatStore(
+func (u *VectorMemoryUnit) executeVectorStore(
 	wave *Wavefront,
 ) bool {
 	transactions, _ := u.coalescer.generateMemTransactions(wave)
@@ -352,7 +355,9 @@ func (u *VectorMemoryUnit) executeFlatStore(
 	u.startIssueSubtask(wave.InstID())
 
 	wave.execution().OutstandingVectorMemAccess++
-	wave.execution().OutstandingScalarMemAccess++
+	if wave.Inst().FormatType == insts.FLAT {
+		wave.execution().OutstandingScalarMemAccess++
+	}
 
 	for _, t := range transactions {
 		payload := t.Write.Payload.(memprotocol.WriteReq)

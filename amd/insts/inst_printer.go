@@ -30,11 +30,7 @@ func (p *InstPrinter) Print(i *Inst) string {
 	case VOP2:
 		return p.vop2String(i)
 	case MUBUF:
-		s := fmt.Sprintf("%s %s, %s, %s, %s idxen", i.InstName, i.Dst, i.Addr, i.Base, i.Offset)
-		if i.NonTemporal {
-			s += " nt"
-		}
-		return s
+		return p.bufferString(i)
 	case FLAT:
 		return p.flatString(i)
 	case SOPP:
@@ -66,6 +62,10 @@ func (p *InstPrinter) sop2String(i *Inst) string {
 }
 
 func (p *InstPrinter) vop1String(i *Inst) string {
+	if i.IsSdwa {
+		return fmt.Sprintf("%s_sdwa %s, %s dst_sel:%s dst_unused:%s src0_sel:%s", i.InstName, i.Dst, i.Src0,
+			sdwaSelectString(i.DstSel), sdwaUnusedString(i.DstUnused), sdwaSelectString(i.Src0Sel))
+	}
 	return i.InstName + " " +
 		i.Dst.String() + ", " +
 		i.Src0.String()
@@ -239,6 +239,9 @@ func (p *InstPrinter) vop3aString(i *Inst) string {
 		i.Src0Neg,
 		i.Src0Abs)
 
+	if i.Src1 == nil {
+		return s
+	}
 	s += ", " + p.vop3aInputOperandString(i.Src1,
 		i.Src1Neg,
 		i.Src1Abs)
@@ -340,5 +343,29 @@ func (p *InstPrinter) dsString(i *Inst) string {
 		}
 	}
 
+	return s
+}
+
+func (p *InstPrinter) bufferString(i *Inst) string {
+	op, mode := i.Dst, "idxen"
+	if i.Data != nil {
+		op = i.Data
+	}
+	if i.BufferOffen {
+		mode = "offen"
+	}
+	s := fmt.Sprintf("%s %s, %s, %s, %s %s", i.InstName, op, i.Addr, i.Base, i.Offset, mode)
+	if i.Offset0 != 0 {
+		s += fmt.Sprintf(" offset:%d", i.Offset0)
+	}
+	if i.GlobalLevelCoherent {
+		s += " sc0"
+	}
+	if i.SC1 {
+		s += " sc1"
+	}
+	if i.NonTemporal {
+		s += " nt"
+	}
 	return s
 }

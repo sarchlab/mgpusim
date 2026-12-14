@@ -31,6 +31,9 @@ type Kernel struct {
 // and 5, and .kernarg_segment_align when KernargAlign is not 0.
 func HSAMetadataNote(target string, k Kernel) []byte {
 	entry := map[string]any{".name": k.noteName(), ".sgpr_count": 14, ".vgpr_count": 5}
+	if k.KernargSize != 0 {
+		entry[".kernarg_segment_size"] = k.KernargSize
+	}
 	if k.NoteSymbol != "" {
 		entry[".symbol"] = k.NoteSymbol
 	}

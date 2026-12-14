@@ -87,3 +87,24 @@ func TestCDNA3IndexedBufferLoadRejectsImmediateOffset(t *testing.T) {
 		}
 	}
 }
+
+func TestGFX942RejectUnsupportedForms(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	for _, tc := range []struct {
+		name   string
+		lo, hi uint32
+	}{
+		{"MFMA BLGP", 0xd3cd8000, 0x24020d0e},
+		{"MFMA VGPR overflow", 0xd3cd00fd, 0x04020d0e},
+		{"ACCVGPR read constant", 0xd3d8400c, 0x18000080},
+		{"SDWA half source", 0x7e1014f9, 0x00041408},
+		{"D16 indexed", 0xe0902000, 0x80030401},
+		{"store indexed and offset", 0xe0683000, 0x80030401},
+	} {
+		buf := binary.LittleEndian.AppendUint32(nil, tc.lo)
+		if _, err := d.Decode(binary.LittleEndian.AppendUint32(buf, tc.hi)); err == nil {
+			t.Errorf("accepted %s", tc.name)
+		}
+	}
+}

@@ -216,8 +216,8 @@ func (u *ALU) runVMAXF32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
+		src0 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)))
+		src1 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src1, i), 1, inst)))
 		dst := float32(math.Max(float64(src0), float64(src1)))
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
 	}
@@ -693,8 +693,8 @@ func (u *ALU) runVFMACF32(state emu.InstEmuState) {
 		if exec&(1<<uint(i)) == 0 {
 			continue
 		}
-		src0 := math.Float32frombits(uint32(state.ReadOperand(inst.Src0, i)))
-		src1 := math.Float32frombits(uint32(state.ReadOperand(inst.Src1, i)))
+		src0 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src0, i), 0, inst)))
+		src1 := math.Float32frombits(uint32(applyF32Modifier(state.ReadOperand(inst.Src1, i), 1, inst)))
 		dst := math.Float32frombits(uint32(state.ReadOperand(inst.Dst, i)))
 		dst = bitops.FMAF32(src0, src1, dst)
 		state.WriteOperand(inst.Dst, i, uint64(math.Float32bits(dst)))
@@ -711,6 +711,10 @@ func (u *ALU) runVADDU32(state emu.InstEmuState) {
 		}
 		src0 := uint32(state.ReadOperand(inst.Src0, i))
 		src1 := uint32(state.ReadOperand(inst.Src1, i))
-		state.WriteOperand(inst.Dst, i, uint64(src0+src1))
+		sum := src0 + src1
+		if inst.Clamp && sum < src0 {
+			sum = math.MaxUint32
+		}
+		state.WriteOperand(inst.Dst, i, uint64(sum))
 	}
 }
