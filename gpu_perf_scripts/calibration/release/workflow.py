@@ -94,7 +94,8 @@ BASELINE_SOURCES = {
        "mi300x-aiter-flash-attention.json.gz", "mi300x-aiter-paged-attention.json.gz",
        "mi300x-aiter-per-token-quant.json.gz", "mi300x-aiter-moe-topk.json.gz",
        "mi300x-rocblas.json.gz",
-       "mi300x-miopen.json.gz"),
+       "mi300x-miopen.json.gz",
+       "mi300x-rocfft.json.gz"),
 }
 
 

@@ -9,7 +9,8 @@ import (
 func TestStageTwiddles(t *testing.T) {
 	// Radix lengths 2,4,8. Each stage omits j=0.
 	x := twiddles([]int{2, 2, 2})
-	for i, want := range []complex128{1, -1i, 1, complex(math.Sqrt(.5), -math.Sqrt(.5)), -1i, complex(-math.Sqrt(.5), -math.Sqrt(.5))} {
+	a := math.Sqrt(.5)
+	for i, want := range []complex128{1, -1i, 1, complex(a, -a), -1i, complex(-a, -a)} {
 		if v := readValue(x[8*i:]); !(cmplx.Abs(v-want) < 1e-6) {
 			t.Fatalf("twiddle %d: %g want %g", i, v, want)
 		}

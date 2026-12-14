@@ -286,18 +286,19 @@ repetition or its repetitions disagree on the launch sequence.
 
 Each benchmark belongs to a single group (`micro`, `full` or `library`).
 Full benchmarks remain the headline group for accuracy summaries.
-The default v1.2 plan covers 57,199 configurations and 513,821 dispatch
-points across 948 jobs in four matrices.
+The default v1.2 plan covers 57,228 configurations and 513,861 dispatch
+points across 952 jobs in four matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
 | Micro | 32 | 12,625 | 53,132 | 57,180 |
 | Full | 34 | 110 | 2,039 | 454,469 |
-| Library | 10 | 105 | 2,028 | 2,172 |
+| Library | 11 | 109 | 2,057 | 2,212 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [rocBLAS](../../../amd/benchmarks/rocblas/README.md),
 [MIOpen](../../../amd/benchmarks/miopen/README.md),
+[rocFFT](../../../amd/benchmarks/rocfft/README.md),
 [AITER RMSNorm](../../../amd/benchmarks/aiter/rmsnorm/README.md),
 [other AITER workloads](../../../amd/benchmarks/aiter/README.md) series
 has one 5.5-hour job. Only these jobs fetch the corresponding pinned gfx942 code objects.
