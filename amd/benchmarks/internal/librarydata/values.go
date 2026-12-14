@@ -8,14 +8,17 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 )
 
-// The hardware host hashes the physical (stored) index across all batches.
-// Every input is an exact multiple of 1/16 in [-0.5, 0.5] in every format.
-func Value(i int, seed uint32) float32 {
+// Hash mixes the flat physical index across batches using uint32 arithmetic.
+func Hash(i int, seed uint32) uint32 {
 	x := uint32(i) + seed
 	x = (x ^ (x >> 16)) * 0x7feb352d
 	x = (x ^ (x >> 15)) * 0x846ca68b
-	x ^= x >> 16
-	return float32(int(x%17)-8) / 16
+	return x ^ (x >> 16)
+}
+
+// Value returns exact multiples of 1/16 in [-0.5, 0.5].
+func Value(i int, seed uint32) float32 {
+	return float32(int(Hash(i, seed)%17)-8) / 16
 }
 
 // Input builds the tensors with offset 0 for ordinary operands or 1 for normalization weights.
