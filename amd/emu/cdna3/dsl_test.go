@@ -115,3 +115,14 @@ func TestDSLAccumulatorLDS(t *testing.T) {
 		t.Fatal("AGPR move")
 	}
 }
+
+// Triton reduces a packed pair by first moving the high half via max(x,x).
+func TestHalfReductionHighWord(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	w.WriteOperand(insts.NewVRegOperand(2, 2, 1), 0, 0x42003c00)
+	w.run(t, 0x5a0a04f9, 0x05050602) // v_max_f16_sdwa v5, v2, v2 src0_sel:WORD_1 src1_sel:WORD_1
+	if got := w.VRegValue(0, 5); got != 0x4200 {
+		t.Fatalf("high half: got %#x, want 0x4200", got)
+	}
+}

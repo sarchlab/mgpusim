@@ -200,7 +200,7 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	case 1006:
 		runMFMAF64(state)
 	case 503:
-		runHalfArithmetic(state)
+		u.runHalfArithmetic(state)
 	case 964, 965, 972, 973, 992, 993, 1011, 1015:
 		runMFMA(state)
 	case 944:
