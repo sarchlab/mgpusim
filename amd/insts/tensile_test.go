@@ -22,12 +22,15 @@ func TestTensileAssemblyEntry(t *testing.T) {
 	binary.LittleEndian.PutUint64(raw[sym.Offset+sym.Entsize+16:], 0)
 	kd := raw[img.Section(".rodata").Offset:]
 	binary.LittleEndian.PutUint32(kd[8:], 0)
-	binary.LittleEndian.PutUint32(kd[48:], 0x39a)
-	binary.LittleEndian.PutUint16(kd[52:], 8)
-	binary.LittleEndian.PutUint16(kd[54:], 11)
+	binary.LittleEndian.PutUint32(kd[44:], 11)
+	binary.LittleEndian.PutUint32(kd[48:], 0xaf02c6)
+	binary.LittleEndian.PutUint32(kd[52:], 0x39a)
+	binary.LittleEndian.PutUint16(kd[56:], 8)
+	binary.LittleEndian.PutUint16(kd[58:], 11)
 	co := LoadKernelCodeObjectFromBytes(raw, "entry")
 	if len(co.Data) != 4 || co.Symbol.Size != 4 || co.KernargSegmentByteSize != 192 || !co.EnableSgprKernargSegmentPtr ||
-		co.UserSgprCount() != 13 || co.KernelCodeEntryByteOffset != 0 {
+		co.ComputePgmRsrc3 != 11 || co.WIVgprCount != 56 || co.UserSgprCount() != 13 ||
+		co.KernelCodeEntryByteOffset != 0 {
 		t.Fatalf("wrong text (%d bytes) or metadata %+v", len(co.Data), co.KernelCodeObjectMeta)
 	}
 }

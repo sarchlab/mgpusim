@@ -206,7 +206,8 @@ func TestLinkedGFX942KernelUsesRegisterMetadata(t *testing.T) {
 		"ELF":  LoadKernelCodeObjectFromELF(elfFile, name),
 	}
 	for label, co := range objects {
-		if co.WFSgprCount != 24 || co.WIVgprCount != 28 {
+		// The note reports 28 VGPRs. The gfx942 descriptor allocates four blocks of eight.
+		if co.WFSgprCount != 24 || co.WIVgprCount != 32 {
 			t.Errorf("%s: ROCm 10.2 Black-Scholes register allocation: SGPR=%d VGPR=%d",
 				label, co.WFSgprCount, co.WIVgprCount)
 		}
