@@ -76,6 +76,22 @@ class InferenceReferenceTest(unittest.TestCase):
         self.assertEqual(len(seen), 264)
         self.assertCountEqual(seen, expected)
 
+    def test_profiler_timestamps_do_not_reorder_dispatches(self):
+        cases = configurations()[:1]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            rows = list(fixture(folder, cases))
+            for row in rows:
+                if row["launch"] == 2:
+                    row.update(start_ns=50, end_ns=62)
+            series, = build_series(cases, rows, folder, REVISION)
+            self.assertEqual([l[-1] for l in series["cases"][0]["launches"]], [4, 12])
+            with self.assertRaises(ValueError):
+                build_series(cases, [rows[1], rows[0], *rows[2:]], folder, REVISION)
+            rows[1]["end_ns"] = rows[1]["start_ns"]
+            with self.assertRaises(ValueError):
+                build_series(cases, rows, folder, REVISION)
+
     def test_reject_wrong_collection(self):
         cases = configurations()[:1]
         with tempfile.TemporaryDirectory() as tmp:

@@ -31,10 +31,11 @@ def medians(case, rows):
         previous = {}
         for row in rows:
             rep = row["repetition"]
-            last, start = previous.get(rep, (0, 0))
-            if row["launch"] != last + 1 or row["start_ns"] < start or row["warmer_gap_ns"] < 0:
+            # The native collector assigns launch numbers in Dispatch_Id
+            # order. Adjacent rocprofv3 start timestamps can be inverted.
+            if row["launch"] != previous.get(rep, 0) + 1 or row["warmer_gap_ns"] < 0:
                 raise ValueError(f"Invalid warmup or dispatch order at case {idx}, repetition {rep}")
-            previous[rep] = row["launch"], row["start_ns"]
+            previous[rep] = row["launch"]
             yield dict(row, size=case["model_size"])
 
     key = (case["model_size"], idx)
