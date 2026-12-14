@@ -125,6 +125,7 @@ COMMON = [
     "-report-kernel-dispatches",
     "-metric-file-name=timing",
 ]
+UNSPECIFIED = "(unspecified)"
 UNITS = {
     "loop_head_offset": "B",
     "array_bytes": "B",
@@ -393,12 +394,14 @@ def report_header(version, revision):
 def benchmark_definitions(series_list):
     benchmarks = {}
     for series in series_list:
-        bench, axis, fixed = series["benchmark"], series["axis"], series["parameters"]
+        bench, axis = series["benchmark"], series["axis"]
         # A case may add parameters of its own to those of its series.
-        varied = (key for case in series["cases"] for key in case.get("parameters", {}))
-        params = {
-            key: {"unit": UNITS.get(key, "")} for key in (axis, *fixed, *varied)
-        }
+        params = {axis: {"unit": UNITS.get(axis, "")}}
+        for row in (series, *series["cases"]):
+            fields = row.get("parameters", {})
+            if UNSPECIFIED in fields.values():
+                raise ValueError(f"{bench}: {UNSPECIFIED} is reserved for absent parameters")
+            params.update({key: {"unit": UNITS.get(key, "")} for key in fields})
         definition = benchmarks.setdefault(
             bench,
             {
@@ -504,7 +507,7 @@ def report_kernel_name(name):
     return raw[:134].decode(errors="ignore") + ".." + hashlib.sha256(raw).hexdigest()
 
 
-def case_points(series, case, result):
+def case_points(series, case, result, *, non_scaling=()):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     group = report_group(series)
     hardware = case["launches"]
@@ -523,6 +526,11 @@ def case_points(series, case, result):
     ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
     if ordered and any(value is None for value in paired):
         paired = [None] * len(hardware)
+    # Only report data uses the benchmark-wide union. An absent field
+    # (e.g. launch_sequence) must stay absent for dispatch matching above.
+    params = dict.fromkeys(non_scaling, UNSPECIFIED)
+    params.update(fixed)
+    params.update(case.get("parameters", {}))
     points = []
     # Each point is one dispatch: the k-th call of its kernel in this case.
     calls = {}
@@ -533,7 +541,7 @@ def case_points(series, case, result):
             "benchmark": bench,
             "group": group,
             "x": case["x"],
-            "non_scaling_params": {**fixed, **case.get("parameters", {})},
+            "non_scaling_params": params,
             "launch": {"kernel": report_kernel_name(kernel), "index": calls[kernel]},
             "values": {"mi300x": real[-1], "mgpusim": paired[index]},
         }
@@ -576,13 +584,15 @@ def report_case(series_id, case, result, points, log):
         print(log_tail(log), flush=True)
 
 
-def run_series(series_list, binary, output, key, budget=BUDGET_SECONDS, start=None):
+def run_series(series_list, binary, output, key, *, benchmarks, budget=BUDGET_SECONDS, start=None):
     """Run the cases of every series, given by ID, within one budget."""
     start = time.monotonic() if start is None else start
     deadline = start + budget
     write = partial(report_db.put_points, key, deadline=start + WRITE_DEADLINE_SECONDS)
     skipped = []
     for series_id, series in series_list.items():
+        definition = benchmarks[series["benchmark"]]
+        non_scaling = [key for key in definition["params"] if key != definition["scaling_param"]]
         directory = output / str(series_id)
         directory.mkdir(parents=True)
         for case in sorted(series["cases"], key=lambda case: case["x"]):
@@ -595,7 +605,7 @@ def run_series(series_list, binary, output, key, budget=BUDGET_SECONDS, start=No
                 }
             else:
                 result = run_case(binary.resolve(), case, case_directory, remaining)
-            points = case_points(series, case, result)
+            points = case_points(series, case, result, non_scaling=non_scaling)
             report_case(series_id, case, result, points, case_directory / "stdout.log")
             if remaining > 0:
                 shutil.rmtree(case_directory)
@@ -654,7 +664,7 @@ def sweep(reference, args):
         queued_progress(list(series_list.values())),
         deadline=start + WRITE_DEADLINE_SECONDS,
     )
-    run_series(series_list, args.binary, args.output, args.run_key, start=start)
+    run_series(series_list, args.binary, args.output, args.run_key, benchmarks=benchmarks, start=start)
 
 
 def finalize(reference, args):
