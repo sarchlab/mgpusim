@@ -98,15 +98,15 @@ func TestLogicalReference(t *testing.T) {
 func TestVerify(t *testing.T) {
 	p := Parameters{64, "square", "fp32", "NN", "none", 1}
 	data := make([]byte, p.resultBytes())
-	for _, r := range []int{0, 32, 63} {
-		for _, c := range []int{0, 32, 63} {
+	for r := range 64 {
+		for c := range 64 {
 			binary.LittleEndian.PutUint32(data[4*(r*64+c):], math.Float32bits(float32(p.reference(0, r, c))))
 		}
 	}
 	if err := p.verify(data); err != nil {
 		t.Fatal(err)
 	}
-	binary.LittleEndian.PutUint32(data[len(data)-4:], 0x7fc00000)
+	binary.LittleEndian.PutUint32(data[4*(17*64+29):], 0x7fc00000)
 	if err := p.verify(data); err == nil {
 		t.Fatal("accepted NaN")
 	}

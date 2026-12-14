@@ -28,9 +28,8 @@ func (c defaultCoalescer) generateMemTransactions(
 func (c defaultCoalescer) validateVectorMemoryInstruction(inst *insts.Inst) {
 	switch inst.FormatType {
 	case insts.MUBUF:
-		if inst.Opcode == insts.BufferLoadDWord {
-			return
-		}
+		inst.BufferBytes() // rejects unsupported MUBUF opcodes
+		return
 	case insts.FLAT:
 		if inst.Opcode >= 16 && inst.Opcode <= 31 {
 			return
@@ -63,7 +62,7 @@ func (c defaultCoalescer) generateReadReqs(
 func (c defaultCoalescer) generateWriteReqs(
 	wf *operationWave,
 ) []messaging.Msg {
-	exec := wf.EXEC()
+	addresses, exec := c.readLaneAddresses(wf)
 	inst := wf.Inst()
 	reqs := []messaging.Msg{}
 
@@ -72,7 +71,11 @@ func (c defaultCoalescer) generateWriteReqs(
 			continue
 		}
 
-		addr := c.readFlatAddr(wf, inst, int(i))
+		addr := addresses[i]
+		if inst.FormatType == insts.MUBUF {
+			c.findOrCreateWriteReq(&reqs, addr, wf.ReadOperandBytes(inst.Data, int(i), inst.BufferBytes()))
+			continue
+		}
 		regCount := uint(c.instRegCount(inst))
 		for j := uint(0); j < regCount; j++ {
 			dataReg := insts.NewVRegOperand(
@@ -240,7 +243,7 @@ func (c defaultCoalescer) readLaneAddresses(wf *operationWave) ([64]uint64, uint
 			continue
 		}
 		if inst.FormatType == insts.MUBUF {
-			addr, valid := descriptor.IndexedAddress(wf, inst, lane)
+			addr, valid := descriptor.BufferAddress(wf, inst, lane)
 			if !valid {
 				active &^= mask
 			}
@@ -305,12 +308,15 @@ func (c defaultCoalescer) addrOffsetInCacheLine(addr uint64) uint64 {
 }
 
 func (c defaultCoalescer) isLoadInst(inst *insts.Inst) bool {
-	return inst.FormatType == insts.MUBUF || inst.Opcode >= 6 && inst.Opcode <= 23
+	if inst.FormatType == insts.MUBUF {
+		return inst.Data == nil
+	}
+	return inst.Opcode >= 6 && inst.Opcode <= 23
 }
 
 func (c defaultCoalescer) instRegCount(inst *insts.Inst) int {
 	if inst.FormatType == insts.MUBUF {
-		return 1
+		return max(1, inst.BufferBytes()/4)
 	}
 	switch inst.Opcode {
 	case 16, 17, 18, 19, 20:

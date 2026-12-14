@@ -42,7 +42,7 @@ func (d *WfDispatcherImpl) DispatchWf(
 	d.initRegisters(wf, co)
 
 	if d.scoreboardEnabled {
-		*wf.scoreboard() = Scoreboard{}
+		*wf.scoreboard() = Scoreboard{AccumulatorOffset: co.Meta.AccumulatorOffset()}
 	}
 }
 

@@ -78,6 +78,10 @@ func (u *BranchUnit) runExecStage() bool {
 		// The ALU writes the PC only when the branch is taken, even if the
 		// target is the next instruction.
 		operation := u.cu.wave(u.state().Exec).emulation()
+		// S_SWAPPC saves the next PC before replacing it with the target.
+		if inst := operation.Inst(); inst != nil && inst.InstName == "s_swappc_b64" {
+			operation.SetPC(operation.PC() + uint64(operation.Inst().ByteSize))
+		}
 		u.alu.Run(operation)
 		u.cu.comp.State.BranchTaken = operation.pcWritten
 

@@ -97,15 +97,15 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVCmpGEI32VOP3a(state)
 	case 201: // 0xC9
 		u.runVCmpLtU32VOP3a(state)
-	case 202: // 0xCA
+	case 202, 218: // v_cmp[x]_eq_u32
 		u.runVCmpEqU32VOP3a(state)
 	case 203: // 0xCB
 		u.runVCmpLeU32VOP3a(state)
-	case 204: // 0xCC
+	case 204, 220: // v_cmp[x]_gt_u32
 		u.runVCmpGtU32VOP3a(state)
 	case 205: // 0xCD
 		u.runVCmpLgU32VOP3a(state)
-	case 206: // 0xCE
+	case 206, 222: // v_cmp[x]_ge_u32
 		u.runVCmpGeU32VOP3a(state)
 	case 233: // 0xE9
 		u.runVCmpLtU64VOP3a(state)
@@ -117,6 +117,10 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVSUBF32VOP3a(state)
 	case 261:
 		u.runVMULF32VOP3a(state)
+	case 264:
+		u.runVMULU32U24(state)
+	case 308:
+		u.runVADDU32(state)
 	case 309: // v_sub_u32 (VOP3a clamp form)
 		u.runVSUBU32VOP3a(state)
 	case 449:
@@ -169,6 +173,10 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMULLOU32(state)
 	case 646:
 		u.runVMULHIU32(state)
+	case 984, 985:
+		runAccumulatorMove(state)
+	case 973:
+		runMFMA16(state)
 	case 944:
 		u.runVPKFMAF32(state)
 	case 945:
@@ -784,6 +792,9 @@ func (u *ALU) runVCmpEqU32VOP3a(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(inst.Dst, 0, dst)
+	if inst.Opcode == 218 {
+		state.SetEXEC(dst)
+	}
 }
 
 func (u *ALU) runVCmpLeU32VOP3a(state emu.InstEmuState) {
@@ -818,6 +829,9 @@ func (u *ALU) runVCmpGtU32VOP3a(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(inst.Dst, 0, dst)
+	if inst.Opcode == 220 {
+		state.SetEXEC(dst)
+	}
 }
 
 func (u *ALU) runVCmpLgU32VOP3a(state emu.InstEmuState) {
@@ -852,6 +866,9 @@ func (u *ALU) runVCmpGeU32VOP3a(state emu.InstEmuState) {
 		}
 	}
 	state.WriteOperand(inst.Dst, 0, dst)
+	if inst.Opcode == 222 {
+		state.SetEXEC(dst)
+	}
 }
 
 func (u *ALU) runVCmpLtU64VOP3a(state emu.InstEmuState) {

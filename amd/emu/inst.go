@@ -5,6 +5,12 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
+// AccumulatorState supplies the physical AGPR interval to CDNA3 matrix
+// instructions. Non-matrix ALU hosts do not need a unified register file.
+type AccumulatorState interface {
+	AccumulatorRange() (first, end int)
+}
+
 // InstEmuState is the interface used by the emulator to track the instruction
 // execution status.
 //

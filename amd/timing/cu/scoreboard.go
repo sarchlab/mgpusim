@@ -18,11 +18,12 @@ import (
 // Clear (or by replacing the whole Scoreboard); a counter written directly
 // leaves MaxBusy stale and is not ticked.
 type Scoreboard struct {
-	VGPRBusyUntil [256]int // cycle counter for each VGPR
-	SGPRBusyUntil [102]int // cycle counter for each SGPR
-	SCCBusyUntil  int
-	VCCBusyUntil  int
-	EXECBusyUntil int
+	AccumulatorOffset int      // first physical AGPR in the unified VGPR file
+	VGPRBusyUntil     [256]int // cycle counter for each VGPR
+	SGPRBusyUntil     [102]int // cycle counter for each SGPR
+	SCCBusyUntil      int
+	VCCBusyUntil      int
+	EXECBusyUntil     int
 	// MaxBusy is the largest of the counters above.
 	MaxBusy int
 }
@@ -108,6 +109,9 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 
 	if reg.IsVReg() {
 		base := reg.RegIndex()
+		if op.Accumulator {
+			base += s.AccumulatorOffset
+		}
 		for i := 0; i < regCount && base+i < 256; i++ {
 			s.raise(&s.VGPRBusyUntil[base+i], latency)
 		}
@@ -161,6 +165,9 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 
 	if reg.IsVReg() {
 		base := reg.RegIndex()
+		if op.Accumulator {
+			base += s.AccumulatorOffset
+		}
 		for i := 0; i < regCount && base+i < 256; i++ {
 			if s.VGPRBusyUntil[base+i] > 0 {
 				return true
@@ -215,7 +222,7 @@ func isSCCBranch(inst *insts.Inst) bool {
 // isIndirectJump reports whether the instruction jumps to an address held in
 // SGPRs.
 func isIndirectJump(inst *insts.Inst) bool {
-	return inst.FormatType == insts.SOP1 && inst.InstName == "s_setpc_b64"
+	return inst.FormatType == insts.SOP1 && (inst.InstName == "s_setpc_b64" || inst.InstName == "s_swappc_b64")
 }
 
 // readsScalarALUResult reports whether the branch unit reads a result of the

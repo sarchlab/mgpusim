@@ -588,7 +588,10 @@ func (cu *ComputeUnit) handleVectorDataLoadReturn(
 		access.Reg = insts.Regs[laneInfo.Register]
 		access.RegCount = laneInfo.Count
 		access.LaneID = laneInfo.Lane
-		if inst.FormatType == insts.FLAT && inst.Opcode == 16 { // FLAT_LOAD_UBYTE
+		if inst.FormatType == insts.MUBUF && inst.BufferBytes() == 2 {
+			data := rsp.Payload.(memprotocol.DataReadyRsp).Data[offset:]
+			access.Data = insts.Uint32ToBytes(uint32(inst.BufferHalfword(data)))
+		} else if inst.FormatType == insts.FLAT && inst.Opcode == 16 { // FLAT_LOAD_UBYTE
 			access.Data = insts.Uint32ToBytes(uint32(rsp.Payload.(memprotocol.DataReadyRsp).Data[offset]))
 		} else if inst.FormatType == insts.FLAT && inst.Opcode == 18 {
 			access.Data = insts.Uint32ToBytes(uint32(rsp.Payload.(memprotocol.DataReadyRsp).Data[offset]))

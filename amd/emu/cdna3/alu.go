@@ -60,7 +60,7 @@ func (u *ALU) Run(state emu.InstEmuState) {
 	case insts.VOPC:
 		u.runVOPC(state)
 	case insts.MUBUF:
-		u.runIndexedBufferLoad(state)
+		u.runBuffer(state)
 	case insts.FLAT:
 		u.runFlat(state)
 	case insts.SOPP:
@@ -170,18 +170,30 @@ func (u *ALU) sdwaDstSelect(
 	}
 }
 
-func (u *ALU) runIndexedBufferLoad(state emu.InstEmuState) {
+func (u *ALU) runBuffer(state emu.InstEmuState) {
 	inst := state.Inst()
 	descriptor := insts.ReadBufferDescriptor(state, inst.Base)
 	for lane := 0; lane < 64; lane++ {
 		if state.EXEC()&(1<<lane) == 0 {
 			continue
 		}
-		addr, valid := descriptor.IndexedAddress(state, inst, lane)
+		addr, valid := descriptor.BufferAddress(state, inst, lane)
+		size := inst.BufferBytes()
+		if inst.Data != nil {
+			if valid {
+				u.storageAccessor.Write(state.PID(), addr, state.ReadOperandBytes(inst.Data, lane, size))
+			}
+			continue
+		}
+		var zero [16]byte
+		data := zero[:size]
 		if valid {
-			state.WriteOperandBytes(inst.Dst, lane, u.storageAccessor.Read(state.PID(), addr, 4))
+			data = u.storageAccessor.Read(state.PID(), addr, uint64(size))
+		}
+		if size == 2 {
+			state.WriteOperand(inst.Dst, lane, inst.BufferHalfword(data))
 		} else {
-			state.WriteOperand(inst.Dst, lane, 0)
+			state.WriteOperandBytes(inst.Dst, lane, data)
 		}
 	}
 }

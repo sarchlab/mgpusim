@@ -345,3 +345,9 @@ func (wf *Wavefront) WriteReg(
 		log.Panicf("Register type %s not supported", reg.Name)
 	}
 }
+
+// AccumulatorRange returns the gfx942 unified register interval reserved for AGPRs.
+func (wf *Wavefront) AccumulatorRange() (int, int) {
+	co := wf.CodeObject
+	return co.AccumulatorOffset(), int(co.WIVgprCount)
+}

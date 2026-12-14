@@ -47,6 +47,8 @@ func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 		a.Bytes, stride = 4, 256
 	case 30:
 		a.Bytes = 1
+	case 31, 60, 85, 91:
+		a.Bytes = 2
 	case 77, 118:
 		a.Bytes = 8
 	case 78, 119:

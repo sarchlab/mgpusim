@@ -1,9 +1,10 @@
 # hipBLASLt GEMM on gfx942
 
 This experimental Tier 3 host prepares and submits the actual kernel selected
-by hipBLASLt. It currently reaches a missing CDNA3 instruction. There are no
-verified simulated timings yet, so the default release calibration does not
-schedule these jobs.
+by hipBLASLt. The 64×64×64 FP16 NN case with one batch and no
+epilogue passes verification in functional and timing modes. Other cases
+may require additional ISA support. The default release calibration keeps
+these jobs disabled.
 
 ## Inputs and selection
 
@@ -31,8 +32,9 @@ batches and the seeds 1 (A), 2 (B), and 3 (column bias). A and B are swapped
 for column-major BLAS. The output is also C, initially zero. Alpha is 1 and
 beta is 0. The requested accumulation is FP32. The FP8 cases use E4M3 FNUZ
 inputs, one FP32 scale of 1 per input, logical NT layout, and FP16 output.
-Verification checks the first, middle, and last rows crossed with the same
-three columns in every batch, with the same tolerances as the HIP program.
+Verification checks all values for outputs of at most 4,096 elements.
+Larger outputs use the first, middle, and last rows crossed with the same
+three columns in every batch. Both use the HIP program’s tolerances.
 
 ## Preparing the code objects
 
@@ -65,10 +67,12 @@ go build -o /tmp/hipblaslt_gemm ./amd/samples/hipblaslt_gemm
 The optional loader test checks code selection and argument sizes without
 executing kernels. The last command exercises the functional emulator.
 Add `-timing -disable-rtm -kernel-only-tracing -report-kernel-dispatches`
-for timing mode. Both modes currently stop at SOP1 opcode 16
-(`s_ff1_i32_b32`) for the 64×64×64 FP16 configuration. Other required
-instructions include MFMA, accumulator-register transfers and vector
-buffer accesses. The workgroup IDs follow reserved kernarg user SGPRs.
+for timing mode. The supported MFMA form uses VGPR inputs and
+AGPR accumulators, FP32 accumulation, and the existing VALU timing path.
+The model does not reproduce internal reduction rounding or model the
+matrix pipeline’s latency and throughput separately. Treat simulated
+times as uncalibrated. D16 loads model SRAM ECC enabled, with the unused
+half cleared. The workgroup IDs follow reserved kernarg user SGPRs.
 Simulation starts at the compatibility prologue, without hardware
 preloading.
 
