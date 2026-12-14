@@ -72,6 +72,8 @@ func matrixInput(op insts.Opcode, x uint64, j int) float32 {
 // hardware-internal reduction rounding.
 func runMFMA(state emu.InstEmuState) {
 	inst := state.Inst()
+	checkAccumulator(state, inst.Src0)
+	checkAccumulator(state, inst.Src1)
 	c := inst.Src2
 	checkAccumulator(state, c)
 	dst := inst.Dst
@@ -102,7 +104,11 @@ func runMFMA(state emu.InstEmuState) {
 			continue
 		}
 		var result [64]byte
-		sums := state.ReadOperandBytes(c, lane, dst.RegCount*4)
+		// Inline zero initializes the entire accumulator tuple.
+		sums := result[:]
+		if c.OperandType == insts.RegOperand {
+			sums = state.ReadOperandBytes(c, lane, dst.RegCount*4)
+		}
 		for j := range dst.RegCount {
 			row, col := lane/side*4+j%4+j/4*8, lane%side
 			sum := math.Float32frombits(binary.LittleEndian.Uint32(sums[4*j:]))

@@ -282,3 +282,23 @@ func TestGFX942AtomicDec(t *testing.T) {
 		}
 	}
 }
+
+func TestBFloatMatrixAccumulatorInput(t *testing.T) {
+	w := newMatrixWave()
+	a := insts.NewVRegOperand(0, 0, 2)
+	a.Accumulator = true
+	b := insts.NewVRegOperand(0, 6, 2)
+	for lane := range 64 {
+		w.WriteOperand(a, lane, 0x3f803f803f803f80)
+		w.WriteOperand(b, lane, 0x4000400040004000)
+	}
+	w.run(t, 0xd3e10000, 0x0a020d00)
+	for lane := range 64 {
+		for word := range 4 {
+			got := w.ReadOperand(insts.NewVRegOperand(0, word, 1), lane)
+			if got != f32bits(32) {
+				t.Fatalf("lane %d, word %d = %#x", lane, word, got)
+			}
+		}
+	}
+}

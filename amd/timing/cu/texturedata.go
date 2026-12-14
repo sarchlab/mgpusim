@@ -141,7 +141,7 @@ func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bo
 	}
 	w := u.cu.wave(b.Wave).execution()
 	u.cu.VRegFile[w.SIMDID].Write(RegisterAccess{Reg: insts.VReg(d.Register), RegCount: 1,
-		WaveOffset: w.VRegOffset, LaneID: d.Lane, Data: value[:]})
+		WaveOffset: u.cu.wave(b.Wave).emulation().operandOffset(inst.Dst), LaneID: d.Lane, Data: value[:]})
 	return true
 }
 

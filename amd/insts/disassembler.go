@@ -484,7 +484,11 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 		inst.GlobalLevelCoherent = true
 	}
 
-	if extractBits(bytesHi, 23, 23) != 0 {
+	if d.IsCDNA3 && bytesHi&(1<<23) != 0 {
+		if inst.Segment != 2 || inst.Opcode != 23 || bytesHi>>24 > 252 {
+			return fmt.Errorf("unsupported FLAT accumulator form %#x/%#x", bytesLo, bytesHi)
+		}
+	} else if extractBits(bytesHi, 23, 23) != 0 {
 		inst.TextureFailEnable = true
 	}
 
@@ -513,6 +517,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 	bits = int(extractBits(bytesHi, 24, 31))
 	inst.Dst = NewVRegOperand(bits, bits, 0)
+	inst.Dst.Accumulator = d.IsCDNA3 && bytesHi&(1<<23) != 0
 	bits = int(extractBits(bytesHi, 8, 15))
 	inst.Data = NewVRegOperand(bits, bits, 0)
 

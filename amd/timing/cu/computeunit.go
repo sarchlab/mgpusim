@@ -599,6 +599,9 @@ func (cu *ComputeUnit) handleVectorDataLoadReturn(
 		offset := laneInfo.Offset
 		access := RegisterAccess{}
 		access.WaveOffset = wf.execution().VRegOffset
+		if inst.Dst != nil && inst.Dst.Accumulator {
+			access.WaveOffset = wf.emulation().operandOffset(inst.Dst)
+		}
 		access.Reg = insts.Regs[laneInfo.Register]
 		access.RegCount = laneInfo.Count
 		access.LaneID = laneInfo.Lane

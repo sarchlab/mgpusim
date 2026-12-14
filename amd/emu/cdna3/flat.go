@@ -82,6 +82,9 @@ func (u *ALU) writeFlat(inst *insts.Inst, pid vm.PID, address uint64, data []byt
 
 //nolint:gocyclo
 func (u *ALU) runFlat(state emu.InstEmuState) {
+	if state.Inst().Dst != nil {
+		checkAccumulator(state, state.Inst().Dst)
+	}
 	inst := state.Inst()
 	switch inst.Opcode {
 	case 16:
