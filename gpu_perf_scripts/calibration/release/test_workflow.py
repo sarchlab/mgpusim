@@ -10,6 +10,7 @@ import unittest
 from argparse import Namespace
 from collections import Counter
 from contextlib import redirect_stdout
+from functools import partial
 from itertools import product
 from pathlib import Path
 from unittest.mock import call, patch
@@ -114,6 +115,22 @@ class PointTest(unittest.TestCase):
         )
         params = benchmark_definitions([series])["example"]["params"]
         self.assertEqual(list(params), ["size", "block_size", "ops_per_iter"])
+
+    def test_missing_parameters_are_distinct_from_explicit_values(self):
+        case = SERIES["cases"][0]
+        other = {**case, "parameters": {"count": 0, "enabled": False}}
+        result = {"status": "complete", "launches": [SIMULATED]}
+        names = ["block_size", "count", "enabled"]
+        (missing,) = case_points(SERIES, case, result, non_scaling=names)
+        (explicit,) = case_points(SERIES, other, result, non_scaling=names)
+        self.assertEqual(missing["non_scaling_params"], {
+            "block_size": 16, "count": "(unspecified)", "enabled": "(unspecified)",
+        })
+        self.assertEqual(explicit["non_scaling_params"], {"block_size": 16, "count": 0, "enabled": False})
+        reserved = {"count": "(unspecified)"}
+        for row in ({**SERIES, "parameters": reserved}, {**SERIES, "cases": [{**case, "parameters": reserved}]}):
+            with self.assertRaisesRegex(ValueError, "reserved"):
+                benchmark_definitions([row])
 
     def test_long_reasons_are_bounded_without_splitting_characters(self):
         reason = "panic: " + "é" * 600  # 1,207 UTF-8 bytes
@@ -762,7 +779,8 @@ class RunTest(unittest.TestCase):
             redirect_stdout(log),
         ):
             output = Path(folder) / "result"
-            run_series(series_list, Path("sample"), output, "key", start=0, **options)
+            run_series(series_list, Path("sample"), output, "key", start=0,
+                       benchmarks=benchmark_definitions(series_list.values()), **options)
             self.assertEqual([p for p in output.rglob("*") if p.parent != output], [])
         return writes, log.getvalue()
 
@@ -847,8 +865,40 @@ class RunTest(unittest.TestCase):
             patch("builtins.print"),
             self.assertRaises(psycopg.OperationalError),
         ):
-            run_series({0: SERIES, 1: SERIES}, Path("sample"), Path(folder), "key")
+            run_series({0: SERIES, 1: SERIES}, Path("sample"), Path(folder), "key",
+                       benchmarks=benchmark_definitions([SERIES]))
         self.assertEqual(run.call_count, 1)
+
+    def test_single_series_upload_uses_parameters_from_other_collections(self):
+        reference = read_reference(REFERENCES)
+        # Sweep one series per parameter shape in isolation, including all
+        # historical empty-kernel variants and both strided-read grids.
+        examples = {}
+        for i, series in enumerate(reference["series"]):
+            if series["benchmark"] in ("empty_kernel", "strided_read"):
+                examples.setdefault((series["benchmark"], frozenset(series["parameters"])), i)
+        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 4, "strided_read": 2})
+        for i in examples.values():
+            series = reference["series"][i]
+            fixed = series["parameters"].copy()
+            with (
+                self.subTest(series=i),
+                tempfile.TemporaryDirectory() as folder,
+                patch("workflow.report_db.open_run") as opened,
+                patch("workflow.report_db.put_points") as written,
+                patch("workflow.run_series", partial(run_series, budget=0)),
+                redirect_stdout(io.StringIO()),
+            ):
+                sweep(reference, Namespace(series=[i], part="all", binary=Path("sample"), output=Path(folder),
+                                           run_key="key", version="v", revision="r"))
+                definition = opened.call_args.args[2][series["benchmark"]]
+                names = set().union(*(fields for name, fields in examples if name == series["benchmark"]))
+                self.assertEqual(set(definition["params"]), names | {series["axis"]})
+                expected = {name: fixed.get(name, "(unspecified)") for name in names}
+                written.assert_called_once()
+                for point in written.call_args.args[1]:
+                    self.assertEqual(point["non_scaling_params"], expected)
+                self.assertEqual(series["parameters"], fixed)
 
     def test_the_series_clock_starts_before_the_run_is_opened(self):
         args = Namespace(series=[0, 1], part="all", binary=Path("sample"), output=Path("out"), run_key="key",
@@ -864,7 +914,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(open_run.call_args.kwargs, {"deadline": 1000 + WRITE_DEADLINE_SECONDS})
         self.assertEqual(open_run.call_args.args[2], benchmark_definitions([SERIES, other]))
         self.assertEqual(run.call_args.args[0], {0: SERIES, 1: other})
-        self.assertEqual(run.call_args.kwargs, {"start": 1000})
+        self.assertEqual(run.call_args.kwargs, {"start": 1000, "benchmarks": open_run.call_args.args[2]})
         self.assertLess(BUDGET_SECONDS, WRITE_DEADLINE_SECONDS)
 
     def test_progress_declares_the_points_the_cases_write(self):

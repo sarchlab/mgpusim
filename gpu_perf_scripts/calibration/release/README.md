@@ -751,6 +751,12 @@ the release calibration directory:
 python3 build_vector_pointer_chase_reference.py final.tgz mi300x-vector-pointer-chase.json.gz
 ```
 
+All series of a benchmark share one report parameter list. When a collection
+omits a parameter declared by a peer (for example, `sweep` in earlier
+`strided_read` measurements), the report uses the reserved string
+`(unspecified)`. This marker records absence without guessing a setting.
+The original reference parameters and simulation arguments stay unchanged.
+
 Each point is one hardware dispatch. Besides its non-scaling parameters, a
 point carries a `launch` property, `{"kernel": <name>, "index": k}`: the
 dispatch is the k-th call of that kernel within its case, counting from 1. The
