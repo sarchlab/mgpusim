@@ -229,6 +229,11 @@ func (p *cuProcessor) initWfRegs(wf *Wavefront) {
 		SGPRPtr += 4
 	}
 
+	// The kernarg compatibility prologue leaves the preloading slots
+	// reserved. Place system SGPRs after all user SGPRs.
+	if co.MachineVersionMajor == 9 {
+		SGPRPtr = max(SGPRPtr, int(co.UserSgprCount())*4)
+	}
 	if co.EnableSgprWorkGroupIDX() {
 		binary.LittleEndian.PutUint32(wf.SRegFile[SGPRPtr:SGPRPtr+4],
 			uint32(wf.WG.IDX))

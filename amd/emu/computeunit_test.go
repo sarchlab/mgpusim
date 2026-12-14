@@ -1,6 +1,7 @@
 package emu
 
 import (
+	"encoding/binary"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -163,5 +164,19 @@ func checkCodeReload(t *testing.T, registrar *sim.Simulation, cu *Comp, dispatch
 	}
 	if len(decoder.bytes) != 3 || decoder.bytes[0] != 1 || decoder.bytes[1] != 2 || decoder.bytes[2] != 11 {
 		t.Fatalf("stale instruction bytes across PID/code reload: %v", decoder.bytes)
+	}
+}
+
+func TestReservedUserSGPRs(t *testing.T) {
+	wg := exampleWorkGroup(sim.MakeBuilder().Build())
+	wg.IDX = 11
+	co := wg.CodeObject
+	co.EnableSgprKernargSegmentPtr = true
+	co.MachineVersionMajor = 9
+	co.ComputePgmRsrc2 = 13<<1 | 1<<7
+	wf := NewWavefront(wg.Wavefronts[0])
+	new(cuProcessor).initWfRegs(wf)
+	if binary.LittleEndian.Uint32(wf.SRegFile[13*4:]) != 11 || binary.LittleEndian.Uint32(wf.SRegFile[2*4:]) != 0 {
+		t.Fatal("workgroup ID overlaps kernarg preload reservation")
 	}
 }

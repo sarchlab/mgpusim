@@ -15,10 +15,11 @@ type amdGPUKernelMetadata struct {
 	// Name is .name, the source name of the kernel, and Symbol is .symbol,
 	// the ELF symbol of its kernel descriptor: "<kernel>.kd". The two can
 	// differ.
-	Name   string `msgpack:".name"`
-	Symbol string `msgpack:".symbol"`
-	SGPR   uint16 `msgpack:".sgpr_count"`
-	VGPR   uint16 `msgpack:".vgpr_count"`
+	Name        string `msgpack:".name"`
+	Symbol      string `msgpack:".symbol"`
+	SGPR        uint16 `msgpack:".sgpr_count"`
+	VGPR        uint16 `msgpack:".vgpr_count"`
+	KernargSize uint32 `msgpack:".kernarg_segment_size"`
 	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
 	// segment in bytes, a power of two.
 	KernargAlign uint64 `msgpack:".kernarg_segment_align"`
@@ -76,6 +77,7 @@ func applyAMDGPUNotes(meta *KernelCodeObjectMeta, name string, file *elf.File, m
 					meta.KernargSegmentAlign = align
 				}
 				if gfx942 {
+					applyKernargSize(meta, kernel)
 					applyAMDGPUMetadataCounts(meta, kernel)
 				}
 				return
@@ -124,5 +126,17 @@ func applyAMDGPUMetadataCounts(meta *KernelCodeObjectMeta, kernel amdGPUKernelMe
 	}
 	if vgprs <= 512 {
 		meta.WIVgprCount = max(meta.WIVgprCount, uint16(vgprs))
+	}
+}
+
+func applyKernargSize(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata) {
+	// Some linked Tensile images declare the argument block
+	// only in the HSA note, leaving the descriptor size zero.
+	if meta.KernargSegmentByteSize == 0 && kernel.KernargSize != 0 {
+		meta.KernargSegmentByteSize = uint64(kernel.KernargSize)
+		meta.EnableSgprKernargSegmentPtr = true
+		if meta.UserSgprCount() < 2 {
+			meta.ComputePgmRsrc2 = (meta.ComputePgmRsrc2 &^ 0x3e) | 4
+		}
 	}
 }

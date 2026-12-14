@@ -192,6 +192,12 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 		return newKernelCodeObjectFromEntireTextSection(textSectionData)
 	}
 
+	// Tensile assembly entries omit .size. Restrict inference to the requested
+	// linked AMDGPU function, never a local label in its body.
+	if kernelName != "" && executable.Machine == elf.EM_AMDGPU && executable.Type == elf.ET_DYN {
+		inferEntrySize(symbols, kernelName, textSection)
+	}
+
 	// Find kernel symbols (functions in .text section)
 	var kernelSymbols []elf.Symbol
 	for _, sym := range symbols {
@@ -300,6 +306,24 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 
 	log.Fatalf("kernel '%s' not found in ELF file", kernelName)
 	return nil
+}
+
+func inferEntrySize(symbols []elf.Symbol, name string, text *elf.Section) {
+	for i, sym := range symbols {
+		if sym.Name != name || sym.Size != 0 || elf.ST_TYPE(sym.Info) != elf.STT_FUNC ||
+			sym.Value < text.Addr || sym.Value-text.Addr >= text.Size {
+			continue
+		}
+		end := text.Addr + text.Size
+		for _, other := range symbols {
+			if other.Section == sym.Section && elf.ST_TYPE(other.Info) == elf.STT_FUNC &&
+				other.Value > sym.Value && other.Value < end {
+				end = other.Value
+			}
+		}
+		symbols[i].Size = end - sym.Value
+		return
+	}
 }
 
 // overrideRegisterCountsFromSymbols uses ELF metadata symbols to set
@@ -572,6 +596,12 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	}
 	if meta.EnableSgprKernargSegmentPtr {
 		userSgpr += kernargPtrSgprs
+	}
+	// Retain the SGPRs reserved for argument preloading. When starting at
+	// byte zero the compatibility prologue reads the arguments itself, but
+	// workgroup IDs still follow the reserved user registers.
+	if machID == 0x4c && binary.LittleEndian.Uint16(data[54:56])&0x7f != 0 {
+		userSgpr = origUserSgpr
 	}
 	rsrc2 = (rsrc2 &^ (0x1F << 1)) | (userSgpr << 1)
 	rsrc2 |= (1 << 7) // enable_sgpr_workgroup_id_x

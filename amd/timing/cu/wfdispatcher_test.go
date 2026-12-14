@@ -29,6 +29,24 @@ var _ = Describe("WfDispatcher", func() {
 		wfDispatcher = NewWfDispatcher(cu)
 	})
 
+	It("places workgroup IDs after reserved kernarg SGPRs", func() {
+		group := kernels.NewWorkGroup(testIDs.NewID())
+		group.IDX = 11
+		group.SizeX, group.SizeY, group.SizeZ = 64, 1, 1
+		wf := newTestRawWave(nil)
+		setTestGroup(wf, newTestRawGroup(group, messaging.Msg{Payload: protocol.MapWGReq{}}))
+		co := &insts.KernelCodeObject{KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
+			EnableSgprKernargSegmentPtr: true, MachineVersionMajor: 9, ComputePgmRsrc2: 13<<1 | 1<<7,
+		}}
+		setTestCodeObject(wf.group(), co)
+		setTestPacket(wf.group(), new(kernels.HsaKernelDispatchPacket))
+		wfDispatcher.DispatchWf(wf, protocol.WfDispatchLocation{})
+		data := make([]byte, 4)
+		cu.SRegFile.Read(RegisterAccess{Reg: insts.SReg(13), RegCount: 1, Data: data})
+		Expect(data).To(Equal(insts.Uint32ToBytes(11)))
+		cu.SRegFile.Read(RegisterAccess{Reg: insts.SReg(2), RegCount: 1, Data: data})
+		Expect(data).To(Equal(insts.Uint32ToBytes(0)))
+	})
 	It("should dispatch wavefront", func() {
 		rawWf := kernels.NewWavefront(testIDs.NewID())
 		rawWG := kernels.NewWorkGroup(testIDs.NewID())
