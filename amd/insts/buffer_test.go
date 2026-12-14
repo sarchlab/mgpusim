@@ -108,3 +108,23 @@ func TestGFX942RejectUnsupportedForms(t *testing.T) {
 		}
 	}
 }
+
+func TestCDNA3BufferLoadUShort(t *testing.T) {
+	d := insts.NewDisassembler()
+	d.IsCDNA3 = true
+	inst, err := d.Decode([]byte{0, 0x10, 0x48, 0xe0, 10, 12, 5, 0x80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := insts.NewInstPrinter(nil).Print(inst); got != "buffer_load_ushort v12, v10, s[20:23], 0 offen" {
+		t.Fatal(got)
+	}
+	r := insts.BufferDescriptor{0x1000, 0, 64, 0}
+	addr, size := r.BufferAccess(bufferTestOperands{index: 62}, inst, 0)
+	if addr != 0x103e || size != 2 || inst.BufferHalfword([]byte{0x34, 0xab}) != 0xab34 {
+		t.Fatalf("incorrect unsigned short load at %#x, size %d", addr, size)
+	}
+	if _, n := r.BufferAccess(bufferTestOperands{index: 64}, inst, 0); n != 0 {
+		t.Fatalf("out-of-range access of %d bytes", n)
+	}
+}

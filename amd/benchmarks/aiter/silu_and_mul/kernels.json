@@ -1,0 +1,16 @@
+{
+  "sha256": "f2cbc81cf1bb03b7e3a2a222f52510ba11a2ea9b6f1b789614eaf18d1e18b0fd",
+  "gpu_benchmarks": "8da543c4266e6af1859c01a7811fd7cb42f510cd",
+  "kernels": [
+    {
+      "dtype": "fp16",
+      "symbol": "_ZN5aiter18act_and_mul_kernelIDF16_DF16_TnPFfRKT_EXadL_ZNS_11silu_kernelIDF16_EEfS3_EELi8ELb0ELi3ENS_14ActAndMulStoreIDF16_Li8EEEJEEEvNT5_5out_tEPS2_ifDpT6_",
+      "trace": "_ZN5aiter18act_and_mul_kernelIDF16_DF16_TnPFfRKT_EXadL_ZNS_11silu_kernelIDF16_EEfS3_EELi8ELb0ELi3ENS_14ActAndMulStoreIDF16_Li8EEEJEEEvNT5_5out_tEPS2_ifDpT6_"
+    },
+    {
+      "dtype": "bf16",
+      "symbol": "_ZN5aiter18act_and_mul_kernelIDF16bDF16bTnPFfRKT_EXadL_ZNS_11silu_kernelIDF16bEEfS3_EELi8ELb0ELi3ENS_14ActAndMulStoreIDF16bLi8EEEJEEEvNT5_5out_tEPS2_ifDpT6_",
+      "trace": "_ZN5aiter18act_and_mul_kernelIDF16bDF16bTnPFfRKT_EXadL_ZNS_11silu_kernelIDF16bEEfS3_EELi8ELb0ELi3ENS_14ActAndMulStoreIDF16bLi8EEEJEEEvNT5_5out_tEPS2_ifDpT6_"
+    }
+  ]
+}

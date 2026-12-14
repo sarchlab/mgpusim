@@ -20,10 +20,15 @@ func Value(i int, seed uint32) float32 {
 
 // Input builds the tensors with offset 0 for ordinary operands or 1 for normalization weights.
 func Input(dtype string, elements int, seed uint32, offset float32) []byte {
+	return ScaledInput(dtype, elements, seed, 1, offset)
+}
+
+// ScaledInput changes the amplitude before adding the operand offset.
+func ScaledInput(dtype string, elements int, seed uint32, scale, offset float32) []byte {
 	// A tiny table avoids repeating the conversion on large matrices.
 	var table [17][4]byte
 	for i := range table {
-		f := offset + float32(i-8)/16
+		f := offset + scale*float32(i-8)/16
 		bits := math.Float32bits(f)
 		switch dtype {
 		case "fp32":

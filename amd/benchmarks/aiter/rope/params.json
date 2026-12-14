@@ -1,0 +1,72 @@
+{
+  "benchmark": "aiter_rope",
+  "tier": 3,
+  "suite": "vendor_library",
+  "platforms": [
+    "rocm"
+  ],
+  "description": "AITER NEOX RoPE using cached frequencies and explicit positions for one input with head dimension 128.",
+  "scaling_param": {
+    "name": "rows",
+    "description": "Number of token rows",
+    "type": "int",
+    "values": [
+      1,
+      2,
+      3,
+      4,
+      7,
+      8,
+      9,
+      15,
+      16,
+      17,
+      31,
+      32,
+      33,
+      64,
+      128,
+      255,
+      256,
+      257,
+      512,
+      1024,
+      2048
+    ]
+  },
+  "non_scaling_params": [
+    {
+      "name": "heads",
+      "type": "int",
+      "description": "Heads per token",
+      "default": 8,
+      "values": [
+        8,
+        32
+      ]
+    },
+    {
+      "name": "dtype",
+      "type": "enum",
+      "description": "Input and output type",
+      "default": "fp16",
+      "values": [
+        "fp16",
+        "bf16"
+      ]
+    },
+    {
+      "name": "vector_add_warmup",
+      "type": "enum",
+      "description": "Run the vector warmer before each measured call",
+      "default": "true",
+      "values": [
+        "true",
+        "false"
+      ]
+    }
+  ],
+  "kernels": [
+    "aiter_rope"
+  ]
+}

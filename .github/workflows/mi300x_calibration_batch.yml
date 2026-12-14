@@ -57,15 +57,21 @@ jobs:
           python -m pip install zstandard==0.23.0
           python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
           echo "HIPBLASLT_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
-      - name: Prepare pinned AITER RMSNorm gfx942 code object
-        if: matrix.job.sample == 'aiter_rmsnorm'
+      - name: Prepare the pinned AITER gfx942 code object
+        if: startsWith(matrix.job.sample, 'aiter_')
         shell: bash
-        working-directory: ${{ runner.temp }}
+        env:
+          SAMPLE: ${{ matrix.job.sample }}
         run: |
-          curl -fsSL --retry 3 -o rmsnorm.hsaco \
-            https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/aiter-rmsnorm-gfx942-beb5ae198d8b.hsaco
-          echo 'beb5ae198d8b4594c7b0004a1397d39306dff5547cdc5dd6e741e5a6859a2d84  rmsnorm.hsaco' | sha256sum --check
-          echo "AITER_RMSNORM_HSACO=$RUNNER_TEMP/rmsnorm.hsaco" >> "$GITHUB_ENV"
+          operation="${SAMPLE#aiter_}"
+          catalog="amd/benchmarks/aiter/$operation/kernels.json"
+          digest=$(jq -er .sha256 "$catalog")
+          image="$RUNNER_TEMP/$SAMPLE.hsaco"
+          asset="${SAMPLE//_/-}-gfx942-${digest:0:12}.hsaco"
+          curl -fsSL --retry 3 -o "$image" \
+            "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
+          echo "$digest  $image" | sha256sum --check
+          echo "${SAMPLE^^}_HSACO=$image" >> "$GITHUB_ENV"
       - name: Build benchmark and run series
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}

@@ -7,6 +7,7 @@ import (
 
 // Supported gfx942 MUBUF opcodes.
 const (
+	BufferLoadUShort     Opcode = 18
 	BufferLoadDWord      Opcode = 20
 	BufferLoadDWordX2    Opcode = 21
 	BufferLoadDWordX4    Opcode = 23
@@ -93,7 +94,7 @@ func (i *Inst) BufferBytes() int {
 	switch i.Opcode {
 	case BufferLoadUByteD16, BufferLoadUByteD16Hi:
 		return 1
-	case BufferStoreShort, BufferLoadShortD16, BufferLoadShortD16Hi:
+	case BufferLoadUShort, BufferStoreShort, BufferLoadShortD16, BufferLoadShortD16Hi:
 		return 2
 	case BufferLoadDWordX2, BufferStoreDWordX2:
 		return 8
@@ -138,7 +139,7 @@ func (d BufferDescriptor) BufferAccess(w bufferOperands, inst *Inst, lane int) (
 	return addr, min(inst.BufferBytes(), int((uint64(d[2])-off+3)&^3))
 }
 
-// BufferHalfword expands a gfx942 D16 load. MI300X is modeled with SRAM ECC
+// BufferHalfword expands a gfx942 unsigned short or D16 load. MI300X is modeled with SRAM ECC
 // enabled, so the unused half is zero (including for LDS D16 loads).
 func (i *Inst) BufferHalfword(data []byte) uint64 {
 	value := uint64(data[0])
