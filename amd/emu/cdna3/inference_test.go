@@ -62,3 +62,31 @@ func TestConditionalMaskSignSelection(t *testing.T) {
 		t.Fatal("negate only the selected source on active lanes")
 	}
 }
+
+func TestConditionalMaskAbsPreservesPayload(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	w.WriteOperand(insts.NewVRegOperand(7, 7, 1), 0, 0xff800123)
+	w.run(t, 0xd1000107, 0x00021907) // v_cndmask_b32_e64 v7, |v7|, v12, s[0:1]
+	if got := w.VRegValue(0, 7); got != 0x7f800123 {
+		t.Fatalf("ABS altered the selected NaN payload: %#x", got)
+	}
+}
+
+func TestMixedFMARoundsOnceToHalf(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	// (1 + 2^-11) * 1 + 2^-26 lies just above a binary16 midpoint.
+	// A binary32 intermediate would lose the addend and round down to 1.
+	w.WriteOperand(insts.NewVRegOperand(0, 15, 1), 0, f32bits(1+0x1p-11))
+	w.WriteOperand(insts.NewVRegOperand(0, 3, 1), 0, f32bits(0x1p-26))
+	w.WriteOperand(insts.NewVRegOperand(0, 2, 1), 0, 0xfacebeef)
+	w.run(t, 0xd3a10002, 0x140de50f) // v_fma_mixlo_f16 v2, v15, 1.0, v3 op_sel_hi:[0,1,0]
+	if got := w.VRegValue(0, 2); got != 0xface3c01 {
+		t.Fatalf("mixlo: %#x", got)
+	}
+	w.run(t, 0xd3a20002, 0x140de50f)
+	if got := w.VRegValue(0, 2); got != 0x3c013c01 {
+		t.Fatalf("mixhi: %#x", got)
+	}
+}

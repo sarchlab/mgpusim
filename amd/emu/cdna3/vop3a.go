@@ -13,14 +13,14 @@ import (
 )
 
 func applyF32Modifier(val uint64, srcIdx int, inst *insts.Inst) uint64 {
-	f := math.Float32frombits(uint32(val))
+	x := uint32(val)
 	if inst.Abs&(1<<uint(srcIdx)) != 0 {
-		f = float32(math.Abs(float64(f)))
+		x &^= 1 << 31
 	}
 	if inst.Neg&(1<<uint(srcIdx)) != 0 {
-		f = -f
+		x ^= 1 << 31
 	}
-	return uint64(math.Float32bits(f))
+	return uint64(x)
 }
 
 func applyF64Modifier(val uint64, srcIdx int, inst *insts.Inst) uint64 {
@@ -1229,15 +1229,16 @@ func (u *ALU) runMixedF16(state emu.InstEmuState) {
 		a := mixedF16Input(state, lane, 0, inst.Src0)
 		b := mixedF16Input(state, lane, 1, inst.Src1)
 		c := mixedF16Input(state, lane, 2, inst.Src2)
-		sum := bitops.FMAF32(a, b, c)
 		if inst.Opcode == 928 {
+			sum := bitops.FMAF32(a, b, c)
 			if inst.Clamp {
 				sum = max(0, min(1, sum))
 			}
 			state.WriteOperand(inst.Dst, lane, uint64(math.Float32bits(sum)))
 			continue
 		}
-		converted := float32ToFloat16(sum)
+		// MIXLO and MIXHI round the fused result directly to the destination half.
+		converted := bitops.FMAF16(a, b, c)
 		result := clampF16(converted, inst.Clamp)
 		dst := uint32(state.ReadOperand(inst.Dst, lane)) &^ (uint32(0xffff) << shift)
 		state.WriteOperand(inst.Dst, lane, uint64(dst|uint32(result)<<shift))

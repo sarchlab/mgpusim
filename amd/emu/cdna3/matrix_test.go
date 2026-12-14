@@ -444,3 +444,53 @@ func TestDSRead2ST64B64(t *testing.T) {
 		}
 	}
 }
+
+// This variant of the cancellation probe in MMA-Sim (arXiv:2511.10909, Table IV)
+// distinguishes the gfx942 accumulator alignment from sequential FP32.
+func TestMFMAAccumulatorAlignment(t *testing.T) {
+	w := newMatrixWave()
+	// In row and column zero, 4096*2048 and -4096*2048 cancel. C is
+	// aligned at 2^23 with 24 fractional bits, so its quantum is 0.5.
+	w.WriteOperand(insts.NewVRegOperand(0, 14, 2), 0, 0xec006c00)
+	w.WriteOperand(insts.NewVRegOperand(0, 6, 2), 0, 0x68006800)
+	for _, tc := range []struct{ c, want float32 }{{-0.375, -0.5}, {0.375, 0}} {
+		w.WriteOperand(insts.NewVRegOperand(0, 0, 1), 0, f32bits(tc.c))
+		w.run(t, 0xd3cd0000, 0x04020d0e) // v_mfma_f32_16x16x16_f16
+		if got := math.Float32frombits(w.VRegValue(0, 0)); got != tc.want {
+			t.Errorf("C=%g got %g want %g", tc.c, got, tc.want)
+		}
+	}
+}
+
+func TestMFMAProductGroups(t *testing.T) {
+	// arXiv:2609.14845, section 4.3. Truncate products toward zero, but
+	// round signed sub-sums down when merging the two FP8 groups.
+	for _, tc := range []struct {
+		name    string
+		opcode  insts.Opcode
+		a, b    []float32
+		c, want float32
+	}{
+		{"truncate", 972, []float32{4096, -4096, -0.375}, []float32{2048, 2048, 1}, 0, 0},
+		{"two blocks", 973, []float32{4096, 4: -4096, 8: 0.25}, []float32{2048, 4: 2048, 8: 1}, 0.375, 0.25},
+		{"fp8 odd", 1015, []float32{32, -0x1p-10, -32}, []float32{32, 0x1p-10, 32}, 0, -0x1p-14},
+		{"fp8 cutoff", 1015, []float32{32, 0, -32}, []float32{32, 0, 32}, -0x1p-20, 0},
+		{"subnormal", 992, []float32{0x1p-75, 0x1p-78}, []float32{0x1p-75, 0x1p-79}, 0, 0x1p-149},
+		{"below subnormal", 992, []float32{0x1p-75, 0x1p-79}, []float32{0x1p-75, 0x1p-79}, 0, 0},
+		{"normalized tie", 992, []float32{0x1p-24, 0x1p-32}, []float32{1, 1}, 1, 1},
+		{"overflow", 992, []float32{0x1p64, -0x1p64}, []float32{0x1p64, 0x1p64}, 0, float32(math.NaN())},
+		{"infinity", 972, []float32{float32(math.Inf(-1))}, []float32{1}, 1, float32(math.Inf(-1))},
+	} {
+		side, packed := matrixShape(tc.opcode)
+		n := 64 / side * packed
+		minExp := map[insts.Opcode]int16{972: -14, 973: -14, 992: -126, 1015: -7}[tc.opcode]
+		var a, b [16]matrixElement
+		for j := range tc.a {
+			a[j], b[j] = splitElement(tc.a[j], minExp), splitElement(tc.b[j], minExp)
+		}
+		got := matrixDot(a[:n], b[:n], tc.c, packed == 8)
+		if got != tc.want && !(math.IsNaN(float64(got)) && math.IsNaN(float64(tc.want))) {
+			t.Errorf("%s: got %g want %g", tc.name, got, tc.want)
+		}
+	}
+}

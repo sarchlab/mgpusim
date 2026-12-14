@@ -60,6 +60,16 @@ data never enters a kernel. The gfx942 pack path models the wave's
 `MODE.FP16_OVFL` setting for FP8 conversions, including saturation of infinities.
 Other mode register fields remain unsupported.
 
+For CDNA3 matrix instructions, the emulator aligns FP16 and BF16 products
+in groups of eight. FP8 uses groups of sixteen with separate even and odd
+partial sums. The implementation follows the rounding models in
+[MMA-Sim](https://arxiv.org/abs/2511.10909) and
+[Accurate Models of AMD Matrix Cores](https://arxiv.org/abs/2609.14845).
+Mixed-input fused multiply-adds with a half-precision destination round
+directly to FP16. These rules do not guarantee bitwise agreement for an
+entire inference run. In particular, the simulator uses host math for
+exponentials and reciprocal square roots.
+
 ## Calibration inputs
 
 The default MI300X reference covers the entire grid. The 264 cases span
