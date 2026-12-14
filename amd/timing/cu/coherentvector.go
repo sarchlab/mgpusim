@@ -15,7 +15,8 @@ func (cu *ComputeUnit) orderedCandidate(i *insts.Inst) bool {
 	if i.FormatType != insts.FLAT || i.Segment != 2 {
 		return false
 	}
-	return i.Opcode == 66 || i.Opcode == 77 || cu.comp.Spec.CoherentScalar != "" && i.SC1 && (i.Opcode == 21 || i.Opcode == 29)
+	return i.Opcode == 66 || i.Opcode == 77 ||
+		cu.comp.Spec.CoherentScalar != "" && i.SC1 && (i.Opcode == 21 || i.Opcode == 29)
 }
 
 // Partial vmcnt waits assume completions in issue order. The coherent

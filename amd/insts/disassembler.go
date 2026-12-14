@@ -802,6 +802,11 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	inst.Neg = int(extractBits(bytesHi, 29, 31))
 	d.parseNeg(inst, inst.Neg)
 
+	decodeOpSel(inst, bytesLo, bytesHi)
+	return nil
+}
+
+func decodeOpSel(inst *Inst, bytesLo, bytesHi uint32) {
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
 	case 674: // V_CVT_PK_FP8_F32 selects the destination half with OP_SEL[3].
@@ -814,8 +819,6 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 		inst.OpSel = int(extractBits(bytesLo, 11, 12))
 		inst.OpSelHi = int(extractBits(bytesHi, 27, 28))
 	}
-
-	return nil
 }
 
 func (d *Disassembler) parseNeg(inst *Inst, neg int) {
