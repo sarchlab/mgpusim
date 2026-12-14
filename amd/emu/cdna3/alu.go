@@ -40,7 +40,7 @@ func (u *ALU) LDS() []byte {
 func (u *ALU) Run(state emu.InstEmuState) {
 	inst := state.Inst()
 
-	if inst.DPPControl != 0 {
+	if inst.DPPBankMask != 0 {
 		runRowDPP(state)
 		return
 	}

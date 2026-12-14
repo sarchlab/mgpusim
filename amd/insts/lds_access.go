@@ -11,6 +11,16 @@ type CDNA3LDSAccess struct {
 	Write   bool
 }
 
+// SwizzleSourceLane maps a DS_SWIZZLE_B32 lane within a quad or half-wave.
+func (i *Inst) SwizzleSourceLane(lane int) int {
+	pattern := int(i.Offset0)
+	if pattern&0x8000 != 0 {
+		return lane&^3 + pattern>>(2*(lane%4))&3
+	}
+	andMask, orMask, xorMask := pattern&31, pattern>>5&31, pattern>>10&31
+	return lane&^31 + ((lane&andMask | orMask) ^ xorMask)
+}
+
 // LDSAccess returns the access shape of an implemented gfx942 DS or shared
 // FLAT instruction. All offsets are relative to the vector address register.
 func (i *Inst) LDSAccess() CDNA3LDSAccess {
@@ -39,7 +49,11 @@ func (i *Inst) LDSAccess() CDNA3LDSAccess {
 func (i *Inst) dsAccess(a CDNA3LDSAccess) CDNA3LDSAccess {
 	var stride uint32
 	switch i.Opcode {
-	case 62, 63: // DS_[B]PERMUTE_B32 returns one word without modifying LDS.
+	case 61: // Swizzle's immediate controls lane selection, not a byte offset.
+		a.Bytes = 4
+		a.Offsets[0] = 0
+		return a
+	case 62, 63: // Lane permutations return one word without modifying LDS.
 		a.Bytes = 4
 		return a
 	case 13, 54:

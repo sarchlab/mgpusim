@@ -11,7 +11,7 @@ import (
 
 func (u *ALU) runDS(state emu.InstEmuState) {
 	inst := state.Inst()
-	if inst.Opcode == 62 || inst.Opcode == 63 {
+	if inst.Opcode >= 61 && inst.Opcode <= 63 {
 		runPermuteLanes(state)
 		return
 	}
@@ -54,19 +54,25 @@ func (u *ALU) runDS(state emu.InstEmuState) {
 func runPermuteLanes(state emu.InstEmuState) {
 	inst := state.Inst()
 	var data [64]uint64
+	operand := inst.Data
+	if inst.Opcode == 61 {
+		operand = inst.Addr
+	}
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) != 0 {
 			target := lane
 			if inst.Opcode == 62 {
 				target = int((uint32(state.ReadOperand(inst.Addr, lane)) + inst.Offset0) >> 2 & 63)
 			}
-			data[target] = state.ReadOperand(inst.Data, lane)
+			data[target] = state.ReadOperand(operand, lane)
 		}
 	}
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) != 0 {
 			source := lane
-			if inst.Opcode == 63 {
+			if inst.Opcode == 61 {
+				source = inst.SwizzleSourceLane(lane)
+			} else if inst.Opcode == 63 {
 				source = int((uint32(state.ReadOperand(inst.Addr, lane)) + inst.Offset0) >> 2 & 63)
 			}
 			state.WriteOperand(inst.Dst, lane, data[source])

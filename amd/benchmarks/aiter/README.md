@@ -119,3 +119,42 @@ contains seven validated kernel trace dispatches per configuration.
 python3 gpu_perf_scripts/calibration/release/build_aiter_reference.py   --sample aiter_flash_attention --revision ce38e27fbbb478e021eb2c8631bef69a9aa23d5d   --dispatches flash.jsonl --output /tmp/mi300x-aiter-flash-attention.json.gz
 python3 gpu_perf_scripts/calibration/release/build_aiter_reference.py   --sample aiter_paged_attention --revision ce38e27fbbb478e021eb2c8631bef69a9aa23d5d   --dispatches paged.jsonl --output /tmp/mi300x-aiter-paged-attention.json.gz
 ```
+
+## Per-token quantization and MoE routing
+
+Both hosts use the gfx942 code objects extracted from the
+[measured AITER v0.1.32 executables](https://github.com/sarchlab/gpu_benchmarks/tree/f38941819a68d9702f2575fd98c824b81fc344df/tier3).
+The eight series sweep powers of two from 1 to 2048 BF16 token rows.
+Each series records one dispatch per configuration. Matching uses the
+specific kernel selected at that row count and its launch dimensions.
+
+- `aiter_per_token_quant` quantizes each row of 1024, 4096 or 8192 values
+  into FP8 E4M3 FNUZ or INT8. Input levels from -17 to 17 repeat across
+  the row, scaled by one of 1/16, 1/8, 1/4 and 1/2. Each FP32 scale equals
+  the row's maximum absolute value divided by 240 or 127. Verification
+  checks each scale within relative tolerance 1e-6 and every output byte
+  exactly, using nearest-even for FP8 and truncation for INT8.
+  At width 1024 and 256 or more rows, a 256-thread workgroup handles
+  four rows. Otherwise each workgroup handles one row.
+- `aiter_moe_topk` applies softmax to a permutation of distinct logits
+  for 8 or 64 experts, selects the two best and renormalizes their
+  weights. Verification checks both expert IDs in order and both FP32
+  weights to absolute tolerance 1e-5 for every row. A 64-thread
+  workgroup handles one row below 1024 rows, then 8 or 16 rows for
+  8 or 64 experts respectively. The 8-expert kernel requests 32 bytes
+  of dynamic LDS per row in its workgroup.
+
+```sh
+assets=https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1
+export AITER_PER_TOKEN_QUANT_HSACO=/tmp/aiter_per_token_quant.hsaco
+export AITER_MOE_TOPK_HSACO=/tmp/aiter_moe_topk.hsaco
+curl -fsSL -o "$AITER_PER_TOKEN_QUANT_HSACO" "$assets/aiter-per-token-quant-gfx942-f8eb4ccb730b.hsaco"
+curl -fsSL -o "$AITER_MOE_TOPK_HSACO" "$assets/aiter-moe-topk-gfx942-10dacf17fd2f.hsaco"
+go test ./amd/benchmarks/aiter -run TestTokenGeometry -count=1
+go run ./amd/samples/aiter_per_token_quant -arch cdna3 -gpu mi300x -disable-rtm -timing -verify -rows 1 -width 1024 -dtype fp8
+go run ./amd/samples/aiter_moe_topk -arch cdna3 -gpu mi300x -disable-rtm -timing -verify -rows 1 -experts 8 -dtype bf16
+```
+
+Rebuild the references with `build_aiter_reference.py` as above, using
+the sample name and revision `f38941819a68d9702f2575fd98c824b81fc344df`
+with 504 quantization and 168 routing dispatches in separate JSONL files.

@@ -1,0 +1,34 @@
+{
+  "sha256": "10dacf17fd2fcf4763d0a9f5022f16f640056f333572d3a1125b5fc34ce27822",
+  "gpu_benchmarks": "f38941819a68d9702f2575fd98c824b81fc344df",
+  "kernels": [
+    {
+      "dtype": "bf16",
+      "columns": 8,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter18topk_gating_kernelI12hip_bfloat16fDv4_fLb1ELi2EEEvPKT_PKT0_PfPimiiifiiPKi",
+      "trace": "void aiter::topk_gating_kernel<hip_bfloat16, float, float __vector(4), true, 2>(hip_bfloat16 const*, float const*, float*, int*, unsigned long, int, int, int, float, int, int, int const*)"
+    },
+    {
+      "dtype": "bf16",
+      "columns": 64,
+      "rows_per_block": 1,
+      "symbol": "_ZN5aiter26topk_gating_kernel_prefillI12hip_bfloat16fLi64ELb1ELi2ELi1EEEvPKT_PKT0_PfPimiifiiPKi",
+      "trace": "void aiter::topk_gating_kernel_prefill<hip_bfloat16, float, 64, true, 2, 1>(hip_bfloat16 const*, float const*, float*, int*, unsigned long, int, int, float, int, int, int const*)"
+    },
+    {
+      "dtype": "bf16",
+      "columns": 8,
+      "rows_per_block": 8,
+      "symbol": "_ZN5aiter25topk_gating_kernel_smem_nI12hip_bfloat16fDv4_fLb1ELi2ELi8EEEvPKT_PKT0_PfPimiiifiiPKi",
+      "trace": "void aiter::topk_gating_kernel_smem_n<hip_bfloat16, float, float __vector(4), true, 2, 8>(hip_bfloat16 const*, float const*, float*, int*, unsigned long, int, int, int, float, int, int, int const*)"
+    },
+    {
+      "dtype": "bf16",
+      "columns": 64,
+      "rows_per_block": 16,
+      "symbol": "_ZN5aiter26topk_gating_kernel_prefillI12hip_bfloat16fLi64ELb1ELi2ELi16EEEvPKT_PKT0_PfPimiifiiPKi",
+      "trace": "void aiter::topk_gating_kernel_prefill<hip_bfloat16, float, 64, true, 2, 16>(hip_bfloat16 const*, float const*, float*, int*, unsigned long, int, int, float, int, int, int const*)"
+    }
+  ]
+}

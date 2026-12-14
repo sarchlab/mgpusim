@@ -20,8 +20,8 @@ func (u *ALU) runSOP1(state emu.InstEmuState) {
 		u.runSNOTU32(state)
 	case 8:
 		u.runSBREVB32(state)
-	case 16:
-		u.runSFF1I32B32(state)
+	case 16, 17:
+		u.runSFF1(state)
 	case 23:
 		state.WriteOperand(inst.Dst, 0, uint64(uint32(int32(int16(state.ReadOperand(inst.Src0, 0))))))
 	case 28:
@@ -225,14 +225,20 @@ func (u *ALU) runSCMOVB32(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) runSFF1I32B32(state emu.InstEmuState) {
-	inst := state.Inst()
-	src := uint32(state.ReadOperand(inst.Src0, 0))
-	dst := uint32(0xffffffff)
-	if src != 0 {
-		dst = uint32(bits.TrailingZeros32(src))
+func firstSetBit(x uint64) uint64 {
+	if x == 0 {
+		return 0xffffffff
 	}
-	state.WriteOperand(inst.Dst, 0, uint64(dst))
+	return uint64(bits.TrailingZeros64(x))
+}
+
+func (u *ALU) runSFF1(state emu.InstEmuState) {
+	inst := state.Inst()
+	x := state.ReadOperand(inst.Src0, 0)
+	if inst.Opcode == 16 {
+		x &= 0xffffffff
+	}
+	state.WriteOperand(inst.Dst, 0, firstSetBit(x))
 }
 
 func (u *ALU) runSSWAPPCB64(state emu.InstEmuState) {
