@@ -70,7 +70,8 @@ func TestTextureBufferOffen(t *testing.T) {
 		binary.LittleEndian.PutUint32(desc[8:], 140)
 		w.WriteOperandBytes(inst.Base, 0, desc[:])
 		for lane := range 4 {
-			w.WriteOperand(inst.Addr, lane, uint64(124+lane*16))
+			// Lane 2 has only one dword left in the resource.
+			w.WriteOperand(inst.Addr, lane, []uint64{124, 140, 136, 156}[lane])
 			for j := range tc.want {
 				w.WriteOperand(insts.NewVRegOperand(0, 4+j, 1), lane, 0xdeadbeef)
 			}
@@ -86,7 +87,21 @@ func TestTextureBufferOffen(t *testing.T) {
 			}
 		}
 		for j, value := range tc.want {
-			for lane, want := range []uint32{value, 0, 0, 0xdeadbeef} {
+			var partial uint32
+			if j == 0 {
+				partial = 0x8b8a8988
+				switch tc.code {
+				case 0x80:
+					partial = 0x88
+				case 0x84:
+					partial = 0x880000
+				case 0x90:
+					partial = 0x8988
+				case 0x94:
+					partial = 0x89880000
+				}
+			}
+			for lane, want := range []uint32{value, 0, partial, 0xdeadbeef} {
 				if got := w.ReadOperand(insts.NewVRegOperand(0, 4+j, 1), lane); got != uint64(want) {
 					t.Fatalf("opcode byte %#x lane %d word %d: %#x want %#x", tc.code, lane, j, got, want)
 				}

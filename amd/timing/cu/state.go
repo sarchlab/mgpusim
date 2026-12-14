@@ -18,6 +18,7 @@ type InstructionState struct {
 	ExecutionPending bool
 }
 type WaveState struct {
+	SleepUntil          timing.VTimeInPicoSec // wake time of an issued S_SLEEP
 	VectorReadVisibleAt timing.VTimeInPicoSec // zero-count wait must observe all completed reads
 	VectorIssuedAt      timing.VTimeInPicoSec // issue of its latest vector memory instruction
 	ID                  uint64

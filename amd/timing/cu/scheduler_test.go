@@ -249,6 +249,23 @@ var _ = Describe("Scheduler", func() {
 		Expect(wf.NextInst()).To(BeNil())
 	})
 
+	It("holds a sleeping CDNA3 wave through its requested interval", func() {
+		cu.comp.Spec.IsCDNA3 = true
+		w := newTestWave()
+		inst := insts.NewInst()
+		inst.Format = insts.FormatTable[insts.SOPP]
+		inst.ExeUnit, inst.Opcode, inst.ByteSize = insts.ExeUnitSpecial, 14, 4
+		inst.SImm16 = insts.NewIntOperand(0, 3)
+		w.setTestNextInst(testInst(testIDs.NewID(), inst))
+		registerTestWave(cu, w)
+		scheduler.issueToInternal(w)
+		engine.now = cu.comp.Spec.Freq.NCyclesLater(192, 0) - 1
+		Expect(scheduler.EvaluateInternalInst()).To(BeFalse())
+		engine.now++
+		Expect(scheduler.EvaluateInternalInst()).To(BeTrue())
+		Expect(w.execution().State).To(Equal(wavefront.WfReady))
+	})
+
 	It("should wait for memory access when running wait_cnt", func() {
 		wf := newTestWave()
 		wfDescription := insts.NewInst()

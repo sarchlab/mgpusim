@@ -330,6 +330,15 @@ func (s *SchedulerImpl) DoIssue() bool {
 func (s *SchedulerImpl) issueToInternal(wf *Wavefront) bool {
 	wf.issueNext()
 	s.state().Internal = append(s.state().Internal, s.cu.useWave(wf))
+	if inst := wf.Inst(); s.cu.comp.Spec.IsCDNA3 && inst.Opcode == 14 {
+		// CDNA3 S_SLEEP durations are approximate. Use the upper end of
+		// the specified 64-clock interval, starting at issue.
+		cycles := 64 * int(inst.SImm16.IntValue&127)
+		if cycles != 0 {
+			wf.state().SleepUntil = s.cu.comp.Spec.Freq.NCyclesLater(cycles, s.cu.CurrentTime())
+			s.cu.comp.TickAt(wf.state().SleepUntil)
+		}
+	}
 	wf.execution().State = wavefront.WfRunning
 
 	s.cu.beginInstruction(wf, wf.InstID())
@@ -386,6 +395,12 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 			instProgress, instCompleted, opensBarrier = s.evalSBarrier(executing)
 		case 12: // S_WAITCNT
 			instProgress, instCompleted = s.evalSWaitCnt(executing)
+		case 14: // S_SLEEP
+			if executing.state().SleepUntil <= s.cu.CurrentTime() {
+				executing.state().SleepUntil = 0
+				s.cu.UpdatePCAndSetReady(executing)
+				instProgress, instCompleted = true, true
+			}
 		default:
 			// The program has to make progress
 			s.cu.UpdatePCAndSetReady(executing)

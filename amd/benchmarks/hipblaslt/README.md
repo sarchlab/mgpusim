@@ -1,10 +1,9 @@
 # hipBLASLt GEMM on gfx942
 
 This experimental Tier 3 host prepares and submits the actual kernel selected
-by hipBLASLt. The 64×64×64 FP16 NN case with one batch and no
-epilogue passes verification in functional and timing modes. Other cases
-may require additional ISA support. The default release calibration keeps
-these jobs disabled.
+by hipBLASLt. The simulator implements the gfx942 instructions used by
+the pinned FP16, BF16, FP32 and FP8 selections below. The default release
+calibration keeps these jobs disabled.
 
 ## Inputs and selection
 
@@ -67,8 +66,10 @@ go build -o /tmp/hipblaslt_gemm ./amd/samples/hipblaslt_gemm
 The optional loader test checks code selection and argument sizes without
 executing kernels. The last command exercises the functional emulator.
 Add `-timing -disable-rtm -kernel-only-tracing -report-kernel-dispatches`
-for timing mode. The supported MFMA form uses VGPR inputs and
-AGPR accumulators, FP32 accumulation, and the existing VALU timing path.
+for timing mode. The supported MFMA forms use VGPR inputs and
+VGPR or AGPR accumulators, FP32 accumulation, and the existing VALU timing path.
+The 16×16 tiles use K depths of 4 for FP32, 16 for FP16 and BF16, and 32
+for FP8. The 32×32 tiles use a depth of 8 for FP16 and BF16.
 The model does not reproduce internal reduction rounding or model the
 matrix pipeline’s latency and throughput separately. Treat simulated
 times as uncalibrated. D16 loads model SRAM ECC enabled, with the unused
@@ -76,13 +77,36 @@ half cleared. The workgroup IDs follow reserved kernarg user SGPRs.
 Simulation starts at the compatibility prologue, without hardware
 preloading.
 
+## Tail reads and split-K synchronization
+
+Tensile can issue loads for a partial last K tile before masking the
+unused values. Scalar offsets fall outside the raw buffer bounds check
+in section 9.1.5.1 of the [MI300 ISA guide](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf).
+For example, the size-32 FP16 PV kernel loads B using scalar offsets
+through row 112 and lane offsets through row 15 of each group. The
+host reserves the remainder of that K tile after the last batch of
+each input, using the stored K stride and the [DepthU encoded in the
+selected kernel name](https://rocm.blogs.amd.com/artificial-intelligence/reverse-hipblaslt-tensilelite/README.html).
+The extra space keeps speculative reads from caching lines later used
+by another allocation. Logical matrix sizes, upload sizes, strides,
+and verification are unchanged.
+
+The MI300X timing platform routes coherent scalar dword loads, stores,
+and decrement atomics through a single device-wide unit. It serializes
+operations to the same process virtual address until the memory system
+acknowledges the write. A dedicated translator uses the L2 TLB and
+shared MALL. This models the split-K counter protocol within a GPU.
+It does not provide arbitrary physical alias detection, multi-GPU atomic
+ordering, or calibrated atomic throughput. S_SLEEP uses the upper bound
+of the documented delay interval.
+
 ## Offline timing reference
 
 The independent library reference is
 `gpu_perf_scripts/calibration/release/mi300x-hipblaslt.json.gz`.
 Its 56 jobs have the standard 19,800-second limit per series. The
 `library` group is deliberately absent from the release workflow until
-the ISA can run the kernels and verify their output. To check the plan,
+release calibration is enabled for these jobs. To check the plan,
 run `python3 -m unittest test_hipblaslt_reference` from that directory
 in the calibration environment.
 

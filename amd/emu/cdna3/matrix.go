@@ -8,10 +8,11 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
-// Resolve against this dispatch, never mutate the cached instruction.
-func accumulatorOperand(state emu.InstEmuState, op *insts.Operand) *insts.Operand {
+// Check the dispatch allocation once before accessing lanes. Each state
+// resolves the actual byte address in its own register file.
+func checkAccumulator(state emu.InstEmuState, op *insts.Operand) {
 	if !op.Accumulator {
-		return op
+		return
 	}
 	mapping, ok := state.(emu.AccumulatorState)
 	if !ok {
@@ -22,13 +23,14 @@ func accumulatorOperand(state emu.InstEmuState, op *insts.Operand) *insts.Operan
 	if idx+op.RegCount > end {
 		panic("AGPR outside supported unified register allocation")
 	}
-	return op
 }
 
 func runAccumulatorMove(state emu.InstEmuState) {
 	inst := state.Inst()
-	src := accumulatorOperand(state, inst.Src0)
-	dst := accumulatorOperand(state, inst.Dst)
+	src := inst.Src0
+	checkAccumulator(state, src)
+	dst := inst.Dst
+	checkAccumulator(state, dst)
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) != 0 {
 			state.WriteOperand(dst, lane, state.ReadOperand(src, lane))
@@ -70,8 +72,10 @@ func matrixInput(op insts.Opcode, x uint64, j int) float32 {
 // hardware-internal reduction rounding.
 func runMFMA(state emu.InstEmuState) {
 	inst := state.Inst()
-	c := accumulatorOperand(state, inst.Src2)
-	dst := accumulatorOperand(state, inst.Dst)
+	c := inst.Src2
+	checkAccumulator(state, c)
+	dst := inst.Dst
+	checkAccumulator(state, dst)
 	side, packed := 16, 4
 	switch inst.Opcode {
 	case 965:
