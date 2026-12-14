@@ -19,8 +19,7 @@ func (u *ALU) runVOPC(state emu.InstEmuState) {
 	switch inst.Opcode {
 	case 0x27:
 		state.SetVCC(orderedHalfMask(state))
-		// f32 special comparisons
-	case 0x10:
+	case 0x10: // v_cmp_class_f32
 		u.runVCmpClassF32(state)
 	// f32 comparisons (0x40-0x4f range)
 	case 0x41:

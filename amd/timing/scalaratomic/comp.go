@@ -17,14 +17,15 @@ import (
 
 type Operation uint8
 
+// Requests may be checkpointed in flight. Append new operations to preserve existing values.
 const (
 	Load Operation = iota
 	Store
 	Decrement
 	Add
-	AddF32
 	LoadPair
 	StorePair
+	AddF32
 )
 
 type Request struct {
@@ -105,7 +106,7 @@ func (a *access) issue() bool {
 		return false
 	}
 	r := msg.Payload.(Request)
-	if r.Address%r.width() != 0 || r.Op > StorePair {
+	if r.Address%r.width() != 0 || r.Op > AddF32 {
 		panic("scalaratomic: invalid dword access")
 	}
 	// Keep a word locked through the write acknowledgement. Other words
