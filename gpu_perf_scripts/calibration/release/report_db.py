@@ -42,13 +42,20 @@ def retryable(error):
     state = error.sqlstate or ""
     if isinstance(error, psycopg.OperationalError) and not state:
         return True  # The connection failed or broke.
-    return state == "57014" or state.startswith(("08", "57P"))
+    return state in ("57014", "40001", "40P01") or state.startswith(("08", "57P"))
 
 
 def call(sql, *args, deadline=math.inf, connect=psycopg.connect, sleep=time.sleep,
          clock=time.monotonic):
     """Run one ingest call; no attempt starts after the monotonic deadline."""
     params = [arg if isinstance(arg, str) else Json(arg, dumps=_dumps) for arg in args]
+    transaction(lambda db: db.execute(sql, params), deadline=deadline,
+                connect=connect, sleep=sleep, clock=clock)
+
+
+def transaction(operation, *, deadline=math.inf, connect=psycopg.connect,
+                sleep=time.sleep, clock=time.monotonic):
+    """Retry a replay-safe transaction, including an ambiguous commit."""
     target = dsn()
     stop = min(clock() + RETRY_SECONDS, deadline)
     delay = 1
@@ -63,8 +70,7 @@ def call(sql, *args, deadline=math.inf, connect=psycopg.connect, sleep=time.slee
             # Leaving the block commits the transaction.
             with connect(target, **CONNECT_OPTIONS) as connection:
                 connection.execute(STATEMENT_TIMEOUT)
-                connection.execute(sql, params)
-            return
+                return operation(connection)
         except psycopg.Error as error:
             if not retryable(error) or clock() + delay > stop:
                 raise

@@ -1,0 +1,155 @@
+"""Exercise the Actions entry points with tiny, offline inputs and a real report DB."""
+from contextlib import redirect_stdout
+import gzip
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+import psycopg
+
+import pool
+import workflow
+
+HERE = Path(__file__).resolve().parent
+WORKFLOWS = HERE.parents[2]/".github/workflows"
+ADMIN = os.getenv("CALIBRATION_REPORT_TEST_ADMIN_DSN")
+INGEST = os.getenv("CALIBRATION_REPORT_TEST_DSN")
+
+
+def cli(*args):
+    with patch("sys.argv", ["pool.py", *args]), redirect_stdout(io.StringIO()) as log:
+        pool.main()
+    return dict(line.split("=", 1) for line in log.getvalue().splitlines() if "=" in line)
+
+
+def script(path, content):
+    path.write_text(content)
+    path.chmod(0o755)
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_round_chain(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("needs PyYAML")
+        jobs = yaml.safe_load((WORKFLOWS/"mi300x_release_calibration.yml").read_text())["jobs"]
+        batch = yaml.safe_load((WORKFLOWS/"mi300x_calibration_batch.yml").read_text())["jobs"]
+        prev = "plan"
+        for i in range(1, 9):
+            name = f"round_{i}"
+            job = jobs[name]
+            self.assertIn(prev, job["needs"])
+            self.assertIn(f"needs.{prev}.outputs.slots", job["with"]["slots"])
+            self.assertIn("!= '[]'", job["if"])
+            self.assertEqual(job["with"]["round"], i)
+            self.assertIn(name, jobs["finalize"]["needs"])
+            prev = name
+        self.assertEqual(batch["worker"]["timeout-minutes"], 360)
+        self.assertTrue(batch["worker"]["continue-on-error"])
+        self.assertEqual(batch["gate"]["needs"], "worker")
+        self.assertIn("fromJSON(inputs.slots)", batch["worker"]["strategy"]["matrix"]["slot"])
+
+    @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
+    def test_fixture_failure_then_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Only the build and network commands are replaced. Run the shell
+            # helper, digest check, simulator subprocess and SQLite reader.
+            script(root/"go", """#!/bin/bash
+set -eu
+cp "$GITHUB_WORKSPACE/sample" "$3"
+""")
+            script(root/"curl", """#!/bin/bash
+set -eu
+test -f "$GITHUB_WORKSPACE/available" || exit 22
+printf fixture > "$5"
+""")
+            script(root/"sample", """#!/usr/bin/env python3
+import os, sqlite3, sys
+assert "CALIBRATION_REPORT_DSN" not in os.environ
+if "aiter_rope" in sys.argv[0]:
+    assert open(os.environ["AITER_ROPE_HSACO"]).read() == "fixture"
+with sqlite3.connect("timing.sqlite3") as db:
+    db.execute("CREATE TABLE mgpusim_kernel_dispatches (TaskID, Location, Kernel, GridX, GridY, GridZ, GroupX, GroupY, GroupZ, StartPS, EndPS)")
+    db.execute("INSERT INTO mgpusim_kernel_dispatches VALUES(1,'gpu','kernel',1,1,1,1,1,1,0,88000)")
+""")
+            catalog = root/"amd/benchmarks/aiter/rope/kernels.json"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({"sha256": sha256(b"fixture").hexdigest()}))
+            case = dict(x=1, case=1, args=[], launches=[["kernel", 1, 1, 1, 1, 1, 1, 100]])
+            series = [dict(benchmark=b, sample=b, parameters={}, axis="size", kind="full",
+                           cases=[case]) for b in ("aiter_rope", "other")]
+            reference = root/"reference.gz"
+            with gzip.open(reference, "wt") as out:
+                json.dump({"series": series}, out)
+            env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION="test", TAG="",
+                       BENCHMARK="", GITHUB_RUN_ID=uuid.uuid4().hex, GITHUB_WORKSPACE=tmp,
+                       RUNNER_TEMP=tmp, GITHUB_STEP_SUMMARY=str(root/"summary"),
+                       PATH=tmp+os.pathsep+os.environ["PATH"])
+            with patch.dict(os.environ, env), patch.object(workflow, "REFERENCES", [reference]):
+                plan = cli("plan", "--rounds", "2")
+                self.assertEqual(json.loads(plan["slots"]), [1, 2])
+                os.environ["RUN_KEY"] = key = plan["run_key"]
+                worker = ("worker", "--started", str(int(time.time())), "--slot", "1")
+                cli(*worker)
+                self.assertEqual(cli("gate", "--rounds", "2", "--round", "1")["slots"], "[1]")
+                with psycopg.connect(ADMIN) as db:
+                    rows = db.execute("SELECT sample,outcome FROM mi300x.task WHERE run_key=%s ORDER BY sample",
+                                      (key,)).fetchall()
+                self.assertEqual(rows, [("aiter_rope", None), ("other", "complete")])
+                (root/"available").touch()
+                cli(*worker)
+                self.assertEqual(cli("gate", "--rounds", "2", "--round", "2")["slots"], "[]")
+                cli("finalize")
+                with psycopg.connect(ADMIN) as db:
+                    self.assertEqual(db.execute("SELECT state FROM cr.runs WHERE key=%s",
+                                                (key,)).fetchone(), ("completed",))
+
+    def test_tier5_sparse_checkout_and_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root/"origin"
+            helper = source/"tier5/llama_common"
+            helper.mkdir(parents=True)
+            (helper/"requirements.txt").touch()
+            (helper/"weights.py").write_text("""
+import pathlib, sys
+assert sys.argv[1] == "--bundle" and sys.argv[3] == "--ids"
+(pathlib.Path(sys.argv[2])/sys.argv[4]).touch()
+""")
+            # Fetch by SHA from a temporary local repository. Block all
+            # network protocols, even if the URL rewrite stops matching.
+            subprocess.run(["git", "init", "-q"], check=True, cwd=source)
+            subprocess.run(["git", "add", "tier5"], check=True, cwd=source)
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org",
+                            "commit", "-q", "--no-gpg-sign", "-m", "fixture"], check=True, cwd=source)
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+            scripts = root/"gpu_perf_scripts/calibration/release"
+            scripts.mkdir(parents=True)
+            (scripts/"prepare_tier5.py").write_text(f"""
+from pathlib import Path
+Path("gfx942").mkdir()
+Path("tier5-10.2-gfx942.tar.gz").touch()
+Path("env").write_text("TIER5_BUNDLE=" + str(Path("gfx942").resolve()))
+Path("version").write_text("revision={revision}")
+""")
+            (root/"python").symlink_to(sys.executable)
+            env = dict(os.environ, GITHUB_WORKSPACE=tmp, PIP_NO_INDEX="1", GIT_ALLOW_PROTOCOL="file",
+                       GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
+                       GIT_CONFIG_VALUE_0="https://github.com/sarchlab/gpu_benchmarks.git",
+                       PATH=tmp+os.pathsep+os.environ["PATH"])
+            env.pop("CALIBRATION_REPORT_DSN", None)
+            for idx in ("0", "1"):
+                subprocess.run(["bash", HERE/"pool_fixture.sh", "tier5", "7", idx],
+                               env=env, cwd=root, check=True)
+                self.assertTrue((root/"gfx942"/idx).exists())

@@ -1,39 +1,45 @@
-name: MI300X Calibration Batch
+name: MI300X Calibration Round
 on:
   workflow_call:
     inputs:
-      jobs:
-        type: string
-        required: true
-      parallel:
+      round:
         type: number
         required: true
-      run_key:
+      rounds:
+        type: number
+        required: true
+      slots:
         type: string
         required: true
-      version:
+      run_key:
         type: string
         required: true
     secrets:
       CALIBRATION_REPORT_DSN:
         required: true
+    outputs:
+      slots:
+        value: ${{ jobs.gate.outputs.slots }}
 
 env:
-  CALIBRATION: gpu_perf_scripts/calibration/release/workflow.py
+  CALIBRATION: gpu_perf_scripts/calibration/release/pool.py
   PSYCOPG: psycopg[binary]==3.2.13
-  VERSION: ${{ inputs.version }}
+  RUN_KEY: ${{ inputs.run_key }}
 
 jobs:
-  sweep:
-    name: "${{ matrix.job.name }}"
+  worker:
+    name: "Worker ${{ matrix.slot }}"
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    # The gate recovers crashed workers. Only a drained queue can finalize
+    # successfully, so one lost runner must not suppress the next matrix.
+    continue-on-error: true
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.parallel }}
       matrix:
-        job: ${{ fromJSON(inputs.jobs) }}
+        slot: ${{ fromJSON(inputs.slots) }}
     steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -44,78 +50,30 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install "$PSYCOPG"
-      - name: Prepare pinned hipBLASLt gfx942 code objects
-        if: matrix.job.sample == 'hipblaslt_gemm'
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 -o kernels.tar \
-            https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/hipblaslt-10.2-gfx942.tar
-          echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | sha256sum --check
-          mkdir bundled
-          tar -xf kernels.tar -C bundled
-          python -m pip install zstandard==0.23.0
-          python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
-          echo "HIPBLASLT_CATALOG=$RUNNER_TEMP/gfx942" >> "$GITHUB_ENV"
-      - name: Prepare the pinned library gfx942 archives
-        if: contains(fromJSON('["rocblas","miopen","rocfft","rocsparse","rocprim","tier4"]'), matrix.job.sample)
-        shell: bash
-        env:
-          SAMPLE: ${{ matrix.job.sample }}
-        run: python3 gpu_perf_scripts/calibration/release/prepare_gfx942.py "$SAMPLE"
-      - name: Prepare the pinned AITER gfx942 code object
-        if: startsWith(matrix.job.sample, 'aiter_')
-        shell: bash
-        env:
-          SAMPLE: ${{ matrix.job.sample }}
-        run: |
-          operation="${SAMPLE#aiter_}"
-          catalog="amd/benchmarks/aiter/$operation/kernels.json"
-          digest=$(jq -er .sha256 "$catalog")
-          image="$RUNNER_TEMP/$SAMPLE.hsaco"
-          url=$(jq -r '.upstream // empty' "$catalog")
-          if [ -z "$url" ]; then
-            asset="${SAMPLE//_/-}-gfx942-${digest:0:12}.hsaco"
-            url="https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
-          fi
-          curl -fsSL --retry 3 -o "$image" "$url"
-          echo "$digest  $image" | sha256sum --check
-          echo "${SAMPLE^^}_HSACO=$image" >> "$GITHUB_ENV"
-      - name: Prepare the pinned Tier 5 plans and gfx942 images
-        id: tier5
-        if: contains(fromJSON('["tinystories_inference","smollm2_inference"]'), matrix.job.sample)
-        env:
-          SERIES: ${{ matrix.job.series }}
-        run: python3 gpu_perf_scripts/calibration/release/prepare_tier5.py "$SERIES"
-      - name: Check out the measured input preparation code
-        if: steps.tier5.outputs.revision != ''
-        uses: actions/checkout@v6
-        with:
-          repository: sarchlab/gpu_benchmarks
-          ref: ${{ steps.tier5.outputs.revision }}
-          path: gpu_benchmarks
-          sparse-checkout: tier5
-          persist-credentials: false
-      - name: Prepare only the inference weights and prompts for this series
-        if: steps.tier5.outputs.revision != ''
-        working-directory: gpu_benchmarks/tier5/llama_common
-        shell: bash
-        env:
-          IDS: ${{ steps.tier5.outputs.ids }}
-        run: |
-          python -m venv "$RUNNER_TEMP/tier5-venv"
-          weights_python="$RUNNER_TEMP/tier5-venv/bin/python"
-          "$weights_python" -m pip install -r requirements.txt
-          read -ra cases <<< "$IDS"
-          "$weights_python" weights.py --bundle "$TIER5_BUNDLE" --ids "${cases[@]}"
-      - name: Build benchmark and run series
+      - name: Claim and run configurations
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
-          RUN_KEY: ${{ inputs.run_key }}
-          SAMPLE: ${{ matrix.job.sample }}
-          PART: ${{ matrix.job.part || 'all' }}
-          SERIES: ${{ matrix.job.series }}
-        run: |
-          go build -o "$RUNNER_TEMP/sample" "./amd/samples/$SAMPLE"
-          python "$CALIBRATION" run "$SERIES" "$RUNNER_TEMP/sample" result \
-            --part "$PART" --run-key "$RUN_KEY" --version "$VERSION" --revision "$GITHUB_SHA"
+          SLOT: ${{ matrix.slot }}
+        run: python "$CALIBRATION" worker --started "$STARTED" --slot "$SLOT"
+
+  gate:
+    needs: worker
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      slots: ${{ steps.next.outputs.slots }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install "$PSYCOPG"
+      - id: next
+        env:
+          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+          ROUND: ${{ inputs.round }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: python "$CALIBRATION" gate --round "$ROUND" --rounds "$ROUNDS" >> "$GITHUB_OUTPUT"

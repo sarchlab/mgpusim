@@ -8,6 +8,10 @@ on:
       benchmark:
         description: Optional benchmark to run for a preview
         type: string
+      rounds:
+        description: Maximum six-hour rounds (1 to 8)
+        type: number
+        default: 8
 
 concurrency:
   group: ${{ github.event_name == 'release' && 'mi300x-release-calibration' || format('mi300x-preview-{0}', github.run_id) }}
@@ -17,7 +21,7 @@ permissions:
   contents: read
 
 env:
-  CALIBRATION: gpu_perf_scripts/calibration/release/workflow.py
+  CALIBRATION: gpu_perf_scripts/calibration/release/pool.py
   PSYCOPG: psycopg[binary]==3.2.13
   VERSION: ${{ github.event.release.tag_name || github.ref_name }}
 
@@ -27,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_key: ${{ steps.plan.outputs.run_key }}
-      batches: ${{ steps.plan.outputs.batches }}
+      slots: ${{ steps.plan.outputs.slots }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -41,11 +45,10 @@ jobs:
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
           BENCHMARK: ${{ inputs.benchmark }}
+          ROUNDS: ${{ inputs.rounds || '8' }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          python "$CALIBRATION" plan --benchmark "$BENCHMARK" --tag "$TAG" \
-            --run-id "$GITHUB_RUN_ID" --version "$VERSION" --revision "$GITHUB_SHA" \
-            > plan.txt
+          python "$CALIBRATION" plan --rounds "$ROUNDS" > plan.txt
           cat plan.txt >> "$GITHUB_OUTPUT"
       - name: Link the live report
         env:
@@ -53,23 +56,104 @@ jobs:
         run: |
           echo "Live calibration results: $URL" >> "$GITHUB_STEP_SUMMARY"
 
-  sweep:
+  round_1:
     needs: plan
-    strategy:
-      fail-fast: false
-      matrix:
-        batch: ${{ fromJSON(needs.plan.outputs.batches) }}
+    if: ${{ !cancelled() && needs.plan.outputs.slots != '' && needs.plan.outputs.slots != '[]' }}
     uses: ./.github/workflows/mi300x_calibration_batch.yml
     with:
-      jobs: ${{ toJSON(matrix.batch.jobs) }}
-      parallel: ${{ matrix.batch.parallel }}
+      round: 1
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.plan.outputs.slots }}
       run_key: ${{ needs.plan.outputs.run_key }}
-      version: ${{ github.event.release.tag_name || github.ref_name }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_2:
+    needs: [plan, round_1]
+    if: ${{ !cancelled() && needs.round_1.outputs.slots != '' && needs.round_1.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 2
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_1.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_3:
+    needs: [plan, round_2]
+    if: ${{ !cancelled() && needs.round_2.outputs.slots != '' && needs.round_2.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 3
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_2.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_4:
+    needs: [plan, round_3]
+    if: ${{ !cancelled() && needs.round_3.outputs.slots != '' && needs.round_3.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 4
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_3.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_5:
+    needs: [plan, round_4]
+    if: ${{ !cancelled() && needs.round_4.outputs.slots != '' && needs.round_4.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 5
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_4.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_6:
+    needs: [plan, round_5]
+    if: ${{ !cancelled() && needs.round_5.outputs.slots != '' && needs.round_5.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 6
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_5.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_7:
+    needs: [plan, round_6]
+    if: ${{ !cancelled() && needs.round_6.outputs.slots != '' && needs.round_6.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 7
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_6.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
+    secrets:
+      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+
+  round_8:
+    needs: [plan, round_7]
+    if: ${{ !cancelled() && needs.round_7.outputs.slots != '' && needs.round_7.outputs.slots != '[]' }}
+    uses: ./.github/workflows/mi300x_calibration_batch.yml
+    with:
+      round: 8
+      rounds: ${{ inputs.rounds || 8 }}
+      slots: ${{ needs.round_7.outputs.slots }}
+      run_key: ${{ needs.plan.outputs.run_key }}
     secrets:
       CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
 
   finalize:
-    needs: [plan, sweep]
+    needs: [plan, round_1, round_2, round_3, round_4, round_5, round_6, round_7, round_8]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -85,6 +169,4 @@ jobs:
         env:
           CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
           RUN_KEY: ${{ needs.plan.outputs.run_key }}
-          SWEEP_RESULT: ${{ needs.sweep.result }}
-        run: |
-          python "$CALIBRATION" finalize --run-key "$RUN_KEY" --sweep-result "$SWEEP_RESULT"
+        run: python "$CALIBRATION" finalize

@@ -278,24 +278,34 @@ def simulated_launches(path, *, recover=False):
         ).fetchall()
 
 
-def run_case(binary, case, directory, remaining):
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
-            process = subprocess.run(
-                [str(binary), *COMMON, *case["args"]],
-                cwd=directory,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=remaining,
-                check=False,
-            )
+            command = [str(binary), *COMMON, *case["args"]]
+            with subprocess.Popen(command, cwd=directory, env=env,
+                                  stdout=log, stderr=subprocess.STDOUT) as process:
+                deadline = time.monotonic() + remaining
+                try:
+                    while True:
+                        if lost is not None and lost.is_set():
+                            raise InterruptedError("Lease lost during simulation")
+                        left = deadline-time.monotonic()
+                        try:
+                            process.wait(timeout=min(5, left) if lost is not None else left)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() >= deadline:
+                                raise
+                except BaseException:
+                    process.kill()
+                    raise
         except subprocess.TimeoutExpired:
             result = {
                 "status": "timeout",
                 "reason": "Series budget expired during this configuration.",
             }
-            if "-flush-kernel-dispatches" in case["args"]:
+            if recover_prefix and "-flush-kernel-dispatches" in case["args"]:
                 try:
                     result["launches"] = simulated_launches(directory / "timing.sqlite3", recover=True)
                 except sqlite3.Error:
