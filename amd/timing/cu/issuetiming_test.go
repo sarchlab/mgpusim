@@ -123,7 +123,7 @@ var _ = Describe("Issue rotation", func() {
 		mfma.InstName = "v_mfma_f32_16x16x4_f32"
 		waves[1].setTestNextInst(testInst(testIDs.NewID(), mfma))
 		waves[1].execution().SIMDID = 1
-		cu.comp.State.SIMDs[1].MatrixFreeAt = 13 * period
+		cu.comp.State.SIMDs[1].Matrix.FreeAt = 13 * period
 		engine.now = 5 * period
 
 		Expect(arbiter.Arbitrate(wfPools)).To(BeEmpty())
@@ -137,7 +137,7 @@ var _ = Describe("Issue rotation", func() {
 
 	It("should not hold back other VALU instructions on a busy matrix core", func() {
 		cu.comp.Spec.MatrixCoreTiming = true
-		cu.comp.State.SIMDs[1].MatrixFreeAt = 13 * period
+		cu.comp.State.SIMDs[1].Matrix.FreeAt = 13 * period
 		waves[1].execution().SIMDID = 1
 		engine.now = 5 * period
 

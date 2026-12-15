@@ -132,7 +132,8 @@ func (a *IssueArbiter) fairVectorWave(wfPools []*WavefrontPool) waveHandle {
 				continue
 			}
 			next := wf.NextInst()
-			if next == nil || next.ExeUnit != insts.ExeUnitVMem || a.cu.waitsForOrderedVector(wf, next) {
+			if next == nil || next.ExeUnit != insts.ExeUnitVMem || a.cu.waitsForOrderedVector(wf, next) ||
+				a.cu.matrixCoreWaits(wf, next) {
 				continue
 			}
 			if a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next) {

@@ -148,9 +148,11 @@ type Spec struct {
 
 	// MatrixCoreTiming gives each SIMD a matrix core that executes one MFMA
 	// at a time, for four cycles per pass of the instruction. The next MFMA
-	// on the SIMD waits for it, and its result registers stay busy until it
-	// finishes. The wavefront issues other instructions meanwhile. It applies
-	// only with RegisterScoreboard.
+	// on the SIMD waits for it. Until it finishes, the wavefront's
+	// instructions that read or write its result registers wait too, and the
+	// wavefront cannot end; its other instructions issue meanwhile. The MFMA
+	// completes when the matrix core finishes it. It applies only with
+	// RegisterScoreboard.
 	MatrixCoreTiming bool `json:"matrix_core_timing"`
 
 	// SCCToBranchCycles is the number of cycles from issuing a scalar ALU

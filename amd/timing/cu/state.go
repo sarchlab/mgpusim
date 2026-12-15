@@ -118,8 +118,18 @@ type SIMDState struct {
 	Task   uint64
 	Idle   bool
 	Slots  []SIMDSlotState
-	// MatrixFreeAt is when the matrix core finishes its latest MFMA.
-	MatrixFreeAt timing.VTimeInPicoSec
+	Matrix MatrixCoreState
+}
+
+// MatrixCoreState is the latest MFMA of a SIMD's matrix core.
+type MatrixCoreState struct {
+	// FreeAt is when the matrix core finishes the MFMA.
+	FreeAt timing.VTimeInPicoSec
+	// Inst is the MFMA until it completes, and Wave is its wavefront.
+	Inst uint64
+	Wave waveHandle
+	// First and Count are the physical vector registers the MFMA writes.
+	First, Count int
 }
 
 func (s *State) Initialize(c *Comp) {

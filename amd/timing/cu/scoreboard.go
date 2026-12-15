@@ -136,6 +136,21 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 	}
 }
 
+// vgprSpan returns the physical registers of a vector operand in the unified
+// register file, where AGPRs start at AccumulatorOffset. It reports false for
+// any other operand.
+func (s *Scoreboard) vgprSpan(op *insts.Operand) (first, count int, ok bool) {
+	if op == nil || op.OperandType != insts.RegOperand || op.Register == nil || !op.Register.IsVReg() {
+		return 0, 0, false
+	}
+	index := op.Register.RegIndex()
+	first, count = index, min(max(op.RegCount, 1), 256-index)
+	if op.Accumulator {
+		first += s.AccumulatorOffset
+	}
+	return first, count, true
+}
+
 // HasHazard checks if any source operand reads a register that is still busy.
 func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
 	operands := []*insts.Operand{
