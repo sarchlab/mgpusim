@@ -6,7 +6,7 @@ require (
 	github.com/onsi/ginkgo/v2 v2.32.1
 	github.com/onsi/gomega v1.43.0
 	github.com/rs/xid v1.6.0
-	github.com/sarchlab/akita/v5 v5.7.4-0.20261215015441-c798178c9788
+	github.com/sarchlab/akita/v5 v5.7.4-0.20261215030208-5fe6d5c582f1
 	github.com/tebeka/atexit v0.3.0
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	go.uber.org/mock v0.6.0
