@@ -6,8 +6,22 @@ and swap. The MI300X builder uses a single packet width to configure
 the service, CU window, directory and command processor. Setting
 `WithAtomicPacketWidth(0)` selects the individual request path. In both
 modes, readers of the same coherent word or pair may overlap. Writers
-wait for all earlier conflicting readers and writers. The emulation
-and instruction decoding paths are unchanged.
+wait for all earlier conflicting readers and writers.
+
+## Scope
+
+Both timing and emulation reject system-scope GLOBAL atomics. This
+includes an explicit SC1 atomic on any GPU and a device-scope atomic
+launched on a Unified GPU with multiple physical members. Even if the
+grid fits on one member, the logical device spans all of them. The
+driver carries this distinction through dispatch and work-group
+checkpoints. Independent GPU launches, a one-member Unified GPU and
+Unified Memory allocations alone do not require system scope.
+
+The diagnostic occurs when execution reaches the atomic, before issuing
+a memory request or changing its destination. Earlier instructions are
+not rolled back. An unrelated atomic elsewhere in a code object does
+not prevent a non-atomic launch. SC1 loads and stores remain supported.
 
 ## Ordering and publication
 

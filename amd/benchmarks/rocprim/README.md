@@ -71,8 +71,8 @@ in-order retirement for partial `vmcnt` waits. A wave drains earlier
 vector accesses when switching between these paths. The alignment check
 happens after issue, so even an unaligned SC1 pair can wait at issue.
 
-The shared service orders **all** GLOBAL atomic adds, including those
-without SC1. It does not snoop the XCD caches. Mixing ordinary cached
+The shared service orders device-scope GLOBAL atomic adds. System-scope
+atomics are unsupported. It does not snoop the XCD caches. Mixing ordinary cached
 and ordered operations on the same bytes can expose stale or dirty
 cache lines. This limitation also applies across launches if the L2
 retains a copy. The prefix scan uses aligned SC1 pairs for exchanging

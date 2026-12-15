@@ -74,7 +74,7 @@ func TestWorkGroupValueRestoresLinks(t *testing.T) {
 
 func TestGridSelectionAndCursorRestore(t *testing.T) {
 	launch := testLaunch()
-	launch.Selection = WGSelection{Partitioned: true, First: 2, End: 10}
+	launch.Selection = WGSelection{Partitioned: true, First: 2, End: 10, MultiMemberUnifiedGPU: true}
 	ids := sim.MakeBuilder().Build()
 	builder := NewGridBuilder(ids)
 	builder.SetKernel(launch)
@@ -102,6 +102,10 @@ func TestGridSelectionAndCursorRestore(t *testing.T) {
 				t.Fatal("restored partition ended at wrong point")
 			}
 			break
+		}
+		wg, err := WorkGroupSnapshot(got).Restore()
+		if err != nil || !wg.MultiMemberUnifiedGPU {
+			t.Fatalf("restored grid or work-group lost Unified GPU scope: %v", err)
 		}
 		if want.IDX != got.IDX || want.IDY != got.IDY || want.IDZ != got.IDZ || want.CurrSizeX != got.CurrSizeX ||
 			want.CurrSizeY != got.CurrSizeY ||

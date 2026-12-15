@@ -107,6 +107,20 @@ func (i *Inst) IsGlobalAtomic() bool {
 		(i.Opcode == 65 || i.Opcode == 66 || i.Opcode == 69 || i.Opcode == 77)
 }
 
+// RequireSupportedAtomicScope rejects GLOBAL atomics that require ordering
+// beyond a single physical GPU. SC1 loads and stores retain their usual paths.
+func (i *Inst) RequireSupportedAtomicScope(multiMemberUnifiedGPU bool) {
+	if !i.IsGlobalAtomic() {
+		return
+	}
+	if i.SC1 {
+		panic("unsupported system-scope GLOBAL atomic (SC1)")
+	}
+	if multiMemberUnifiedGPU {
+		panic("unsupported system-scope GLOBAL atomic on a multi-member Unified GPU")
+	}
+}
+
 // NewInst creates a zero-filled instruction
 func NewInst() *Inst {
 	i := new(Inst)

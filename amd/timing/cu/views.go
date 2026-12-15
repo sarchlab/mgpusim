@@ -151,11 +151,15 @@ func (wf *Wavefront) requireInstruction(id uint64) {
 // issueNext transfers canonical instruction ownership without re-registering
 // or decoding it. The previous instruction may still belong to memory traffic.
 func (wf *Wavefront) issueNext() {
+	inst := wf.NextInst()
+	if inst.IsGlobalAtomic() {
+		inst.RequireSupportedAtomicScope(wf.group().raw().MultiMemberUnifiedGPU)
+	}
 	state := wf.execution()
 	if wf.cu.comp.Spec.InstBlockByteSize > 0 {
 		// The instruction is issued from the PC; the buffer blocks before its
 		// end are free.
-		state.IssuedEnd = wf.PC() + uint64(wf.NextInst().ByteSize)
+		state.IssuedEnd = wf.PC() + uint64(inst.ByteSize)
 	}
 	old := state.InstID
 	state.InstID, state.ToIssueID = state.ToIssueID, 0

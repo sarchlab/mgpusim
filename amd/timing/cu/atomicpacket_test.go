@@ -115,3 +115,53 @@ func TestPostedPacketsRetireInOrder(t *testing.T) {
 		t.Fatal("counter leak")
 	}
 }
+
+func TestGlobalAtomicScopeBeforeIssue(t *testing.T) {
+	for _, window := range []int{0, 2} {
+		for _, test := range []struct {
+			opcode, encoding byte
+			unified          bool
+			reason           string
+		}{
+			{0x09, 0xdf, false, "SC1"},                     // Returning integer add.
+			{0x34, 0xdd, true, "multi-member Unified GPU"}, // Posted float add.
+			{0x04, 0xdf, false, "SC1"},                     // Compare and swap.
+			{0x14, 0xdd, true, "multi-member Unified GPU"}, // Unsigned min.
+			{0x09, 0xdd, false, ""},
+			{0x54, 0xde, true, ""}, // SC1 load pair.
+			{0x74, 0xde, true, ""}, // SC1 store pair.
+		} {
+			spec := DefaultSpec()
+			spec.IsCDNA3, spec.CoherentScalar, spec.AtomicWindow = true, "Atomic.Top", window
+			c := checkpointCU(t, spec)
+			w := checkpointGroup(c).waves()[0]
+			w.group().raw().MultiMemberUnifiedGPU = test.unified
+			inst := lifecycleInstruction(t, c, []byte{0, 0x80, test.opcode, test.encoding, 2, 4, 0x7f, 8})
+			w.setTestNextInst(inst)
+			w.SetEXEC(1)
+			c = roundTripCUState(t, c)
+			w = c.wave(w.handle)
+			if test.reason == "" {
+				w.issueNext()
+				if w.InstID() != inst.ID {
+					t.Fatal("supported instruction did not issue")
+				}
+				continue
+			}
+			func() {
+				defer func() {
+					msg, _ := recover().(string)
+					if !strings.Contains(msg, "unsupported system-scope GLOBAL atomic") || !strings.Contains(msg, test.reason) {
+						t.Fatalf("window %d case %+v: got %q", window, test, msg)
+					}
+				}()
+				w.issueNext()
+			}()
+			if _, sent := c.comp.Ports.CoherentScalar[0].RetrieveOutgoing(); sent || w.InstID() != 0 ||
+				w.execution().ToIssueID != inst.ID || w.execution().OutstandingVectorMemAccess != 0 ||
+				w.execution().OutstandingScalarMemAccess != 0 || len(w.state().AtomicPackets) != 0 {
+				t.Fatalf("unsupported atomic issued for %+v", test)
+			}
+		}
+	}
+}

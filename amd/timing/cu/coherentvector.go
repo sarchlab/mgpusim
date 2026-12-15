@@ -9,8 +9,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 )
 
-// The ordered service bypasses private caches. It serializes global atomics
-// (regardless of SC1) and aligned SC1 pairs against each other. It does not
+// The ordered service bypasses private caches. It serializes device-scope
+// global atomics and aligned SC1 pairs against each other. It does not
 // snoop cached accesses to the same bytes, including retained L2 data.
 func (cu *ComputeUnit) orderedCandidate(i *insts.Inst) bool {
 	if i.FormatType != insts.FLAT || i.Segment != 2 {

@@ -3,6 +3,7 @@ package cdna3
 import (
 	"encoding/binary"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -171,4 +172,21 @@ func TestGlobalAtomicMinAndCompareSwap(t *testing.T) {
 	if w.Inst().Dst != nil || w.VRegValue(0, 0) != 10 || binary.LittleEndian.Uint32(mem) != 42 {
 		t.Fatal("non-returning mismatched compare-swap")
 	}
+}
+
+func TestSC1AtomicFailsBeforeWriteback(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	mem := make(primitiveStorage, 4)
+	w.alu = NewALU(mem)
+	w.WriteOperand(insts.NewVRegOperand(2, 2, 1), 0, f32bits(3))
+	w.WriteOperand(insts.NewVRegOperand(3, 3, 1), 0, 99)
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "unsupported system-scope GLOBAL atomic (SC1)") ||
+			binary.LittleEndian.Uint32(mem) != 0 || w.VRegValue(0, 3) != 99 {
+			t.Fatalf("diagnostic %q, memory %x, previous value %d", msg, mem, w.VRegValue(0, 3))
+		}
+	}()
+	w.run(t, 0xdf358000, 0x037f0200)
 }
