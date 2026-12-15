@@ -59,6 +59,7 @@ func (s *SMSPController) Tick() bool {
 	madeProgress := false
 
 	s.State.ResourcePool.Reset()
+	s.State.ResourcePool.AdvanceCycle()
 
 	madeProgress = s.reportBarrierArrivals() || madeProgress
 	madeProgress = s.reportFinishedWarps() || madeProgress
@@ -325,6 +326,8 @@ func (s *SMSPController) run() bool {
 
 	madeProgress = s.tickInFlightPipelines() || madeProgress
 	madeProgress = s.collectFinishedWarps() || madeProgress
+	// a unit within its issue interval frees up by itself: keep ticking
+	madeProgress = s.State.ResourcePool.AnyBusy() || madeProgress
 
 	return madeProgress
 }

@@ -368,6 +368,26 @@ func familyPipelineStages(uc string) (InstructionPipelineTemplate, bool) {
 	return InstructionPipelineTemplate{}, false
 }
 
+// IssueInterval returns how many cycles an SMSP's execution unit takes to
+// accept a warp instruction of opcode op, i.e. the reciprocal of its
+// throughput in warp instructions per cycle (32 lanes: 1, 16 lanes: 2).
+// Measured on H100 PCIe with the tier1 *_throughput microbenchmarks (one
+// block of 8 warps, an independent-FMA loop): FFMA 0.87, DFMA 0.49, IMAD
+// 0.50, HFMA2 0.48 warp instructions per cycle per SMSP.
+func IssueInterval(op string) int {
+	uc := strings.ToUpper(op)
+	switch {
+	case strings.HasPrefix(uc, "HFMA2.MMA"):
+		return 1
+	case strings.HasPrefix(uc, "DFMA"), strings.HasPrefix(uc, "DADD"),
+		strings.HasPrefix(uc, "DMUL"), strings.HasPrefix(uc, "IMAD"),
+		strings.HasPrefix(uc, "HFMA2"), strings.HasPrefix(uc, "HADD2"),
+		strings.HasPrefix(uc, "HMUL2"):
+		return 2
+	}
+	return 1
+}
+
 func branch(op string, cycles int) InstructionPipelineTemplate {
 	return InstructionPipelineTemplate{Opcode: op, Stages: []StageDef{
 		stDecode(), s("BranchResolve", cycles, UnitNone), stWB(),

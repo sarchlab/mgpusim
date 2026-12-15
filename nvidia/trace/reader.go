@@ -273,6 +273,13 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 	inst := &InstructionTrace{InstIndexInWarp: InstIndexInWarp}
 	elems := strings.Fields(text)
 
+	defer func() { // say which line could not be parsed
+		if r := recover(); r != nil {
+			panic(fmt.Sprintf("%v; instruction %d of the warp, %d fields: %.600s",
+				r, InstIndexInWarp, len(elems), text))
+		}
+	}()
+
 	inst.PC = mustParseHex(elems[0])
 	inst.Mask = mustParseHex(elems[1])
 	inst.DestNum = mustAtoi(elems[2])

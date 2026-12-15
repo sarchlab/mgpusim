@@ -9,7 +9,10 @@ import (
 
 type WarpStatus int
 
-const SMSPSchedulerIssueSpeed = 999
+// SMSPSchedulerIssueSpeed is how many warp instructions an SMSP issues per
+// cycle. An H100 SM sub-partition has one warp scheduler that dispatches one
+// instruction per cycle.
+const SMSPSchedulerIssueSpeed = 1
 
 const SMSPSchedulerIssuepolicy = "FCFS" // "ROUND_ROBIN" or "FCFS"
 
@@ -128,10 +131,11 @@ func (s *SMSPSWarpScheduler) issueWarps(resourcePool *ResourcePool, store *trace
 			continue
 		}
 
-		if !resourcePool.Reserve(stage.Def.Unit) {
+		if resourcePool.Busy(stage.Def.Unit) || !resourcePool.Reserve(stage.Def.Unit) {
 			checked++
 			continue
 		}
+		resourcePool.Occupy(stage.Def.Unit, IssueInterval(inst.OpCode.String()))
 
 		if pipe.SharedStore {
 			wu.PendingSharedStores++

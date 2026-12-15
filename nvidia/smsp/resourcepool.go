@@ -18,6 +18,11 @@ type ResourcePool struct {
 	TensorUnitsAvailable  int
 	LdStUnitsAvailable    int
 	SpecialUnitsAvailable int
+
+	// BusyCycles[unit] counts the cycles left before the unit accepts its
+	// next instruction (see IssueInterval). Unlike the per-cycle
+	// availability above it carries over from one cycle to the next.
+	BusyCycles []int
 }
 
 func NewH100SMSPResourcePool() *ResourcePool {
@@ -31,6 +36,42 @@ func NewH100SMSPResourcePool() *ResourcePool {
 	}
 	rp.Reset()
 	return rp
+}
+
+// AdvanceCycle starts a new cycle for the issue intervals.
+func (rp *ResourcePool) AdvanceCycle() {
+	for i, b := range rp.BusyCycles {
+		if b > 0 {
+			rp.BusyCycles[i] = b - 1
+		}
+	}
+}
+
+// Busy reports whether unit is still accepting an earlier instruction.
+func (rp *ResourcePool) Busy(unit ExecUnitKind) bool {
+	return unit != UnitNone && int(unit) < len(rp.BusyCycles) && rp.BusyCycles[unit] > 0
+}
+
+// Occupy makes unit take no other instruction for the next interval-1
+// cycles.
+func (rp *ResourcePool) Occupy(unit ExecUnitKind, interval int) {
+	if unit == UnitNone || interval <= 1 {
+		return
+	}
+	for len(rp.BusyCycles) <= int(unit) {
+		rp.BusyCycles = append(rp.BusyCycles, 0)
+	}
+	rp.BusyCycles[unit] = interval
+}
+
+// AnyBusy reports whether some unit is within an issue interval.
+func (rp *ResourcePool) AnyBusy() bool {
+	for _, b := range rp.BusyCycles {
+		if b > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (rp *ResourcePool) Reset() {
