@@ -150,6 +150,15 @@ type Spec struct {
 	// Otherwise instructions whose name contains "f64" take twice as long.
 	UniformVALUCycles bool `json:"uniform_valu_cycles"`
 
+	// MatrixCoreTiming gives each SIMD a matrix core that executes one MFMA
+	// at a time, for four cycles per pass of the instruction. The next MFMA
+	// on the SIMD waits for it. Until it finishes, the wavefront's
+	// instructions that read or write its result registers wait too, and the
+	// wavefront cannot end; its other instructions issue meanwhile. The MFMA
+	// completes when the matrix core finishes it. It applies only with
+	// RegisterScoreboard.
+	MatrixCoreTiming bool `json:"matrix_core_timing"`
+
 	// SCCToBranchCycles is the number of cycles from issuing a scalar ALU
 	// instruction, which writes SCC, to the earliest issue of a branch that
 	// reads a scalar ALU result: a conditional branch on SCC (s_cbranch_scc0

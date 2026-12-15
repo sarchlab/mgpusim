@@ -99,6 +99,7 @@ func testOperationHolders(c *ComputeUnit) map[waveHandle][]string {
 		for _, slot := range simd.Slots {
 			add(slot.WF, "SIMD slot")
 		}
+		add(simd.Matrix.Wave, "matrix core")
 	}
 	for _, id := range s.Scheduler.Internal {
 		add(id, "internal")
@@ -192,6 +193,11 @@ func assertInstructionReferences(t *testing.T, c *ComputeUnit) {
 	}
 	for _, r := range c.comp.State.BankedLDS.Returns {
 		check(r.Inst, r.Wave, true)
+	}
+	for _, simd := range c.comp.State.SIMDs {
+		if simd.Matrix.Inst != 0 {
+			check(simd.Matrix.Inst, simd.Matrix.Wave, true)
+		}
 	}
 	for _, a := range c.comp.State.Scalar {
 		check(a.Inst, a.WF, true)

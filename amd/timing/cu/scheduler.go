@@ -108,7 +108,8 @@ func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
 		}
 
 		inst := wf.NextInst()
-		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) {
+		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) ||
+			s.cu.matrixCoreWaits(wf, inst) {
 			continue
 		}
 
@@ -303,6 +304,10 @@ func (s *SchedulerImpl) DoIssue() bool {
 
 			if s.scoreboardEnabled && wf.scoreboard() != nil {
 				latency := scoreboardLatency(inst, s.uniformVALUCycles)
+				if cycles := s.cu.matrixCoreCycles(inst); cycles > 0 {
+					latency = cycles
+					s.cu.occupyMatrixCore(wf, inst)
+				}
 				if latency > 0 {
 					wf.scoreboard().MarkBusy(
 						inst, latency)
@@ -429,15 +434,16 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 	return madeProgress
 }
 
-// evalSEndPgm ends the wavefront once its memory accesses have drained. It
-// reports whether that opens the barrier its work-group waits at: the
-// wavefront was the last one the others at the barrier waited for.
+// evalSEndPgm ends the wavefront once its memory accesses have drained and
+// its MFMA, if any, has completed. It reports whether that opens the barrier
+// its work-group waits at: the wavefront was the last one the others at the
+// barrier waited for.
 func (s *SchedulerImpl) evalSEndPgm(
 	wf *Wavefront,
 ) (madeProgress bool, instCompleted bool, opensBarrier bool) {
 	wf.state().StopFetch = true
 	if wf.execution().OutstandingVectorMemAccess > 0 ||
-		wf.execution().OutstandingScalarMemAccess > 0 {
+		wf.execution().OutstandingScalarMemAccess > 0 || s.cu.matrixPending(wf) {
 		return false, false, false
 	}
 
