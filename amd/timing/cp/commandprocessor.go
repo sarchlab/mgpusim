@@ -116,6 +116,10 @@ type Spec struct {
 	// FlushTLBsOnKernelStart empties every TLB (Spec.TLBs) before a kernel
 	// that follows another kernel is admitted.
 	FlushTLBsOnKernelStart bool `json:"flush_tlbs_on_kernel_start"`
+	// FlushTLBsAfterCopy clears translations on the transition from a
+	// driver copy dispatch to an application dispatch. Consecutive
+	// application launches retain their warm translations.
+	FlushTLBsAfterCopy bool `json:"flush_tlbs_after_copy"`
 
 	// InstructionResumeCycles is how long after the first work-group of a
 	// kernel that follows another kernel the invalidated L1 instruction
@@ -219,10 +223,11 @@ type State struct {
 	// KernelsDone is how many kernels have completed. LastWavesDone is when
 	// the work-groups of the last one ended, and LastKernelWaves how long
 	// they ran.
-	Admission       admissionState        `json:"admission"`
-	KernelsDone     uint64                `json:"kernels_done"`
-	LastWavesDone   timing.VTimeInPicoSec `json:"last_waves_done"`
-	LastKernelWaves timing.VTimeInPicoSec `json:"last_kernel_waves"`
+	LastDispatchWasCopy bool                  `json:"last_dispatch_was_copy"`
+	Admission           admissionState        `json:"admission"`
+	KernelsDone         uint64                `json:"kernels_done"`
+	LastWavesDone       timing.VTimeInPicoSec `json:"last_waves_done"`
+	LastKernelWaves     timing.VTimeInPicoSec `json:"last_kernel_waves"`
 	// L1IResume is the pending restart of the L1 instruction caches that a
 	// kernel start left paused (Spec.InstructionResumeCycles).
 	L1IResume l1iResumeState `json:"l1i_resume"`

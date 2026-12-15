@@ -8,6 +8,8 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
 1. The TA divides a wave into four 16-lane slices. Uniform or naturally
    contiguous addresses within a slice coalesce together. Other addresses
    coalesce within the four lane groups `i, i+4, i+8, i+12` of that slice.
+   MI300X issues those groups in descending order of `i`, starting at 3
+   (`DescendingGroups`).
    A load or store of two to four dwords per lane does neither. It issues its
    lanes four at a time, lanes `4i` to `4i+3`, also when they are contiguous:
    16 batches for a full wave (see [Wide accesses](#wide-accesses)).
@@ -205,58 +207,80 @@ does not reproduce.
 
 ### Vector TLB misses
 
-Each MI300X vector L1 TLB allows up to 24 distinct pages in flight.
-If the lookup at the front of its queue targets an outstanding page of the
-same process, it waits for the translation to return. A successful fill
-normally serves this lookup as a hit. Later requests wait behind it.
-Independent misses already in flight can complete. The MI300X scalar,
-instruction and L2 TLBs still merge repeat lookups into the outstanding
-request. Other GPUs keep their existing defaults.
+Each MI300X vector L1 TLB holds 32 translations in one set. It buffers
+requests from the vector address translator and looks up one request per CU
+cycle. Independent misses can overlap, with up to 24 in flight and five
+cycles between new downstream requests. The resident L2 translation path
+continues to take about 99 CU cycles.
 
-The order of addresses matters. With a 264 KiB stride and a 2 MiB-aligned
-base, the first four lanes selected by TA (0, 4, 8 and 12) visit pages
-0, 0, 1 and 1. A miss on the first page holds up the second lookup before
-the TLB can start the next page. With a 2 MiB stride the same lanes visit
-four different pages, so those misses overlap. This distinction matters
-once the working set exceeds the 32 resident translations.
+A new miss immediately replaces the least recently used translation with
+an invalid tag. When the page returns it fills the reservation without a
+second update to the replacement order. A younger miss can displace that tag.
+The original request still gets the translation in this case.
 
-In a four-wave temporal read over 33 regions, the previous simulation
-averaged about three misses per round, with at most one outstanding during
-steady execution. Reducing the limit from 64 to three alone left the
-round time near 291 cycles. Waiting for the fill also changes the LRU
-replacement order. The same addresses now cause 32 misses per round.
-A resident L2 translation still takes about 99 CU cycles.
+A lookup for an outstanding page of the same process holds the head of
+the queue until the translation returns. The model allows eight cycles to
+retry this lookup. The input pipeline preserves request order under
+backpressure while other fills can complete. The MI300X scalar, instruction
+and L2 TLBs continue to merge lookups for pending pages.
 
-The two-wave read at a 2 MiB stride constrains the number of independent
-misses. Limits of 64, 32 and 24 give about 312, 426 and 600 cycles per
-round respectively, against 639 measured. The limit of 24 and the waiting
-policy are timing hypotheses. The sweep counts virtual regions and does
-not establish physical translation granularity or hardware queue depth.
+For a 2 MiB-aligned wave with 264 KiB between lanes, the first TA group
+(lanes 3, 7, 11 and 15) touches pages 0, 0, 1 and 1. A miss for page 0
+holds the second request before page 1 can issue. With 528 KiB between
+lanes, the same group visits pages 0, 1, 2 and 3. All four misses can issue
+before the first replay. At 2048 KiB, nearly every request in the wave
+visits a distinct page.
 
-Temporal reads on MI300X, in reference cycles per round, use the difference
-between 512 and 64 rounds divided by 448 at a 1680 MHz clock limit. Each
-wave does one load followed by a wait per round. All rows use one work-group
-with private wave addresses.
+The command processor keeps driver-copy dispatches separate from application
+launches. The MI300X setting `FlushTLBsAfterCopy` uses the existing TLB
+pause, invalidate and enable sequence when an application kernel follows
+a driver copy kernel. This models a cold translation working set after
+staging transfers. Application launches that follow other application launches
+preserve translations in ordinary runs. The profiler-pass option retains its
+own invalidation policy.
 
-| Waves | Lane stride | 2 MiB regions | MI300X | Previous | With pending-page stalls |
-|---:|---:|---:|---:|---:|---:|
-| 4 | 256 KiB | 32 | 258 | 256 | 256 |
-| 4 | 264 KiB | 33 | 3522 | 291 | 3167 |
-| 2 | 528 KiB | 33 | 995 | 264 | 1379 |
-| 4 | 512 KiB | 64 | 2145 | 312 | 2709 |
-| 2 | 2048 KiB | 127 | 639 | 312 | 600 |
+#### Calibration and limits
 
-Separate hardware counter runs of the same cases measure
-`TCP_UTCL1_TRANSLATION_MISS_sum`. Subtracting the 64-round count from the
-512-round count and dividing by 448 gives zero misses per round at 32
-regions. At 33 regions, four waves give 30.7 misses per read round and
-29.9 per write round. Two waves give 25 for both operations. The two-wave
-read still takes too long in simulation despite having only 13.9 misses
-per round. The cost at 512 KiB is also high. At 127 regions the read
-counter varies from 127 to 129.3 misses per round over two to sixteen
-waves while the measured time varies from 639 to 13,414 cycles. These
-counts constrain how misses overlap but cannot identify the hardware
-stall mechanism on their own.
+Each row below uses temporal reads, one work-group and private wave
+addresses. Cycles per round come from the difference between the 512- and
+64-round dispatch medians at a 1680 MHz clock limit, divided by 448.
+The previous timing model blocked lookups on a pending page, issued groups
+in ascending order and chose the victim at fill time. The final two columns
+give misses per round from separate MI300X
+`TCP_UTCL1_TRANSLATION_MISS_sum` runs and from the simulated vector TLB.
+
+| Waves | Lane stride | 2 MiB regions | MI300X cycles | Previous cycles | Model cycles | MI300X misses | Model misses |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 256 KiB | 32 | 258 | 256 | 256 | 0.0 | 0.0 |
+| 4 | 264 KiB | 33 | 3522 | 3167 | 3573 | 30.7 | 33.0 |
+| 2 | 512 KiB | 32 | 201 | 212 | 212 | 0.0 | 0.0 |
+| 2 | 528 KiB | 33 | 995 | 1379 | 973 | 25.0 | 25.0 |
+| 2 | 544 KiB | 34 | 1040 | 1564 | 1051 | 33.0 | 33.0 |
+| 2 | 2048 KiB | 127 | 639 | 600 | 635 | 127.0 | 127.0 |
+| 4 | 1024 KiB | 127 | 2857 | 3332 | 3131 | 127.0 | 127.0 |
+| 8 | 512 KiB | 127 | 3959 | 5515 | 4074 | 129.3 | 127.0 |
+| 16 | 256 KiB | 127 | 13414 | 12600 | 14240 | 127.0 | 132.0 |
+| 4 | 512 KiB | 64 | 2145 | 2709 | 2043 | 64.0 | 64.0 |
+| 4 | 512.125 KiB | 64 | 1730 | 2709 | 2043 | 64.0 | 64.0 |
+
+With two waves over 33 regions, the previous model produced 13.9 misses
+per round. Giving priority to the highest group while still choosing the
+victim on fill produced about eight. Reserving the victim at issue raised
+that count to 25, matching both the read and write counters. In separate
+measurements with two waves over 34 through 38 regions, the counter
+reported approximately 33, 35, 36, 37 and 38 misses per round. The model
+reproduces that sequence.
+
+The counter observations constrain issue and replacement order. They do
+not uniquely identify a circuit, queue depth, replay delay or physical page
+size. In particular, the model predicts 33 misses per round over 33 regions
+with four waves, against about 30.7 for reads and 29.9 for writes.
+At 512 KiB and 512 KiB plus 128 bytes, the model produces the same miss
+count and time. The hardware counts also agree, but the hardware times
+differ. The copy-to-application boundary is a cold-start hypothesis based on
+the short dispatch durations. Profiler runs can themselves change translation
+state, so these counters cannot show whether a normal dispatch flushes
+every TLB.
 
 ### Wide accesses
 

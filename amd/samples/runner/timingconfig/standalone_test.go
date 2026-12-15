@@ -313,6 +313,14 @@ func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
 		if v.Spec.StallOnMSHRHit != (mi300x && vector) {
 			t.Fatalf("%s: unexpected pending-page policy", v.Name())
 		}
+		if mi300x && vector {
+			if v.Spec.LookupWidth != 1 || v.Spec.MissIssueInterval != 5 || v.Spec.ReplayLatency != 8 || !v.Spec.AllocateOnMiss {
+				t.Fatalf("%s: unexpected vector TLB service policy", v.Name())
+			}
+		} else if v.Spec.LookupWidth != 0 || v.Spec.ReplayLatency != 0 ||
+			v.Spec.MissIssueInterval != 0 || v.Spec.AllocateOnMiss {
+			t.Fatalf("%s: changed non-MI300X vector TLB defaults", v.Name())
+		}
 		if vector && (v.Spec.NumSets != sets || v.Spec.NumWays != ways || v.Spec.NumMSHREntries != entries) {
 			t.Fatalf("%s: want %d sets, %d ways, %d MSHRs, got %+v", v.Name(), sets, ways, entries, v.Spec)
 		}
@@ -377,7 +385,7 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func expectedMI300XTexture() cu.TextureSpec {
 	return cu.TextureSpec{
-		WideQuads:        true,
+		WideQuads: true, DescendingGroups: true,
 		StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
 		TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 		L1ReadBanks: 8, L1ReadReplayCycles: 5,

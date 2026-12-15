@@ -139,9 +139,13 @@ func TestMI300XPendingPageTiming(t *testing.T) {
 	for _, tc := range []struct{ waves, strideKiB, pages, measured int }{
 		{4, 256, 32, 258},
 		{4, 264, 33, 3522},
+		{2, 528, 33, 995},
+		{2, 544, 34, 1040},
+		{4, 512, 64, 2145},
 		{2, 2048, 127, 639},
+		{8, 512, 127, 3959},
 	} {
-		t.Run(fmt.Sprintf("%d_pages", tc.pages), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%d_pages/%d_waves", tc.pages, tc.waves), func(t *testing.T) {
 			got := roundCyclesBetween(t, 64, 512, func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark {
 				b := stridedaccess.NewBenchmark(rt)
 				b.Arch, b.Sweep, b.WaveLayout = arch.CDNA3, "page", "private"

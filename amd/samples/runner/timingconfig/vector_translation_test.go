@@ -17,8 +17,9 @@ import (
 )
 
 // Exercise Akita's actual TLB replacement path with geometry copied from
-// a built MI300X. Zero pipeline dwell lets each serialized lookup complete
-// without running the surrounding GPU or advancing the simulation clock.
+// a built MI300X. This test ticks at a fixed instant to isolate replacement.
+// Disable the pipeline delay and downstream issue interval here. The
+// kernel timing tests exercise both delays on the running GPU clock.
 func TestMI300XVectorTLBResidentBoundary(t *testing.T) {
 	gpu := buildStandaloneGPU(t, "mi300x", 21, false, nil)
 	for _, c := range gpu.sim.Components() {
@@ -51,6 +52,7 @@ func cyclicVectorTLBMisses(t *testing.T, spec tlb.Spec, ws int) int {
 	s := sim.MakeBuilder().Build()
 	t.Cleanup(func() { g.Expect(s.Terminate()).To(gomega.Succeed()) })
 	spec.Latency = 0
+	spec.MissIssueInterval = 0
 	spec.Bottom.Destinations = []messaging.RemotePort{"L2.Top"}
 	v := modeling.MakeBuilder[*tlb.Comp](spec).WithSimulation(s).Build("TLB")
 	conn := direct.NewConnection("Link", s, spec.Freq)

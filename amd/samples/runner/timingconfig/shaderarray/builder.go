@@ -318,6 +318,16 @@ func (b Builder) WithL1VTLBMissHandling(entries int, stallOnMSHRHit bool) Builde
 	return b
 }
 
+// WithL1VTLBLookup sets the vector TLB lookup width, miss spacing,
+// stalled-page replay delay and time of allocation.
+func (b Builder) WithL1VTLBLookup(width, interval, replay int, allocateOnMiss bool) Builder {
+	b.l1vTLB.LookupWidth = width
+	b.l1vTLB.MissIssueInterval = interval
+	b.l1vTLB.ReplayLatency = replay
+	b.l1vTLB.AllocateOnMiss = allocateOnMiss
+	return b
+}
+
 // WithL1VSetIndexing selects how vector L1 maps a cache line to a set.
 func (b Builder) WithL1VSetIndexing(indexing cache.SetIndexing) Builder {
 	b.l1vSetIndexing = indexing

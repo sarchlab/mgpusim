@@ -31,6 +31,9 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 		for i := 0; i < groups; i++ {
 			first, last := base+i, base+16
+			if !quads && u.cu.comp.Spec.Texture.DescendingGroups {
+				first = base + groups - 1 - i
+			}
 			if quads {
 				first, last = base+4*i, base+4*i+4
 			}

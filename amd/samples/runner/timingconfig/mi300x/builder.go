@@ -182,7 +182,7 @@ func MakeBuilder() Builder {
 			// together, and a stream of one-beat store batches keeps one batch per
 			// cycle (32 addresses can wait for their data, 16 payloads behind a
 			// held data exit).
-			WideQuads:        true,
+			WideQuads: true, DescendingGroups: true,
 			StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6,
 			StoreDataWaitEntries: 16,
 			TALatency:            25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
@@ -718,6 +718,7 @@ func (b *Builder) buildSAs() {
 		// Independent pages can overlap. A repeat lookup of a pending page
 		// blocks younger lookups. See docs/mi300x-vector-memory.md.
 		WithL1VTLBMissHandling(24, true).
+		WithL1VTLBLookup(1, 5, 8, true).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).
@@ -1190,6 +1191,9 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	spec.IdleExitCycles = idleExitCycles
 	spec.IdleHoldRatio = idleHoldRatio
 	spec.PerDieCursorStride = b.numCUPerShaderArray
+	// Model cold translations when an application takes over from
+	// driver copy kernels, leaving ordinary kernel-to-kernel reuse intact.
+	spec.FlushTLBsAfterCopy = true
 	spec.KernelObjectTLB = b.l2TLBs[0].Ports.Top.AsRemote()
 	spec.KernelObjectLog2PageSize = b.log2PageSize
 	spec.DeviceID = b.gpuID
