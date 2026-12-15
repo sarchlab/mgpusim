@@ -516,11 +516,24 @@ slices. Instruction, scalar and vector caches select a slice in their own
 XCD using the same physical-address XOR masks as line invalidations.
 The device-wide GMMU uses a stable physical-address home for each PTE.
 Outside the XCDs, all eight share 256 MiB of MALL. Each of four I/O dies
-serves two HBM stacks, with sixteen 2 MiB MALL channels per stack. The model
-stripes successive 128-byte physical regions across these channels, cycling
-across I/O dies first. Each channel has its own memory-controller path. The
-stripe order is a model choice. The XCD and I/O die capacities and channel
-counts follow the [AMD CDNA 3 white paper, pp. 10–11](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf#page=10).
+serves two HBM stacks, with sixteen 2 MiB MALL channels per stack. Each
+channel has its own memory-controller path. The XCD and I/O die capacities
+and channel counts follow the [AMD CDNA 3 white paper, pp. 10–11](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/white-papers/amd-cdna-3-white-paper.pdf#page=10).
+
+The default MI300X model selects a channel by XORing successive seven-bit
+groups of the physical 128-byte stripe number. The model extends the
+private L2 slice hash to seven bits. Channel bits 1 through 4 match the
+slice, so each slice can reach eight channels. Each aligned 16 KiB window
+still covers all 128 channels once. For the same column in consecutive
+4 KiB rows, modulo interleaving selects just four channels. The fold lets
+128 such rows starting at address zero reach all 128 channels.
+
+The physical channel function remains unverified. This timing hypothesis
+applies consistently to L2 misses, direct MALL traffic and host HBM
+transfers. It can affect well-distributed workloads too. Use
+`mi300x.MakeBuilder().WithChannelHash(false)` to reproduce modulo
+interleaving. Custom channel counts and custom stripe sizes keep modulo
+interleaving.
 
 At a simulated kernel's completion, the CP drains admissions to all private
 L2s and orders dirty data written through the MALL. It waits for memory-side

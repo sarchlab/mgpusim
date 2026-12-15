@@ -116,6 +116,7 @@ type Builder struct {
 	log2DataCacheLineSize          uint64
 	log2PageSize                   uint64
 	log2MemoryBankInterleavingSize uint64
+	channelHash                    bool
 	memAddrOffset                  uint64
 	dramSize                       uint64
 	globalStorage                  *mem.Storage
@@ -179,6 +180,7 @@ func MakeBuilder() Builder {
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
+		channelHash:     true,
 		texture: cu.TextureSpec{
 			// wide_memory, sustained_memory and the lane-permutation probe: loads and
 			// stores of two to four dwords per lane issue four consecutive lanes
@@ -249,6 +251,14 @@ func (b Builder) WithGPUID(id uint64) gpubuilder.GPUBuilder {
 // WithFreq sets the frequency that the GPU works at.
 func (b Builder) WithFreq(freq timing.Freq) Builder {
 	b.freq = freq
+	return b
+}
+
+// WithChannelHash enables or disables the modeled XOR channel selection
+// for the standard 128 channels and 128-byte stripes. Other geometries
+// keep modulo interleaving. The private L2 slice mapping is independent.
+func (b Builder) WithChannelHash(enabled bool) Builder {
+	b.channelHash = enabled
 	return b
 }
 
@@ -417,6 +427,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 		b.walkerL2.XORMasks = append(sliceMasks[:len(sliceMasks):len(sliceMasks)], 1<<4, 1<<5, 1<<6)
 	}
 	b.sharedMemory = router
+	b.sharedMemory.XORMasks = b.channelRouting().XORMasks
 	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
 	b.writeDirectory = xcd.NewDirectory(b.simulation, name+".L2ReleaseDirectory", NumXCD,
 		1<<b.log2DataCacheLineSize, router.InterleavingSize).
@@ -862,19 +873,35 @@ func (b *Builder) pairedL2() bool {
 	return b.log2DataCacheLineSize == 7 && b.log2MemoryBankInterleavingSize == 7 && b.l2CacheSize == 4*mem.MB
 }
 
-// A physical 128-byte line number uses at most 57 bits. The low
-// stripe bit distinguishes the halves of a 256-byte pair.
-func (b *Builder) l2SliceMasks() []uint64 {
-	if !b.pairedL2() {
-		return nil
-	}
-	masks := make([]uint64, 4)
+// Fold a 57-bit absolute stripe number seven bits at a time. Within
+// each aligned window of 128 stripes the high bits permute all 128
+// channels. Rows a power of two stripes apart also span the channels.
+// The high-bit fold is a hypothesis based on the private L2 slice model.
+func foldedStripeMasks() []uint64 {
+	masks := make([]uint64, 7)
 	for i := range masks {
-		for bit := i + 1; bit < 57; bit += 7 {
+		for bit := i; bit < 57; bit += 7 {
 			masks[i] |= 1 << bit
 		}
 	}
 	return masks
+}
+
+// Keep the same routing on the L2 miss, direct MALL and host HBM paths.
+func (b *Builder) channelRouting() mem.AddressMapper {
+	route := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	if b.channelHash && b.numMemoryBank == 128 && route.InterleavingSize == 128 {
+		route.XORMasks = foldedStripeMasks()
+	}
+	return route
+}
+
+func (b *Builder) l2SliceMasks() []uint64 {
+	if !b.pairedL2() {
+		return nil
+	}
+	// Bit zero distinguishes the two halves of a 256-byte pair.
+	return foldedStripeMasks()[1:5:5]
 }
 
 func (b *Builder) l2SetIndexing() (cache.SetIndexing, []uint64) {
@@ -935,8 +962,8 @@ func (b *Builder) buildL2Caches() {
 		dst := b.buildLineAdapter(mall.Name())
 		b.sharedMemory.Destinations = append(b.sharedMemory.Destinations, dst)
 	}
-	spec.Bottom = mem.AddressMapper{Destinations: b.sharedMemory.Destinations,
-		InterleavingSize: b.sharedMemory.InterleavingSize}
+	spec.Bottom = b.channelRouting()
+	spec.Bottom.Destinations = b.sharedMemory.Destinations
 	for die := range b.xcdL2 {
 		b.buildPrivateL2(die, spec)
 	}
@@ -1041,7 +1068,8 @@ func (b *Builder) buildMALL() {
 }
 
 func (b *Builder) buildDRAMControllers() {
-	b.lowerMemory = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	route := b.channelRouting()
+	b.lowerMemory = &route
 
 	for i := 0; i < b.numMemoryBank; i++ {
 		dramName := fmt.Sprintf("%s.DRAM[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
@@ -1106,7 +1134,7 @@ func (b *Builder) buildRDMAEngine() {
 }
 
 func (b *Builder) buildHostMover() {
-	dram := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	dram := b.channelRouting()
 	for _, channel := range b.drams {
 		dram.Destinations = append(dram.Destinations, channel.Ports.Top.AsRemote())
 	}
