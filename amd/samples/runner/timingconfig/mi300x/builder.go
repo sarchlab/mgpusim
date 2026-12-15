@@ -144,6 +144,7 @@ type Builder struct {
 	l2ToMALLConnection *directconnection.Connection
 
 	xcdL2              [NumXCD]mem.AddressMapper
+	xcdStores          [NumXCD]mem.AddressMapper
 	walkerL2           mem.AddressMapper
 	sharedMemory       mem.AddressMapper
 	writeDirectory     *xcd.Directory
@@ -866,7 +867,7 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 	die := i / (b.numShaderArray / NumXCD)
 	array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
 	if b.texture != (cu.TextureSpec{}) {
-		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
+		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdStores[die])).
 			// Limit concurrent publications independently of the local L2.
 			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
 			// corresponds to about 80 full lines. The depth is inferred.
@@ -891,7 +892,26 @@ func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.Re
 	// A complete L2 overwrite needs no read for ownership. Still charge
 	// one beat per 64 B, including the second beat of a packed line.
 	spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
-	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name + ".StoreLink")
+	return b.buildStoreAdapter(name+".StoreLink", spec)
+}
+
+// Each private L2 slice has one shared store input. The 1050 MHz rate is
+// a throughput fit (8.60 TB/s total), see docs/mi300x-streaming-calibration.md.
+func (b *Builder) buildStoreInputs(die int) {
+	routes := b.xcdL2[die]
+	routes.Destinations = make([]messaging.RemotePort, l2SlicesPerXCD)
+	for slice, dst := range b.xcdL2[die].Destinations {
+		spec := lineadapter.DefaultSpec()
+		spec.Freq, spec.Width, spec.Destination = 1050*timing.MHz, 1, dst
+		spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
+		name := fmt.Sprintf("%s.XCD[%d].L2StoreInput[%d]", b.name, die, slice)
+		routes.Destinations[slice] = b.buildStoreAdapter(name, spec)
+	}
+	b.xcdStores[die] = routes
+}
+
+func (b *Builder) buildStoreAdapter(name string, spec lineadapter.Spec) messaging.RemotePort {
+	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name)
 	b.buildPort(link, "Top", 8)
 	b.buildPort(link, "Bottom", 8)
 	b.storeLinks = append(b.storeLinks, link)
@@ -997,6 +1017,9 @@ func (b *Builder) buildL2Caches() {
 	spec.Bottom.Destinations = b.sharedMemory.Destinations
 	for die := range b.xcdL2 {
 		b.buildPrivateL2(die, spec)
+		if b.texture != (cu.TextureSpec{}) {
+			b.buildStoreInputs(die)
+		}
 	}
 	// The package GMMU consistently accesses each PTE through the same
 	// physical L2 slice. Upper stripe bits spread the walker's accesses across
