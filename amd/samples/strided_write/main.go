@@ -12,6 +12,7 @@ import (
 
 func main() {
 	p := stridedstore.Defaults()
+	flag.StringVar(&p.Sweep, "sweep", p.Sweep, "Layout family (bytes or page).")
 	flag.IntVar(&p.NumWaves, "num-waves", p.NumWaves, "Wavefronts in one work-group (1, 2, 4, 8, 16).")
 	flag.IntVar(&p.LaneStrideBytes, "lane-stride-bytes", p.LaneStrideBytes, "Byte stride between lanes.")
 	flag.IntVar(&p.WritesPerLane, "writes-per-lane", p.WritesPerLane, "Store rounds per lane (1, 8, 64, 512).")

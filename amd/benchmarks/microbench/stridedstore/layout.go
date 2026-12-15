@@ -14,11 +14,14 @@ const (
 type Parameters struct {
 	NumWaves, LaneStrideBytes, WritesPerLane int
 	WaveLayout, CachePolicy                  string
+	Sweep                                    string
 }
 
 // Defaults returns the native benchmark's default parameters.
 func Defaults() Parameters {
-	return Parameters{NumWaves: 1, LaneStrideBytes: 4, WritesPerLane: 512, WaveLayout: "shared", CachePolicy: "T"}
+	return Parameters{
+		Sweep: "bytes", NumWaves: 1, LaneStrideBytes: 4, WritesPerLane: 512, WaveLayout: "shared", CachePolicy: "T",
+	}
 }
 
 // Validate rejects parameters outside GPU Benchmarks' native sweep.
@@ -33,15 +36,26 @@ func (p Parameters) Validate() error {
 	default:
 		return fmt.Errorf("unsupported writes per lane %d", p.WritesPerLane)
 	}
-	switch p.LaneStrideBytes {
-	case 1024, 2048, 4096, 16384, 524288:
-	default:
+	if p.Sweep == "page" {
 		s := p.LaneStrideBytes
-		byteStride := s >= 0 && s <= 256 && s%wordBytes == 0
-		lineStride := s >= lineBytes && s <= 256*lineBytes && s%lineBytes == 0
-		if !byteStride && !lineStride {
-			return fmt.Errorf("unsupported lane stride %d", p.LaneStrideBytes)
+		if p.WaveLayout != "private" || s < 192<<10 || s > 2<<20 || s%128 != 0 ||
+			(p.WritesPerLane != 64 && p.WritesPerLane != 512) {
+			return fmt.Errorf("page sweep requires private waves, 128-byte-aligned stride " +
+				"from 192 KiB to 2 MiB and 64 or 512 writes")
 		}
+	} else if p.Sweep == "bytes" || p.Sweep == "" {
+		switch p.LaneStrideBytes {
+		case 1024, 2048, 4096, 16384, 524288:
+		default:
+			s := p.LaneStrideBytes
+			byteStride := s >= 0 && s <= 256 && s%wordBytes == 0
+			lineStride := s >= lineBytes && s <= 256*lineBytes && s%lineBytes == 0
+			if !byteStride && !lineStride {
+				return fmt.Errorf("unsupported lane stride %d", p.LaneStrideBytes)
+			}
+		}
+	} else {
+		return fmt.Errorf("unsupported sweep %q", p.Sweep)
 	}
 	if p.WaveLayout != "shared" && p.WaveLayout != "private" {
 		return fmt.Errorf("unsupported wave layout %q", p.WaveLayout)
