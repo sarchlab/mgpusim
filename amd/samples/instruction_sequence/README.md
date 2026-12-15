@@ -29,16 +29,33 @@ schedule. It does not by itself establish instruction latency.
 - `-pattern loop_control` and `-pattern loop_layout` run the existing
   loop_wait kernels through the same benchmark implementation as the
   standalone sample. For entry offsets use `-pattern loop_layout
-  -layout entry_offset_64`. The original calibration series cover both
+  -layout entry_offset_64`. Legacy patterns use `-threads-per-block` and
+  reject the dependency-specific flags `-num-waves`, `-instruction-pair`,
+  `-dependency` and `-instruction-gap`. The original calibration series cover both
   legacy families once. instruction_cost remains independent.
 
-Build the gfx942 object in the paired GPU Benchmarks checkout with
-`make -C tier1/instruction_sequence/hip PLATFORM=rocm all check-isa`.
-Copy the resulting sequence.hsaco into amd/benchmarks/microbench/loopkernels.
-Use the native measurement revision and verify the object matches before
-rebuilding the reference.
+## Rebuild the recorded MI300X object
 
-The embedded object was built on the MI300X collection host from GPU Benchmarks
-commit fe26857b80dbdcf64c80808c84213252a0e54dbe using the command above.
-Its SHA-256 is
+The embedded `sequence.hsaco` is the binary used for the 1,152 MI300X
+configurations in `mi300x-instruction-sequence.json.gz`. It was built with
+[ROCm 10.2.0](../../../docs/gfx942-kernel-build.md) from
+[GPU Benchmarks fe26857](https://github.com/sarchlab/gpu_benchmarks/tree/fe26857b80dbdcf64c80808c84213252a0e54dbe/tier1/instruction_sequence/hip).
+The collection recorded rocprofv3 1.4.2 and ROCm 10.2.0. The ELF comment
+identifies AMD LLD 24.0.0, revision
+`bdc35841c97ff51400273b91d7bc05c96e19c2d9`.
+
+In a GPU Benchmarks checkout at that revision, run the following with the
+ROCm 10.2.0 installation on your PATH. Adjust the installation path if needed.
+
+```sh
+export ROCM_PATH=/opt/rocm/core-10.2
+export PATH="$ROCM_PATH/bin:$PATH"
+make -B -C tier1/instruction_sequence/hip PLATFORM=rocm ROCM_PATH="$ROCM_PATH" all check-isa
+sha256sum tier1/instruction_sequence/hip/sequence.hsaco
+```
+
+The archived and embedded SHA-256 is
 `93d0ad75891577fbaf3f11640d95e3e0712f19a7d342d622ea567786325fd103`.
+When updating the [calibration reference](../../../gpu_perf_scripts/calibration/release/README.md#instruction-sequence),
+copy the binary used for collection into `amd/benchmarks/microbench/loopkernels`
+and check its digest against the reference before rebuilding the sample.

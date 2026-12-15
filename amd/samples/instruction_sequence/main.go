@@ -16,10 +16,10 @@ import (
 var (
 	pattern = flag.String("pattern", "dependency_chain", "dependency_chain, loop_control or loop_layout.")
 	pair    = flag.String("instruction-pair", "valu_valu",
-		"valu_valu, valu_salu, valu_branch, salu_valu, salu_branch, valu_vmem, valu_lds or firstlane.")
+		fmt.Sprintf("Supported pairs: %v.", loopkernels.InstructionSequencePairs()))
 	dependency = flag.String("dependency", "dependent", "dependent or independent.")
 	gap        = flag.Int("instruction-gap", 0,
-		"Independent instructions between producer and consumer (0,1,2,3,4,8,16,64).")
+		fmt.Sprintf("Independent instructions between producer and consumer: %v.", loopkernels.InstructionSequenceGaps()))
 	waves       = flag.Int("num-waves", 1, "Full waves in the workgroup (1,4,16).")
 	iterations  = flag.Int("iterations", 4096, "Iterations per lane (legacy default 65536).")
 	blocks      = flag.Int("num-blocks", 1, "Workgroups, fixed to one for dependency_chain.")
@@ -28,6 +28,42 @@ var (
 	ops         = flag.Int("ops-per-iter", 4, "Legacy body length, default 2 for loop_layout.")
 	threads     = flag.Int("threads-per-block", 64, "Legacy workgroup size.")
 )
+
+// Keep both aliases for parity with GPU Benchmarks. The release schedule
+// still runs these cases once through loop_wait.
+type legacyOptions struct {
+	layout, instruction string
+	ops, iterations     int
+}
+
+func (o *legacyOptions) resolve(name string, given map[string]bool) error {
+	if name != "loop_control" && name != "loop_layout" {
+		return fmt.Errorf("unknown pattern %q", name)
+	}
+	for _, key := range []string{"instruction-pair", "dependency", "instruction-gap", "num-waves"} {
+		if given[key] {
+			return fmt.Errorf("-%s only applies to dependency_chain", key)
+		}
+	}
+	if !given["iterations"] {
+		o.iterations = 65536
+	}
+	if name == "loop_layout" {
+		if !given["layout"] {
+			o.layout = "entry_offset_0"
+		}
+		if !given["instruction"] {
+			o.instruction = "v_add_u32"
+		}
+		if !given["ops-per-iter"] {
+			o.ops = 2
+		}
+	}
+	if (name == "loop_layout") != strings.HasPrefix(o.layout, "entry_offset_") {
+		return fmt.Errorf("layout does not match pattern")
+	}
+	return nil
+}
 
 func parse() error {
 	given := map[string]bool{}
@@ -43,26 +79,11 @@ func parse() error {
 		_, err := loopkernels.InstructionSequenceKernel(*pair, *dependency, *gap, *iterations, *blocks, *threads)
 		return err
 	}
-	if *pattern != "loop_control" && *pattern != "loop_layout" {
-		return fmt.Errorf("unknown pattern %q", *pattern)
+	o := legacyOptions{*layout, *instruction, *ops, *iterations}
+	if err := o.resolve(*pattern, given); err != nil {
+		return err
 	}
-	if !given["iterations"] {
-		*iterations = 65536
-	}
-	if *pattern == "loop_layout" {
-		if !given["layout"] {
-			*layout = "entry_offset_0"
-		}
-		if !given["instruction"] {
-			*instruction = "v_add_u32"
-		}
-		if !given["ops-per-iter"] {
-			*ops = 2
-		}
-	}
-	if (*pattern == "loop_layout") != strings.HasPrefix(*layout, "entry_offset_") {
-		return fmt.Errorf("layout does not match pattern")
-	}
+	*layout, *instruction, *ops, *iterations = o.layout, o.instruction, o.ops, o.iterations
 	if err := loopkernels.CheckLaunch(*iterations, *blocks, *threads); err != nil {
 		return err
 	}

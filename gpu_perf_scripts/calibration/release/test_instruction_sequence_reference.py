@@ -1,7 +1,11 @@
+import gzip
+import hashlib
+import json
 import unittest
 from itertools import product
+from pathlib import Path
 
-from build_instruction_sequence_reference import build, check_clocks, template
+from build_instruction_sequence_reference import OBJECT, build, check_clocks, template
 
 
 def example():
@@ -16,6 +20,13 @@ def example():
 
 
 class InstructionSequence(unittest.TestCase):
+    def test_embedded_object_matches_measured_binary(self):
+        reference = Path(__file__).with_name("mi300x-instruction-sequence.json.gz")
+        with gzip.open(reference, "rt") as src:
+            data = json.load(src)
+        self.assertEqual(hashlib.sha256(OBJECT.read_bytes()).hexdigest(), data["sources_sha256"][OBJECT.name])
+        self.assertEqual(data["benchmark_revision"], "fe26857b80dbdcf64c80808c84213252a0e54dbe")
+
     def test_schedule(self):
         series = build(example())["series"]
         self.assertEqual(len(series), 384)

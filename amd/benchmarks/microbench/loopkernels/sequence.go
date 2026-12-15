@@ -2,6 +2,7 @@ package loopkernels
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -18,23 +19,33 @@ var sequenceIncrements = map[string]int{
 	"salu_branch": 1, "valu_vmem": -1, "valu_lds": 7, "firstlane": 4,
 }
 
+// InstructionSequencePairs lists the supported producer/consumer pairs in sorted order.
+func InstructionSequencePairs() []string {
+	return slices.Sorted(maps.Keys(sequenceIncrements))
+}
+
+// InstructionSequenceGaps lists the supported counts of independent filler instructions.
+func InstructionSequenceGaps() []int {
+	return slices.Clone(sequenceGaps)
+}
+
 // InstructionSequenceKernel selects one matched producer/consumer kernel.
 func InstructionSequenceKernel(pair, dependency string, gap, iterations, blocks, threads int) (Kernel, error) {
 	if err := CheckLaunch(iterations, blocks, threads); err != nil {
 		return Kernel{}, err
 	}
 	if blocks != 1 || (threads != 64 && threads != 256 && threads != 1024) {
-		return Kernel{}, fmt.Errorf("dependency_chain requires one workgroup of 1, 4 or 16 full waves")
+		return Kernel{}, fmt.Errorf("instruction_sequence requires one workgroup of 1, 4 or 16 full waves")
 	}
 	inc, ok := sequenceIncrements[pair]
 	if !ok {
-		return Kernel{}, fmt.Errorf("unsupported instruction pair %q", pair)
+		return Kernel{}, fmt.Errorf("unsupported instruction pair %q, choose from %v", pair, InstructionSequencePairs())
 	}
 	if dependency != "dependent" && dependency != "independent" {
-		return Kernel{}, fmt.Errorf("unsupported dependency %q", dependency)
+		return Kernel{}, fmt.Errorf("unsupported dependency %q, choose dependent or independent", dependency)
 	}
 	if !slices.Contains(sequenceGaps, gap) {
-		return Kernel{}, fmt.Errorf("unsupported instruction gap %d", gap)
+		return Kernel{}, fmt.Errorf("unsupported instruction gap %d, choose from %v", gap, sequenceGaps)
 	}
 	return Kernel{
 		Name:     fmt.Sprintf("seq_%s_%s_g%d", pair, dependency, gap),

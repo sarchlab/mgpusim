@@ -9,7 +9,7 @@
 // thread. The benchmark launches the selected kernel once and, with
 // verification, compares every thread's result with a CPU reference.
 //
-// instruction_cost and loop_wait use ROCm 10.2.0 builds of GPU Benchmarks.
+// The embedded gfx942 code objects are ROCm 10.2.0 builds of GPU Benchmarks.
 // For sequence.hsaco provenance see amd/samples/instruction_sequence/README.md.
 // The two instruction_cost objects come from cd5f922. The loop_wait object
 // adds the entry_offset kernels used for the fixed-clock layout sweep. Its

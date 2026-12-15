@@ -57,9 +57,9 @@ func everyKernel() map[string]Kernel {
 		Expect(err).NotTo(HaveOccurred())
 		kernels[kernel.Name] = kernel
 	}
-	for pair := range sequenceIncrements {
+	for _, pair := range InstructionSequencePairs() {
 		for _, mode := range []string{"dependent", "independent"} {
-			for _, gap := range sequenceGaps {
+			for _, gap := range InstructionSequenceGaps() {
 				k, err := InstructionSequenceKernel(pair, mode, gap, 64, 1, 64)
 				Expect(err).NotTo(HaveOccurred())
 				kernels[k.Name] = k
@@ -104,17 +104,17 @@ var _ = Describe("Kernel selection", func() {
 	})
 
 	DescribeTable("rejects unmatched sequence parameters",
-		func(pair, mode string, gap, iters, blocks, threads int) {
+		func(pair, mode string, gap, iters, blocks, threads int, reason string) {
 			_, err := InstructionSequenceKernel(pair, mode, gap, iters, blocks, threads)
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ContainSubstring(reason)))
 		},
-		Entry("pair", "unknown", "dependent", 1, 1, 1, 64),
-		Entry("mode", "firstlane", "chained", 1, 1, 1, 64),
-		Entry("gap", "firstlane", "dependent", 32, 1, 1, 64),
-		Entry("iterations", "firstlane", "dependent", 1, 0, 1, 64),
-		Entry("blocks", "firstlane", "dependent", 1, 1, 2, 64),
-		Entry("partial wave", "firstlane", "dependent", 1, 1, 1, 63),
-		Entry("unsupported wave count", "firstlane", "dependent", 1, 1, 1, 128),
+		Entry("pair", "unknown", "dependent", 1, 1, 1, 64, "unsupported instruction pair"),
+		Entry("mode", "firstlane", "chained", 1, 1, 1, 64, "choose dependent or independent"),
+		Entry("gap", "firstlane", "dependent", 32, 1, 1, 64, "choose from [0 1 2 3 4 8 16 64]"),
+		Entry("iterations", "firstlane", "dependent", 1, 0, 1, 64, "iterations must be"),
+		Entry("blocks", "firstlane", "dependent", 1, 1, 2, 64, "instruction_sequence requires one workgroup"),
+		Entry("partial wave", "firstlane", "dependent", 1, 1, 1, 63, "1, 4 or 16 full waves"),
+		Entry("unsupported wave count", "firstlane", "dependent", 1, 1, 1, 128, "1, 4 or 16 full waves"),
 	)
 
 	It("reaches every embedded kernel, from the code object that holds it", func() {
