@@ -123,7 +123,15 @@ func (a *IssueArbiter) issueBlocked(wf *Wavefront, next *insts.Inst) bool {
 	if a.cu.issue == nil {
 		return wf.scoreboard().HasHazard(next)
 	}
-	return wf.scoreboard().hasHazardAt(next, int(a.cu.issue.cycle()))
+	if !wf.scoreboard().hasHazardAt(next, int(a.cu.issue.cycle())) {
+		return false
+	}
+	// Without rotating turns, a register can become ready while the CU
+	// would otherwise sleep. Preserve round-robin arbitration on each edge.
+	if !a.rotation {
+		a.cu.comp.TickLater()
+	}
+	return true
 }
 
 // fairVectorWave returns the wavefront, among those ready to issue a vector

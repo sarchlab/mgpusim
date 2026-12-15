@@ -13,10 +13,8 @@ import (
 type SIMDUnit struct {
 	hooking.HookableBase
 
-	cu    *ComputeUnit
+	simdTrace
 	index int
-
-	name string
 
 	alu emu.ALU
 
@@ -72,7 +70,7 @@ func (u *SIMDUnit) IsIdle() bool {
 
 // AcceptWave moves one wavefront into the read buffer of the branch unit
 func (u *SIMDUnit) AcceptWave(wave *Wavefront) {
-	cycleLeft := u.latency(wave)
+	cycleLeft := valuLatency(wave, u.NumSinglePrecisionUnit, u.uniformCycles)
 
 	if u.scoreboardEnabled {
 		slot := SIMDSlotState{
@@ -90,10 +88,10 @@ func (u *SIMDUnit) AcceptWave(wave *Wavefront) {
 	u.state().Task = u.logPipelineTaskStart(u.cu.wave(u.state().Exec).InstID())
 }
 
-func (u *SIMDUnit) latency(wave *Wavefront) int {
-	cycleLeft := 64 / u.NumSinglePrecisionUnit
-	if !u.uniformCycles && strings.Contains(wave.Inst().InstName, "f64") {
-		cycleLeft = 64 / (u.NumSinglePrecisionUnit / 2)
+func valuLatency(wave *Wavefront, width int, uniform bool) int {
+	cycleLeft := 64 / width
+	if !uniform && strings.Contains(wave.Inst().InstName, "f64") {
+		cycleLeft = 64 / (width / 2)
 	}
 
 	return max(1, cycleLeft)
@@ -165,6 +163,11 @@ func (u *SIMDUnit) runExecStage() bool {
 	return true
 }
 
+type simdTrace struct {
+	cu   *ComputeUnit
+	name string
+}
+
 // logPipelineTaskStart starts the per-SIMD pipeline task for the given
 // instruction and returns the task ID (v4 used the string ID
 // inst+"_simd_exec").
@@ -174,7 +177,7 @@ func (u *SIMDUnit) runExecStage() bool {
 // one simulation observer to route completed pipeline tasks by their SIMD name
 // to per-SIMD BusyTimeTracers; it does not subscribe on the SIMD view itself.
 // The parent instruction task belongs to the CU component.
-func (u *SIMDUnit) logPipelineTaskStart(inst uint64) uint64 {
+func (u *simdTrace) logPipelineTaskStart(inst uint64) uint64 {
 	taskID := u.cu.comp.TaskTracker().StartTask(u, tasks.StartInfo{
 		ParentID: u.cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
@@ -184,21 +187,21 @@ func (u *SIMDUnit) logPipelineTaskStart(inst uint64) uint64 {
 	return taskID
 }
 
-func (u *SIMDUnit) logPipelineTaskEnd(taskID uint64) {
+func (u *simdTrace) logPipelineTaskEnd(taskID uint64) {
 	u.cu.comp.TaskTracker().EndTask(taskID)
 }
 
 // Name names the unit
-func (u *SIMDUnit) Name() string {
+func (u *simdTrace) Name() string {
 	return u.name
 }
 
 // CurrentTime returns the current time of the compute unit the SIMD unit
 // belongs to. It makes the SIMD unit a tracing domain.
-func (u *SIMDUnit) CurrentTime() timing.VTimeInPicoSec {
+func (u *simdTrace) CurrentTime() timing.VTimeInPicoSec {
 	return u.cu.comp.CurrentTime()
 }
 
-func (u *SIMDUnit) TaskTracker() *tasks.Tracker { return u.cu.comp.TaskTracker() }
+func (u *simdTrace) TaskTracker() *tasks.Tracker { return u.cu.comp.TaskTracker() }
 
 func (u *SIMDUnit) state() *SIMDState { return &u.cu.comp.State.SIMDs[u.index] }

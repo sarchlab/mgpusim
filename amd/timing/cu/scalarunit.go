@@ -12,7 +12,10 @@ import (
 )
 
 // A ScalarUnit performs Scalar operations
-type ScalarUnit struct {
+type ScalarUnit struct{ scalarOps }
+
+// scalarOps supplies the ALU operation and the asynchronous request path.
+type scalarOps struct {
 	cu *ComputeUnit
 
 	alu emu.ALU
@@ -28,11 +31,11 @@ func NewScalarUnit(
 	cu *ComputeUnit,
 	alu emu.ALU,
 ) *ScalarUnit {
-	u := new(ScalarUnit)
-	u.cu = cu
-	u.alu = alu
-	u.readBufSize = 16
-	return u
+	return &ScalarUnit{newScalarOps(cu, alu)}
+}
+
+func newScalarOps(cu *ComputeUnit, alu emu.ALU) scalarOps {
+	return scalarOps{cu: cu, alu: alu, readBufSize: 16}
 }
 
 // CanAcceptWave checks if the buffer of the read stage is occupied or not
@@ -57,7 +60,7 @@ func (u *ScalarUnit) AcceptWave(wave *Wavefront) {
 	}
 }
 
-func (u *ScalarUnit) startIssueSubtask(inst uint64) {
+func (u *scalarOps) startIssueSubtask(inst uint64) {
 	taskID := u.cu.comp.TaskTracker().StartTask(u.cu.comp, tasks.StartInfo{
 		ParentID: u.cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
@@ -66,7 +69,7 @@ func (u *ScalarUnit) startIssueSubtask(inst uint64) {
 	u.state().Tasks[inst] = taskID
 }
 
-func (u *ScalarUnit) endIssueSubtask(inst uint64) {
+func (u *scalarOps) endIssueSubtask(inst uint64) {
 	taskID, ok := u.state().Tasks[inst]
 	if !ok {
 		return
@@ -124,7 +127,7 @@ func (u *ScalarUnit) runExecStage() bool {
 	return true
 }
 
-func (u *ScalarUnit) executeALU(wave *Wavefront) {
+func (u *scalarOps) executeALU(wave *Wavefront) {
 	operation := wave.emulation()
 	inst := operation.Inst()
 	if inst.FormatType == insts.SOP1 && inst.Opcode == 28 && u.alu.ArchName() == "CDNA3" {
@@ -140,7 +143,7 @@ func (u *ScalarUnit) executeALU(wave *Wavefront) {
 
 }
 
-func (u *ScalarUnit) executeSMEMInst(wave *Wavefront) bool {
+func (u *scalarOps) executeSMEMInst(wave *Wavefront) bool {
 	inst := wave.Inst()
 	switch inst.Opcode {
 	case 0:
@@ -167,7 +170,7 @@ func (u *ScalarUnit) executeSMEMInst(wave *Wavefront) bool {
 	panic("never")
 }
 
-func (u *ScalarUnit) executeSMEMLoad(wave *Wavefront, byteSize int) bool {
+func (u *scalarOps) executeSMEMLoad(wave *Wavefront, byteSize int) bool {
 	inst := wave.InstID()
 	rawInst := wave.Inst()
 	baseVal := wave.ReadOperand(rawInst.Base, 0)
@@ -216,7 +219,7 @@ func (u *ScalarUnit) executeSMEMLoad(wave *Wavefront, byteSize int) bool {
 	return true
 }
 
-func (u ScalarUnit) numCacheline(start, byteSize uint64) int {
+func (u scalarOps) numCacheline(start, byteSize uint64) int {
 	count := 1
 	curr := start
 	cachelineSize := uint64(1) << u.log2CachelineSize
@@ -237,7 +240,7 @@ func (u ScalarUnit) numCacheline(start, byteSize uint64) int {
 	return count
 }
 
-func (u ScalarUnit) byteInCacheline(curr, bytesLeft uint64) uint64 {
+func (u scalarOps) byteInCacheline(curr, bytesLeft uint64) uint64 {
 	mask := ^(uint64(1<<u.log2CachelineSize) - 1)
 	cachelineStart := curr & mask
 	cachelineEnd := cachelineStart + (1 << u.log2CachelineSize)
@@ -263,7 +266,7 @@ func (u *ScalarUnit) runWriteStage() bool {
 	return true
 }
 
-func (u *ScalarUnit) sendRequest() bool {
+func (u *scalarOps) sendRequest() bool {
 	madeProgress := false
 	for i := 0; i < 4 && len(u.state().Reads) > 0; i++ {
 		req := u.state().Reads[0]
@@ -278,9 +281,9 @@ func (u *ScalarUnit) sendRequest() bool {
 	return madeProgress
 }
 
-func (u *ScalarUnit) state() *ScalarUnitState { return &u.cu.comp.State.ScalarUnit }
+func (u *scalarOps) state() *ScalarUnitState { return &u.cu.comp.State.ScalarUnit }
 
-func (u *ScalarUnit) executeCoherent(w *Wavefront, op scalaratomic.Operation) bool {
+func (u *scalarOps) executeCoherent(w *Wavefront, op scalaratomic.Operation) bool {
 	c := u.cu.comp
 	if c.Spec.CoherentScalar == "" {
 		panic("cu: scalar store or atomic requires the coherent scalar path")

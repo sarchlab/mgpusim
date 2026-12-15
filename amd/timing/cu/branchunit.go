@@ -10,7 +10,10 @@ import (
 const branchPipelineCycles = 3
 
 // A BranchUnit performs branch operations
-type BranchUnit struct {
+type BranchUnit struct{ branchOps }
+
+// branchOps supplies branch semantics and fetch redirection to both models.
+type branchOps struct {
 	cu *ComputeUnit
 
 	alu emu.ALU
@@ -84,7 +87,7 @@ func (u *BranchUnit) runExecStage() bool {
 	return false
 }
 
-func (u *BranchUnit) executeBranch(wave *Wavefront) bool {
+func (u *branchOps) executeBranch(wave *Wavefront) bool {
 	// The ALU writes the PC only when the branch is taken, even if the
 	// target is the next instruction.
 	operation := wave.emulation()
@@ -108,7 +111,7 @@ func (u *BranchUnit) runWriteStage() bool {
 	return true
 }
 
-func (u *BranchUnit) finishBranch(wave *Wavefront, taken bool) {
+func (u *branchOps) finishBranch(wave *Wavefront, taken bool) {
 	u.cu.completeInstruction(wave, wave.InstID())
 
 	if u.cu.comp.Spec.InstBlockByteSize > 0 && !taken {
@@ -122,12 +125,11 @@ func (u *BranchUnit) finishBranch(wave *Wavefront, taken bool) {
 		u.cu.redirectFetch(wave)
 		u.delayIndirectTarget(wave)
 	}
-
 }
 
 // delayIndirectTarget holds the first block request of the fetch stream that
 // an indirect jump starts for Spec.IndirectJumpFetchCycles.
-func (u *BranchUnit) delayIndirectTarget(wave *Wavefront) {
+func (u *branchOps) delayIndirectTarget(wave *Wavefront) {
 	n := u.cu.comp.Spec.IndirectJumpFetchCycles
 	if n == 0 || !isIndirectJump(wave.Inst()) {
 		return
@@ -138,7 +140,7 @@ func (u *BranchUnit) delayIndirectTarget(wave *Wavefront) {
 }
 
 // setReadyAtNextPC readies the wavefront at the address it continues from.
-func (u *BranchUnit) setReadyAtNextPC(wave *Wavefront) {
+func (u *branchOps) setReadyAtNextPC(wave *Wavefront) {
 	if wave.Inst().AssignsPC() {
 		// The PC already holds the address to continue at. A PC-relative
 		// branch leaves it one instruction short of that address.

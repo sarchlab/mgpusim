@@ -2,6 +2,7 @@ package cu
 
 import (
 	"fmt"
+
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
@@ -57,21 +58,17 @@ func (r *issueResource) reserve(now uint64, t issueTiming, w *Wavefront) *reserv
 type issueEngine struct {
 	cu     *ComputeUnit
 	inputs [insts.ExeUnitLDS + 1]issueInput
-	scalar *ScalarUnit
-	branch *BranchUnit
-	simds  []*SIMDUnit
-	lds    *LDSUnit
+	scalar scalarOps
+	branch branchOps
+	simds  []simdTrace
 }
 
 func newIssueEngine(cu *ComputeUnit) *issueEngine {
 	spec, alu := cu.comp.Spec, cu.comp.Resources.ALU
-	e := &issueEngine{cu: cu, scalar: NewScalarUnit(cu, alu), branch: NewBranchUnit(cu, alu), lds: NewLDSUnit(cu, alu)}
+	e := &issueEngine{cu: cu, scalar: newScalarOps(cu, alu), branch: branchOps{cu, alu}}
 	e.scalar.log2CachelineSize = spec.Log2CachelineSize
 	for i := range spec.SIMDCount {
-		simd := NewSIMDUnit(cu, fmt.Sprintf("%s.SIMD%d", cu.comp.Name(), i), alu)
-		simd.NumSinglePrecisionUnit = spec.NumSinglePrecisionUnits
-		simd.uniformCycles = spec.UniformVALUCycles
-		e.simds = append(e.simds, simd)
+		e.simds = append(e.simds, simdTrace{cu, fmt.Sprintf("%s.SIMD%d", cu.comp.Name(), i)})
 	}
 	for unit, name := range [...]string{insts.ExeUnitScalar: "decode_scalar", insts.ExeUnitVALU: "decode_vector",
 		insts.ExeUnitLDS: "decode_lds", insts.ExeUnitVMem: "decode_vmem", insts.ExeUnitBranch: ""} {
@@ -149,7 +146,8 @@ func (e *issueEngine) admit(unit insts.ExeUnit, now uint64, w *Wavefront, waited
 		rule = issueTiming{capacity: 3, interval: 1, latency: 2, tail: 1}
 	case insts.ExeUnitVALU:
 		resource = &s.Vector[simd]
-		rule = issueTiming{capacity: 1, latency: uint64(e.simds[simd].latency(w))}
+		cycles := valuLatency(w, spec.NumSinglePrecisionUnits, spec.UniformVALUCycles)
+		rule = issueTiming{capacity: 1, latency: uint64(cycles)}
 		if spec.RegisterScoreboard && spec.IssueRotation {
 			rule.capacity = simdTurnVALUSlots
 		}
@@ -230,7 +228,8 @@ func (e *issueEngine) resolve(r *issueResource, unit insts.ExeUnit, now uint64) 
 						r.Active[j].Apply++
 						r.Active[j].Finish++
 					}
-					r.NextStart = now + 1
+					// The input can still admit one younger operation.
+					r.NextStart = now + uint64(len(r.Active)-i-1)
 					r.Active = append(kept, r.Active[i:]...)
 					return true
 				}
@@ -242,7 +241,10 @@ func (e *issueEngine) resolve(r *issueResource, unit insts.ExeUnit, now uint64) 
 		if op.Finish <= now {
 			e.finish(unit, op)
 		} else {
-			kept = append(kept, *op)
+			if len(kept) != i {
+				r.Active[len(kept)] = *op
+			}
+			kept = r.Active[:len(kept)+1]
 		}
 	}
 	r.Active = kept
@@ -257,7 +259,7 @@ func (e *issueEngine) apply(unit insts.ExeUnit, op *reservation) {
 	case insts.ExeUnitScalar:
 		e.scalar.executeALU(w)
 	case insts.ExeUnitLDS:
-		e.lds.executeLDS(w)
+		executeLDS(e.cu.comp.Resources.ALU, w)
 	case insts.ExeUnitVALU:
 		e.cu.comp.Resources.ALU.Run(w.emulation())
 		e.cu.UpdatePCAndSetReady(w)

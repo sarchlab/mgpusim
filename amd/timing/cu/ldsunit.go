@@ -71,7 +71,7 @@ func (u *LDSUnit) runExecStage() bool {
 	}
 
 	if u.state().Cycles == 0 {
-		u.executeLDS(u.cu.wave(u.state().Exec))
+		executeLDS(u.alu, u.cu.wave(u.state().Exec))
 		u.state().Cycles = 14
 		return true
 	}
@@ -84,10 +84,10 @@ func (u *LDSUnit) runExecStage() bool {
 	return true
 }
 
-func (u *LDSUnit) executeLDS(w *Wavefront) {
-	u.alu.SetLDS(w.group().state().LDS)
-	defer u.alu.SetLDS(nil)
-	u.alu.Run(w.emulation())
+func executeLDS(alu emu.ALU, w *Wavefront) {
+	alu.SetLDS(w.group().state().LDS)
+	defer alu.SetLDS(nil)
+	alu.Run(w.emulation())
 }
 
 func (u *LDSUnit) runWriteStage() bool {
