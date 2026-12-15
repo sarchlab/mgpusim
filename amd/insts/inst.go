@@ -72,6 +72,7 @@ type Inst struct {
 	GDS                 bool
 	VMCNT               int
 	LKGMCNT             int
+	cdna3Wait           bool
 
 	DPPControl  uint16
 	DPPRowMask  uint8

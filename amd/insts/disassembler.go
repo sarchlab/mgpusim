@@ -610,8 +610,15 @@ func (d *Disassembler) decodeSOPP(inst *Inst, buf []byte) error {
 	inst.SImm16 = NewIntOperand(0, int64(extractBits(bytes, 0, 15)))
 
 	if inst.Opcode == 12 { // WAIT_CNT
-		inst.VMCNT = int(extractBits(uint32(inst.SImm16.IntValue), 0, 3))
-		inst.LKGMCNT = int(extractBits(uint32(inst.SImm16.IntValue), 8, 12))
+		inst.VMCNT = int(extractBits(bytes, 0, 3))
+		if d.IsCDNA3 {
+			// MI300 ISA, S_WAITCNT: SIMM16[15:14] holds VM_CNT[5:4].
+			inst.VMCNT |= int(extractBits(bytes, 14, 15)) << 4
+			inst.LKGMCNT = int(extractBits(bytes, 8, 11))
+			inst.cdna3Wait = true
+		} else {
+			inst.LKGMCNT = int(extractBits(bytes, 8, 12))
+		}
 	}
 
 	return nil

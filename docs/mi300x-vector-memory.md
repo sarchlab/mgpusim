@@ -50,6 +50,13 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    acknowledgement of its last batch traverses TD and completes the
    instruction without consuming VGPR slots.
 
+On CDNA3, `s_waitcnt` uses a six-bit vector memory threshold. Bits 15–14
+of the immediate supply its upper two bits and bits 3–0 supply its lower
+four bits. Bits 11–8 hold the independent LGKM threshold. For example,
+`0xbf8c8f71` lets the wave proceed with up to 33 outstanding vector
+instructions. This matters when a kernel prefetches the next tile while
+using the current tile. See the [MI300 ISA, S_WAITCNT](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf).
+
 For a load, the scheduler also models when a zero vector count becomes
 visible to `s_waitcnt vmcnt(0)`. A single load's completion time is the latest
 of its last read handoff plus 76 cycles, first read batch writeback plus 24
