@@ -263,6 +263,10 @@ func TestCheckpointScoreboardAndPipelinedSIMDIdentity(t *testing.T) {
 	if view.scoreboard().VGPRBusyUntil[7] != 9 || view.scoreboard().MaxBusy != 9 {
 		t.Fatal("scoreboard progress was lost")
 	}
+	view.scoreboard().Tick()
+	if view.scoreboard().VGPRBusyUntil[7] != 8 || view.scoreboard().MaxBusy != 8 {
+		t.Fatal("restored scoreboard did not tick its busy register")
+	}
 	unit := restored.SIMDUnit[0].(*SIMDUnit)
 	unit.alu = &mockALU{}
 	unit.Run()

@@ -243,6 +243,8 @@ var _ = Describe("Scoreboard", func() {
 			want := Scoreboard{MaxBusy: 4}
 			want.VGPRBusyUntil[254], want.VGPRBusyUntil[255] = 4, 4
 			want.SGPRBusyUntil[101] = 4
+			want.BusyVGPR[3] = 3 << 62
+			want.BusySGPR[1] = 1 << 37
 			Expect(*sb).To(Equal(want))
 			for i := 0; i < 4; i++ {
 				sb.Tick()
@@ -529,5 +531,29 @@ func TestCDNA3VOP2WaitsForFP32Accumulator(t *testing.T) {
 				t.Fatal("CDNA3 accumulator still blocked after v7 became available")
 			}
 		})
+	}
+}
+
+func TestScoreboardTicksAcrossRegisterWords(t *testing.T) {
+	s := Scoreboard{AccumulatorOffset: 256}
+	acc := insts.NewVRegOperand(0, 254, 2)
+	acc.Accumulator = true
+	markRegBusy(&s, acc, 64)
+	markRegBusy(&s, insts.NewVRegOperand(0, 63, 2), 4)
+	markRegBusy(&s, insts.NewSRegOperand(0, 63, 2), 2)
+	s.Tick()
+	markRegBusy(&s, vReg(64), 1) // cannot shorten an overlapping write
+	markRegBusy(&s, sReg(63), 5)
+	for cycle := 1; cycle <= 64; cycle++ {
+		if s.VGPRBusyUntil[63] != max(4-cycle, 0) || s.VGPRBusyUntil[64] != max(4-cycle, 0) ||
+			s.SGPRBusyUntil[63] != max(6-cycle, 0) || s.SGPRBusyUntil[64] != max(2-cycle, 0) ||
+			s.VGPRBusyUntil[510] != 64-cycle || s.VGPRBusyUntil[511] != 64-cycle ||
+			s.HasHazard(&insts.Inst{Src0: acc}) != (cycle < 64) {
+			t.Fatalf("unexpected register availability at cycle %d", cycle)
+		}
+		s.Tick()
+	}
+	if s != (Scoreboard{AccumulatorOffset: 256}) {
+		t.Fatal("scoreboard did not drain")
 	}
 }

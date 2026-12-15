@@ -1,6 +1,7 @@
 package cu
 
 import (
+	"math/bits"
 	"strings"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -16,7 +17,7 @@ import (
 // that writes no tracked register leaves the scoreboard idle.
 // The counters must therefore only be written through MarkBusy, Tick and
 // Clear (or by replacing the whole Scoreboard); a counter written directly
-// leaves MaxBusy stale and is not ticked.
+// leaves the busy masks and MaxBusy stale.
 type Scoreboard struct {
 	AccumulatorOffset int      // first physical AGPR in the unified VGPR file
 	VGPRBusyUntil     [512]int // cycle counter for each VGPR
@@ -26,6 +27,11 @@ type Scoreboard struct {
 	EXECBusyUntil     int
 	// MaxBusy is the largest of the counters above.
 	MaxBusy int
+
+	// One bit per physical register with a nonzero counter. Keep these
+	// alongside the counters so a restored scoreboard can tick immediately.
+	BusyVGPR [8]uint64
+	BusySGPR [2]uint64
 }
 
 // NewScoreboard creates a new Scoreboard with all counters at zero.
@@ -42,17 +48,8 @@ func (s *Scoreboard) Tick() {
 
 	s.MaxBusy--
 
-	for i := range s.VGPRBusyUntil {
-		if s.VGPRBusyUntil[i] > 0 {
-			s.VGPRBusyUntil[i]--
-		}
-	}
-
-	for i := range s.SGPRBusyUntil {
-		if s.SGPRBusyUntil[i] > 0 {
-			s.SGPRBusyUntil[i]--
-		}
-	}
+	tickRegisters(s.VGPRBusyUntil[:], s.BusyVGPR[:])
+	tickRegisters(s.SGPRBusyUntil[:], s.BusySGPR[:])
 
 	if s.SCCBusyUntil > 0 {
 		s.SCCBusyUntil--
@@ -64,6 +61,20 @@ func (s *Scoreboard) Tick() {
 
 	if s.EXECBusyUntil > 0 {
 		s.EXECBusyUntil--
+	}
+}
+
+// tickRegisters visits only busy entries, clearing each bit at expiry.
+func tickRegisters(counters []int, busy []uint64) {
+	for word, mask := range busy {
+		for ; mask != 0; mask &= mask - 1 {
+			bit := bits.TrailingZeros64(mask)
+			index := word*64 + bit
+			counters[index]--
+			if counters[index] == 0 {
+				busy[word] &^= 1 << bit
+			}
+		}
 	}
 }
 
@@ -113,7 +124,9 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 			base += s.AccumulatorOffset
 		}
 		for i := 0; i < regCount && reg.RegIndex()+i < 256; i++ {
-			s.raise(&s.VGPRBusyUntil[base+i], latency)
+			index := base + i
+			s.raise(&s.VGPRBusyUntil[index], latency)
+			s.BusyVGPR[index/64] |= 1 << (index % 64)
 		}
 		return
 	}
@@ -121,7 +134,9 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 	if reg.IsSReg() {
 		base := reg.RegIndex()
 		for i := 0; i < regCount && base+i < 102; i++ {
-			s.raise(&s.SGPRBusyUntil[base+i], latency)
+			index := base + i
+			s.raise(&s.SGPRBusyUntil[index], latency)
+			s.BusySGPR[index/64] |= 1 << (index % 64)
 		}
 		return
 	}
@@ -172,6 +187,9 @@ func destination(inst *insts.Inst) *insts.Operand {
 
 // HasHazard checks if any source operand reads a register that is still busy.
 func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
+	if !s.AnyBusy() {
+		return false
+	}
 	data := inst.Data
 	if isFLATLoad(inst) {
 		data = nil
@@ -243,12 +261,7 @@ func (s *Scoreboard) AnyBusy() bool {
 
 // Clear resets all counters to 0.
 func (s *Scoreboard) Clear() {
-	s.VGPRBusyUntil = [512]int{}
-	s.SGPRBusyUntil = [102]int{}
-	s.SCCBusyUntil = 0
-	s.VCCBusyUntil = 0
-	s.EXECBusyUntil = 0
-	s.MaxBusy = 0
+	*s = Scoreboard{AccumulatorOffset: s.AccumulatorOffset}
 }
 
 // isSCCBranch reports whether the instruction is a conditional branch on SCC.
