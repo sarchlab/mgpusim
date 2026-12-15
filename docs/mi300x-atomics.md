@@ -2,8 +2,12 @@
 
 The MI300X builder enables a wave packet path in `amd/timing/scalaratomic`
 for GLOBAL dword integer add, unsigned min, floating-point add and compare
-and swap. A zero packet width keeps the original individual request path.
-The emulation and instruction decoding paths are unchanged.
+and swap. The MI300X builder uses a single packet width to configure
+the service, CU window, directory and command processor. Setting
+`WithAtomicPacketWidth(0)` selects the individual request path. In both
+modes, readers of the same coherent word or pair may overlap. Writers
+wait for all earlier conflicting readers and writers. The emulation
+and instruction decoding paths are unchanged.
 
 ## Ordering and publication
 
@@ -29,8 +33,16 @@ The emulation and instruction decoding paths are unchanged.
   mixing cached and ordered access. The service cannot invalidate a stale
   private copy within a kernel, snoop a previous dirty private store or
   detect different virtual addresses aliasing a physical word. Ordering
-  covers a single GPU. Migration during a buffered operation has not been
-  validated.
+  covers a single GPU. A Publish acknowledgment ends admission for
+  that tick. It grants no reservation against subsequent writers.
+* The platform selects the individual path when multiple GPUs can migrate
+  pages. Migration holds translations before the source frame flush.
+  Flushing a virtual atomic buffer at that point could wait for a held
+  translation whose release depends on that very flush. Individual
+  requests keep the established per-lane memory path and avoid retained
+  virtual sectors. A custom platform that allows pages to move between
+  GPUs must also select width zero. This mode has no wave-packet timing
+  calibration and provides no cross-GPU atomic ordering.
 
 ## Timing model and calibration
 
@@ -50,7 +62,23 @@ saturation using the outstanding queue depth. Repeated sharing of one
 sector by more than two waves adds a one-time claim per participating
 wave and a recurring shared-line cost. Posted packets model burst
 capacity, sector pressure and finite combining space. The number of
-active clients and sectors comes from live traffic. No launch dimensions,
+active clients and sectors comes from live traffic. The active sector
+count includes all lines buffered since the last publication, so a
+drain can change the pressure regime.
+
+The builder sets `PostedFloatPercent` to 125, a fitted FP32-to-integer
+packet demand ratio for posted streams. The packed FP32 measurements
+show a higher cost per packet at high concurrency. After scaling,
+the service rounds up to the next whole channel-cycle. At an integer
+cost of 37, this yields 47 cycles. Truncating 46.25 would yield 46. This is a modeling assumption. The builder separately
+specifies queue admission capacity and the depth at which posted
+pressure saturates. Named constants in the service describe the fitted
+shape of the contention and replay curves. The response threshold
+and packing test use dwords per sector, independent of issue latency.
+
+A pending scalar transaction does not reduce the fill bandwidth for
+unrelated packets. A scalar response ends the current response beat,
+and an ordered request ends the current admission beat. No launch dimensions,
 kernel identifiers or benchmark inputs are available to the service.
 
 The atomic operations release data guides these parameters. Single-group

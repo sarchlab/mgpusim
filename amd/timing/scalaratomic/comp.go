@@ -118,6 +118,8 @@ func (m *Middlewares) Initialize(c *Comp) {
 func (s *State) Initialize(c *Comp) {
 	if c.Spec.Wave.Width != 0 {
 		s.Waves.initialize(c)
+	} else if len(c.Ports.Control) > 0 || c.Resources.Directory != nil {
+		panic("scalaratomic: zero packet width requires no control port or directory")
 	}
 }
 
@@ -136,7 +138,10 @@ func (a *access) issue() bool {
 	if !ok || len(c.State.Pending) >= c.Spec.MaxPending || !c.Ports.Bottom.CanSend() {
 		return false
 	}
-	r := msg.Payload.(Request)
+	r, valid := msg.Payload.(Request)
+	if !valid {
+		panic("scalaratomic: individual request path received a non-Request payload")
+	}
 	if r.Address%r.width() != 0 || r.Op > UnsignedMin {
 		panic("scalaratomic: invalid dword access")
 	}

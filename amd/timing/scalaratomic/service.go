@@ -8,11 +8,24 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 )
 
+// Shape constants for the empirical service curves. Saturation and
+// per-channel timing parameters belong to the GPU configuration.
+const (
+	waveLanes               = 64
+	overlappedReturnSectors = 2  // Sector lookups covered by packet setup.
+	combiningWindows        = 2  // Number of active combining windows before spill.
+	coldConflictCost        = 10 // Maximum extra cycles for a small hot working set.
+	coldVisitCost           = 2  // Initial conflict penalty before repeated visits.
+	visitsPerCycle          = 32 // Average visits per additional conflict cycle.
+	replayFanIn             = 8  // Concurrent requesters served without a replay.
+	replayCycles            = 2  // Added cycles per requester above replayFanIn.
+)
+
 // packetLayout groups a wave by memory-side sector for the data path
 // and paired sectors for issue. It exists only for one tick.
 type packetLayout struct {
-	Lines             [64]int
-	Unique            [64]int
+	Lines             [waveLanes]int
+	Unique            [waveLanes]int
 	Sectors, Stripes  int
 	Repeats           int
 	Contended, Shared bool
@@ -24,10 +37,13 @@ func (a *access) layout(r WaveRequest, p *packetLayout) bool {
 	s := &c.State.Waves
 	bytes := c.Spec.Wave.LineBytes
 	lookup := c.Resources.Directory.index[r.PID]
-	var stripes [64]uint64
+	var stripes [waveLanes]uint64
 	for i, x := range r.Lanes {
 		addr := x.Address &^ (bytes - 1)
-		idx := lookup[addr]
+		idx, ok := lookup[addr]
+		if !ok {
+			panic("scalaratomic: missing reservation for admitted sector")
+		}
 		if s.Lines[idx].Data == nil {
 			return false
 		}
@@ -79,7 +95,7 @@ func (a *access) execute() bool {
 	s.FabricFree = max(s.FabricFree, now*channels) + uint64(demand)
 	done := max(last, front, s.FabricFree/channels)
 	if r.Returns {
-		notice := cfg.ReturnCycles + max(p.Sectors-cfg.IssueCycles, 0)*cfg.ResponseSectorCycles
+		notice := cfg.ReturnCycles + max(p.Sectors-int(cfg.LineBytes/4), 0)*cfg.ResponseSectorCycles
 		done = max(done, now+uint64(notice))
 	} else {
 		done += uint64(cfg.PostedLatency)
@@ -94,7 +110,7 @@ func (a *access) execute() bool {
 // when the operation fails or the ISA discards the return value.
 func (s *waveService) updateWords(cfg *WaveSpec, now uint64, r WaveRequest, p *packetLayout, out []uint32) uint64 {
 	var last uint64
-	var depth [64]int
+	var depth [waveLanes]int
 	for i, x := range r.Lanes {
 		line := &s.Lines[p.Lines[i]]
 		off := x.Address - line.Key.Base
@@ -189,8 +205,8 @@ func (s *waveService) fabricCost(cfg *WaveSpec, r WaveRequest, p *packetLayout) 
 		cost = cfg.FloatSectorCycles
 	}
 	traffic := p.Sectors * cost
-	if p.Sectors > len(r.Lanes)/cfg.IssueCycles {
-		traffic += p.Sectors - p.Sectors*p.Sectors/64
+	if p.Sectors > len(r.Lanes)/int(cfg.LineBytes/4) {
+		traffic += p.Sectors - p.Sectors*p.Sectors/waveLanes
 	}
 	return max(traffic, s.postedCost(cfg, r, p))
 }
@@ -212,9 +228,9 @@ func (s *waveService) returnCost(cfg *WaveSpec, r WaveRequest, p *packetLayout) 
 	}
 	packed := max(packet, sector*p.Sectors)
 	if r.Op == CompareSwap {
-		packed = max(packet, sector*(p.Sectors-2))
+		packed = max(packet, sector*(p.Sectors-overlappedReturnSectors))
 	}
-	saturated := max(busy, rate*(p.Sectors-2))
+	saturated := max(busy, rate*(p.Sectors-overlappedReturnSectors))
 	queue := len(s.Waiting) + len(s.Completed)
 	start := cfg.Channels * cfg.ReturnQueuePerChannel
 	pressure := min(100, max(0, (queue-start)*100/(cfg.Channels*cfg.ReturnSaturation)))
@@ -240,25 +256,26 @@ func (s *waveService) postedCost(cfg *WaveSpec, r WaveRequest, p *packetLayout) 
 	active := len(s.Lines)
 	window := cfg.Channels * cfg.ReturnQueuePerChannel
 	issue := cfg.PostedPacketCost
-	if active < 2*window {
-		issue += 10 * (2*window - active) / (2 * window)
+	capacity := combiningWindows * window
+	if active < capacity {
+		issue += coldConflictCost * (capacity - active) / capacity
 	} else {
-		issue += min(cfg.PostedSpillCost, cfg.PostedSpillCost*(active-2*window)/(cfg.Channels*cfg.ReturnSaturation))
+		issue += min(cfg.PostedSpillCost, cfg.PostedSpillCost*(active-capacity)/(cfg.Channels*cfg.ReturnSaturation))
 	}
 	if active <= window {
-		issue = min(issue, cfg.PostedPacketCost+2+p.Visits/32)
+		issue = min(issue, cfg.PostedPacketCost+coldVisitCost+p.Visits/visitsPerCycle)
 	}
 	if len(s.Clients) > window {
 		queue := len(s.Waiting) + len(s.Completed)
-		pressure := min(100, max(0, (queue-cfg.MaxPending*3/4)*400/cfg.MaxPending))
+		pressure := min(100, max(0, (queue-cfg.PostedSaturation*3/4)*400/cfg.PostedSaturation))
 		fan := len(s.Clients) * p.Sectors / max(1, active)
-		issue += min(cfg.PostedReplayCost, max(0, 2*(fan-8)))
+		issue += min(cfg.PostedReplayCost, max(0, replayCycles*(fan-replayFanIn)))
 		issue = cfg.PostedBurstCost + max(0, issue-cfg.PostedBurstCost)*pressure/100
 	}
 	if r.Op == AddF32 {
-		// A fractional last service slot is occupied until its end.
-		// Charge whole channel-cycles before pooling the channels.
-		issue = (issue*5 + 3) / 4
+		// Apply the fitted FP32 factor, then reserve the last occupied
+		// channel-cycle in full before pooling the channels.
+		issue = (issue*cfg.PostedFloatPercent + 99) / 100
 	}
 	return issue
 }

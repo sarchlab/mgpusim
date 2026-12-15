@@ -4,7 +4,6 @@ import (
 	"math/bits"
 
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
-
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"

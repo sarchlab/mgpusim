@@ -386,6 +386,12 @@ func (b *Builder) createGPUBuilder(
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)
+		// A migration holds the address translators before flushing the
+		// source frame. A virtual writeback issued during that flush would
+		// have to wait for the release of the very same page.
+		if b.numGPUs > 1 && b.pageMigration.Enabled() {
+			gpu = gpu.WithAtomicPacketWidth(0)
+		}
 		if mmuComponent != nil {
 			gpu = gpu.WithMMU(mmuComponent)
 		} else {

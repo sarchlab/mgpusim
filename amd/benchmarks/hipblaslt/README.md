@@ -102,9 +102,9 @@ assumes that a kernel accesses only its own allocations. Reads beyond
 the reserved tail can cache stale data for subsequent allocations.
 
 The MI300X timing platform routes coherent scalar dword loads, stores,
-and decrement atomics through a single device-wide unit. It serializes
-operations to the same process virtual address until the memory system
-acknowledges the write. Its translators use the L2 TLB and
+and decrement atomics through a single device-wide unit. Readers of the same
+process virtual address can overlap. Writers wait for earlier readers
+and writers and retain ownership through the write acknowledgment. Its translators use the L2 TLB and
 shared MALL. This models the split-K counter protocol within a GPU.
 Only operations routed through this unit participate in that ordering.
 Ordinary cached scalar or vector loads may still hold older values.

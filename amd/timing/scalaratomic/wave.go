@@ -16,10 +16,14 @@ import (
 // individual request protocol. Service costs are in core cycles per
 // channel unless specified otherwise.
 type WaveSpec struct {
-	ClaimCost             int    `json:"claim_cost"`
-	FloatClaimCost        int    `json:"float_claim_cost"`
-	SharedReturnCost      int    `json:"shared_return_cost"`
-	SharedFloatReturnCost int    `json:"shared_float_return_cost"`
+	ClaimCost             int `json:"claim_cost"`
+	FloatClaimCost        int `json:"float_claim_cost"`
+	SharedReturnCost      int `json:"shared_return_cost"`
+	SharedFloatReturnCost int `json:"shared_float_return_cost"`
+	// PostedFloatPercent scales integer packet demand before rounding.
+	PostedFloatPercent int `json:"posted_float_percent"`
+	// PostedSaturation is the queued packet count at full pressure.
+	PostedSaturation      int    `json:"posted_saturation"`
 	PostedLatency         int    `json:"posted_latency"`
 	AddressHalfCycles     int    `json:"address_half_cycles"`
 	AddressOverlap        int    `json:"address_overlap"`
@@ -147,7 +151,8 @@ func (s *waveService) initialize(c *Comp) {
 	if c.Resources.Directory == nil || c.Resources.Directory.lineBytes != cfg.LineBytes ||
 		cfg.LineBytes < 8 || cfg.LineBytes&(cfg.LineBytes-1) != 0 || cfg.Capacity < 64 ||
 		min(cfg.MaxPending, cfg.Width, cfg.MemoryWidth, cfg.Channels, cfg.IssueCycles,
-			cfg.IntegerCycles, cfg.FloatCycles, cfg.ReturnQueuePerChannel, cfg.ReturnSaturation) < 1 ||
+			cfg.IntegerCycles, cfg.FloatCycles, cfg.ReturnQueuePerChannel, cfg.ReturnSaturation,
+			cfg.PostedFloatPercent, cfg.PostedSaturation) < 1 ||
 		min(cfg.ClaimCost, cfg.FloatClaimCost, cfg.SharedReturnCost, cfg.SharedFloatReturnCost,
 			cfg.PostedLatency, cfg.AddressHalfCycles, cfg.AddressOverlap, cfg.ResponseSectorCycles,
 			cfg.SharedIssueGap, cfg.SharedReturnCycles, cfg.IntegerLineCycles, cfg.FloatLineCycles,
@@ -173,15 +178,14 @@ func (a *access) tickWaves() bool {
 		return p
 	}
 	cfg := c.Spec.Wave
-	width := cfg.MemoryWidth
-	if len(c.State.Pending) > 0 {
-		width = 1
-	}
-	for range width {
-		if !a.receive() {
+	// A scalar response ends the current beat. A pending scalar
+	// transaction alone does not throttle unrelated sector transfers.
+	for range cfg.MemoryWidth {
+		progress, sector := a.receive()
+		p = p || progress
+		if !sector {
 			break
 		}
-		p = true
 	}
 	for range cfg.Width {
 		if !a.reply() {
@@ -190,11 +194,11 @@ func (a *access) tickWaves() bool {
 		p = true
 	}
 	for range cfg.Width {
-		if !a.admit() {
-			break
-		}
-		p = true
-		if len(c.State.Pending) > 0 {
+		progress, packet := a.admit()
+		p = p || progress
+		// End admission on any ordered request. In particular a Publish
+		// acknowledgment must not be followed by a refill in this tick.
+		if !packet {
 			break
 		}
 	}
@@ -263,16 +267,16 @@ func (a *access) control() bool {
 	return true
 }
 
-func (a *access) receive() bool {
+func (a *access) receive() (progress, sector bool) {
 	c := a.c
 	s := &c.State.Waves
 	m, ok := c.Ports.Bottom.PeekIncoming()
 	if !ok {
-		return false
+		return false, false
 	}
 	x, ok := s.Issued[m.RspTo]
 	if !ok {
-		return a.respond()
+		return a.respond(), false
 	}
 	c.Ports.Bottom.RetrieveIncoming()
 	delete(s.Issued, m.RspTo)
@@ -285,7 +289,7 @@ func (a *access) receive() bool {
 		line.Dirty = make([]bool, len(line.Data))
 		line.Ready = make([]uint64, len(line.Data)/4)
 	}
-	return true
+	return true, true
 }
 
 func (a *access) reply() bool {
@@ -304,27 +308,27 @@ func (a *access) reply() bool {
 	return true
 }
 
-func (a *access) admit() bool {
+func (a *access) admit() (progress, packet bool) {
 	c := a.c
 	s := &c.State.Waves
 	cfg := c.Spec.Wave
 	if s.Draining || len(s.Waiting)+len(s.Completed) >= cfg.MaxPending {
-		return false
+		return false, false
 	}
 	m, ok := c.Ports.Top.PeekIncoming()
 	if !ok {
-		return false
+		return false, false
 	}
 	r, wave := m.Payload.(WaveRequest)
 	if !wave {
-		return a.admitOrdered(m)
+		return a.admitOrdered(m), false
 	}
 	if a.hasPendingLine(r) {
-		return false
+		return false, false
 	}
 	if len(s.Lines)+len(r.Lanes) > cfg.Capacity && a.exceedsCapacity(r) {
 		s.Draining = true
-		return false
+		return false, false
 	}
 	if len(r.Lanes) != bits.OnesCount64(r.Mask) || len(r.Lanes) == 0 ||
 		(r.Op != Add && r.Op != AddF32 && r.Op != CompareSwap && r.Op != UnsignedMin) {
@@ -334,7 +338,7 @@ func (a *access) admit() bool {
 	c.Ports.Top.RetrieveIncoming()
 	s.Clients[r.Wave]++
 	s.Waiting = append(s.Waiting, incoming{Msg: m, Task: c.TaskTracker().StartReqIn(c, m), At: c.CurrentTime()})
-	return true
+	return true, true
 }
 
 func (a *access) submit() bool {

@@ -29,6 +29,7 @@ func waveFixture(t *testing.T) (*sim.Simulation, *Comp) {
 	spec.Translators.Destinations = []messaging.RemotePort{spec.Memory}
 	spec.Wave = WaveSpec{Width: 4, MaxPending: 16, LineBytes: 64, Capacity: 128, MemoryWidth: 4, Channels: 128,
 		IntegerCycles: 16, FloatCycles: 18, ReturnCycles: 500, IssueCycles: 16,
+		PostedFloatPercent: 125, PostedSaturation: 16,
 		ReturnQueuePerChannel: 16, ReturnSaturation: 24,
 		SectorCycles: 7, FloatSectorCycles: 9, ReturnSectorCycles: 30}
 	d := NewDirectory(s, "Sectors", spec.Wave.LineBytes)
@@ -256,8 +257,9 @@ func TestRangedCopyFlushPublishesWithoutPausing(t *testing.T) {
 	}
 }
 
-func TestPostedFloatServiceUsesWholeChannelCycles(t *testing.T) {
-	cfg := WaveSpec{Channels: 4, ReturnQueuePerChannel: 2, ReturnSaturation: 4, PostedPacketCost: 37}
+func TestPostedFloatFactorRoundsUpToWholeChannelCycles(t *testing.T) {
+	cfg := WaveSpec{Channels: 4, ReturnQueuePerChannel: 2, ReturnSaturation: 4, PostedPacketCost: 37,
+		PostedFloatPercent: 125}
 	s := waveService{Lines: make([]sector, 16)}
 	var p packetLayout
 	if n := s.postedCost(&cfg, WaveRequest{Op: Add}, &p); n != 37 {
@@ -265,5 +267,100 @@ func TestPostedFloatServiceUsesWholeChannelCycles(t *testing.T) {
 	}
 	if n := s.postedCost(&cfg, WaveRequest{Op: AddF32}, &p); n != 47 {
 		t.Fatalf("floating-point service %d", n)
+	}
+}
+
+func TestPublishEndsAdmissionBeforeNextPacket(t *testing.T) {
+	_, c := waveFixture(t)
+	req := WaveRequest{Wave: 1, PID: 2, Op: Add, Mask: 1, Lanes: []Operand{{Address: 64, Value: 1}}}
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU0", Payload: Publish{}})
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU1", Payload: req})
+	modelingtest.Tick(c)
+	if _, ok := c.Ports.Top.RetrieveOutgoing(); !ok || len(c.State.Waves.Lines) != 0 {
+		t.Fatal("same-tick refill after Publish")
+	}
+	modelingtest.Tick(c)
+	if !c.Resources.Directory.Overlaps(2, 64, 4) {
+		t.Fatal("packet did not resume")
+	}
+}
+
+func TestScalarTrafficDoesNotThrottleIndependentWaveFills(t *testing.T) {
+	_, c := waveFixture(t)
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU", Payload: Request{PID: 1, Op: Load}})
+	modelingtest.Tick(c)
+	c.Ports.Bottom.RetrieveOutgoing()
+	for i := 1; i <= 2; i++ {
+		req := WaveRequest{Wave: uint64(i), PID: 1, Op: Add, Mask: 1, Lanes: []Operand{{Address: uint64(i) * 64, Value: 1}}}
+		c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU", Payload: req})
+	}
+	modelingtest.Tick(c)
+	for range 2 {
+		req, ok := c.Ports.Bottom.RetrieveOutgoing()
+		if !ok {
+			t.Fatal("serialized wave fills")
+		}
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: req.ID,
+			Payload: memprotocol.DataReadyRsp{Data: make([]byte, 64)}})
+	}
+	modelingtest.Tick(c)
+	if len(c.State.Waves.Completed) != 2 || len(c.State.Pending) != 1 {
+		t.Fatal("unrelated scalar request reduced wave bandwidth")
+	}
+}
+
+func TestBufferedSectorExclusionAndCapacity(t *testing.T) {
+	_, c := waveFixture(t)
+	req := WaveRequest{Wave: 1, PID: 1, Op: Add, Mask: 1, Lanes: []Operand{{Address: 64, Value: 1}}}
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU", Payload: req})
+	c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU", Payload: Request{PID: 1, Op: LoadPair, Address: 64}})
+	modelingtest.Tick(c)
+	if !c.State.Waves.Draining || len(c.State.Pending) != 0 {
+		t.Fatal("pair passed a buffered atomic")
+	}
+	a := access{c}
+	for i := 2; i <= c.Spec.Wave.Capacity; i++ {
+		a.reserve(WaveRequest{PID: 1, Lanes: []Operand{{Address: uint64(i) * 64}}})
+	}
+	if a.exceedsCapacity(req) {
+		t.Fatal("a hit forced eviction")
+	}
+	req.Lanes = []Operand{{Address: 0}, {Address: 0}}
+	if !a.exceedsCapacity(req) {
+		t.Fatal("a miss exceeded capacity")
+	}
+}
+
+func TestServicePressureAndSectorBoundaries(t *testing.T) {
+	cfg := WaveSpec{LineBytes: 64, Channels: 2, ReturnQueuePerChannel: 2, ReturnSaturation: 2,
+		PostedSaturation: 16, PostedBurstCost: 30, PostedPacketCost: 40,
+		ReturnPacketCost: 48, HotReturnCost: 76, PackedSectorCost: 11, BusySectorCost: 27,
+		SectorCycles: 7, ReturnSectorCycles: 30}
+	s := waveService{Lines: make([]sector, 8), Clients: make(map[uint64]int)}
+	r := WaveRequest{Lanes: make([]Operand, 64), Op: Add, Returns: true}
+	p := packetLayout{Sectors: 4}
+	for _, tc := range []struct{ depth, want int }{{4, 48}, {6, 62}, {8, 76}} {
+		s.Completed = make(replies, tc.depth)
+		if got := s.fabricCost(&cfg, r, &p); got != tc.want {
+			t.Fatalf("return depth %d got %d", tc.depth, got)
+		}
+	}
+	p.Sectors = 64
+	if got := s.fabricCost(&cfg, r, &p); got != 1920 {
+		t.Fatalf("sparse return cost %d", got)
+	}
+	for i := range 5 {
+		s.Clients[uint64(i)] = 1
+	}
+	r.Returns, p.Sectors = false, 4
+	for _, tc := range []struct{ depth, want int }{{12, 30}, {14, 35}, {16, 40}} {
+		s.Completed = make(replies, tc.depth)
+		if got := s.fabricCost(&cfg, r, &p); got != tc.want {
+			t.Fatalf("posted depth %d got %d", tc.depth, got)
+		}
+	}
+	p.Sectors = 16
+	if got := s.fabricCost(&cfg, r, &p); got != 124 {
+		t.Fatalf("sparse posted cost %d", got)
 	}
 }
