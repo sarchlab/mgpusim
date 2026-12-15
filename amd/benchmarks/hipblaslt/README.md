@@ -104,12 +104,12 @@ the reserved tail can cache stale data for subsequent allocations.
 The MI300X timing platform routes coherent scalar dword loads, stores,
 and decrement atomics through a single device-wide unit. It serializes
 operations to the same process virtual address until the memory system
-acknowledges the write. A dedicated translator uses the L2 TLB and
+acknowledges the write. Its translators use the L2 TLB and
 shared MALL. This models the split-K counter protocol within a GPU.
 Only operations routed through this unit participate in that ordering.
 Ordinary cached scalar or vector loads may still hold older values.
 It does not provide arbitrary physical alias detection, multi-GPU atomic
-ordering, or calibrated atomic throughput. S_SLEEP uses the upper bound
+ordering, or calibrated scalar decrement throughput. S_SLEEP uses the upper bound
 of the documented delay interval.
 
 ## Release calibration

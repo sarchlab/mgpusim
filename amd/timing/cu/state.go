@@ -18,6 +18,7 @@ type InstructionState struct {
 	ExecutionPending bool
 }
 type WaveState struct {
+	AtomicPackets       []atomicPacket
 	CoherentIssue       struct{ Inst, Remaining uint64 } // active through the final ordered VMEM reply
 	SleepUntil          timing.VTimeInPicoSec            // wake time of an issued S_SLEEP
 	VectorReadVisibleAt timing.VTimeInPicoSec            // zero-count wait must observe all completed reads

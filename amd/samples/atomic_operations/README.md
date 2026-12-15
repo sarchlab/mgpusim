@@ -48,10 +48,11 @@ increments it. Its returned result contributes one to the thread's success
 count only on a successful update. Verification checks per-thread bounds,
 per-counter success totals, final values and untouched stride padding.
 
-The timing model uses MGPUSim's existing ordered service, including its
-per-lane read and write transactions. Large shared cases can take hours.
-This experiment measures timing error without retuning the service. The
-release sweep has a separate job budget for each multi-block series.
+The [MI300X timing model](../../../docs/mi300x-atomics.md) uses wave
+packets and a shared buffer for global dword atomics. This benchmark
+provides calibration data for its service rates. Large shared cases can
+take hours. The release sweep has a separate job budget for each
+multi-block series.
 
 ## Reproduce the code object
 

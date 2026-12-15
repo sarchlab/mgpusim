@@ -282,6 +282,11 @@ func (u *textureUnit) enterTA() bool {
 		return false
 	}
 	b := s.Pending[0]
+	for _, member := range b.Members {
+		if u.cu.waitForPublication(member.Message) {
+			return false
+		}
+	}
 	if !u.queueStoreData(&b) {
 		return false
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
@@ -108,9 +109,11 @@ func (sa *ShaderArray) VectorTLBPorts(i int) (top, bottom, control messaging.Por
 
 // Builder builds a shader array.
 type Builder struct {
-	coherentScalar messaging.RemotePort
-	sampler        *sampling.SampledEngine
-	simulation     *simulation.Simulation
+	coherentScalar  messaging.RemotePort
+	atomicDirectory *scalaratomic.Directory
+	atomicWindow    int
+	sampler         *sampling.SampledEngine
+	simulation      *simulation.Simulation
 
 	gpuID                     uint64
 	name                      string
@@ -716,6 +719,7 @@ func (b *Builder) buildCUs() {
 	}
 	spec.ScalarMem = b.sa.L1SROB.Ports.Top.AsRemote()
 	spec.CoherentScalar = b.coherentScalar
+	spec.AtomicWindow = b.atomicWindow
 
 	for i := 0; i < b.numCUs; i++ {
 		cuName := fmt.Sprintf("%s.CU[%d]", b.name, i)
@@ -725,7 +729,7 @@ func (b *Builder) buildCUs() {
 		if b.texture.StorePairEntries > 0 {
 			spec.StoreDataTarget = b.sa.L1VBatchATs[i].Ports.StoreData[0].AsRemote()
 		}
-		resources := cu.Resources{Sampler: b.sampler}
+		resources := cu.Resources{Sampler: b.sampler, AtomicDirectory: b.atomicDirectory}
 		if b.aluBuilder != nil {
 			resources.ALU = b.aluBuilder()
 		}
@@ -1146,6 +1150,13 @@ func (b *Builder) buildInstructionCache(name string, spec instcache.Spec) *instc
 	b.buildPort(l1i, "Control", spec.NumReqPerCycle)
 
 	return l1i
+}
+
+// WithAtomicWindow sets the per-wave capacity for pipelined atomic packets.
+func (b Builder) WithAtomicWindow(n int, d *scalaratomic.Directory) Builder {
+	b.atomicDirectory = d
+	b.atomicWindow = n
+	return b
 }
 
 // WithCoherentScalar supplies a shared destination for device-scope scalar operations.

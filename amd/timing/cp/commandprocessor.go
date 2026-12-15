@@ -14,6 +14,8 @@ import (
 
 // Spec contains the immutable configuration of the Command Processor.
 type Spec struct {
+	// AtomicControl releases device-wide atomic updates at the L2 fence.
+	AtomicControl messaging.RemotePort `json:"atomic_control"`
 	// WritebackL2OnKernelCompletion models the device-scoped release of a
 	// private-L2 system before returning the launch completion to the driver.
 	WritebackL2OnKernelCompletion bool                   `json:"writeback_l2_on_kernel_completion"`

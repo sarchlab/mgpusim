@@ -14,6 +14,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -103,7 +104,11 @@ func checkpointCUAndSimulation(t *testing.T, tracking bool, specs ...Spec) (*Com
 	if spec.IsCDNA3 {
 		decoder := insts.NewDisassembler()
 		decoder.IsCDNA3 = true
-		builderCU = builderCU.WithResources(Resources{Decoder: decoder, ALU: cdna3.NewALU(nil)})
+		resources := Resources{Decoder: decoder, ALU: cdna3.NewALU(nil)}
+		if spec.AtomicWindow > 0 {
+			resources.AtomicDirectory = scalaratomic.NewDirectory(simulation, "Sectors", 64)
+		}
+		builderCU = builderCU.WithResources(resources)
 	}
 	comp := builderCU.Build("CU")
 	names := []string{DispatchPortName, InstMemPortName, ScalarMemPortName, VectorMemPortName}
