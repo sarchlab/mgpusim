@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
-points across 1,276 jobs in five matrices.
+The default v1.2 plan covers 61,488 configurations and 927,242 dispatch
+points across 1,295 jobs in six matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Micro | 33 | 13,009 | 54,284 | 58,332 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -584,8 +584,8 @@ python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json
 
 The importer requires seven CPU-verified measurements with a vector-add
 warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
-launch dimension and simulator argument against the template. Append the
-verified file to the current release baseline when the collection is complete.
+launch dimension and simulator argument against the template. The default
+release baseline includes the verified file.
 
 ### Fixed-clock loop-head layout sweep
 
