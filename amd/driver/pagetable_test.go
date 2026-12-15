@@ -305,6 +305,54 @@ func (o *pageServiceObserver) TaskEnded(task tasks.Task) {
 func (*pageServiceObserver) TagAdded(tasks.Tag)                    {}
 func (o *pageServiceObserver) MilestoneAdded(mark tasks.Milestone) { o.marks = append(o.marks, mark) }
 
+// A remote fault already blocked by Hold cannot take the driver's immediate
+// resolution path. Install its lazy mapping before asking that GPU to retry.
+func TestRetainedPinnedFaultWaitsForItsRemoteMap(t *testing.T) {
+	f := newTableFixtureWithGPUs(t, 3, sim.MakeBuilder())
+	m := f.c.Middlewares.Migration
+	mf := migrationFixture{fixture: f, t: t}
+	addr := f.r.AllocateUnifiedMemory(f.ctx, testPageSize)
+	f.answerTables(t)
+	page, _ := f.p.Find(f.r.QueuePID(f.q), uint64(addr))
+	pi := m.pageIndex(page.PID, page.VAddr)
+	p := &m.state().Pages[pi]
+
+	m.startPin(pi, page)
+	mf.ticks()
+	if rsp := f.requestDecision(t, page, 2); rsp.Result != fault.Blocked {
+		t.Fatal("the fault must wait for the pin")
+	}
+	mf.step(page) // Hold
+	f.answerTables(t)
+	mf.ticks()
+	mf.step(page) // shootdown
+	mf.step(page) // Release of the pin starts service of the retained fault
+
+	mf.step(page) // the retained requester's Hold has drained
+	if p.Phase != pageWaitReleaseMappings || len(mf.of(page)) != 0 {
+		t.Fatal("the retained fault could replay before its temporary mapping was installed")
+	}
+	view := f.c.State.PageTables.Views[page.PID][page.VAddr]
+	if !view.Page.IsPinned || !slices.Equal(view.Lazy, []int{2}) {
+		t.Fatalf("expected a temporary mapping for the waiting GPU only: %+v", view)
+	}
+	f.answerTables(t)
+	mf.ticks()
+	if p.Phase != pageRelease || !slices.Equal(p.Targets, []int{2}) {
+		t.Fatal("the mapping ACK did not release the requester")
+	}
+	mf.step(page)
+
+	p.PinnedUntil = m.now()
+	m.expirePins()
+	mf.ticks()
+	mf.step(page)
+	q := f.c.State.PageTables.Streams[2].Queue
+	if len(q) == 0 || q[len(q)-1].Request.Command != pt.Unmap || p.Phase != pageMapping {
+		t.Fatal("pin expiry must revoke the requester's temporary mapping before shootdown")
+	}
+}
+
 func TestPinExpiryRetainsFaultTraceThroughItsOwnRelease(t *testing.T) {
 	f := newTableFixtureWithGPUs(t, 2, sim.MakeBuilder().WithTaskTracking())
 	o := &pageServiceObserver{}

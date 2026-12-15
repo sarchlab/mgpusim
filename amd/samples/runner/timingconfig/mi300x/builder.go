@@ -37,6 +37,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // MI300X hardware configuration constants.
@@ -182,7 +183,7 @@ func MakeBuilder() Builder {
 			// together, and a stream of one-beat store batches keeps one batch per
 			// cycle (32 addresses can wait for their data, 16 payloads behind a
 			// held data exit).
-			WideQuads:        true,
+			WideQuads: true, DescendingGroups: true,
 			StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6,
 			StoreDataWaitEntries: 16,
 			TALatency:            25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
@@ -659,7 +660,8 @@ func (b *Builder) connectL1TLBToL2TLB() {
 
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
-			tlbConn.BindPort(sa.L1VTLBs[i].Ports.Bottom)
+			_, bottom, _ := sa.VectorTLBPorts(i)
+			tlbConn.BindPort(bottom)
 		}
 
 		tlbConn.BindPort(sa.L1STLB.Ports.Bottom)
@@ -714,7 +716,12 @@ func (b *Builder) buildSAs() {
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
-		WithL1VTLBGeometry(1, 32).
+		// Independent pages can overlap. A repeated pending page holds
+		// younger lookups until replay. See docs/mi300x-vector-memory.md.
+		WithVectorTLB(vectortlb.Spec{
+			NumSets: 1, NumWays: 32, NumMSHREntries: 24, NumReqPerCycle: 32,
+			Latency: 2, LookupWidth: 1, MissIssueInterval: 5, ReplayLatency: 8,
+		}).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).
@@ -1187,6 +1194,9 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	spec.IdleExitCycles = idleExitCycles
 	spec.IdleHoldRatio = idleHoldRatio
 	spec.PerDieCursorStride = b.numCUPerShaderArray
+	// Model cold translations when an application takes over from
+	// driver copy kernels, leaving ordinary kernel-to-kernel reuse intact.
+	spec.FlushTLBsAfterCopy = true
 	spec.KernelObjectTLB = b.l2TLBs[0].Ports.Top.AsRemote()
 	spec.KernelObjectLog2PageSize = b.log2PageSize
 	spec.DeviceID = b.gpuID

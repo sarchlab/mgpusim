@@ -41,6 +41,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // standaloneGPU is one GPU that a caller assembles itself with the exported
@@ -300,16 +301,31 @@ func checkVectorCacheTypes(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
 	t.Helper()
-	sets, ways := 4, 64
-	if mi300x {
-		sets, ways = 1, 32
-	}
+	var units, vectors int
 	for _, component := range p.sim.Components() {
-		if v, ok := component.(*tlb.Comp); ok && strings.Contains(v.Name(), ".L1VTLB[") {
-			if v.Spec.NumSets != sets || v.Spec.NumWays != ways {
-				t.Fatalf("%s: TLB geometry %d × %d, want %d × %d", v.Name(), v.Spec.NumSets, v.Spec.NumWays, sets, ways)
+		switch v := component.(type) {
+		case *cu.Comp:
+			units++
+		case *vectortlb.Comp:
+			s := v.Spec
+			if !mi300x || !strings.Contains(v.Name(), ".L1VTLB[") ||
+				s.NumSets != 1 || s.NumWays != 32 || s.NumMSHREntries != 24 ||
+				s.NumReqPerCycle != 32 || s.Latency != 2 || s.LookupWidth != 1 || s.MissIssueInterval != 5 || s.ReplayLatency != 8 {
+				t.Fatalf("%s: unexpected ordered vector TLB: %+v", v.Name(), s)
 			}
+			vectors++
+		case *tlb.Comp:
+			if !strings.Contains(v.Name(), ".L1VTLB[") {
+				continue
+			}
+			if mi300x || v.Spec.NumSets != 4 || v.Spec.NumWays != 64 || v.Spec.NumMSHREntries != 64 {
+				t.Fatalf("%s: unexpected generic vector TLB: %+v", v.Name(), v.Spec)
+			}
+			vectors++
 		}
+	}
+	if units == 0 || vectors != units {
+		t.Fatalf("got %d vector TLBs for %d CUs", vectors, units)
 	}
 }
 
@@ -371,7 +387,7 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func expectedMI300XTexture() cu.TextureSpec {
 	return cu.TextureSpec{
-		WideQuads:        true,
+		WideQuads: true, DescendingGroups: true,
 		StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
 		TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 		L1ReadBanks: 8, L1ReadReplayCycles: 5,

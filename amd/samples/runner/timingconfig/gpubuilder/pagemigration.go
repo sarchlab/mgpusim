@@ -123,8 +123,9 @@ func MigrationPeers(
 
 		ats = append(ats, sa.L1SAT.Ports.Control, sa.L1IAT.Ports.Control)
 
-		for _, t := range sa.L1VTLBs {
-			tlbs = append(tlbs, t.Ports.Control)
+		for i := range sa.CUs {
+			_, _, control := sa.VectorTLBPorts(i)
+			tlbs = append(tlbs, control)
 		}
 
 		tlbs = append(tlbs, sa.L1STLB.Ports.Control, sa.L1ITLB.Ports.Control)

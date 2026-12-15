@@ -115,3 +115,47 @@ func TestStoreSectorsCountLanesAndMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestDescendingGroupsOnlyReordersInterleavedBatches(t *testing.T) {
+	for _, desc := range []bool{false, true} {
+		spec := DefaultSpec()
+		spec.Texture = TextureSpec{TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
+			WideQuads: true, DescendingGroups: desc}
+		spec.Log2VectorCachelineSize = 7
+		f := configuredTextureFixture(t, spec, false)
+		for _, tc := range []struct {
+			op     byte
+			stride int
+		}{{20, 128}, {20, 4}, {21, 8}} {
+			batches := f.u.plan(f.wave(tc.op, ^uint64(0), 0, tc.stride))
+			n := 16
+			if tc.stride == 4 {
+				n = 4
+			}
+			if len(batches) != n {
+				t.Fatalf("got %d batches, want %d", len(batches), n)
+			}
+			for i, b := range batches {
+				var want []int
+				switch tc.stride {
+				case 4:
+					for lane := 0; lane < 16; lane++ {
+						want = append(want, i*16+lane)
+					}
+				case 8:
+					want = []int{i * 4, i*4 + 1, i*4 + 2, i*4 + 3}
+				default:
+					group := i % 4
+					if desc {
+						group = 3 - group
+					}
+					first := i/4*16 + group
+					want = []int{first, first + 4, first + 8, first + 12}
+				}
+				if lanes := loadLanes(b); !slices.Equal(lanes, want) {
+					t.Fatalf("descending %t, stride %d, batch %d: %v vs %v", desc, tc.stride, i, lanes, want)
+				}
+			}
+		}
+	}
+}

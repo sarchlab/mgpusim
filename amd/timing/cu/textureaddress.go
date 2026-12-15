@@ -30,10 +30,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			groups, step = 1, 1
 		}
 		for i := 0; i < groups; i++ {
-			first, last := base+i, base+16
-			if quads {
-				first, last = base+4*i, base+4*i+4
-			}
+			first, last := textureGroupBounds(base, i, groups, quads, u.cu.comp.Spec.Texture.DescendingGroups)
 			var members []textureMember
 			for lane := first; lane < last; lane += step {
 				if laneMasked(mask, uint(lane)) {
@@ -71,6 +68,19 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	return batches
+}
+
+// textureGroupBounds returns the first lane and exclusive end of one group.
+// Quads always issue in lane order. A regular slice has just one group.
+func textureGroupBounds(base, group, groups int, quads, descending bool) (int, int) {
+	if quads {
+		first := base + 4*group
+		return first, first + 4
+	}
+	if descending {
+		group = groups - 1 - group
+	}
+	return base + group, base + 16
 }
 
 func regularSlice(addrs *[64]uint64, mask uint64, base, size int) bool {
