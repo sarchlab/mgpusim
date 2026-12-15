@@ -255,3 +255,15 @@ func TestRangedCopyFlushPublishesWithoutPausing(t *testing.T) {
 		t.Fatal("copy did not resume", ack)
 	}
 }
+
+func TestPostedFloatServiceUsesWholeChannelCycles(t *testing.T) {
+	cfg := WaveSpec{Channels: 4, ReturnQueuePerChannel: 2, ReturnSaturation: 4, PostedPacketCost: 37}
+	s := waveService{Lines: make([]sector, 16)}
+	var p packetLayout
+	if n := s.postedCost(&cfg, WaveRequest{Op: Add}, &p); n != 37 {
+		t.Fatalf("integer service %d", n)
+	}
+	if n := s.postedCost(&cfg, WaveRequest{Op: AddF32}, &p); n != 47 {
+		t.Fatalf("floating-point service %d", n)
+	}
+}

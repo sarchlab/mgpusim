@@ -256,7 +256,9 @@ func (s *waveService) postedCost(cfg *WaveSpec, r WaveRequest, p *packetLayout) 
 		issue = cfg.PostedBurstCost + max(0, issue-cfg.PostedBurstCost)*pressure/100
 	}
 	if r.Op == AddF32 {
-		issue = issue * 5 / 4
+		// A fractional last service slot is occupied until its end.
+		// Charge whole channel-cycles before pooling the channels.
+		issue = (issue*5 + 3) / 4
 	}
 	return issue
 }
