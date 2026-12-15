@@ -123,18 +123,27 @@ func (wf *operationWave) registerBytes(op *insts.Operand, lane int) []byte {
 	}
 
 	var file *SimpleRegisterFile
-	offset := wf.value.SRegOffset
+	var start int
 	switch {
 	case reg.IsVReg():
 		file, _ = wf.cu.VRegFile[wf.value.SIMDID].(*SimpleRegisterFile)
-		offset = wf.operandOffset(op)
+		if file == nil {
+			return nil
+		}
+		offset := wf.value.VRegOffset
+		if op.Accumulator {
+			offset = wf.operandOffset(op)
+		}
+		start = file.vectorRegOffset(reg, offset, lane)
 	case reg.IsSReg():
 		file, _ = wf.cu.SRegFile.(*SimpleRegisterFile)
-	}
-	if file == nil {
+		if file == nil {
+			return nil
+		}
+		start = scalarRegOffset(reg, wf.value.SRegOffset)
+	default:
 		return nil
 	}
-	start := file.getRegOffset(reg, offset, lane)
 	return file.bytes()[start : start+4*max(1, op.RegCount)]
 }
 

@@ -73,17 +73,24 @@ func (r *SimpleRegisterFile) Read(access RegisterAccess) {
 
 func (r *SimpleRegisterFile) getRegOffset(reg *insts.Reg, offset int, laneID int) int {
 	if reg.IsSReg() {
-		return reg.RegIndex()*4 + offset
+		return scalarRegOffset(reg, offset)
 	}
 
 	if reg.IsVReg() {
-		regOffset := reg.RegIndex()*4 + laneID*r.ByteSizePerLane + offset
-		return regOffset
+		return r.vectorRegOffset(reg, offset, laneID)
 	}
 
 	log.Panic("Register type not supported by register files")
 
 	return 0
+}
+
+func scalarRegOffset(reg *insts.Reg, offset int) int {
+	return reg.RegIndex()*4 + offset
+}
+
+func (r *SimpleRegisterFile) vectorRegOffset(reg *insts.Reg, offset, laneID int) int {
+	return reg.RegIndex()*4 + laneID*r.ByteSizePerLane + offset
 }
 
 func (r *SimpleRegisterFile) bytes() []byte {

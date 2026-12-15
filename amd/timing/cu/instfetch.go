@@ -90,13 +90,9 @@ func isRedirectedStream(wf *Wavefront) bool {
 // is requested until the wavefront issues the instruction holding its last
 // byte.
 func (s *SchedulerImpl) hasFreeBlock(wf *Wavefront) bool {
-	state := wf.execution()
-	if wf.state().StopFetch || state.State == wavefront.WfCompleted {
-		return false
-	}
-
-	next := s.nextBlockPC(wf)
-	if codeEnd, known := codeEnd(wf); known && next >= codeEnd {
+	wave := wf.state()
+	state := &wave.Execution
+	if wave.StopFetch || state.State == wavefront.WfCompleted {
 		return false
 	}
 
@@ -107,29 +103,34 @@ func (s *SchedulerImpl) hasFreeBlock(wf *Wavefront) bool {
 	blockSize := s.cu.fetchUnitByteSize()
 	issued := state.IssuedEnd
 	if issued == 0 {
-		issued = wf.PC()
+		issued = state.PC
 	}
 	firstTaken := issued &^ (blockSize - 1)
+	next := s.nextBlockPC(state)
+	if next-firstTaken >= uint64(s.cu.comp.Spec.InstBufByteSize) {
+		return false
+	}
 
-	return next-firstTaken < uint64(s.cu.comp.Spec.InstBufByteSize)
+	end, known := codeEnd(wf)
+	return !known || next < end
 }
 
 // nextBlockPC returns the address of the next block the wavefront requests in
 // its fetch stream: the block holding the PC when the stream has requested
 // nothing yet.
-func (s *SchedulerImpl) nextBlockPC(wf *Wavefront) uint64 {
-	if isRedirectedStream(wf) {
-		return wf.PC() &^ (s.cu.fetchUnitByteSize() - 1)
+func (s *SchedulerImpl) nextBlockPC(state *wavefront.ExecutionState) uint64 {
+	if state.NextFetchPC == 0 {
+		return state.PC &^ (s.cu.fetchUnitByteSize() - 1)
 	}
 
-	return wf.execution().NextFetchPC
+	return state.NextFetchPC
 }
 
 // sendBlockFetch requests the next block of the wavefront's fetch stream.
 func (s *SchedulerImpl) sendBlockFetch(wf *Wavefront) {
 	state := wf.execution()
 	blockSize := s.cu.fetchUnitByteSize()
-	addr := s.nextBlockPC(wf)
+	addr := s.nextBlockPC(state)
 	if state.NextFetchPC == 0 && len(state.InstBuffer) == 0 {
 		state.InstBufferStartPC = addr
 	}
@@ -181,7 +182,7 @@ func (s *SchedulerImpl) nextPrefetchLine(wf *Wavefront) (uint64, bool) {
 
 	codeEnd, _ := codeEnd(wf)
 	line := s.cu.instLineByteSize()
-	demandLine := s.nextBlockPC(wf) &^ (line - 1)
+	demandLine := s.nextBlockPC(state) &^ (line - 1)
 	last := demandLine + uint64(s.cu.comp.Spec.InstPrefetchLines)*line
 
 	addr := max(state.PrefetchPC, demandLine+line)
