@@ -11,7 +11,10 @@ import (
 )
 
 func main() {
-	waves := flag.Int("num-waves", 1, "Wavefronts in the single work-group (1, 2, 4, 8 or 16).")
+	blocks := flag.Int("num-blocks", 1, "Number of work-groups sharing the read-only input.")
+	sweep := flag.String("sweep", "bytes", "Layout family (bytes or page).")
+	waveLayout := flag.String("wave-layout", "shared", "Wave address layout (shared or private).")
+	waves := flag.Int("num-waves", 1, "Wavefronts per work-group (1, 2, 4, 8 or 16).")
 	stride := flag.Int("lane-stride-bytes", 4,
 		"Aligned byte stride (0, multiples of 4 through 256, and larger page strides).")
 	reads := flag.Int("reads-per-lane", stridedaccess.DefaultReadsPerLane, "Timed loads per lane (1, 8, 64, 512).")
@@ -25,15 +28,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "expected on/off for swizzle and T/NT for cache-policy")
 		os.Exit(2)
 	}
-	if err := stridedaccess.CheckParameters(*waves, *stride, *reads, *mode, *cache == "on", *address == "on"); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-
 	cfg := sample.ParseConfig()
 	simulation, rt, finish := cfg.Build()
 	bench := stridedaccess.NewBenchmark(rt)
 	bench.Arch = cfg.ArchType
+	bench.NumBlocks = *blocks
+	bench.Sweep = *sweep
+	bench.WaveLayout = *waveLayout
 	bench.NumWaves = *waves
 	bench.LaneStrideBytes = *stride
 	bench.ReadsPerLane = *reads
@@ -41,6 +42,10 @@ func main() {
 	bench.CacheSwizzle = *cache == "on"
 	bench.AddressSwizzle = *address == "on"
 	bench.NonTemporal = *policy == "NT"
+	if err := bench.Validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	cfg.Configure(bench)
 
 	run := runner.New(simulation, rt)
