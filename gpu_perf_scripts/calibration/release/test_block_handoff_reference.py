@@ -32,17 +32,13 @@ class TestBlockHandoff(unittest.TestCase):
         for s in series:
             for c in s["cases"]:
                 self.assertEqual([l[-1] for l in c["launches"]], [4, 24])
-        if REFERENCE.exists():
-            self.assertIn(REFERENCE, REFERENCES)
-            with gzip.open(REFERENCE, "rt") as file:
-                published = json.load(file)
-            with gzip.open(DISPATCHES, "rt") as file:
-                self.assertEqual(build(csv.DictReader(file)), published["series"])
-            self.assertEqual(sha256(OBJECT.read_bytes()).hexdigest(), published["object_sha256"])
-            self.assertEqual(sha256(DISPATCHES.read_bytes()).hexdigest(), published["raw_input"]["sha256"])
-        else:
-            # The planner can be exercised locally before collecting any hardware traces.
-            ref["series"].extend(series)
+        self.assertIn(REFERENCE, REFERENCES)
+        with gzip.open(REFERENCE, "rt") as file:
+            published = json.load(file)
+        with gzip.open(DISPATCHES, "rt") as file:
+            self.assertEqual(build(csv.DictReader(file)), published["series"])
+        self.assertEqual(sha256(OBJECT.read_bytes()).hexdigest(), published["object_sha256"])
+        self.assertEqual(sha256(DISPATCHES.read_bytes()).hexdigest(), published["raw_input"]["sha256"])
         planned = []
         legacy = 0
         for batch in matrix_batches(matrix_jobs(ref, None)):

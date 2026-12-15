@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
-points across 1,276 jobs in five matrices.
+The default v1.2 plan covers 61,920 configurations and 929,258 dispatch
+points across 1,348 jobs in six matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Micro | 32 | 12,697 | 54,716 | 60,348 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -1049,8 +1049,7 @@ python3 build_block_handoff_reference.py "$COLLECTION" \
 
 The importer requires the embedded timed object's SHA-256, matching
 clock caps on all eight XCDs, and seven ordered trace pairs per case.
-Only register `mi300x-xcd-block-handoff.json.gz` at the end of the v1.2
-sources in workflow.py together with the generated dispatch archive.
+The v1.2 baseline includes `mi300x-xcd-block-handoff.json.gz`.
 The 156 original cases remain separate. Verify the unfiltered release
 matrix and both reference formats with
 

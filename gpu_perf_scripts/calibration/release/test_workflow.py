@@ -392,8 +392,8 @@ class ReferenceTest(unittest.TestCase):
     def test_default_report_covers_all_five_tiers_in_two_groups(self):
         rows = read_reference(REFERENCES)["series"]
         self.assertEqual(Counter(row["kind"] for row in rows),
-                         {"micro": 12625, "full": 206, "library": 121, "dsl": 216})
-        for group, expected in (("micro", (32, 12625, 53132, 57180)), ("full", (62, 543, 7204, 868910))):
+                         {"micro": 12697, "full": 206, "library": 121, "dsl": 216})
+        for group, expected in (("micro", (32, 12697, 54716, 60348)), ("full", (62, 543, 7204, 868910))):
             selected = [row for row in rows if report_group(row) == group]
             benchmarks = {row["benchmark"] for row in selected}
             cases = [case for row in selected for case in row["cases"]]

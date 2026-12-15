@@ -99,7 +99,8 @@ BASELINE_SOURCES = {
        "mi300x-rocsparse.json.gz",
        "mi300x-rocprim.json.gz",
        "mi300x-tier4.json.gz",
-       "mi300x-tier5.json.gz"),
+       "mi300x-tier5.json.gz",
+       "mi300x-xcd-block-handoff.json.gz"),
 }
 
 
