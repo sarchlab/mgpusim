@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
-points across 1,276 jobs in five matrices.
+The default v1.2 plan covers 60,600 configurations and 926,354 dispatch
+points across 1,278 jobs in five matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Micro | 32 | 12,757 | 53,396 | 57,444 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -469,6 +469,41 @@ cd gpu_perf_scripts/calibration/release
 python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300x-strided-access.json.gz \
   --buffer-timings mi300x-strided-access-buffer.csv \
   --buffer-archive-sha256 159a1114ff239f0b1dd3a94c63a33d1a7be0292679f4ac05855c93e92667b066
+```
+
+### Strided read and write page sweep
+
+The default release includes 69 read series and 63 write series with
+`sweep=page`. Each series times 64 and 512 operations per lane. The
+264 dispatch configurations come from a separate GPU Benchmarks plan,
+so the byte and cache-line grids retain their previous combinations.
+The timed loop waits after each global dword load or store. The wave
+pitch is `round_up(63 * lane_stride_bytes + 4, 128)`. The input or
+output array starts on a 2 MiB boundary. In the multi-workgroup reads,
+all groups share the input and have independent outputs. The recorded
+`pages_2mib` counts distinct 2 MiB virtual regions touched by that array.
+It does not identify physical page sizes or count TLB misses.
+
+Collect with GPU Benchmarks at `95fec4636d1a2d5555f38bfb7d1dd59befaab676`
+from its repository root on MI300X.
+
+```sh
+make -C tier1/strided_read/hip PLATFORM=rocm
+make -C tier1/strided_write/hip PLATFORM=rocm
+python3 scripts/collect_strided_page.py --plan > page-plan.json
+python3 scripts/collect_strided_page.py --gpu 0 --output page-results
+```
+
+From this directory, export matching simulator arguments or rebuild the
+release reference. The builder checks the plan, code object hashes, clock
+limits and launch geometry. It saves all seven verified, vector-add-warmed
+rocprofv3 kernel durations per configuration and compares the simulator
+against their median. It also records hashes of the original metadata,
+sample CSV and clock log.
+
+```sh
+python3 build_strided_page_reference.py --plan /path/to/page-plan.json page-cases.json
+python3 build_strided_page_reference.py /path/to/page-results mi300x-strided-page.json.gz
 ```
 
 ### Individual strided-access dispatches

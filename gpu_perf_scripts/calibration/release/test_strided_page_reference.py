@@ -1,8 +1,13 @@
 """Check the page grid and release coverage independently of the collector."""
+import copy
+import gzip
 from itertools import product
+import json
+from pathlib import Path
 import unittest
 
 import build_strided_page_reference as page
+from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference, series_ids
 
 
 def expected():
@@ -48,6 +53,32 @@ class PageReferenceTest(unittest.TestCase):
                 page.add_measurements(plan, cases, [*valid[:-1], dict(valid[-1], **invalid)])
         with self.assertRaisesRegex(ValueError, "Missing measurements"):
             page.add_measurements(plan, cases, valid[:-1])
+
+    def test_default_plan(self):
+        path = Path(__file__).with_name("mi300x-strided-page.json.gz")
+        with gzip.open(path, "rt") as stream:
+            baseline = json.load(stream)
+        page.check_objects(baseline["provenance"]["sha256"])
+        wanted = page.simulation_plan(list(expected()))
+        reference = read_reference(REFERENCES)
+        jobs = [job for batch in matrix_batches(matrix_jobs(reference, None)) for job in batch["jobs"]]
+        selected = [reference["series"][n] for job in jobs for n in series_ids(job["series"])]
+        rows = [s for s in selected if s["benchmark"] in page.KERNELS and s["parameters"].get("sweep") == "page"]
+        self.assertEqual(len(rows), 132)
+        actual = copy.deepcopy(sorted(rows, key=lambda r: r["cases"][0]["case"]))
+        for row in actual:
+            fixed = row["parameters"]
+            threads = fixed["num_waves"] * 64
+            grid = fixed.get("num_blocks", 1) * threads
+            for case in row["cases"]:
+                self.assertEqual(case.pop("repetitions"), 7)
+                timings = case.pop("measured_ns")
+                self.assertEqual(len(timings), 7)
+                self.assertGreater(min(timings), 0)
+                self.assertEqual(case.pop("launches"), [
+                    [page.KERNELS[row["benchmark"]], grid, 1, 1, threads, 1, 1, sorted(timings)[3]]
+                ])
+        self.assertEqual(actual, wanted)
 
 
 if __name__ == "__main__":
