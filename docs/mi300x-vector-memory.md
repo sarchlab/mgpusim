@@ -10,6 +10,14 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    coalesce within the four lane groups `i, i+4, i+8, i+12` of that slice.
    MI300X issues those groups in descending order of `i`, starting at 3
    (`DescendingGroups`).
+   For an ordinary temporal dword load, a line can still contain a contiguous
+   run within that slice. When all its active lanes request complete dwords
+   with a common value of `lineOffset - 4 * lane`, the last group touching
+   that line sends one request for the run. For example, two eight-lane
+   rows in separate lines need two requests in one TA batch. Groups with
+   no remaining requests do not enter TA. Sharing is local to one slice
+   of one instruction. Stores, SC1 and non-temporal accesses retain their
+   original groups.
    A load or store of two to four dwords per lane does neither. It issues its
    lanes four at a time, lanes `4i` to `4i+3`, also when they are contiguous:
    16 batches for a full wave (see [Wide accesses](#wide-accesses)).
@@ -299,6 +307,36 @@ differ. The copy-to-application boundary is a cold-start hypothesis based on
 the short dispatch durations. Profiler runs can themselves change translation
 state, so these counters cannot show whether a normal dispatch flushes
 every TLB.
+
+### Dword read runs
+
+Within an interleaved slice, the TA can collect a row of adjacent dwords
+even when the next row starts in a different line. Each collected line
+uses one CU and ROB member and reaches the address translator once.
+The translator still arbitrates the remaining lines by bank and combines
+translations by region. The return path still serves every requested
+word, and TD writes every destination. Fragmented values crossing a line
+keep both requests and their partial-value assembly.
+
+This model is motivated by the 8-by-8 work-group cross section of 3DConv.
+For a 64-cubed input, the MI300X counter `TCP_TOTAL_CACHE_ACCESSES`
+reports 399,776 accesses, including writes. The simulator previously
+issued 1,351,104 reads and 120,032 writes. Collecting runs reduces reads
+to 369,024 and leaves the write count unchanged. A read counted here
+includes a resident hit, an allocating miss or a merge with an outstanding
+miss. Neither the counter nor a distinct-line count establishes where
+hardware combines the requests. The 3DConv measurements did not include
+vector L1 TLB counters.
+
+Temporal global Strided Read checks the boundary of the rule. A four-byte
+stride already takes the contiguous path. At other constant strides two
+lanes in one line have different values of `lineOffset - 4 * lane`.
+The new rule therefore preserves the interleaved groups. These controls
+also expose remaining timing errors. With four waves and a 128-byte
+stride, TA busy time is 64.0 cycles per wave per round on both MI300X
+and the model. The address stall portion is 34.8 cycles on MI300X and
+48.0 in the model. These slopes subtract the one-round count from the
+512-round count and divide by 511 and the wave count.
 
 ### Wide accesses
 
