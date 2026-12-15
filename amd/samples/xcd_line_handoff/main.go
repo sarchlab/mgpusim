@@ -12,10 +12,14 @@ import (
 
 func main() {
 	var p xcdlinehandoff.Parameters
-	flag.IntVar(&p.PayloadKiB, "payload-kib", 512, "One of the 13 hardware manifest sizes in KiB (512 through 393216).")
+	flag.IntVar(&p.PayloadKiB, "payload-kib", 512, "Manifest payload in KiB. Block handoff starts at 2048.")
 	flag.IntVar(&p.WritersPerLine, "writers-per-line", 1, "Producer work-groups per 128-byte line (1, 2, or 4).")
 	flag.StringVar(&p.ConsumerBuffer, "consumer-buffer", "same", "Target: producer (same) or control (other).")
-	flag.StringVar(&p.ConsumerOp, "consumer-op", "read", "Consumer operation: read or read_write (add one in place).")
+	flag.StringVar(&p.ConsumerOp, "consumer-op", "read", "Consumer operation: read, read_write, or write (block only).")
+	flag.StringVar(&p.Pattern, "pattern", "line_handoff", "line_handoff or block_handoff.")
+	flag.StringVar(&p.ProducerOp, "producer-op", "write", "write or read_write (block only).")
+	flag.IntVar(&p.BytesPerWave, "bytes-per-wave", 4096, "Block chunk size in bytes (4096 or 8192).")
+	flag.IntVar(&p.Rotation, "rotation", 0, "Consumer rotation in chunks (0, 1, 2, 4, 8).")
 	flag.Parse()
 	if err := p.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

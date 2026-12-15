@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 62,193 configurations and 927,947 dispatch
-points across 1,428 jobs in six matrices.
+The default v1.2 plan covers 63,777 configurations and 931,115 dispatch
+points across 1,500 jobs in six matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 34 | 13,288 | 54,989 | 59,037 |
+| Micro | 34 | 13,360 | 56,573 | 62,205 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -407,7 +407,7 @@ python3 build_wide_memory_reference.py \
 
 ### Cross-XCD line handoff
 
-`xcd_line_handoff` runs 512 work-groups of 64 threads per dispatch. The
+`xcd_line_handoff` in its default line pattern runs 512 work-groups of 64 threads per dispatch. The
 producer distributes each 128-byte line across one, two, or four work-groups.
 The consumer selects either the producer allocation or a second allocation with
 identical contents. With `-consumer-op=read` (the default) it reads the selected
@@ -1115,3 +1115,32 @@ observations, progress, finish times and state stay unchanged. The tool
 rejects unknown benchmarks or unexpected layouts and skips an already
 split report. Neither release CI nor merging the tool applies the repair.
 The underlying hardware references still differ between releases.
+
+
+### Rotated block handoff collection
+
+The `block_handoff` pattern of `xcd_line_handoff` launches one wave64 per
+4 or 8 KiB chunk. The consumer visits chunk (workgroup + rotation) modulo
+the block count. The 22 sizes and 72 combinations of operations, buffer,
+rotation and chunk size yield 1,584 cases and 3,168 per-kernel medians.
+The separate placement diagnostic tests whether a chunk changed physical
+XCD in that run. A rotation alone cannot establish a physical handoff.
+
+Use GPU Benchmarks' `scripts/collect_block_handoff.py` without
+`--diagnostic` to obtain dispatches.csv, metadata.json and clocks.jsonl in
+one directory. After a complete collection, run from this directory
+
+```sh
+python3 build_block_handoff_reference.py "$COLLECTION" \
+  --benchmark-revision "$GPU_BENCHMARKS_COMMIT" --rocm-version "$ROCM_VERSION"
+```
+
+The importer requires the embedded timed object's SHA-256, matching
+clock caps on all eight XCDs, and seven ordered trace pairs per case.
+The v1.2 baseline includes `mi300x-xcd-block-handoff.json.gz`.
+The 156 original cases remain separate. Verify the unfiltered release
+matrix and both reference formats with
+
+```sh
+python3 -m unittest test_xcd_line_handoff_reference test_block_handoff_reference
+```
