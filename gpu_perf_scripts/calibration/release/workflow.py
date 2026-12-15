@@ -102,7 +102,8 @@ BASELINE_SOURCES = {
        "mi300x-tier5.json.gz",
        "mi300x-strided-page.json.gz",
        "mi300x-atomic-operations.json.gz",
-       "mi300x-instruction-sequence.json.gz"),
+       "mi300x-instruction-sequence.json.gz",
+       "mi300x-xcd-block-handoff.json.gz"),
 }
 
 

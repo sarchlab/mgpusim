@@ -176,6 +176,30 @@ cmp measured.hsaco.normalized xcd_line_handoff.hsaco.normalized
 echo '38bc6f9dffe22196199ade669f50ea0c295def4148fdfc8618131ec369ae89fb  measured.hsaco.normalized' | sha256sum -c -
 ```
 
+### Rotated XCD block handoff
+
+The block pattern embeds the timed object built for MI300X, including two
+producer symbols and three consumer symbols. The legacy line object stays
+unchanged. Use the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/a9df3fcfa49363a01d1e0a0e1c4271f4847f0bf1/tier1/xcd_line_handoff/hip)
+with AMD Clang and AMD LLD 24.0.0 at revision
+`bdc35841c97ff51400273b91d7bc05c96e19c2d9`.
+
+```sh
+cd "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip"
+make -B PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 all check-isa
+echo '3014efe39a23be3c6c32849f2ca1468c881524d23f7c957b9c0dbec9d39da573  xcd_block_handoff.hsaco' | sha256sum -c -
+```
+
+Only `xcd_block_handoff.hsaco` belongs in the simulator. The diagnostic
+object reads hardware XCD IDs and is never timed. Run a small verified
+case from the simulator repository with
+
+```sh
+go run ./amd/samples/xcd_line_handoff -arch=cdna3 -gpu=mi300x -timing -verify \
+  -pattern=block_handoff -payload-kib=2048 -bytes-per-wave=8192 -rotation=8 \
+  -producer-op=read_write -consumer-op=read_write -consumer-buffer=same
+```
+
 ### H2D overwrite
 
 Both probes execute `global_memory_read`. The setup kernel `h2d_prepare`
