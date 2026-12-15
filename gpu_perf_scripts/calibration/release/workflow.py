@@ -278,13 +278,14 @@ def simulated_launches(path, *, recover=False):
         ).fetchall()
 
 
-def run_case(binary, case, directory, remaining):
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
             process = subprocess.run(
                 [str(binary), *COMMON, *case["args"]],
                 cwd=directory,
+                env=env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 timeout=remaining,
@@ -295,7 +296,7 @@ def run_case(binary, case, directory, remaining):
                 "status": "timeout",
                 "reason": "Series budget expired during this configuration.",
             }
-            if "-flush-kernel-dispatches" in case["args"]:
+            if recover_prefix and "-flush-kernel-dispatches" in case["args"]:
                 try:
                     result["launches"] = simulated_launches(directory / "timing.sqlite3", recover=True)
                 except sqlite3.Error:

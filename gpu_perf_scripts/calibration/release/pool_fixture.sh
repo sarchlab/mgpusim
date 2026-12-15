@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run from the worker-local cache for this sample. Write only environment
+# entries to the private file consumed by pool_worker.py.
+set -euo pipefail
+SAMPLE=$1
+export GITHUB_ENV="$PWD/env"
+scripts="$GITHUB_WORKSPACE/gpu_perf_scripts/calibration/release"
+
+if [[ "$SAMPLE" == hipblaslt_gemm ]]; then
+  curl -fsSL --retry 3 -o kernels.tar \
+    https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/hipblaslt-10.2-gfx942.tar
+  echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | sha256sum --check
+  mkdir bundled
+  tar -xf kernels.tar -C bundled
+  python -m pip install zstandard==0.23.0
+  python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
+  echo "HIPBLASLT_CATALOG=$PWD/gfx942" >> "$GITHUB_ENV"
+  rm -r kernels.tar bundled
+elif [[ "$SAMPLE" == aiter_* ]]; then
+  operation="${SAMPLE#aiter_}"
+  catalog="$GITHUB_WORKSPACE/amd/benchmarks/aiter/$operation/kernels.json"
+  digest=$(jq -er .sha256 "$catalog")
+  image="$PWD/$SAMPLE.hsaco"
+  url=$(jq -r '.upstream // empty' "$catalog")
+  if [ -z "$url" ]; then
+    asset="${SAMPLE//_/-}-gfx942-${digest:0:12}.hsaco"
+    url="https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
+  fi
+  curl -fsSL --retry 3 -o "$image" "$url"
+  echo "$digest  $image" | sha256sum --check
+  echo "${SAMPLE^^}_HSACO=$image" >> "$GITHUB_ENV"
+elif [[ "$SAMPLE" == tier5 ]]; then
+  if [[ ! -e env ]]; then
+    export RUNNER_TEMP=$PWD GITHUB_OUTPUT=$PWD/version
+    python "$scripts/prepare_tier5.py" "$2"
+    revision=$(sed -n 's/^revision=//p' version)
+    git init -q source
+    git -C source remote add origin https://github.com/sarchlab/gpu_benchmarks.git
+    git -C source sparse-checkout set tier5
+    git -C source fetch --depth=1 --filter=blob:none origin "$revision"
+    git -C source checkout --detach "$revision"
+    python -m venv weights
+    weights/bin/python -m pip install -r source/tier5/llama_common/requirements.txt
+    rm tier5-10.2-gfx942.tar.gz
+  fi
+  weights/bin/python source/tier5/llama_common/weights.py --bundle "$PWD/gfx942" --ids "$3"
+else
+  RUNNER_TEMP=$PWD python "$scripts/prepare_gfx942.py" "$SAMPLE"
+  rm "$SAMPLE-10.2-gfx942.tar.gz"
+fi
