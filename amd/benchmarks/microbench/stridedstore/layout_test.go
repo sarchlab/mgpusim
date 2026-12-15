@@ -74,3 +74,21 @@ func TestReadbackContinuation(t *testing.T) {
 		t.Fatalf("restored continuation: %+v", state)
 	}
 }
+
+func TestPageLayout(t *testing.T) {
+	p := Parameters{NumWaves: 4, LaneStrideBytes: 524288 + 128, WritesPerLane: 64,
+		WaveLayout: "private", CachePolicy: "T", Sweep: "page"}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.pitch() != 63*p.LaneStrideBytes+128 {
+		t.Fatal("unexpected page wave pitch")
+	}
+	if err := p.verifyWords(p.pitch()-4, []uint32{fillWord, 63, fillWord}); err != nil {
+		t.Fatal(err)
+	}
+	p.WaveLayout = "shared"
+	if p.Validate() == nil {
+		t.Fatal("accepted shared page sweep")
+	}
+}

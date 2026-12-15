@@ -392,8 +392,8 @@ class ReferenceTest(unittest.TestCase):
     def test_default_report_covers_all_five_tiers_in_two_groups(self):
         rows = read_reference(REFERENCES)["series"]
         self.assertEqual(Counter(row["kind"] for row in rows),
-                         {"micro": 12625, "full": 206, "library": 121, "dsl": 216})
-        for group, expected in (("micro", (32, 12625, 53132, 57180)), ("full", (62, 543, 7204, 868910))):
+                         {"micro": 12757, "full": 206, "library": 121, "dsl": 216})
+        for group, expected in (("micro", (32, 12757, 53396, 57444)), ("full", (62, 543, 7204, 868910))):
             selected = [row for row in rows if report_group(row) == group]
             benchmarks = {row["benchmark"] for row in selected}
             cases = [case for row in selected for case in row["cases"]]
@@ -872,12 +872,12 @@ class RunTest(unittest.TestCase):
     def test_single_series_upload_uses_parameters_from_other_collections(self):
         reference = read_reference(REFERENCES)
         # Sweep one series per parameter shape in isolation, including all
-        # historical empty-kernel variants and both strided-read grids.
+        # historical empty-kernel variants and all strided-read grids.
         examples = {}
         for i, series in enumerate(reference["series"]):
             if series["benchmark"] in ("empty_kernel", "strided_read"):
                 examples.setdefault((series["benchmark"], frozenset(series["parameters"])), i)
-        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 4, "strided_read": 2})
+        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 4, "strided_read": 3})
         for i in examples.values():
             series = reference["series"][i]
             fixed = series["parameters"].copy()
