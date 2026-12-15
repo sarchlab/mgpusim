@@ -85,7 +85,7 @@ func (rp *ResourcePool) Reset() {
 
 func (rp *ResourcePool) Reserve(unit ExecUnitKind) bool {
 	switch unit {
-	case UnitNone:
+	case UnitNone, UnitShuffle: // the shuffle unit is limited by its issue interval only
 		return true
 	case UnitInt:
 		if rp.IntUnitsAvailable <= 0 {
@@ -125,7 +125,7 @@ func (rp *ResourcePool) Reserve(unit ExecUnitKind) bool {
 
 func (rp *ResourcePool) Release(unit ExecUnitKind) {
 	switch unit {
-	case UnitNone:
+	case UnitNone, UnitShuffle:
 		return
 	case UnitInt:
 		if rp.IntUnitsAvailable < rp.IntUnitCapacity {

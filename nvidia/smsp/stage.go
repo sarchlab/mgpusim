@@ -29,6 +29,7 @@ const (
 	UnitTensor
 	UnitLdSt
 	UnitSpecial
+	UnitShuffle
 )
 
 // String returns a human-readable name for ExecUnitKind.
@@ -48,6 +49,8 @@ func (u ExecUnitKind) String() string {
 		return "UnitLdSt"
 	case UnitSpecial:
 		return "UnitSpecial"
+	case UnitShuffle:
+		return "UnitShuffle"
 	default:
 		return fmt.Sprintf("ExecUnitKind(%d)", int(u))
 	}
@@ -318,8 +321,8 @@ func familyPipelineStages(uc string) (InstructionPipelineTemplate, bool) {
 	}
 
 	switch {
-	case has("SHFL"): // warp shuffles: not modeled yet, keep the default
-		return InstructionPipelineTemplate{}, false
+	case has("SHFL"):
+		return alu(uc, UnitShuffle, ShuffleLatency), true
 	case trace.IsSharedMemOpcode(uc):
 		return smem(uc), true
 	case has("LDL", "STL"):
@@ -379,6 +382,8 @@ func IssueInterval(op string) int {
 	switch {
 	case strings.HasPrefix(uc, "HFMA2.MMA"):
 		return 1
+	case strings.HasPrefix(uc, "SHFL"):
+		return ShuffleIssueInterval
 	case strings.HasPrefix(uc, "DFMA"), strings.HasPrefix(uc, "DADD"),
 		strings.HasPrefix(uc, "DMUL"), strings.HasPrefix(uc, "IMAD"),
 		strings.HasPrefix(uc, "HFMA2"), strings.HasPrefix(uc, "HADD2"),
@@ -387,6 +392,17 @@ func IssueInterval(op string) int {
 	}
 	return 1
 }
+
+// ShuffleLatency is the execute latency of a warp shuffle (SHFL). Calibrated
+// on H100 PCIe with tier1 warp_shuffle (8 warps, a dependent shfl_xor chain):
+// the hardware adds 23.7 cycles per shuffle, a synthetic chain of this shape
+// gives 23.0.
+const ShuffleLatency = 22
+
+// ShuffleIssueInterval: an SM shuffles 32 lanes per cycle (CUDA programming
+// guide, compute capability 9.0), one warp instruction per cycle per SM, so
+// one per 4 cycles per SMSP.
+const ShuffleIssueInterval = 4
 
 func branch(op string, cycles int) InstructionPipelineTemplate {
 	return InstructionPipelineTemplate{Opcode: op, Stages: []StageDef{
