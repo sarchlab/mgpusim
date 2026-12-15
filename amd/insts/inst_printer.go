@@ -179,7 +179,11 @@ func (p *InstPrinter) BranchTargetAnnotation(i *Inst) string {
 
 func (p *InstPrinter) waitcntOperandString(i *Inst) string {
 	operandStr := ""
-	if i.VMCNT != 15 {
+	maxVM := 15
+	if i.cdna3Wait {
+		maxVM = 63
+	}
+	if i.VMCNT != maxVM {
 		operandStr += fmt.Sprintf(" vmcnt(%d)", i.VMCNT)
 	}
 
