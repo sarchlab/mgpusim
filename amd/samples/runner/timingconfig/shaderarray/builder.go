@@ -25,6 +25,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // Port buffer sizes. The CU port sizes mirror the v4 CU builder; the other
@@ -56,6 +57,7 @@ type ShaderArray struct {
 	L1VCaches     []*writethroughcache.Comp
 	TextureCaches []*vectorcache.Comp
 	L1VTLBs       []*tlb.Comp
+	VectorTLBs    []*vectortlb.Comp
 
 	L1SROB   *rob.Comp
 	L1SAT    *addresstranslator.Comp
@@ -93,6 +95,16 @@ func (sa *ShaderArray) VectorCachePorts(i int) (top, bottom, control messaging.P
 	return p.Top, p.Bottom, p.Control
 }
 
+// VectorTLBPorts returns the selected vector TLB's Top, Bottom and Control ports.
+func (sa *ShaderArray) VectorTLBPorts(i int) (top, bottom, control messaging.Port) {
+	if len(sa.VectorTLBs) > 0 {
+		p := sa.VectorTLBs[i].Ports
+		return p.Top, p.Bottom, p.Control
+	}
+	p := sa.L1VTLBs[i].Ports
+	return p.Top, p.Bottom, p.Control
+}
+
 // Builder builds a shader array.
 type Builder struct {
 	coherentScalar messaging.RemotePort
@@ -115,7 +127,8 @@ type Builder struct {
 	cuMemPipelineBufferSize   int
 	l1vSetIndexing            cache.SetIndexing
 	l1vNumWays                int
-	l1vTLB                    tlb.Spec
+	l1vTLBSets, l1vTLBWays    int
+	vectorTLB                 *vectortlb.Spec
 	l1vCacheSize              uint64
 	l1vBankLatency            int
 	l1vReadSlots, l1vMSHRs    int
@@ -165,7 +178,8 @@ func MakeBuilder() Builder {
 		l1vNumWays:              4,
 		l1vReadSlots:            128,
 		l1vMSHRs:                128,
-		l1vTLB:                  tlbSpec(4, 64, 64, 32, 2),
+		l1vTLBSets:              4,
+		l1vTLBWays:              64,
 		l1iCacheSize:            32 * mem.KB,
 		l1iNumWays:              4,
 		log2PageSize:            12,
@@ -298,33 +312,19 @@ func (b Builder) WithCUMemPipelineBufferSize(n int) Builder {
 	return b
 }
 
-// WithL1VTLBGeometry sets the number of sets and ways in each vector L1 TLB.
+// WithVectorTLB selects an ordered vector TLB in place of the generic one.
+// The shader array supplies frequency, page size and downstream routing.
+func (b Builder) WithVectorTLB(spec vectortlb.Spec) Builder {
+	b.vectorTLB = &spec
+	return b
+}
+
+// WithL1VTLBGeometry sets the number of sets and ways in the generic vector L1 TLB.
 func (b Builder) WithL1VTLBGeometry(sets, ways int) Builder {
 	if sets < 1 || ways < 1 {
 		panic("invalid vector L1 TLB geometry")
 	}
-	b.l1vTLB.NumSets, b.l1vTLB.NumWays = sets, ways
-	return b
-}
-
-// WithL1VTLBMissHandling configures the outstanding page limit and whether
-// a repeated lookup waits at the head of the queue for its page to return.
-func (b Builder) WithL1VTLBMissHandling(entries int, stallOnMSHRHit bool) Builder {
-	if entries < 1 {
-		panic("invalid vector L1 TLB MSHR count")
-	}
-	b.l1vTLB.NumMSHREntries = entries
-	b.l1vTLB.StallOnMSHRHit = stallOnMSHRHit
-	return b
-}
-
-// WithL1VTLBLookup sets the vector TLB lookup width, miss spacing,
-// stalled-page replay delay and time of allocation.
-func (b Builder) WithL1VTLBLookup(width, interval, replay int, allocateOnMiss bool) Builder {
-	b.l1vTLB.LookupWidth = width
-	b.l1vTLB.MissIssueInterval = interval
-	b.l1vTLB.ReplayLatency = replay
-	b.l1vTLB.AllocateOnMiss = allocateOnMiss
+	b.l1vTLBSets, b.l1vTLBWays = sets, ways
 	return b
 }
 
@@ -560,7 +560,7 @@ func (b *Builder) connectVectorMem() {
 		cuComp := b.sa.CUs[i]
 		robTop, robBottom := b.vectorROBPorts(i)
 		atTop, atBottom, atTranslation := b.vectorATPorts(i)
-		tlbComp := b.sa.L1VTLBs[i]
+		tlbTop, _, _ := b.sa.VectorTLBPorts(i)
 		l1v, _, _ := b.sa.VectorCachePorts(i)
 
 		vectorPort := cuComp.Ports.VectorMem
@@ -576,7 +576,7 @@ func (b *Builder) connectVectorMem() {
 			robBottom, atTop)
 
 		b.connectWithDirectConnection(
-			atTranslation, tlbComp.Ports.Top)
+			atTranslation, tlbTop)
 
 		b.connectWithDirectConnection(
 			l1v, atBottom)
@@ -858,6 +858,7 @@ func (b *Builder) l1vStoreBankLatency() int {
 func (b *Builder) buildL1VAddressTranslators() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VAddrTrans[%d]", b.name, i)
+		tlbTop, _, _ := b.sa.VectorTLBPorts(i)
 		if b.texture != (cu.TextureSpec{}) {
 			spec := vectorat.DefaultSpec()
 			spec.Freq, spec.DeviceID = b.freq, b.gpuID
@@ -874,7 +875,7 @@ func (b *Builder) buildL1VAddressTranslators() {
 			spec.ReadBanks = b.texture.L1ReadBanks
 			spec.ReadReplayCycles = b.texture.L1ReadReplayCycles
 			spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.TextureCaches[i].Ports.Top.AsRemote()}}
-			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}}
+			spec.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{tlbTop.AsRemote()}}
 			at := modeling.MakeBuilder[*vectorat.Comp](spec).WithSimulation(b.simulation).Build(name)
 			b.buildPort(at, "Top", 1)
 			b.buildPort(at, "Bottom", spec.Width)
@@ -888,21 +889,22 @@ func (b *Builder) buildL1VAddressTranslators() {
 		}
 		at := b.buildAT(name, 32,
 			&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VCaches[i].Ports.Top.AsRemote()}},
-			&mem.AddressMapper{Destinations: []messaging.RemotePort{b.sa.L1VTLBs[i].Ports.Top.AsRemote()}})
+			&mem.AddressMapper{Destinations: []messaging.RemotePort{tlbTop.AsRemote()}})
 		b.sa.L1VATs = append(b.sa.L1VATs, at)
 	}
 }
 
-func tlbSpec(sets, ways, entries, width, latency int) tlb.Spec {
+func (b *Builder) buildTLB(
+	name string,
+	numSets, numWays, numMSHREntry, numReqPerCycle, latency int,
+) *tlb.Comp {
 	spec := tlb.DefaultSpec()
-	spec.NumSets, spec.NumWays = sets, ways
-	spec.NumMSHREntries, spec.NumReqPerCycle = entries, width
-	spec.Latency = latency
-	return spec
-}
-
-func (b *Builder) buildTLB(name string, spec tlb.Spec) *tlb.Comp {
 	spec.Freq = b.freq
+	spec.NumSets = numSets
+	spec.NumWays = numWays
+	spec.NumMSHREntries = numMSHREntry
+	spec.NumReqPerCycle = numReqPerCycle
+	spec.Latency = latency
 	spec.Log2PageSize = b.log2PageSize
 	spec.Bottom = *b.l1TLBAddressMapper
 
@@ -911,8 +913,8 @@ func (b *Builder) buildTLB(name string, spec tlb.Spec) *tlb.Comp {
 
 	// v4 TLB data ports were NumReqPerCycle deep; the control port was 1
 	// deep.
-	b.buildPort(tlbComp, "Top", spec.NumReqPerCycle)
-	b.buildPort(tlbComp, "Bottom", spec.NumReqPerCycle)
+	b.buildPort(tlbComp, "Top", numReqPerCycle)
+	b.buildPort(tlbComp, "Bottom", numReqPerCycle)
 	b.buildPort(tlbComp, "Control", ctrlPortBufSize)
 
 	return tlbComp
@@ -921,7 +923,17 @@ func (b *Builder) buildTLB(name string, spec tlb.Spec) *tlb.Comp {
 func (b *Builder) buildL1VTLBs() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VTLB[%d]", b.name, i)
-		tlbComp := b.buildTLB(name, b.l1vTLB)
+		if b.vectorTLB != nil {
+			spec := *b.vectorTLB
+			spec.Freq, spec.Log2PageSize, spec.Bottom = b.freq, b.log2PageSize, *b.l1TLBAddressMapper
+			comp := modeling.MakeBuilder[*vectortlb.Comp](spec).WithSimulation(b.simulation).Build(name)
+			b.buildPort(comp, "Top", spec.NumReqPerCycle)
+			b.buildPort(comp, "Bottom", spec.NumReqPerCycle)
+			b.buildPort(comp, "Control", ctrlPortBufSize)
+			b.sa.VectorTLBs = append(b.sa.VectorTLBs, comp)
+			continue
+		}
+		tlbComp := b.buildTLB(name, b.l1vTLBSets, b.l1vTLBWays, 64, 32, 2)
 		b.sa.L1VTLBs = append(b.sa.L1VTLBs, tlbComp)
 	}
 }
@@ -1040,7 +1052,7 @@ func (b *Builder) buildL1SAddressTranslator() {
 
 func (b *Builder) buildL1STLB() {
 	name := fmt.Sprintf("%s.L1STLB", b.name)
-	b.sa.L1STLB = b.buildTLB(name, tlbSpec(1, 64, 64, 32, 4))
+	b.sa.L1STLB = b.buildTLB(name, 1, 64, 64, 32, 4)
 }
 
 func (b *Builder) buildL1SCache() {
@@ -1081,7 +1093,7 @@ func (b *Builder) buildL1IAddressTranslator() {
 
 func (b *Builder) buildL1ITLB() {
 	name := fmt.Sprintf("%s.L1ITLB", b.name)
-	b.sa.L1ITLB = b.buildTLB(name, tlbSpec(1, 64, 4, 4, 4))
+	b.sa.L1ITLB = b.buildTLB(name, 1, 64, 4, 4, 4)
 }
 
 func (b *Builder) buildL1ICache() {

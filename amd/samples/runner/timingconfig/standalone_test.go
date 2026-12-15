@@ -41,6 +41,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // standaloneGPU is one GPU that a caller assembles itself with the exported
@@ -300,30 +301,31 @@ func checkVectorCacheTypes(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
 	t.Helper()
-	sets, ways, entries := 4, 64, 64
-	if mi300x {
-		sets, ways, entries = 1, 32, 24
-	}
+	var units, vectors int
 	for _, component := range p.sim.Components() {
-		v, ok := component.(*tlb.Comp)
-		if !ok {
-			continue
-		}
-		vector := strings.Contains(v.Name(), ".L1VTLB[")
-		if v.Spec.StallOnMSHRHit != (mi300x && vector) {
-			t.Fatalf("%s: unexpected pending-page policy", v.Name())
-		}
-		if mi300x && vector {
-			if v.Spec.LookupWidth != 1 || v.Spec.MissIssueInterval != 5 || v.Spec.ReplayLatency != 8 || !v.Spec.AllocateOnMiss {
-				t.Fatalf("%s: unexpected vector TLB service policy", v.Name())
+		switch v := component.(type) {
+		case *cu.Comp:
+			units++
+		case *vectortlb.Comp:
+			s := v.Spec
+			if !mi300x || !strings.Contains(v.Name(), ".L1VTLB[") ||
+				s.NumSets != 1 || s.NumWays != 32 || s.NumMSHREntries != 24 ||
+				s.NumReqPerCycle != 32 || s.Latency != 2 || s.LookupWidth != 1 || s.MissIssueInterval != 5 || s.ReplayLatency != 8 {
+				t.Fatalf("%s: unexpected ordered vector TLB: %+v", v.Name(), s)
 			}
-		} else if v.Spec.LookupWidth != 0 || v.Spec.ReplayLatency != 0 ||
-			v.Spec.MissIssueInterval != 0 || v.Spec.AllocateOnMiss {
-			t.Fatalf("%s: changed non-MI300X vector TLB defaults", v.Name())
+			vectors++
+		case *tlb.Comp:
+			if !strings.Contains(v.Name(), ".L1VTLB[") {
+				continue
+			}
+			if mi300x || v.Spec.NumSets != 4 || v.Spec.NumWays != 64 || v.Spec.NumMSHREntries != 64 {
+				t.Fatalf("%s: unexpected generic vector TLB: %+v", v.Name(), v.Spec)
+			}
+			vectors++
 		}
-		if vector && (v.Spec.NumSets != sets || v.Spec.NumWays != ways || v.Spec.NumMSHREntries != entries) {
-			t.Fatalf("%s: want %d sets, %d ways, %d MSHRs, got %+v", v.Name(), sets, ways, entries, v.Spec)
-		}
+	}
+	if units == 0 || vectors != units {
+		t.Fatalf("got %d vector TLBs for %d CUs", vectors, units)
 	}
 }
 

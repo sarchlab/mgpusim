@@ -37,6 +37,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // MI300X hardware configuration constants.
@@ -659,7 +660,8 @@ func (b *Builder) connectL1TLBToL2TLB() {
 
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
-			tlbConn.BindPort(sa.L1VTLBs[i].Ports.Bottom)
+			_, bottom, _ := sa.VectorTLBPorts(i)
+			tlbConn.BindPort(bottom)
 		}
 
 		tlbConn.BindPort(sa.L1STLB.Ports.Bottom)
@@ -714,11 +716,12 @@ func (b *Builder) buildSAs() {
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
-		WithL1VTLBGeometry(1, 32).
-		// Independent pages can overlap. A repeat lookup of a pending page
-		// blocks younger lookups. See docs/mi300x-vector-memory.md.
-		WithL1VTLBMissHandling(24, true).
-		WithL1VTLBLookup(1, 5, 8, true).
+		// Independent pages can overlap. A repeated pending page holds
+		// younger lookups until replay. See docs/mi300x-vector-memory.md.
+		WithVectorTLB(vectortlb.Spec{
+			NumSets: 1, NumWays: 32, NumMSHREntries: 24, NumReqPerCycle: 32,
+			Latency: 2, LookupWidth: 1, MissIssueInterval: 5, ReplayLatency: 8,
+		}).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).

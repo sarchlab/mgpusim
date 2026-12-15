@@ -207,6 +207,14 @@ does not reproduce.
 
 ### Vector TLB misses
 
+MI300X selects `amd/timing/vectortlb` with `WithVectorTLB` for both vector
+address paths. Other GPUs, scalar and instruction L1 TLBs, and the shared
+L2 TLB keep Akita's standard component. The ordered vector TLB uses the
+published Akita translation and memory-control protocols. Its control port
+participates in the command processor's migration and invalidation sequences.
+A checkpoint preserves the outstanding translations, pipeline lanes,
+reservations and replay deadlines.
+
 Each MI300X vector L1 TLB holds 32 translations in one set. It buffers
 requests from the vector address translator and looks up one request per CU
 cycle. Independent misses can overlap, with up to 24 in flight and five

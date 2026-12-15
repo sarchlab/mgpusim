@@ -7,23 +7,23 @@ import (
 	"github.com/onsi/gomega"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/mem/vm/addrtransprotocol"
-	"github.com/sarchlab/akita/v5/mem/vm/tlb"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/messaging/direct"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
-// Exercise Akita's actual TLB replacement path with geometry copied from
+// Exercise the ordered vector TLB replacement path with geometry copied from
 // a built MI300X. This test ticks at a fixed instant to isolate replacement.
 // Disable the pipeline delay and downstream issue interval here. The
 // kernel timing tests exercise both delays on the running GPU clock.
 func TestMI300XVectorTLBResidentBoundary(t *testing.T) {
 	gpu := buildStandaloneGPU(t, "mi300x", 21, false, nil)
 	for _, c := range gpu.sim.Components() {
-		v, ok := c.(*tlb.Comp)
+		v, ok := c.(*vectortlb.Comp)
 		if !ok || !strings.Contains(c.Name(), ".L1VTLB[") {
 			continue
 		}
@@ -46,7 +46,7 @@ func TestMI300XVectorTLBResidentBoundary(t *testing.T) {
 	t.Fatal("missing L1V TLB")
 }
 
-func cyclicVectorTLBMisses(t *testing.T, spec tlb.Spec, ws int) int {
+func cyclicVectorTLBMisses(t *testing.T, spec vectortlb.Spec, ws int) int {
 	t.Helper()
 	g := gomega.NewWithT(t)
 	s := sim.MakeBuilder().Build()
@@ -54,7 +54,7 @@ func cyclicVectorTLBMisses(t *testing.T, spec tlb.Spec, ws int) int {
 	spec.Latency = 0
 	spec.MissIssueInterval = 0
 	spec.Bottom.Destinations = []messaging.RemotePort{"L2.Top"}
-	v := modeling.MakeBuilder[*tlb.Comp](spec).WithSimulation(s).Build("TLB")
+	v := modeling.MakeBuilder[*vectortlb.Comp](spec).WithSimulation(s).Build("TLB")
 	conn := direct.NewConnection("Link", s, spec.Freq)
 	for _, name := range []string{"Top", "Bottom", "Control"} {
 		port := twowaybuffered.MakeBuilder().WithSimulation(s).

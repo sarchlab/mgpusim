@@ -8,6 +8,7 @@ import (
 	simulation "github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // An instruction cache of its own replaces the L1I behind the same ports and
@@ -91,13 +92,21 @@ func TestShaderArrayRejectsInvalidInstructionFetch(t *testing.T) {
 	}
 }
 
-func TestVectorTLBRejectsNonpositiveMSHRCount(t *testing.T) {
-	for _, entries := range []int{0, -1} {
-		cause := buildPanic(t, func(b Builder) Builder {
-			return b.WithL1VTLBMissHandling(entries, true)
-		})
-		if cause != "invalid vector L1 TLB MSHR count" {
-			t.Fatalf("setting %d MSHRs gave %v", entries, cause)
+func TestOrderedVectorTLBWiring(t *testing.T) {
+	sim := simulation.MakeBuilder().Build()
+	t.Cleanup(func() { _ = sim.Terminate() })
+	mapper := &mem.AddressMapper{Destinations: []messaging.RemotePort{"L2.Top"}}
+	spec := vectortlb.DefaultSpec()
+	sa := MakeBuilder().WithSimulation(sim).WithNumCUs(2).
+		WithL1AddressMapper(mapper).WithL1TLBAddressMapper(mapper).WithVectorTLB(spec).Build("SA")
+	if len(sa.VectorTLBs) != 2 || len(sa.L1VTLBs) != 0 {
+		t.Fatal("expected only ordered vector TLBs")
+	}
+	for i, v := range sa.VectorTLBs {
+		top, bottom, control := sa.VectorTLBPorts(i)
+		if top != v.Ports.Top || bottom != v.Ports.Bottom || control != v.Ports.Control ||
+			v.Spec.Bottom.Find(0) != "L2.Top" || v.Spec.Freq != sa.CUs[i].Spec.Freq {
+			t.Fatalf("unexpected vector TLB wiring on CU %d", i)
 		}
 	}
 }
