@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -43,6 +46,23 @@ func mfma16x16x4F32(dst, a, b uint32, acc bool) []byte {
 func vMovB32(dst, src uint32) []byte { return encode(0x7e000200|dst<<17|(256+src), 0) }
 
 func vAccWriteB32(dst, src uint32) []byte { return encode(0xd3d94000|dst, 0x18000000|(256+src)) }
+
+// dsWrite2B32 encodes ds_write2_b32 v[addr], v[data0], v[data1] offset1:1.
+func dsWrite2B32(addr, data0, data1 uint32) []byte {
+	return encode(0xd81c0100, addr|data0<<8|data1<<16)
+}
+
+// globalLoadDword encodes global_load_dword v[dst], v[addr:addr+1], off. A
+// load has no data operand: unused is the value of that encoding field.
+func globalLoadDword(dst, addr, unused uint32) []byte {
+	return encode(0xdc508000, addr|unused<<8|0x7f<<16|dst<<24)
+}
+
+// globalStoreDword encodes global_store_dword v[addr:addr+1], v[data], off.
+// A store has no destination: unused is the value of that encoding field.
+func globalStoreDword(addr, data, unused uint32) []byte {
+	return encode(0xdc708000, addr|data<<8|0x7f<<16|unused<<24)
+}
 
 var sEndPgm = []byte{0, 0, 0x81, 0xbf}
 
@@ -82,6 +102,35 @@ func TestMatrixProgramEncodings(t *testing.T) {
 			t.Fatalf("decoded %q, want %q", got, want)
 		}
 	}
+	operands := func(raw []byte) (*insts.Inst, [5]int) {
+		inst, err := c.Decoder.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := func(op *insts.Operand) int {
+			if op == nil {
+				return -1
+			}
+			return op.Register.RegIndex()
+		}
+		return inst, [5]int{index(inst.Addr), index(inst.Data), index(inst.Data1), index(inst.Dst),
+			int(inst.Segment)}
+	}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want [5]int // Addr, Data, Data1, Dst, segment
+	}{
+		{"ds_write2_b32", dsWrite2B32(6, 7, 3), [5]int{6, 7, 3, -1, 0}},
+		// The FLAT decoder fills both encoding fields whatever the operation.
+		{"flat_load_dword", globalLoadDword(10, 6, 0), [5]int{6, 0, -1, 10, 2}},
+		{"flat_store_dword", globalStoreDword(6, 8, 0), [5]int{6, 8, -1, 0, 2}},
+	} {
+		inst, got := operands(tc.raw)
+		if inst.InstName != tc.name || got != tc.want {
+			t.Fatalf("decoded %s %v, want %s %v", inst.InstName, got, tc.name, tc.want)
+		}
+	}
 }
 
 // matrixTrace records, in cycles, when each instruction of each wavefront
@@ -118,20 +167,10 @@ func runMatrixProgramWith(t *testing.T, spec Spec, code []byte, simds []int, acc
 	ace := newFakePort("CU.ACE")
 	ace.full = true
 	c.ToACE = ace
-	g := lifecycleGroup(c, len(simds))
-	g.raw().CodeObject.HasSymbol = true
-	g.raw().CodeObject.Symbol.Size = uint64(len(code))
-	g.raw().CodeObject.Meta.ComputePgmRsrc3 = accOffsetRsrc3
-	g.raw().CodeObject.Meta.WIVgprCount = 32
-	waves := g.waves()
-	for i, w := range waves {
-		w.execution().InstBuffer = append([]byte(nil), code...)
-		w.execution().State = wavefront.WfReady
-		w.execution().SIMDID = simds[i]
-		w.scoreboard().AccumulatorOffset = w.codeObject().Meta.AccumulatorOffset()
-		w.SetEXEC(^uint64(0))
-		c.WfPools[simds[i]].AddWf(w)
-	}
+	vector := newFakePort("CU.VectorMem")
+	c.ToVectorMem = vector
+	replied := 0
+	waves := setupMatrixWaves(c, code, simds, accOffsetRsrc3)
 	trace := matrixTrace{issued: map[int]map[int]uint64{}, finished: map[int]map[int]uint64{},
 		ended: map[int]uint64{}}
 	inFlight := map[int]map[uint64]int{} // wave -> instruction ID -> index
@@ -143,30 +182,9 @@ func runMatrixProgramWith(t *testing.T, spec Spec, code []byte, simds []int, acc
 		if err := engine.RunUntil(c.comp.Spec.Freq.NextTick(engine.CurrentTime())); err != nil {
 			t.Fatal(err)
 		}
+		replied = replyVectorMemory(vector, replied)
 		cycle := c.comp.Spec.Freq.Cycle(engine.CurrentTime())
-		for i, w := range waves {
-			if _, done := trace.ended[i]; done {
-				continue
-			}
-			if id := w.InstID(); id != 0 {
-				if _, seen := inFlight[i][id]; !seen {
-					index := len(inFlight[i])
-					inFlight[i][id] = index
-					trace.issued[i][index] = cycle
-				}
-			}
-			for id, index := range inFlight[i] {
-				if _, done := trace.finished[i][index]; done {
-					continue
-				}
-				if v, ok := c.comp.State.Instructions[id]; !ok || !v.ExecutionPending {
-					trace.finished[i][index] = cycle
-				}
-			}
-			if w.execution().State == wavefront.WfCompleted {
-				trace.ended[i] = cycle
-			}
-		}
+		trace.observeMatrixCycle(c, waves, inFlight, cycle)
 		assertLifecycleHolders(t, c)
 		if step == restoreAt {
 			if c.comp.State.SIMDs[simds[0]].Matrix.Inst == 0 {
@@ -181,6 +199,65 @@ func runMatrixProgramWith(t *testing.T, spec Spec, code []byte, simds []int, acc
 	}
 	t.Logf("issued %v finished %v ended %v", trace.issued, trace.finished, trace.ended)
 	return trace
+}
+
+func setupMatrixWaves(c *ComputeUnit, code []byte, simds []int, accOffsetRsrc3 uint32) []*Wavefront {
+	g := lifecycleGroup(c, len(simds))
+	g.state().LDS = make([]byte, 64)
+	g.raw().CodeObject.HasSymbol = true
+	g.raw().CodeObject.Symbol.Size = uint64(len(code))
+	g.raw().CodeObject.Meta.ComputePgmRsrc3 = accOffsetRsrc3
+	g.raw().CodeObject.Meta.WIVgprCount = 32
+	waves := g.waves()
+	for i, w := range waves {
+		w.execution().InstBuffer = append([]byte(nil), code...)
+		w.execution().State = wavefront.WfReady
+		w.execution().SIMDID = simds[i]
+		w.scoreboard().AccumulatorOffset = w.codeObject().Meta.AccumulatorOffset()
+		w.SetEXEC(^uint64(0))
+		c.WfPools[simds[i]].AddWf(w)
+	}
+	return waves
+}
+
+func (trace *matrixTrace) observeMatrixCycle(
+	c *ComputeUnit, waves []*Wavefront, inFlight map[int]map[uint64]int, cycle uint64,
+) {
+	for i, w := range waves {
+		if _, done := trace.ended[i]; done {
+			continue
+		}
+		if id := w.InstID(); id != 0 {
+			if _, seen := inFlight[i][id]; !seen {
+				index := len(inFlight[i])
+				inFlight[i][id] = index
+				trace.issued[i][index] = cycle
+			}
+		}
+		for id, index := range inFlight[i] {
+			if _, done := trace.finished[i][index]; done {
+				continue
+			}
+			if v, ok := c.comp.State.Instructions[id]; !ok || !v.ExecutionPending {
+				trace.finished[i][index] = cycle
+			}
+		}
+		if w.execution().State == wavefront.WfCompleted {
+			trace.ended[i] = cycle
+		}
+	}
+}
+
+// replyVectorMemory answers every read and write the CU sent since start.
+func replyVectorMemory(port *fakePort, start int) int {
+	for _, req := range port.sent[start:] {
+		var rsp any = memprotocol.WriteDoneRsp{}
+		if read, ok := req.Payload.(memprotocol.ReadReq); ok {
+			rsp = memprotocol.DataReadyRsp{Data: make([]byte, read.AccessByteSize)}
+		}
+		port.incoming = append(port.incoming, messaging.Msg{RspTo: req.ID, Payload: rsp})
+	}
+	return len(port.sent)
 }
 
 // turnAt returns the first cycle at or after the given one in which the SIMD
@@ -323,5 +400,73 @@ func TestMFMAAccumulatorResultFollowsRegisterAliasing(t *testing.T) {
 	}
 	if got, want := trace.issued[0][2], turnAt(free, 0); got != want {
 		t.Errorf("write of a3 issued at %d, want %d", got, want)
+	}
+}
+
+// issueAfterMFMA runs MFMA v[0:3], next and s_endpgm on SIMD 0. It returns
+// when next issued and when the MFMA leaves the matrix core.
+func issueAfterMFMA(t *testing.T, next []byte) (issued, free uint64) {
+	t.Helper()
+	trace := runMatrixProgram(t, program(mfma16x16x4F32(0, 4, 5, false), next, sEndPgm), []int{0}, 0)
+	return trace.issued[0][1], trace.issued[0][0] + fp32MFMACycles
+}
+
+func TestMFMAResultHoldsLDSSecondSource(t *testing.T) {
+	// ds_write2_b32 reads its second value through Data1.
+	if got, free := issueAfterMFMA(t, dsWrite2B32(6, 7, 3)); got != turnAt(free, 0) {
+		t.Errorf("ds_write2_b32 with second source v3 issued at %d, want %d", got, turnAt(free, 0))
+	}
+	if got, free := issueAfterMFMA(t, dsWrite2B32(6, 7, 8)); got >= free {
+		t.Errorf("ds_write2_b32 with disjoint sources issued at %d, not during the MFMA", got)
+	}
+}
+
+func TestMFMAIgnoresUnusedFLATFields(t *testing.T) {
+	for name, next := range map[string][]byte{
+		"store whose unused destination field is v0": globalStoreDword(6, 8, 0),
+		"load whose unused data field is v0":         globalLoadDword(10, 6, 0),
+	} {
+		if got, free := issueAfterMFMA(t, next); got >= free {
+			t.Errorf("%s issued at %d, not during the MFMA writing v[0:3]", name, got)
+		}
+	}
+	if got, free := issueAfterMFMA(t, globalLoadDword(3, 6, 8)); got != turnAt(free, 0) {
+		t.Errorf("load into v3 issued at %d, want %d", got, turnAt(free, 0))
+	}
+}
+
+func TestVALUResultsDoNotDelayLDSOrFLATIssue(t *testing.T) {
+	// A VALU result is ready by the wavefront's next turn, so neither the
+	// second LDS source nor a load's unused data field adds a wait.
+	code := program(vMovB32(3, 8), dsWrite2B32(6, 7, 3), vMovB32(4, 8), globalLoadDword(10, 6, 4), sEndPgm)
+	trace := runMatrixProgram(t, code, []int{0}, 0)
+	for i := 1; i < 4; i++ {
+		if got, want := trace.issued[0][i], trace.issued[0][i-1]+4; got != want {
+			t.Errorf("instruction %d issued at %d, want the next turn %d", i, got, want)
+		}
+	}
+}
+
+func TestFairVectorTurnSkipsLoadIntoMFMAResult(t *testing.T) {
+	c := checkpointCU(t, matrixIssueSpec())
+	arbiter := NewIssueArbiter(c)
+	arbiter.rotation, arbiter.fairVectorMem, arbiter.scoreboardEnabled = true, true, true
+	waves := lifecycleGroup(c, 2).waves()
+	held, other := waves[0], waves[1]
+	for _, w := range waves {
+		w.execution().State = wavefront.WfReady
+		c.WfPools[0].AddWf(w)
+	}
+	mfma := lifecycleInstruction(t, c, mfma16x16x4F32(0, 4, 5, false))
+	held.setTestInst(mfma)
+	c.occupyMatrixCore(held, mfma.Inst)
+	held.setTestNextInst(lifecycleInstruction(t, c, globalLoadDword(3, 6, 8)))
+	other.setTestNextInst(lifecycleInstruction(t, c, globalLoadDword(10, 6, 8)))
+	// The held wavefront issued vector memory longest ago, so it would win
+	// the turn if it were eligible.
+	held.state().VectorIssuedAt, other.state().VectorIssuedAt = 1, 2
+	got := arbiter.Arbitrate(c.WfPools)
+	if len(got) != 1 || got[0].handle != other.handle {
+		t.Fatalf("SIMD 0 issued %d wavefronts, want only the independent load", len(got))
 	}
 }

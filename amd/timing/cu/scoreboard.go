@@ -151,11 +151,34 @@ func (s *Scoreboard) vgprSpan(op *insts.Operand) (first, count int, ok bool) {
 	return first, count, true
 }
 
+// isFLATLoad and isFLATStore classify FLAT, GLOBAL and SCRATCH loads and
+// stores. Their decoder fills both the data and the destination field: a
+// load has no data operand, and a store has no destination.
+func isFLATLoad(inst *insts.Inst) bool {
+	return inst.Format != nil && inst.FormatType == insts.FLAT && inst.Opcode >= 16 && inst.Opcode <= 23
+}
+
+func isFLATStore(inst *insts.Inst) bool {
+	return inst.Format != nil && inst.FormatType == insts.FLAT && inst.Opcode >= 24 && inst.Opcode <= 31
+}
+
+// destination returns the vector destination the instruction writes, if any.
+func destination(inst *insts.Inst) *insts.Operand {
+	if isFLATStore(inst) {
+		return nil
+	}
+	return inst.Dst
+}
+
 // HasHazard checks if any source operand reads a register that is still busy.
 func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
+	data := inst.Data
+	if isFLATLoad(inst) {
+		data = nil
+	}
 	operands := []*insts.Operand{
 		inst.Src0, inst.Src1, inst.Src2,
-		inst.Addr, inst.Data, inst.Base, inst.Offset,
+		inst.Addr, data, inst.Data1, inst.Base, inst.Offset,
 	}
 
 	for _, op := range operands {

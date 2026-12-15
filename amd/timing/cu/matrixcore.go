@@ -63,7 +63,7 @@ func (cu *ComputeUnit) writesMatrixResult(wf *Wavefront, next *insts.Inst) bool 
 	if m.Inst == 0 || m.Wave != wf.handle || wf.scoreboard() == nil {
 		return false
 	}
-	first, count, ok := wf.scoreboard().vgprSpan(next.Dst)
+	first, count, ok := wf.scoreboard().vgprSpan(destination(next))
 	return ok && first < m.First+m.Count && m.First < first+count
 }
 
