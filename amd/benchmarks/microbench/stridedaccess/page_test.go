@@ -19,7 +19,8 @@ func TestPageSweep(t *testing.T) {
 	for _, nt := range []bool{false, true} {
 		b.NonTemporal = nt
 		code := insts.LoadKernelCodeObjectFromBytes(b.codeObject(), kernelName)
-		if code == nil || !code.EnableSgprWorkGroupIDX() || binary.Size(pageKernelArgs{}) != 32 || code.KernargSegmentByteSize != 32+256 {
+		if code == nil || !code.EnableSgprWorkGroupIDX() ||
+			binary.Size(pageKernelArgs{}) != 32 || code.KernargSegmentByteSize != 32+256 {
 			t.Fatal("page code object must consume workgroup id and 32 bytes of explicit arguments")
 		}
 	}

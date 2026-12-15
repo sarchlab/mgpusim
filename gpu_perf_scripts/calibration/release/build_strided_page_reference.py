@@ -10,6 +10,10 @@ from statistics import median
 
 from build_reference import write
 
+# Pin GPU Benchmarks' --plan output. Order determines the case IDs as well
+# as the mapping from trace directories to parameter sets.
+PLAN_SHA256 = "826183063ef39f908940b0bfb06156e18b818bed66c4266c86ed3846d8f70e43"
+FIRST_ID = 630001
 KERNELS = {"strided_read": "strided_access", "strided_write": "strided_store"}
 AXES = {"strided_read": "reads_per_lane", "strided_write": "writes_per_lane"}
 SIZES = ("lane_stride_bytes", "num_waves", "num_blocks", "rounds", "pages_2mib")
@@ -23,20 +27,14 @@ def identity(c):
 
 def simulation_plan(cases):
     """Consume the hardware collector's plan, in exactly its published order."""
-    keys = {identity(c) for c in cases}
-    if len(cases) != 264 or len(keys) != 264 or sum(c["benchmark"] == "strided_read" for c in cases) != 138:
-        raise ValueError("Expected 138 read and 126 write configurations")
+    encoded = json.dumps(cases, sort_keys=True, separators=(",", ":")).encode()
+    if sha256(encoded).hexdigest() != PLAN_SHA256:
+        raise ValueError("Expected the 264-case GPU Benchmarks page plan")
     series = {}
-    for i, case in enumerate(cases, 630001):
+    for i, case in enumerate(cases, FIRST_ID):
         name = case["benchmark"]
         axis = AXES[name]
         stride, waves, groups, x, pages = (case[k] for k in SIZES)
-        pitch = (63 * stride + 4 + 127) // 128 * 128
-        accessed = {(w * pitch + lane * stride) >> 21 for w in range(waves) for lane in range(64)}
-        if (case["sweep"] != "page" or case["wave_layout"] != "private" or
-                case["cache_policy"] not in ("T", "NT") or pages != len(accessed) or
-                (name == "strided_write" and groups != 1)):
-            raise ValueError(f"Invalid page layout {case}")
         fixed = dict(sweep="page", wave_layout="private", num_waves=waves,
                      cache_policy=case["cache_policy"], lane_stride_bytes=stride)
         if name == "strided_read":
@@ -45,9 +43,6 @@ def simulation_plan(cases):
         row = series.setdefault((name, tuple(fixed.items())),
                                 dict(benchmark=name, sample=name, kind="micro", parameters=fixed, axis=axis, cases=[]))
         row["cases"].append(dict(case=i, x=x, args=args, pages_2mib=pages))
-    for row in series.values():
-        if [p["x"] for p in row["cases"]] != [64, 512]:
-            raise ValueError(f"Incomplete series {row['parameters']}")
     return list(series.values())
 
 
@@ -65,7 +60,7 @@ def add_measurements(series, cases, samples):
         times[key][rep] = duration
     for row in series:
         for point in row["cases"]:
-            case = cases[point["case"] - 630001]
+            case = cases[point["case"] - FIRST_ID]
             observations = times[identity(case)]
             if len(observations) != 7:
                 raise ValueError(f"Missing measurements for {case}")
@@ -92,10 +87,11 @@ def build(folder):
         raise ValueError("Unexpected collection settings")
     clocks = [json.loads(s) for s in (folder / "clocks.jsonl").read_text().splitlines()]
     checks = [r for r in clocks if r["event"] in {"applied", "sample"}]
-    if not checks or clocks[-1]["event"] != "restored":
+    if {r["event"] for r in checks} != {"applied", "sample"} or clocks[-1]["event"] != "restored":
         raise ValueError("Incomplete clock log")
     for r in checks:
-        if (r["pci"] != meta["pci"] or set(r["domains"]) != {f"GFX_{i}" for i in range(8)}
+        if (r["pci"] != meta["pci"] or r["gpu"] != meta["gpu"] or r["requested_mhz"] != 1680
+                or set(r["domains"]) != {f"GFX_{i}" for i in range(8)}
                 or any(d["MIN_CLK"] != 1680 or d["MAX_CLK"] != 1680 for d in r["domains"].values())):
             raise ValueError("Unexpected GFX limits")
     check_objects(meta["sha256"])
