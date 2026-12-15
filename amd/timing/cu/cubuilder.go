@@ -14,7 +14,8 @@ import (
 // WithSpec.
 func DefaultSpec() Spec {
 	return Spec{
-		InstMem: "", ScalarMem: "", IsCDNA3: false,
+		ExecutionModel: "pipeline",
+		InstMem:        "", ScalarMem: "", IsCDNA3: false,
 		Freq:                         1 * timing.GHz,
 		SIMDCount:                    4,
 		WfPoolSize:                   10,
@@ -90,7 +91,16 @@ func (b Builder) Build(name string) *Comp {
 	return comp
 }
 
+func validateExecutionModel(model string) {
+	switch model {
+	case "", "pipeline", "issue":
+	default:
+		panic("cu: ExecutionModel must be pipeline or issue")
+	}
+}
+
 func (b *Builder) mustHaveValidSpec() {
+	validateExecutionModel(b.spec.ExecutionModel)
 	if b.spec.LDSReturnCycles < 0 {
 		panic("cu: LDSReturnCycles must be non-negative")
 	}
@@ -222,11 +232,6 @@ func (b *Builder) equipLDSUnit(cu *ComputeUnit) {
 }
 
 func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
-	vectorMemDecoder := NewDecodeUnit(cu)
-	vectorMemDecoder.stage = "decode_vmem"
-	vectorMemDecoder.index = 3
-	cu.VectorMemDecoder = vectorMemDecoder
-
 	vectorLine := b.spec.Log2VectorCachelineSize
 	if vectorLine == 0 {
 		vectorLine = b.spec.Log2CachelineSize
@@ -244,6 +249,13 @@ func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 		cu.VectorMemUnit = unit
 	}
 
+	if cu.issue != nil {
+		return
+	}
+	vectorMemDecoder := NewDecodeUnit(cu)
+	vectorMemDecoder.stage = "decode_vmem"
+	vectorMemDecoder.index = 3
+	cu.VectorMemDecoder = vectorMemDecoder
 	for i := 0; i < b.spec.SIMDCount; i++ {
 		vectorMemDecoder.AddExecutionUnit(cu.VectorMemUnit)
 	}
@@ -273,9 +285,16 @@ func (cu *ComputeUnit) initializeUnits() {
 		cu.WfPools = append(cu.WfPools, NewWavefrontPool(cu, i, b.spec.WfPoolSize))
 	}
 	b.equipScheduler(cu)
-	b.equipScalarUnits(cu)
-	b.equipSIMDUnits(cu, cu.comp.Name())
-	b.equipLDSUnit(cu)
+	if b.spec.ExecutionModel == "issue" {
+		cu.issue = newIssueEngine(cu)
+	}
+	if cu.issue == nil {
+		b.equipScalarUnits(cu)
+		b.equipSIMDUnits(cu, cu.comp.Name())
+		b.equipLDSUnit(cu)
+	} else if b.spec.IsCDNA3 {
+		cu.LDSUnit = &cdna3LDSUnit{cu: cu, alu: b.resources.ALU}
+	}
 	b.equipVectorMemoryUnit(cu, cu.comp.Name())
 	b.equipRegisterFiles(cu)
 }

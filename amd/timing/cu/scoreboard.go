@@ -7,9 +7,10 @@ import (
 )
 
 // Scoreboard tracks per-wavefront register availability for hazard detection.
-// Each entry stores the number of cycles until the register becomes available.
+// Pipeline execution stores remaining cycles. Issue execution stores absolute
+// ready cycles and compares them to the current cycle, without ticking.
 //
-// Every counter falls by one per Tick, so the whole scoreboard is idle exactly
+// In pipeline mode every counter falls by one per Tick, so the whole scoreboard is idle exactly
 // when its largest counter reaches zero. MaxBusy holds that largest counter,
 // which lets AnyBusy and an idle Tick answer without scanning the registers.
 // MarkBusy raises MaxBusy only when it raises a counter, so an instruction
@@ -172,6 +173,13 @@ func destination(inst *insts.Inst) *insts.Operand {
 
 // HasHazard checks if any source operand reads a register that is still busy.
 func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
+	return s.hasHazardAt(inst, 0)
+}
+
+func (s *Scoreboard) hasHazardAt(inst *insts.Inst, cycle int) bool {
+	if cycle >= s.MaxBusy {
+		return false
+	}
 	data := inst.Data
 	if isFLATLoad(inst) {
 		data = nil
@@ -182,7 +190,7 @@ func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
 	}
 
 	for _, op := range operands {
-		if s.operandHasHazard(op) {
+		if s.operandHasHazard(op, cycle) {
 			return true
 		}
 	}
@@ -190,7 +198,7 @@ func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
 	return false
 }
 
-func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
+func (s *Scoreboard) operandHasHazard(op *insts.Operand, cycle int) bool {
 	if op == nil || op.OperandType != insts.RegOperand || op.Register == nil {
 		return false
 	}
@@ -207,7 +215,7 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 			base += s.AccumulatorOffset
 		}
 		for i := 0; i < regCount && reg.RegIndex()+i < 256; i++ {
-			if s.VGPRBusyUntil[base+i] > 0 {
+			if s.VGPRBusyUntil[base+i] > cycle {
 				return true
 			}
 		}
@@ -217,7 +225,7 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 	if reg.IsSReg() {
 		base := reg.RegIndex()
 		for i := 0; i < regCount && base+i < 102; i++ {
-			if s.SGPRBusyUntil[base+i] > 0 {
+			if s.SGPRBusyUntil[base+i] > cycle {
 				return true
 			}
 		}
@@ -226,11 +234,11 @@ func (s *Scoreboard) operandHasHazard(op *insts.Operand) bool {
 
 	switch reg.RegType {
 	case insts.SCC:
-		return s.SCCBusyUntil > 0
+		return s.SCCBusyUntil > cycle
 	case insts.VCC, insts.VCCLO, insts.VCCHI:
-		return s.VCCBusyUntil > 0
+		return s.VCCBusyUntil > cycle
 	case insts.EXEC, insts.EXECLO, insts.EXECHI:
-		return s.EXECBusyUntil > 0
+		return s.EXECBusyUntil > cycle
 	}
 
 	return false

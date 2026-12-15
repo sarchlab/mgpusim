@@ -114,8 +114,16 @@ func (a *IssueArbiter) arbitratePool(
 }
 
 func (a *IssueArbiter) issueBlocked(wf *Wavefront, next *insts.Inst) bool {
-	return a.cu.issueDelayed(wf, next) ||
-		(a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next))
+	if a.cu.issueDelayed(wf, next) {
+		return true
+	}
+	if !a.scoreboardEnabled || wf.scoreboard() == nil {
+		return false
+	}
+	if a.cu.issue == nil {
+		return wf.scoreboard().HasHazard(next)
+	}
+	return wf.scoreboard().hasHazardAt(next, int(a.cu.issue.cycle()))
 }
 
 // fairVectorWave returns the wavefront, among those ready to issue a vector

@@ -73,7 +73,7 @@ func (du *DecodeUnit) Run() bool {
 			inst := wave.InstID()
 			du.endDecodeSubtask(inst)
 			if inst != 0 && du.state().Done[inst] {
-				du.markExecUnitReady(wave)
+				du.cu.markExecUnitReady(wave)
 			}
 			execUnit.AcceptWave(wave)
 			if inst != 0 {
@@ -107,12 +107,15 @@ func (du *DecodeUnit) startDecodeSubtask(inst uint64) {
 		return
 	}
 
-	taskID := du.cu.comp.TaskTracker().StartTask(du.cu.comp, tasks.StartInfo{
-		ParentID: du.cu.comp.State.InstTasks[inst],
+	du.state().Tasks[inst] = du.cu.startDecode(inst, du.stage)
+}
+
+func (cu *ComputeUnit) startDecode(inst uint64, stage string) uint64 {
+	return cu.comp.TaskTracker().StartTask(cu.comp, tasks.StartInfo{
+		ParentID: cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
-		What:     du.cu.comp.Name() + "." + du.stage,
+		What:     cu.comp.Name() + "." + stage,
 	})
-	du.state().Tasks[inst] = taskID
 }
 
 func (du *DecodeUnit) endDecodeSubtask(inst uint64) {
@@ -125,25 +128,29 @@ func (du *DecodeUnit) endDecodeSubtask(inst uint64) {
 		return
 	}
 
-	du.cu.comp.TaskTracker().EndTask(taskID)
-	du.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
-		TaskID: du.cu.comp.State.InstTasks[inst],
-		Kind:   tasks.MilestoneKindWork,
-		What:   du.cu.comp.Name() + "." + du.stage,
-	})
+	du.cu.endDecode(inst, taskID, du.stage)
 	delete(du.state().Tasks, inst)
 }
 
-func (du *DecodeUnit) markExecUnitReady(wave *Wavefront) {
+func (cu *ComputeUnit) endDecode(inst, taskID uint64, stage string) {
+	cu.comp.TaskTracker().EndTask(taskID)
+	cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
+		TaskID: cu.comp.State.InstTasks[inst],
+		Kind:   tasks.MilestoneKindWork,
+		What:   cu.comp.Name() + "." + stage,
+	})
+}
+
+func (cu *ComputeUnit) markExecUnitReady(wave *Wavefront) {
 	if wave.InstID() == 0 {
 		return
 	}
 
-	du.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
-		TaskID: du.cu.comp.State.InstTasks[wave.InstID()],
+	cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
+		TaskID: cu.comp.State.InstTasks[wave.InstID()],
 		Kind:   tasks.MilestoneKindHardwareResource,
-		What: du.cu.comp.Name() + "." +
-			du.cu.execUnitToString(wave.Inst().ExeUnit),
+		What: cu.comp.Name() + "." +
+			cu.execUnitToString(wave.Inst().ExeUnit),
 	})
 }
 

@@ -41,6 +41,7 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
+	cuModel    string
 	sampler    *sampling.SampledEngine
 	simulation *simulation.Simulation
 	monitor    *monitoring2.Monitor
@@ -102,6 +103,12 @@ func MakeBuilder() Builder {
 
 // WithMonitor sets the optional dispatch progress monitor.
 func (b Builder) WithMonitor(m *monitoring2.Monitor) Builder { b.monitor = m; return b }
+
+// WithCUModel selects the timing CU execution model for all compute units.
+func (b Builder) WithCUModel(model string) Builder {
+	b.cuModel = model
+	return b
+}
 
 // WithSimulation sets the simulation to use.
 func (b Builder) WithSimulation(sim *simulation.Simulation) Builder {
@@ -443,6 +450,7 @@ func (b *Builder) connectL1TLBToL2TLB() {
 
 func (b *Builder) buildSAs() {
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
+		WithCUModel(b.cuModel).
 		WithSimulation(b.simulation).
 		WithFreq(b.freq).
 		WithGPUID(b.gpuID).

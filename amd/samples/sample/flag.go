@@ -20,6 +20,7 @@ var parallelFlag = flag.Bool("parallel", false,
 	"Run the simulation in parallel.")
 var isaDebug = flag.Bool("debug-isa", false, "Generate the ISA debugging file.")
 var archFlag = flag.String("arch", "gcn3", "GPU architecture: gcn3 or cdna3.")
+var cuModelFlag = flag.String("cu-model", "pipeline", "Timing CU execution model: pipeline or issue.")
 var gpuTypeFlag = flag.String("gpu", "r9nano",
 	`GPU model for timing simulation: r9nano, mi300x, or waferscale.
 waferscale is a mesh of R9 Nano-based tiles with the host in the centre (see
@@ -147,6 +148,7 @@ func (r *Config) parseSimulationFlags() {
 
 	r.ArchType = parseArchFlag()
 	r.GPUType = parseGPUTypeFlag()
+	r.CUModel = *cuModelFlag
 	r.MI300XL2DirIssueWindow = *mi300xL2DirIssueWindow
 	r.MI300XProfilerPass = *mi300xProfilerPass
 

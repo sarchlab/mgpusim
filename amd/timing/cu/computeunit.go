@@ -25,7 +25,8 @@ import (
 // Mutable execution values belong to comp.State; the middleware holds only
 // behavior, fixed dependencies, and a pure immutable instruction-description cache.
 type ComputeUnit struct {
-	comp *Comp
+	comp  *Comp
+	issue *issueEngine
 
 	WfDispatcher WfDispatcher
 	Decoder      emu.Decoder
@@ -123,7 +124,11 @@ func (cu *ComputeUnit) Tick() bool {
 		cu.retireGroups()
 	}
 
-	madeProgress = cu.runPipeline() || madeProgress
+	if cu.issue != nil {
+		madeProgress = cu.issue.run() || madeProgress
+	} else {
+		madeProgress = cu.runPipeline() || madeProgress
+	}
 	madeProgress = cu.processInput() || madeProgress
 	// A zero-duration prediction added by processInput is due on this edge.
 	// TickAt deduplicates the current edge, so finish it before leaving the tick.

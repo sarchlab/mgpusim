@@ -109,6 +109,7 @@ func (sa *ShaderArray) VectorTLBPorts(i int) (top, bottom, control messaging.Por
 
 // Builder builds a shader array.
 type Builder struct {
+	cuModel         string
 	coherentScalar  messaging.RemotePort
 	atomicDirectory *scalaratomic.Directory
 	atomicWindow    int
@@ -190,6 +191,12 @@ func MakeBuilder() Builder {
 		l1iNumWays:              4,
 		log2PageSize:            12,
 	}
+}
+
+// WithCUModel selects the timing CU execution model for all compute units.
+func (b Builder) WithCUModel(model string) Builder {
+	b.cuModel = model
+	return b
 }
 
 // WithSimulation sets the simulation to use.
@@ -708,6 +715,9 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec.Texture = b.texture
 	spec.DwordCoalescingAtL1 = b.l1vTagBanks.Enabled()
 	spec.RegisterScoreboard = b.registerScoreboard
+	if b.cuModel != "" {
+		spec.ExecutionModel = b.cuModel
+	}
 	spec.IssueRotation = b.issueRotation
 	spec.VALUIssueOverlap = b.valuIssueOverlap
 	spec.UniformVALUCycles = b.uniformVALUCycles

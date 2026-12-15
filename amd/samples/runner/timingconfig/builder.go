@@ -33,6 +33,7 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
+	cuModel    string
 	sampler    *sampling.SampledEngine
 	simulation *simulation.Simulation
 	monitor    *monitoring2.Monitor
@@ -84,6 +85,12 @@ func MakeBuilder() Builder {
 
 // WithMonitor sets the optional dispatch progress monitor.
 func (b Builder) WithMonitor(m *monitoring2.Monitor) Builder { b.monitor = m; return b }
+
+// WithCUModel selects the timing CU execution model for all compute units.
+func (b Builder) WithCUModel(model string) Builder {
+	b.cuModel = model
+	return b
+}
 
 // WithSimulation sets the simulation to use.
 func (b Builder) WithSimulation(sim *simulation.Simulation) Builder {
@@ -380,6 +387,7 @@ func (b *Builder) createGPUBuilder(
 	switch kind {
 	case "mi300x":
 		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithCUModel(b.cuModel).
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithProfilerPass(b.mi300xProfilerPass).
@@ -400,6 +408,7 @@ func (b *Builder) createGPUBuilder(
 		gpuBuilder = gpu
 	case waferscale.GPUType + "-" + waferscale.TileR9Nano:
 		gpu := waferscale.MakeR9NanoTileBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithCUModel(b.cuModel).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)
@@ -411,6 +420,7 @@ func (b *Builder) createGPUBuilder(
 		gpuBuilder = gpu
 	default:
 		gpu := r9nano.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+			WithCUModel(b.cuModel).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)

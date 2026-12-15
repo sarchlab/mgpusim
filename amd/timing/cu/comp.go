@@ -47,6 +47,9 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	// ExecutionModel selects pipeline (default) or issue timing.
+	ExecutionModel string `json:"execution_model"`
+
 	// AtomicWindow is the number of no-return wave atomics that can be
 	// outstanding per wave. Zero keeps the original per-lane protocol.
 	AtomicWindow int `json:"atomic_window"`
@@ -254,6 +257,7 @@ type State struct {
 	SRegisters                                []byte
 	VRegisters                                [][]byte
 	Scheduler                                 SchedulerState
+	Issue                                     IssueState
 	Decoders                                  []DecoderState
 	Branch, LDS                               StageState
 	// BranchTaken records whether the branch in the write stage changed the PC.
@@ -300,6 +304,7 @@ type cuMiddleware struct{ cu *ComputeUnit }
 
 func (m *cuMiddleware) Handle(timing.Event) bool { return m.cu.Tick() }
 func (m *Middlewares) Initialize(c *Comp) {
+	validateExecutionModel(c.Spec.ExecutionModel)
 	if err := c.Spec.VectorMemModules.Validate(); err != nil {
 		panic("cu: VectorMemModules: " + err.Error())
 	}

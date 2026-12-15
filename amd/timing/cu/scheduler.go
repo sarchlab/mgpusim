@@ -65,7 +65,7 @@ func NewScheduler(
 // Run runs scheduler
 func (s *SchedulerImpl) Run() bool {
 	madeProgress := s.EvaluateInternalInst()
-	madeProgress = s.decodeNextInst(s.scoreboardEnabled) || madeProgress
+	madeProgress = s.decodeNextInst(s.scoreboardEnabled && s.cu.issue == nil) || madeProgress
 	madeProgress = s.DoIssue() || madeProgress
 	if s.issueRotation {
 		s.wakeForIssueTurns()
@@ -313,8 +313,10 @@ func (s *SchedulerImpl) DoIssue() bool {
 					s.cu.occupyMatrixCore(wf, inst)
 				}
 				if latency > 0 {
-					wf.scoreboard().MarkBusy(
-						inst, latency)
+					if s.cu.issue != nil {
+						latency += int(s.cu.issue.cycle())
+					}
+					wf.scoreboard().MarkBusy(inst, latency)
 				}
 			}
 
@@ -356,7 +358,15 @@ func (s *SchedulerImpl) issueToInternal(wf *Wavefront) bool {
 	return true
 }
 
-func (s *SchedulerImpl) getUnitToIssueTo(u insts.ExeUnit) SubComponent {
+type issueTarget interface {
+	CanAcceptWave() bool
+	AcceptWave(*Wavefront)
+}
+
+func (s *SchedulerImpl) getUnitToIssueTo(u insts.ExeUnit) issueTarget {
+	if s.cu.issue != nil {
+		return &s.cu.issue.inputs[u]
+	}
 	switch u {
 	case insts.ExeUnitBranch:
 		return s.cu.BranchUnit

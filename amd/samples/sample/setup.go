@@ -25,6 +25,7 @@ type Config struct {
 	Timing, Verify, Parallel, UseUnifiedMemory bool
 	ArchType                                   arch.Type
 	GPUType                                    string
+	CUModel                                    string
 	MI300XMemoryBytes                          uint64
 	MI300XL2DirIssueWindow                     int
 	MI300XProfilerPass                         bool
@@ -143,6 +144,7 @@ func (r *assembly) buildTimingPlatform() {
 		WithSimulation(r.simulation).
 		WithNumGPUs(slices.Max(r.GPUIDs)).
 		WithGPUType(r.GPUType).
+		WithCUModel(r.CUModel).
 		WithMI300XMemoryBytes(r.MI300XMemoryBytes).
 		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow).
 		WithMI300XProfilerPass(r.MI300XProfilerPass)

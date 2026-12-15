@@ -97,6 +97,13 @@ func (cu *ComputeUnit) finishMatrixCore(simd int) bool {
 	if m.Inst == 0 || cu.CurrentTime() < m.FreeAt {
 		return false
 	}
+	if cu.issue != nil {
+		for _, active := range cu.comp.State.Issue.Vector[simd].Active {
+			if active.Inst == m.Inst {
+				return false
+			}
+		}
+	}
 	for _, slot := range s.Slots {
 		if slot.Inst == m.Inst {
 			return false

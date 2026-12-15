@@ -75,15 +75,7 @@ func (u *BranchUnit) runExecStage() bool {
 	}
 
 	if u.state().Write == 0 {
-		// The ALU writes the PC only when the branch is taken, even if the
-		// target is the next instruction.
-		operation := u.cu.wave(u.state().Exec).emulation()
-		// S_SWAPPC saves the next PC before replacing it with the target.
-		if inst := operation.Inst(); inst != nil && inst.InstName == "s_swappc_b64" {
-			operation.SetPC(operation.PC() + uint64(operation.Inst().ByteSize))
-		}
-		u.alu.Run(operation)
-		u.cu.comp.State.BranchTaken = operation.pcWritten
+		u.cu.comp.State.BranchTaken = u.executeBranch(u.cu.wave(u.state().Exec))
 
 		u.state().Write = u.state().Exec
 		u.state().Exec = 0
@@ -92,15 +84,34 @@ func (u *BranchUnit) runExecStage() bool {
 	return false
 }
 
+func (u *BranchUnit) executeBranch(wave *Wavefront) bool {
+	// The ALU writes the PC only when the branch is taken, even if the
+	// target is the next instruction.
+	operation := wave.emulation()
+	// S_SWAPPC saves the next PC before replacing it with the target.
+	if inst := operation.Inst(); inst != nil && inst.InstName == "s_swappc_b64" {
+		operation.SetPC(operation.PC() + uint64(operation.Inst().ByteSize))
+	}
+	u.alu.Run(operation)
+	return operation.pcWritten
+}
+
 func (u *BranchUnit) runWriteStage() bool {
 	if u.state().Write == 0 {
 		return false
 	}
 
 	wave := u.cu.wave(u.state().Write)
+	u.finishBranch(wave, u.cu.comp.State.BranchTaken)
+	u.state().Write = 0
+	u.state().Idle = false
+	return true
+}
+
+func (u *BranchUnit) finishBranch(wave *Wavefront, taken bool) {
 	u.cu.completeInstruction(wave, wave.InstID())
 
-	if u.cu.comp.Spec.InstBlockByteSize > 0 && !u.cu.comp.State.BranchTaken {
+	if u.cu.comp.Spec.InstBlockByteSize > 0 && !taken {
 		// Fetch continues in sequence, so the buffered instructions stay valid.
 		u.setReadyAtNextPC(wave)
 	} else {
@@ -112,9 +123,6 @@ func (u *BranchUnit) runWriteStage() bool {
 		u.delayIndirectTarget(wave)
 	}
 
-	u.state().Write = 0
-	u.state().Idle = false
-	return true
 }
 
 // delayIndirectTarget holds the first block request of the fetch stream that

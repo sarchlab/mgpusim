@@ -108,53 +108,58 @@ func (u *ScalarUnit) runExecStage() bool {
 	if u.state().Stages.Exec == 0 {
 		return false
 	}
-	if u.state().Stages.Write == 0 {
-		if u.cu.wave(u.state().Stages.Exec).Inst().FormatType == insts.SMEM {
-			u.executeSMEMInst()
-			return true
+	if u.state().Stages.Write != 0 {
+		return false
+	}
+	wave := u.cu.wave(u.state().Stages.Exec)
+	if wave.Inst().FormatType == insts.SMEM {
+		if u.executeSMEMInst(wave) {
+			u.state().Stages.Exec = 0
 		}
-
-		operation := u.cu.wave(u.state().Stages.Exec).emulation()
-		inst := operation.Inst()
-		if inst.FormatType == insts.SOP1 && inst.Opcode == 28 && u.alu.ArchName() == "CDNA3" {
-			// The CDNA3 ALU expects the next PC for S_GETPC_B64, as in
-			// functional execution. Timing retires the current PC later.
-			pc := operation.PC()
-			operation.SetPC(pc + uint64(inst.ByteSize))
-			u.alu.Run(operation)
-			operation.SetPC(pc)
-		} else {
-			u.alu.Run(operation)
-		}
-
-		u.state().Stages.Write = u.state().Stages.Exec
-		u.state().Stages.Exec = 0
-
 		return true
 	}
-	return false
+	u.executeALU(wave)
+	u.state().Stages.Write = u.state().Stages.Exec
+	u.state().Stages.Exec = 0
+	return true
 }
 
-func (u *ScalarUnit) executeSMEMInst() bool {
-	inst := u.cu.wave(u.state().Stages.Exec).Inst()
+func (u *ScalarUnit) executeALU(wave *Wavefront) {
+	operation := wave.emulation()
+	inst := operation.Inst()
+	if inst.FormatType == insts.SOP1 && inst.Opcode == 28 && u.alu.ArchName() == "CDNA3" {
+		// The CDNA3 ALU expects the next PC for S_GETPC_B64, as in
+		// functional execution. Timing retires the current PC later.
+		pc := operation.PC()
+		operation.SetPC(pc + uint64(inst.ByteSize))
+		u.alu.Run(operation)
+		operation.SetPC(pc)
+	} else {
+		u.alu.Run(operation)
+	}
+
+}
+
+func (u *ScalarUnit) executeSMEMInst(wave *Wavefront) bool {
+	inst := wave.Inst()
 	switch inst.Opcode {
 	case 0:
 		if inst.GlobalLevelCoherent && u.cu.comp.Spec.CoherentScalar != "" {
-			return u.executeCoherent(scalaratomic.Load)
+			return u.executeCoherent(wave, scalaratomic.Load)
 		}
-		return u.executeSMEMLoad(4)
+		return u.executeSMEMLoad(wave, 4)
 	case 16:
-		return u.executeCoherent(scalaratomic.Store)
+		return u.executeCoherent(wave, scalaratomic.Store)
 	case 140:
-		return u.executeCoherent(scalaratomic.Decrement)
+		return u.executeCoherent(wave, scalaratomic.Decrement)
 	case 1:
-		return u.executeSMEMLoad(8)
+		return u.executeSMEMLoad(wave, 8)
 	case 2:
-		return u.executeSMEMLoad(16)
+		return u.executeSMEMLoad(wave, 16)
 	case 3:
-		return u.executeSMEMLoad(32)
+		return u.executeSMEMLoad(wave, 32)
 	case 4:
-		return u.executeSMEMLoad(64)
+		return u.executeSMEMLoad(wave, 64)
 	default:
 		log.Panicf("opcode %d is not supported.", inst.Opcode)
 	}
@@ -162,11 +167,11 @@ func (u *ScalarUnit) executeSMEMInst() bool {
 	panic("never")
 }
 
-func (u *ScalarUnit) executeSMEMLoad(byteSize int) bool {
-	inst := u.cu.wave(u.state().Stages.Exec).InstID()
-	rawInst := u.cu.wave(u.state().Stages.Exec).Inst()
-	baseVal := u.cu.wave(u.state().Stages.Exec).ReadOperand(rawInst.Base, 0)
-	offsetVal := u.cu.wave(u.state().Stages.Exec).ReadOperand(rawInst.Offset, 0)
+func (u *ScalarUnit) executeSMEMLoad(wave *Wavefront, byteSize int) bool {
+	inst := wave.InstID()
+	rawInst := wave.Inst()
+	baseVal := wave.ReadOperand(rawInst.Base, 0)
+	offsetVal := wave.ReadOperand(rawInst.Offset, 0)
 	start := baseVal + offsetVal
 	numCacheline := u.numCacheline(start, uint64(byteSize))
 
@@ -185,29 +190,28 @@ func (u *ScalarUnit) executeSMEMLoad(byteSize int) bool {
 			Src: u.cu.scalarMemPort().AsRemote(),
 			Dst: u.cu.comp.Spec.ScalarMem, Payload: memprotocol.ReadReq{Address: curr,
 				AccessByteSize: bytesLeftInCacheline,
-				PID:            u.cu.wave(u.state().Stages.Exec).PID()}}
+				PID:            wave.PID()}}
 
 		u.state().Reads = append(u.state().Reads, req)
 
 		info := &ScalarMemAccessInfo{
 			Req:       req,
-			Wavefront: u.cu.wave(u.state().Stages.Exec),
+			Wavefront: wave,
 			DstSGPR:   insts.SReg(regIndex + int((curr-start)/4)),
 			InstID:    inst,
 		}
 		u.cu.comp.State.Scalar = append(
 			u.cu.comp.State.Scalar, u.cu.scalarState(info))
 
-		u.cu.startRequest(req, u.cu.comp.State.InstTasks[u.cu.wave(u.state().Stages.Exec).InstID()])
+		u.cu.startRequest(req, u.cu.comp.State.InstTasks[wave.InstID()])
 
 		curr += bytesLeftInCacheline
 	}
 
 	u.endIssueSubtask(inst)
 
-	u.cu.wave(u.state().Stages.Exec).execution().OutstandingScalarMemAccess++
-	u.cu.UpdatePCAndSetReady(u.cu.wave(u.state().Stages.Exec))
-	u.state().Stages.Exec = 0
+	wave.execution().OutstandingScalarMemAccess++
+	u.cu.UpdatePCAndSetReady(wave)
 
 	return true
 }
@@ -276,7 +280,7 @@ func (u *ScalarUnit) sendRequest() bool {
 
 func (u *ScalarUnit) state() *ScalarUnitState { return &u.cu.comp.State.ScalarUnit }
 
-func (u *ScalarUnit) executeCoherent(op scalaratomic.Operation) bool {
+func (u *ScalarUnit) executeCoherent(w *Wavefront, op scalaratomic.Operation) bool {
 	c := u.cu.comp
 	if c.Spec.CoherentScalar == "" {
 		panic("cu: scalar store or atomic requires the coherent scalar path")
@@ -285,7 +289,6 @@ func (u *ScalarUnit) executeCoherent(op scalaratomic.Operation) bool {
 	if !port.CanSend() {
 		return false
 	}
-	w := u.cu.wave(u.state().Stages.Exec)
 	inst := w.Inst()
 	payload := scalaratomic.Request{
 		Address: w.ReadOperand(inst.Base, 0) + w.ReadOperand(inst.Offset, 0), PID: w.PID(), Op: op}
@@ -303,6 +306,5 @@ func (u *ScalarUnit) executeCoherent(op scalaratomic.Operation) bool {
 	u.endIssueSubtask(w.InstID())
 	w.execution().OutstandingScalarMemAccess++
 	u.cu.UpdatePCAndSetReady(w)
-	u.state().Stages.Exec = 0
 	return true
 }

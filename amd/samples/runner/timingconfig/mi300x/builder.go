@@ -91,6 +91,7 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
+	cuModel           string
 	atomicPacketWidth int
 	coherentScalar    *scalaratomic.Comp
 	coherentATs       []*addresstranslator.Comp
@@ -247,6 +248,12 @@ func (b Builder) WithReadResumption(delay, vectorPriority int) Builder {
 
 // WithMonitor sets the optional dispatch progress monitor.
 func (b Builder) WithMonitor(m *monitoring2.Monitor) Builder { b.monitor = m; return b }
+
+// WithCUModel selects the timing CU execution model for all compute units.
+func (b Builder) WithCUModel(model string) Builder {
+	b.cuModel = model
+	return b
+}
 
 // WithSimulation sets the simulation to use.
 func (b Builder) WithSimulation(sim *simulation.Simulation) Builder {
@@ -725,6 +732,7 @@ func (b *Builder) buildSAs() {
 	}
 
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
+		WithCUModel(b.cuModel).
 		WithCoherentScalar(b.coherentScalar.Ports.Top.AsRemote()).
 		WithAtomicWindow(b.atomicWindow(), b.coherentScalar.Resources.Directory).
 		WithSimulation(b.simulation).

@@ -143,10 +143,15 @@ func (s *State) Initialize(c *Comp) {
 		Instructions: make(map[uint64]InstructionState),
 		WFTimes:      make(map[uint64]timing.VTimeInPicoSec), Pools: make([][]waveHandle, numWfPools),
 		SRegisters: make([]byte, c.Spec.SGPRCount*4), VRegisters: make([][]byte, c.Spec.SIMDCount),
-		Decoders: make([]DecoderState, 4), SIMDs: make([]SIMDState, c.Spec.SIMDCount),
+		SIMDs: make([]SIMDState, c.Spec.SIMDCount),
 	}
 	for i := range s.VRegisters {
 		s.VRegisters[i] = make([]byte, c.Spec.VGPRCounts[i]*4)
+	}
+	if c.Spec.ExecutionModel == "issue" {
+		s.Issue.Vector = make([]issueResource, c.Spec.SIMDCount)
+	} else {
+		s.Decoders = make([]DecoderState, 4)
 	}
 	for i := range s.Decoders {
 		s.Decoders[i].Tasks = make(map[uint64]uint64)
