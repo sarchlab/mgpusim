@@ -38,8 +38,7 @@ Copy the resulting sequence.hsaco into amd/benchmarks/microbench/loopkernels.
 Use the native measurement revision and verify the object matches before
 rebuilding the reference.
 
-The initial object was assembled from GPU Benchmarks commit
-fe26857b80dbdcf64c80808c84213252a0e54dbe with Clang 22.1.3
-(`-x assembler-with-cpp --target=amdgcn-amd-amdhsa -mcpu=gfx942 -nogpulib -c`)
-and linked with LLD 19.1.7 (`ld.lld -shared`). Its SHA-256 is
-`c4c79ada104c9e4b2095e0aff7e020fce8a7c2e6193136751379f25cd75e4fd2`.
+The embedded object was built on the MI300X collection host from GPU Benchmarks
+commit fe26857b80dbdcf64c80808c84213252a0e54dbe using the command above.
+Its SHA-256 is
+`93d0ad75891577fbaf3f11640d95e3e0712f19a7d342d622ea567786325fd103`.
