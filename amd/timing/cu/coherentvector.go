@@ -8,14 +8,14 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 )
 
-// The ordered service bypasses private caches. It serializes global adds
+// The ordered service bypasses private caches. It serializes global atomics
 // (regardless of SC1) and aligned SC1 pairs against each other. It does not
 // snoop cached accesses to the same bytes, including retained L2 data.
 func (cu *ComputeUnit) orderedCandidate(i *insts.Inst) bool {
 	if i.FormatType != insts.FLAT || i.Segment != 2 {
 		return false
 	}
-	return i.Opcode == 66 || i.Opcode == 77 ||
+	return i.IsGlobalAtomic() ||
 		cu.comp.Spec.CoherentScalar != "" && i.SC1 && (i.Opcode == 21 || i.Opcode == 29)
 }
 
@@ -38,7 +38,7 @@ func (cu *ComputeUnit) orderedGlobal(w *Wavefront) bool {
 	if !cu.orderedCandidate(i) {
 		return false
 	}
-	if i.Opcode == 66 || i.Opcode == 77 {
+	if i.IsGlobalAtomic() {
 		return true
 	}
 	for active := w.EXEC(); active != 0; active &= active - 1 {
@@ -72,24 +72,9 @@ func (cu *ComputeUnit) issueGlobalLane(w *Wavefront) bool {
 	if !port.CanSend() {
 		return false
 	}
-	i := w.Inst()
 	lane := bits.TrailingZeros64(s.Remaining)
-	addr := defaultCoalescer{}.readFlatAddr(w.emulation(), i, lane)
-	payload := scalaratomic.Request{PID: w.PID(), Address: addr}
-	switch i.Opcode {
-	case 66, 77:
-		payload.Op = scalaratomic.Add
-		if i.Opcode == 77 {
-			payload.Op = scalaratomic.AddF32
-		}
-		payload.Value = uint32(w.ReadOperand(i.Data, lane))
-	case 21:
-		payload.Op = scalaratomic.LoadPair
-	case 29:
-		payload.Op = scalaratomic.StorePair
-		v := w.ReadOperand(i.Data, lane)
-		payload.Value, payload.High = uint32(v), uint32(v>>32)
-	}
+	addr := defaultCoalescer{}.readFlatAddr(w.emulation(), w.Inst(), lane)
+	payload := globalLaneRequest(w, lane, addr)
 	req := messaging.Msg{ID: c.NewID(), Src: port.AsRemote(), Dst: c.Spec.CoherentScalar, Payload: payload}
 	c.State.Scalar = append(c.State.Scalar, ScalarAccessState{Req: req, WF: w.handle, Inst: s.Inst, VectorLane: lane + 1})
 	cu.startRequest(req, c.State.InstTasks[s.Inst])
@@ -97,4 +82,27 @@ func (cu *ComputeUnit) issueGlobalLane(w *Wavefront) bool {
 	s.Remaining &= s.Remaining - 1
 
 	return true
+}
+
+func globalLaneRequest(w *Wavefront, lane int, addr uint64) scalaratomic.Request {
+	i := w.Inst()
+	payload := scalaratomic.Request{PID: w.PID(), Address: addr}
+	switch i.Opcode {
+	case 65:
+		v := w.ReadOperand(i.Data, lane)
+		payload.Op, payload.Value, payload.High = scalaratomic.CompareSwap, uint32(v), uint32(v>>32)
+	case 66:
+		payload.Op, payload.Value = scalaratomic.Add, uint32(w.ReadOperand(i.Data, lane))
+	case 69:
+		payload.Op, payload.Value = scalaratomic.UnsignedMin, uint32(w.ReadOperand(i.Data, lane))
+	case 77:
+		payload.Op, payload.Value = scalaratomic.AddF32, uint32(w.ReadOperand(i.Data, lane))
+	case 21:
+		payload.Op = scalaratomic.LoadPair
+	case 29:
+		payload.Op = scalaratomic.StorePair
+		v := w.ReadOperand(i.Data, lane)
+		payload.Value, payload.High = uint32(v), uint32(v>>32)
+	}
+	return payload
 }
