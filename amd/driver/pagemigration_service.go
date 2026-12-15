@@ -31,6 +31,15 @@ func (m *migrationMW) serviceFaults(pi int) bool {
 	page, found := m.comp.Resources.PageTable.Find(p.PID, p.VAddr)
 	owner := int(page.DeviceID)
 
+	// A fault retained during pinning missed the immediate remote mapping
+	// in receivePageFaults. Without that mapping the retry can fault again
+	// during the next Hold. startReleasePhase waits for these mapping ACKs.
+	if found && page.IsPinned && len(m.comp.Spec.PageTables) > 0 {
+		for _, gpu := range p.Waiters {
+			m.comp.Middlewares.PageTable.fillRemote(page, gpu, p.Trace.ID)
+		}
+	}
+
 	if m.spec().Policy != PageMigrationFault || !found || !page.Unified || page.IsPinned || !m.isGPU(owner) {
 		// Nothing can move: on the replay, the walk does not fault.
 		m.startRelease(pi, slices.Clone(p.Waiters))
