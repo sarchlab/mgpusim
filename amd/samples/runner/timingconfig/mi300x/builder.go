@@ -412,28 +412,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	if b.numShaderArray < NumXCD || b.numShaderArray%NumXCD != 0 {
 		panic("mi300x: shader arrays must partition evenly across the eight XCDs")
 	}
-	router := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize,
-		RangeLow: b.memAddrOffset, RangeHigh: b.memAddrOffset + b.dramSize,
-		Fallback: messaging.RemotePort(name + ".RDMA.RDMARequestInside")}
-	sliceMasks := b.l2SliceMasks()
-	for die := range b.xcdL2 {
-		b.xcdL2[die] = router
-		b.xcdL2[die].XORMasks = sliceMasks
-	}
-	b.walkerL2 = router
-	if len(sliceMasks) > 0 {
-		// Preserve the walker's original three XCD bits above the
-		// four independently selected slice bits.
-		b.walkerL2.XORMasks = append(sliceMasks[:len(sliceMasks):len(sliceMasks)], 1<<4, 1<<5, 1<<6)
-	}
-	b.sharedMemory = router
-	b.sharedMemory.XORMasks = b.channelRouting().XORMasks
-	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
-	b.writeDirectory = xcd.NewDirectory(b.simulation, name+".L2ReleaseDirectory", NumXCD,
-		1<<b.log2DataCacheLineSize, router.InterleavingSize).
-		WithPresence(1<<b.log2CacheLineSize, int(b.l2CacheSize>>b.log2DataCacheLineSize))
-
-	b.writeDirectory.SetSliceXORMasks(sliceMasks)
+	b.configureMemoryRouting()
 	b.l1TLBAddressMapper = &mem.AddressMapper{}
 
 	// Build order is bottom-up so the mappers the shader arrays snapshot at
@@ -466,6 +445,31 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	b.populateGPU()
 
 	return b.gpu
+}
+
+func (b *Builder) configureMemoryRouting() {
+	router := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize,
+		RangeLow: b.memAddrOffset, RangeHigh: b.memAddrOffset + b.dramSize,
+		Fallback: messaging.RemotePort(b.name + ".RDMA.RDMARequestInside")}
+	sliceMasks := b.l2SliceMasks()
+	for die := range b.xcdL2 {
+		b.xcdL2[die] = router
+		b.xcdL2[die].XORMasks = sliceMasks
+	}
+	b.walkerL2 = router
+	if len(sliceMasks) > 0 {
+		// Preserve the walker's original three XCD bits above the
+		// four independently selected slice bits.
+		b.walkerL2.XORMasks = append(sliceMasks[:len(sliceMasks):len(sliceMasks)], 1<<4, 1<<5, 1<<6)
+	}
+	b.sharedMemory = router
+	b.sharedMemory.XORMasks = b.channelRouting().XORMasks
+	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
+	b.writeDirectory = xcd.NewDirectory(b.simulation, b.name+".L2ReleaseDirectory", NumXCD,
+		1<<b.log2DataCacheLineSize, router.InterleavingSize).
+		WithPresence(1<<b.log2CacheLineSize, int(b.l2CacheSize>>b.log2DataCacheLineSize))
+
+	b.writeDirectory.SetSliceXORMasks(sliceMasks)
 }
 
 // buildPort creates a port instance for a declared port and assigns it to

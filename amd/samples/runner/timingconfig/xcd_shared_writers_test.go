@@ -41,9 +41,12 @@ func newSharedWriters(t *testing.T, writers int) sharedWriters {
 	channels := map[messaging.RemotePort]int{}
 	for i := range sharedLines {
 		mall := s.r.cache[0].Spec.Bottom
-		port := mall.Find(s.address(i, 0))
-		if want := mall.Find(deviceBytes + uint64(i)*16*128); port != want {
-			t.Fatalf("line %d reaches %s, want original channel %s", i, port, want)
+		addr := s.address(i, 0)
+		port := mall.Find(addr)
+		// Independent physical address equation for the 4–8 GiB device.
+		channel := (addr>>7 ^ addr>>14 ^ addr>>21 ^ addr>>28) & 127
+		if want := mall.Destinations[channel]; port != want {
+			t.Fatalf("line %d reaches %s, want channel %s", i, port, want)
 		}
 		channels[port]++
 		for die := range writers {
