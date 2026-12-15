@@ -733,6 +733,11 @@ func (b *Builder) buildSAs() {
 		WithIssueRotation(true).
 		WithVALUIssueOverlap(true).
 		WithUniformVALUCycles(true).
+		// An MFMA occupies its SIMD's matrix core for four cycles per pass
+		// (MI300 ISA guide). The 16 fp16 and 32 fp32 cycles of the 16x16
+		// forms bound the hipBLASLt GEMMs measured on MI300X at 1680 MHz:
+		// 0.80 and 0.94 of the kernel time at most.
+		WithMatrixCoreTiming(true).
 		// instruction_cost and loop_wait on MI300X: a wavefront buffers two
 		// 32-byte instruction blocks and requests the next block once it has
 		// issued the instruction holding the last byte of one, at most one

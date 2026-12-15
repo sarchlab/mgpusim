@@ -108,7 +108,8 @@ func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
 		}
 
 		inst := wf.NextInst()
-		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) {
+		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) ||
+			s.cu.matrixCoreWaits(wf, inst) {
 			continue
 		}
 
@@ -303,6 +304,10 @@ func (s *SchedulerImpl) DoIssue() bool {
 
 			if s.scoreboardEnabled && wf.scoreboard() != nil {
 				latency := scoreboardLatency(inst, s.uniformVALUCycles)
+				if cycles := s.cu.matrixCoreCycles(inst); cycles > 0 {
+					latency = cycles
+					s.cu.occupyMatrixCore(wf, inst)
+				}
 				if latency > 0 {
 					wf.scoreboard().MarkBusy(
 						inst, latency)

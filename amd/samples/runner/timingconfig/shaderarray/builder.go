@@ -132,6 +132,7 @@ type Builder struct {
 	issueRotation             bool
 	valuIssueOverlap          bool
 	uniformVALUCycles         bool
+	matrixCoreTiming          bool
 	sccToBranchCycles         int
 	indirectJumpFetchCycles   int
 	instBlockByteSize         int
@@ -414,6 +415,13 @@ func (b Builder) WithUniformVALUCycles(enabled bool) Builder {
 	return b
 }
 
+// WithMatrixCoreTiming makes each SIMD execute one MFMA at a time, for the
+// instruction's passes, while its wavefronts issue other instructions.
+func (b Builder) WithMatrixCoreTiming(enabled bool) Builder {
+	b.matrixCoreTiming = enabled
+	return b
+}
+
 // WithSCCToBranchCycles sets the number of cycles from issuing a scalar ALU
 // instruction to the earliest issue of a conditional branch on SCC.
 func (b Builder) WithSCCToBranchCycles(n int) Builder {
@@ -671,6 +679,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec.IssueRotation = b.issueRotation
 	spec.VALUIssueOverlap = b.valuIssueOverlap
 	spec.UniformVALUCycles = b.uniformVALUCycles
+	spec.MatrixCoreTiming = b.matrixCoreTiming
 	spec.SCCToBranchCycles = b.sccToBranchCycles
 	// The CU validates the fetch settings: prefetch without block fetch, for
 	// example, is rejected there rather than quietly dropped here.

@@ -42,6 +42,33 @@ func TestAccumulatorScoreboard(t *testing.T) {
 	}
 }
 
+func TestMatrixCoreCycles(t *testing.T) {
+	cu := newTestComputeUnit("CU", nil)
+	for name, cycles := range map[string]int{
+		"v_mfma_f32_16x16x16_f16":     16,
+		"v_mfma_f32_16x16x16_bf16":    16,
+		"v_mfma_f32_16x16x32_fp8_fp8": 16,
+		"v_mfma_f32_32x32x8_f16":      32,
+		"v_mfma_f32_32x32x8_bf16":     32,
+		"v_mfma_f32_32x32x16_fp8_fp8": 32,
+		"v_mfma_f32_16x16x4_f32":      32,
+		"v_mfma_f64_16x16x4_f64":      32,
+		"v_mfma_f32_32x32x2_f32":      64,
+		"v_fma_f32":                   0,
+	} {
+		inst := insts.NewInst()
+		inst.InstName = name
+		cu.comp.Spec.MatrixCoreTiming = false
+		if got := cu.matrixCoreCycles(inst); got != 0 {
+			t.Fatalf("%s occupies a disabled matrix core for %d cycles", name, got)
+		}
+		cu.comp.Spec.MatrixCoreTiming = true
+		if got := cu.matrixCoreCycles(inst); got != cycles {
+			t.Fatalf("%s: %d cycles, want %d", name, got, cycles)
+		}
+	}
+}
+
 func TestTextureBufferOffen(t *testing.T) {
 	for _, tc := range []struct {
 		code    byte

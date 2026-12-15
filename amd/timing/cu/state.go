@@ -118,6 +118,8 @@ type SIMDState struct {
 	Task   uint64
 	Idle   bool
 	Slots  []SIMDSlotState
+	// MatrixFreeAt is when the matrix core finishes its latest MFMA.
+	MatrixFreeAt timing.VTimeInPicoSec
 }
 
 func (s *State) Initialize(c *Comp) {

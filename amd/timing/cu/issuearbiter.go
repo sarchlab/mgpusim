@@ -79,7 +79,8 @@ func (a *IssueArbiter) arbitratePool(
 		if next == nil {
 			continue
 		}
-		if a.cu.sccBranchWaits(wf, next) || a.cu.waitsForOrderedVector(wf, next) {
+		if a.cu.sccBranchWaits(wf, next) || a.cu.waitsForOrderedVector(wf, next) ||
+			a.cu.matrixCoreWaits(wf, next) {
 			continue
 		}
 		if a.scoreboardEnabled && wf.scoreboard() != nil {
