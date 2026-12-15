@@ -3,6 +3,7 @@ package scalaratomic
 import (
 	"container/heap"
 	"math/bits"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -278,7 +279,9 @@ func (a *access) receive() bool {
 	c.TaskTracker().EndReqOut(x.Task)
 	if !x.Write {
 		line := &s.Lines[x.Index]
-		line.Data = m.Payload.(memprotocol.DataReadyRsp).Data
+		// Several MALL misses can share a fill payload. Keep the atomic
+		// copy private until the masked write has been published.
+		line.Data = slices.Clone(m.Payload.(memprotocol.DataReadyRsp).Data)
 		line.Dirty = make([]bool, len(line.Data))
 		line.Ready = make([]uint64, len(line.Data)/4)
 	}

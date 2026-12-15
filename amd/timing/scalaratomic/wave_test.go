@@ -79,6 +79,9 @@ func TestWaveAtomicsAcrossCheckpoint(t *testing.T) {
 	data[32] = 5
 	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: fill.ID, Payload: memprotocol.DataReadyRsp{Data: data}})
 	modelingtest.Tick(c)
+	if data[32] != 5 {
+		t.Fatal("atomic update mutated the original read response", data[32])
+	}
 	q := c.State.Waves.Completed
 	if len(q) != 2 || !slices.Equal(q[0].Reply.Old, []uint32{5, 6}) || !slices.Equal(q[1].Reply.Old, []uint32{8}) {
 		t.Fatalf("old values %+v", q)

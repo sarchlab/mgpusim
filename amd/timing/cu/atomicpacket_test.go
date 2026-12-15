@@ -1,11 +1,55 @@
 package cu
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 )
+
+func TestOrdinaryReadsAndWritesPublishOverlappingSectors(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar, spec.AtomicWindow = true, "Atomic.Top", 2
+	c := checkpointCU(t, spec)
+	d := c.comp.Resources.AtomicDirectory
+	if err := d.LoadCheckpoint(strings.NewReader(`{"1":{"64":0}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []messaging.Msg{
+		{Payload: memprotocol.ReadReq{PID: 2, Address: 64, AccessByteSize: 4}},
+		{Payload: memprotocol.ReadReq{PID: 1, Address: 60, AccessByteSize: 4}},
+		{Payload: memprotocol.WriteReq{PID: 1, Address: 128, Data: make([]byte, 4)}},
+	} {
+		if c.waitForPublication(msg) {
+			t.Fatal("unrelated line stalled")
+		}
+	}
+	for _, msg := range []messaging.Msg{
+		{Payload: memprotocol.ReadReq{PID: 1, Address: 60, AccessByteSize: 8}},
+		{Payload: memprotocol.WriteReq{PID: 1, Address: 80, Data: make([]byte, 4)}},
+	} {
+		if !c.waitForPublication(msg) || !c.waitForPublication(msg) {
+			t.Fatal("conflicting access did not stall")
+		}
+		port := c.comp.Ports.CoherentScalar[0]
+		publish, ok := port.RetrieveOutgoing()
+		if !ok || publish.Payload != (scalaratomic.Publish{}) {
+			t.Fatal("missing publish")
+		}
+		if _, ok := port.RetrieveOutgoing(); ok {
+			t.Fatal("repeated publish")
+		}
+		c.handleScalarDataLoadReturn(messaging.Msg{RspTo: publish.ID, Payload: scalaratomic.Response{}})
+	}
+	if err := d.LoadCheckpoint(strings.NewReader("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if c.waitForPublication(messaging.Msg{Payload: memprotocol.ReadReq{PID: 1, Address: 64, AccessByteSize: 4}}) {
+		t.Fatal("lost acknowledgment")
+	}
+}
 
 func TestMaskedWavePacketReturns(t *testing.T) {
 	spec := DefaultSpec()
