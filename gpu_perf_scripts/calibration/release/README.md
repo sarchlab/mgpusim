@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
-points across 1,276 jobs in five matrices.
+The default v1.2 plan covers 60,777 configurations and 926,531 dispatch
+points across 1,407 jobs in six matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Micro | 33 | 12,772 | 53,573 | 57,621 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -349,6 +349,31 @@ uses at most 256 jobs per matrix and a shared limit of 40 parallel jobs.
   This can increase total runner time. For a manual `run`, use `--part small`
   or `--part large` only with a single split series ID. Omitting `--part`
   runs all cases of the selected series.
+
+### Atomic operations
+
+The [atomic_operations sample](../../../amd/samples/atomic_operations/README.md)
+uses the same gfx942 code object as the Tier 1 hardware runs. The 35
+single-workgroup series share 19 jobs. The other 112 series have one
+job each, so a large contended sweep cannot consume another series' budget.
+
+Collect from the GPU Benchmarks checkout on a single MI300X using the
+revision recorded in the sample guide.
+
+```sh
+python3 scripts/collect_rocm.py --gpu 0 --tier 1 --benchmark atomic_operations \
+  --cpu-verify on --reps 7 --output /path/to/atomic-results
+```
+
+From this directory, generate the release baseline. The builder requires
+all 441 cases with seven warmed kernel traces each. It checks each kernel
+symbol and launch geometry and preserves the seven individual durations
+in nanoseconds alongside their median.
+
+```sh
+python3 build_atomic_operations_reference.py mi300x-atomic-operations.json.gz \
+  --collection /path/to/atomic-results/collection
+```
 
 ### Wide and sustained vector memory collections
 
