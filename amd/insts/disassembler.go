@@ -530,7 +530,11 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 func setFlatOperands(inst *Inst) error {
 	switch inst.Opcode {
-	case 66, 77:
+	case 65, 66, 69, 77:
+		if inst.Opcode == 65 {
+			// AMD MI300 ISA §12.15: DATA[31:0] is the new value, DATA[63:32] the comparison.
+			inst.Data.RegCount = 2
+		}
 		if inst.Segment != 2 {
 			return fmt.Errorf("unsupported atomic segment %d", inst.Segment)
 		}

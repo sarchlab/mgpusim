@@ -17,6 +17,9 @@ type State struct {
 	Arch     arch.Type
 
 	NumWaves         int
+	NumBlocks        int
+	WaveLayout       string
+	Sweep            string
 	LaneStrideBytes  int
 	ReadsPerLane     int
 	LoadMode         string
