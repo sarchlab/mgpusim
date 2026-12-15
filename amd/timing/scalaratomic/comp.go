@@ -26,6 +26,8 @@ const (
 	LoadPair
 	StorePair
 	AddF32
+	CompareSwap // Value is the proposed value, High is the expected old dword.
+	UnsignedMin
 )
 
 type Request struct {
@@ -42,6 +44,14 @@ func (r Request) width() uint64 {
 		return 8
 	}
 	return 4
+}
+
+func (r Request) isAtomic() bool {
+	switch r.Op {
+	case Decrement, Add, AddF32, CompareSwap, UnsignedMin:
+		return true
+	}
+	return false
 }
 
 func (r Request) conflicts(other Request) bool {
@@ -106,7 +116,7 @@ func (a *access) issue() bool {
 		return false
 	}
 	r := msg.Payload.(Request)
-	if r.Address%r.width() != 0 || r.Op > AddF32 {
+	if r.Address%r.width() != 0 || r.Op > UnsignedMin {
 		panic("scalaratomic: invalid dword access")
 	}
 	// Keep a word locked through the write acknowledgement. Other words
@@ -152,7 +162,7 @@ func (a *access) respond() bool {
 		panic("scalaratomic: unknown response")
 	}
 	t := &c.State.Pending[i]
-	update := (t.Request.Op == Decrement || t.Request.Op == Add || t.Request.Op == AddF32) && !t.Writing
+	update := t.Request.isAtomic() && !t.Writing
 	if update && !c.Ports.Bottom.CanSend() || !update && !c.Ports.Top.CanSend() {
 		return false
 	}
@@ -172,6 +182,12 @@ func (a *access) respond() bool {
 			value += t.Old
 		case AddF32:
 			value = math.Float32bits(math.Float32frombits(t.Old) + math.Float32frombits(value))
+		case CompareSwap:
+			if t.Old != t.Request.High {
+				value = t.Old
+			}
+		case UnsignedMin:
+			value = min(t.Old, value)
 		case Decrement:
 			if t.Old != 0 && t.Old <= value {
 				value = t.Old - 1

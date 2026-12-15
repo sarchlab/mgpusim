@@ -23,11 +23,12 @@ straight-line loop body. This compiler crashes in a loop pass on it under the
 default 8 MiB stack, so run `ulimit -s unlimited` in the shell before building
 that object or rebuilding every kernel.
 
-The `amd/benchmarks/microbench/loopkernels` objects (`instruction_cost` and
-`loop_wait`) have no native directory: they are hand-written gfx942 assembly
-from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
+The `amd/benchmarks/microbench/loopkernels` objects (`instruction_cost`,
+`loop_wait` and `instruction_sequence`) have no native directory.
+They use hand-written gfx942 assembly from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
 there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
+For `sequence.hsaco`, see the [pinned source, build command and digest](../amd/samples/instruction_sequence/README.md#rebuild-the-recorded-mi300x-object).
 
 The `strided_write` sample embeds separate temporal and non-temporal objects
 assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
@@ -179,7 +180,7 @@ echo '38bc6f9dffe22196199ade669f50ea0c295def4148fdfc8618131ec369ae89fb  measured
 
 The block pattern embeds the timed object built for MI300X, including two
 producer symbols and three consumer symbols. The legacy line object stays
-unchanged. Use the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/1c4ebf93aee450400a88c7520d2835f5dbe6f6b5/tier1/xcd_line_handoff/hip)
+unchanged. Use the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/a9df3fcfa49363a01d1e0a0e1c4271f4847f0bf1/tier1/xcd_line_handoff/hip)
 with AMD Clang and AMD LLD 24.0.0 at revision
 `bdc35841c97ff51400273b91d7bc05c96e19c2d9`.
 

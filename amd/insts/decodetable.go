@@ -1101,6 +1101,8 @@ func (d *Disassembler) initializeDecodeTable() {
 	d.addCDNA3InstType(&InstType{"s_cmp_lg_u64", 19, FormatTable[SOPC], 0, ExeUnitScalar, 0, 64, 64, 0, 0})
 	d.addCDNA3InstType(&InstType{"ds_cmpst_rtn_b32", 48, FormatTable[DS], 0, ExeUnitLDS, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"s_bcnt1_i32_b64", 13, FormatTable[SOP1], 0, ExeUnitScalar, 32, 64, 0, 0, 0})
+	d.addCDNA3InstType(&InstType{"global_atomic_cmpswap", 65, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 64, 0, 0})
+	d.addCDNA3InstType(&InstType{"global_atomic_umin", 69, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"global_atomic_add", 66, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"global_atomic_add_f32", 77, FormatTable[FLAT], 0, ExeUnitVMem, 32, 32, 32, 0, 0})
 	d.addCDNA3InstType(&InstType{"v_max3_f16", 503, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0})

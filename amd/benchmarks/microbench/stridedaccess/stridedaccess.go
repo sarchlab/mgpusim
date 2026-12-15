@@ -1,5 +1,5 @@
-// Package stridedaccess measures repeated indexed buffer and global loads from one gfx942
-// work-group. All wavefronts read the same set of addresses.
+// Package stridedaccess measures repeated indexed buffer and global loads on gfx942.
+// Page sweeps can share read-only input across multiple work-groups.
 package stridedaccess
 
 import (
@@ -36,13 +36,23 @@ type Benchmark struct {
 // NewBenchmark returns a benchmark with the hardware sample's defaults.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	state := &State{
-		Context: rt.Init(), LoadMode: "global", NumWaves: 1, LaneStrideBytes: 4, ReadsPerLane: DefaultReadsPerLane,
+		Context: rt.Init(), NumBlocks: 1, WaveLayout: "shared", Sweep: "bytes",
+		LoadMode: "global", NumWaves: 1, LaneStrideBytes: 4, ReadsPerLane: DefaultReadsPerLane,
 	}
 	return &Benchmark{State: state, Checkpoint: benchmarks.NewCheckpoint(state, nil), rt: rt}
 }
 
 // CheckParameters validates the gfx942 strided access benchmark parameters.
 func CheckParameters(waves, stride, reads int, mode string, cache, address bool) error {
+	return (&State{
+		NumBlocks: 1, Sweep: "bytes", WaveLayout: "shared",
+		NumWaves: waves, LaneStrideBytes: stride, ReadsPerLane: reads,
+		LoadMode: mode, CacheSwizzle: cache, AddressSwizzle: address,
+	}).Validate()
+}
+
+func (s *State) checkAccess() error {
+	waves, stride, reads, mode := s.NumWaves, s.LaneStrideBytes, s.ReadsPerLane, s.LoadMode
 	switch waves {
 	case 1, 2, 4, 8, 16:
 	default:
@@ -51,10 +61,17 @@ func CheckParameters(waves, stride, reads int, mode string, cache, address bool)
 	if mode != "global" && mode != "buffer" {
 		return fmt.Errorf("unknown load mode %q", mode)
 	}
-	if mode == "global" && (cache || address) {
+	if mode == "global" && (s.CacheSwizzle || s.AddressSwizzle) {
 		return fmt.Errorf("swizzle controls require buffer mode")
 	}
 	lineStride := mode == "global" && stride >= 128 && stride <= 256*128 && stride%128 == 0
+	if s.Sweep == "page" {
+		if mode != "global" || stride < 192<<10 || stride > 2<<20 || stride%128 != 0 || (reads != 64 && reads != 512) {
+			return fmt.Errorf("page sweep requires global loads, 128-byte-aligned stride " +
+				"from 192 KiB to 2 MiB and 64 or 512 reads")
+		}
+		return nil
+	}
 	if !smallStride(stride) && !largeStride(stride) && !lineStride {
 		return fmt.Errorf("unsupported lane-stride-bytes: %d", stride)
 	}
@@ -79,7 +96,29 @@ func largeStride(stride int) bool {
 	}
 }
 
-// SelectGPU selects the GPU on which to launch the single work-group.
+// Validate checks the complete layout before allocating memory.
+func (s *State) Validate() error {
+	switch s.Sweep {
+	case "bytes":
+		if s.NumBlocks != 1 || s.WaveLayout != "shared" {
+			return fmt.Errorf("ordinary scans require one block and shared waves")
+		}
+	case "page":
+		if s.WaveLayout != "private" {
+			return fmt.Errorf("page sweep requires private waves")
+		}
+		switch s.NumBlocks {
+		case 1, 8, 16, 32, 64, 128, 304:
+		default:
+			return fmt.Errorf("unsupported page block count %d", s.NumBlocks)
+		}
+	default:
+		return fmt.Errorf("unsupported sweep %q", s.Sweep)
+	}
+	return s.checkAccess()
+}
+
+// SelectGPU selects the GPU on which to launch the benchmark.
 func (b *Benchmark) SelectGPU(ids []int) { b.GPUs = ids }
 
 // SetUnifiedMemory selects unified memory for the input and output.
@@ -87,7 +126,8 @@ func (b *Benchmark) SetUnifiedMemory() { b.UseUnifiedMemory = true }
 
 func inputAt(i int) uint32 { return 0x9e3779b9 ^ uint32(i/4) }
 
-func (b *Benchmark) threads() int { return waveSize * b.NumWaves }
+func (b *Benchmark) groupSize() int { return waveSize * b.NumWaves }
+func (b *Benchmark) threads() int   { return b.groupSize() * b.NumBlocks }
 
 func (b *Benchmark) allocate(size uint64) gpuruntime.Ptr {
 	if b.UseUnifiedMemory {
@@ -100,8 +140,7 @@ func (b *Benchmark) submit() error {
 	if b.Arch != arch.CDNA3 {
 		return fmt.Errorf("%s requires gfx942; run with -arch cdna3 -gpu mi300x", kernelName)
 	}
-	if err := CheckParameters(b.NumWaves, b.LaneStrideBytes, b.ReadsPerLane,
-		b.LoadMode, b.CacheSwizzle, b.AddressSwizzle); err != nil {
+	if err := b.Validate(); err != nil {
 		return err
 	}
 	code := insts.LoadKernelCodeObjectFromBytes(b.codeObject(), kernelName)
@@ -112,8 +151,14 @@ func (b *Benchmark) submit() error {
 	b.Queue = b.rt.CreateCommandQueue(b.Context)
 	input := b.initMemory()
 	grid := [3]uint32{uint32(b.threads()), 1, 1}
-	group := [3]uint16{uint16(b.threads()), 1, 1}
-	if b.LoadMode == "buffer" {
+	group := [3]uint16{uint16(b.groupSize()), 1, 1}
+	if b.Sweep == "page" {
+		args := pageKernelArgs{
+			input, b.GOut, uint32(b.LaneStrideBytes), uint32(b.ReadsPerLane),
+			uint32(b.pitch()), uint32(b.groupSize()),
+		}
+		b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
+	} else if b.LoadMode == "buffer" {
 		if uint64(input)>>48 != 0 {
 			return fmt.Errorf("buffer base exceeds 48 bits")
 		}
@@ -141,7 +186,29 @@ func (b *Benchmark) initMemory() gpuruntime.Ptr {
 	return gIn
 }
 
+type pageKernelArgs struct {
+	Input, Output                   gpuruntime.Ptr
+	Stride, Reads, Pitch, GroupSize uint32
+}
+
+func (b *Benchmark) pitch() int { return (63*b.LaneStrideBytes + loadBytes + 127) / 128 * 128 }
+
+func (b *Benchmark) pageOffset(i int) int {
+	return i/waveSize*b.pitch() + i%waveSize*b.LaneStrideBytes
+}
+
 func (b *Benchmark) initInput() gpuruntime.Ptr {
+	if b.Sweep == "page" {
+		// Every group reads the same aligned input, but each wave within it
+		// has a distinct region. Initialize only the words touched by the kernel.
+		const mask = (2 << 20) - 1
+		span := b.pageOffset(b.groupSize()-1) + loadBytes
+		base := (b.allocate(uint64(span+mask)) + mask) &^ gpuruntime.Ptr(mask)
+		for i := range b.groupSize() {
+			b.Upload(b.rt, b.Queue, base+gpuruntime.Ptr(b.pageOffset(i)), []uint32{uint32(i + 1)})
+		}
+		return base
+	}
 	stride := b.LaneStrideBytes
 	layout := b.layout()
 	span := layout.byteOffset(63) + loadBytes
@@ -169,6 +236,9 @@ func (b *Benchmark) verify() error {
 
 	for i, got := range output {
 		want := uint32(loads) * inputAt((i%waveSize)*b.LaneStrideBytes)
+		if b.Sweep == "page" {
+			want = uint32(loads) * uint32(i%b.groupSize()+1)
+		}
 		if got != want {
 			return fmt.Errorf("thread %d: expected %d, got %d", i, want, got)
 		}
@@ -177,7 +247,7 @@ func (b *Benchmark) verify() error {
 	return nil
 }
 
-// Step launches the one work-group, then reads back and verifies every lane.
+// Step launches the kernel, then reads back and verifies every lane.
 func (b *Benchmark) Step() error {
 	if err := b.Prepare(); err != nil {
 		return err

@@ -101,6 +101,12 @@ func (i *Inst) AssignsPC() bool {
 	return i.FormatType == SOP1 && (i.Opcode == 29 || i.Opcode == 30)
 }
 
+// IsGlobalAtomic reports a supported CDNA3 GLOBAL read-modify-write operation.
+func (i *Inst) IsGlobalAtomic() bool {
+	return i.FormatType == FLAT && i.Segment == 2 &&
+		(i.Opcode == 65 || i.Opcode == 66 || i.Opcode == 69 || i.Opcode == 77)
+}
+
 // NewInst creates a zero-filled instruction
 func NewInst() *Inst {
 	i := new(Inst)
