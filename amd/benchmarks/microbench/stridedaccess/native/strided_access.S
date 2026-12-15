@@ -1,3 +1,7 @@
+#ifdef TILE
+#include "../../stridedtile/strided_tile.inc"
+#endif
+
 #ifdef NON_TEMPORAL
 #define LOAD_POLICY nt
 #else
@@ -5,7 +9,7 @@
 #endif
 
 // Buffer and page modes both need 32 bytes of explicit arguments.
-#if defined(BUFFER_LOAD) || defined(PAGE_LOAD)
+#if defined(BUFFER_LOAD) || defined(PAGE_LOAD) || defined(TILE)
 #define ABI(global_value, buffer_value) buffer_value
 #else
 #define ABI(global_value, buffer_value) global_value
@@ -27,16 +31,20 @@ strided_access:
 	s_load_dwordx4 s[4:7], s[0:1], 0     // input and output base pointers
 	s_load_dwordx2 s[8:9], s[0:1], 16    // byte stride and loop count
 #endif
-#ifdef PAGE_LOAD
+#if defined(PAGE_LOAD) || defined(TILE)
 	// s2 is workgroup_id_x. Groups read the same input but write separate results.
-	s_load_dwordx2 s[10:11], s[0:1], 24  // private wave pitch, group width
+	s_load_dwordx2 s[10:11], s[0:1], 24  // wave pitch, group width (tile: log2 width)
 	v_lshrrev_b32 v2, 6, v0
 #endif
 	v_and_b32 v1, 63, v0
 	s_waitcnt lgkmcnt(0)
+#ifdef TILE
+	tile_offset v1, v3, v0, s8, s11
+#else
 	v_mul_lo_u32 v1, s8, v1              // per-lane byte offset (global) or record index (buffer)
+#endif
 
-#ifdef PAGE_LOAD
+#if defined(PAGE_LOAD) || defined(TILE)
 	v_mul_lo_u32 v2, s10, v2
 	v_add_u32 v1, v1, v2
 #endif
@@ -95,7 +103,7 @@ amdhsa.kernels:
 #else
       - { .offset: 0, .size: 8, .value_kind: global_buffer, .address_space: global }
 #endif
-#ifdef PAGE_LOAD
+#if defined(PAGE_LOAD) || defined(TILE)
       - { .offset: 8, .size: 8, .value_kind: global_buffer, .address_space: global }
       - { .offset: 16, .size: 4, .value_kind: by_value }
       - { .offset: 20, .size: 4, .value_kind: by_value }

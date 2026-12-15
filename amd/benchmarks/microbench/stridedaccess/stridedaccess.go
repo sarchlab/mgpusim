@@ -98,7 +98,14 @@ func largeStride(stride int) bool {
 
 // Validate checks the complete layout before allocating memory.
 func (s *State) Validate() error {
+	if err := s.Layout.Validate(s.Sweep, s.NumWaves, s.LaneStrideBytes, s.WaveLayout, s.NonTemporal); err != nil {
+		return err
+	}
 	switch s.Sweep {
+	case "tile":
+		if s.NumBlocks != 1 || s.LoadMode != "global" {
+			return fmt.Errorf("tile reads require one block and global mode")
+		}
 	case "bytes":
 		if s.NumBlocks != 1 || s.WaveLayout != "shared" {
 			return fmt.Errorf("ordinary scans require one block and shared waves")
@@ -152,7 +159,13 @@ func (b *Benchmark) submit() error {
 	input := b.initMemory()
 	grid := [3]uint32{uint32(b.threads()), 1, 1}
 	group := [3]uint16{uint16(b.groupSize()), 1, 1}
-	if b.Sweep == "page" {
+	if b.Sweep == "tile" {
+		args := struct {
+			Input, Output                     gpuruntime.Ptr
+			RowStride, Reads, Pitch, LogWidth uint32
+		}{input, b.GOut, uint32(b.RowStrideBytes), uint32(b.ReadsPerLane), uint32(b.tilePitch()), b.LogWidth()}
+		b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
+	} else if b.Sweep == "page" {
 		args := pageKernelArgs{
 			input, b.GOut, uint32(b.LaneStrideBytes), uint32(b.ReadsPerLane),
 			uint32(b.pitch()), uint32(b.groupSize()),
@@ -197,7 +210,24 @@ func (b *Benchmark) pageOffset(i int) int {
 	return i/waveSize*b.pitch() + i%waveSize*b.LaneStrideBytes
 }
 
+func (b *Benchmark) tilePitch() int {
+	if b.WaveLayout == "shared" {
+		return 0
+	}
+	return (b.Span() + 127) / 128 * 128
+}
+
 func (b *Benchmark) initInput() gpuruntime.Ptr {
+	if b.Sweep == "tile" {
+		span := (b.NumWaves-1)*b.tilePitch() + b.Span()
+		data := make([]uint32, span/4)
+		for i := range data {
+			data[i] = inputAt(i * 4)
+		}
+		base := b.allocate(uint64(span))
+		b.Upload(b.rt, b.Queue, base, data)
+		return base
+	}
 	if b.Sweep == "page" {
 		// Every group reads the same aligned input, but each wave within it
 		// has a distinct region. Initialize only the words touched by the kernel.
@@ -238,6 +268,9 @@ func (b *Benchmark) verify() error {
 		want := uint32(loads) * inputAt((i%waveSize)*b.LaneStrideBytes)
 		if b.Sweep == "page" {
 			want = uint32(loads) * uint32(i%b.groupSize()+1)
+		}
+		if b.Sweep == "tile" {
+			want = uint32(loads) * inputAt(i/waveSize*b.tilePitch()+b.Offset(i%waveSize))
 		}
 		if got != want {
 			return fmt.Errorf("thread %d: expected %d, got %d", i, want, got)
