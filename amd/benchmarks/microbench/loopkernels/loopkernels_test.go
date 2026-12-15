@@ -57,6 +57,15 @@ func everyKernel() map[string]Kernel {
 		Expect(err).NotTo(HaveOccurred())
 		kernels[kernel.Name] = kernel
 	}
+	for pair := range sequenceIncrements {
+		for _, mode := range []string{"dependent", "independent"} {
+			for _, gap := range sequenceGaps {
+				k, err := InstructionSequenceKernel(pair, mode, gap, 64, 1, 64)
+				Expect(err).NotTo(HaveOccurred())
+				kernels[k.Name] = k
+			}
+		}
+	}
 	return kernels
 }
 
@@ -84,6 +93,30 @@ var _ = Describe("Reference", func() {
 })
 
 var _ = Describe("Kernel selection", func() {
+	It("uses the low dword even for a negative VMEM checksum", func() {
+		for _, threads := range []int{64, 256, 1024} {
+			for _, mode := range []string{"dependent", "independent"} {
+				k, err := InstructionSequenceKernel("valu_vmem", mode, 64, 3, 1, threads)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k.Expected).To(Equal(uint64(0xfffffffd)))
+			}
+		}
+	})
+
+	DescribeTable("rejects unmatched sequence parameters",
+		func(pair, mode string, gap, iters, blocks, threads int) {
+			_, err := InstructionSequenceKernel(pair, mode, gap, iters, blocks, threads)
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("pair", "unknown", "dependent", 1, 1, 1, 64),
+		Entry("mode", "firstlane", "chained", 1, 1, 1, 64),
+		Entry("gap", "firstlane", "dependent", 32, 1, 1, 64),
+		Entry("iterations", "firstlane", "dependent", 1, 0, 1, 64),
+		Entry("blocks", "firstlane", "dependent", 1, 1, 2, 64),
+		Entry("partial wave", "firstlane", "dependent", 1, 1, 1, 63),
+		Entry("unsupported wave count", "firstlane", "dependent", 1, 1, 1, 128),
+	)
+
 	It("reaches every embedded kernel, from the code object that holds it", func() {
 		kernels := everyKernel()
 
@@ -96,7 +129,7 @@ var _ = Describe("Kernel selection", func() {
 			}
 		}
 		Expect(kernels).To(HaveLen(total))
-		Expect(total).To(Equal(469))
+		Expect(total).To(Equal(469 + 128))
 	})
 
 	It("selects ic_empty for zero copies of any body", func() {

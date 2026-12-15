@@ -560,6 +560,33 @@ identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
 
+### Instruction sequence
+
+The [instruction_sequence sample](../../../amd/samples/instruction_sequence)
+covers 384 dependency series of three iteration counts each. Legacy
+loop_control and loop_layout launches remain in their existing collections.
+
+From this directory, with GPU Benchmarks in `$GPU_BENCHMARKS`, collect
+the paired benchmark as described in its README. Point `$RUN` at
+the resulting iseq-results directory. Copy the native sequence.hsaco
+from the same build into the simulator package before rebuilding and
+checking the sample. The template is for matching dispatch signatures
+only and has no timing values.
+
+```sh
+python3 build_instruction_sequence_reference.py --template template.json.gz
+python3 "$GPU_BENCHMARKS/scripts/export_dispatch_reference.py" "$RUN/collection" \
+  --template template.json.gz --output exported.json.gz
+python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json.gz \
+  --export exported.json.gz --clocks "$RUN/clocks.jsonl" \
+  --hsaco "$GPU_BENCHMARKS/tier1/instruction_sequence/hip/sequence.hsaco"
+```
+
+The importer requires seven CPU-verified measurements with a vector-add
+warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
+launch dimension and simulator argument against the template. Append the
+verified file to the current release baseline when the collection is complete.
+
 ### Fixed-clock loop-head layout sweep
 
 `loop_wait_layout` compares the first instruction of a loop at every

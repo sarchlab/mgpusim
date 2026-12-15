@@ -1,6 +1,6 @@
 // Package loopkernels runs the hand-written gfx942 loop kernels of the
-// instruction_cost and loop_wait microbenchmarks of sarchlab/gpu_benchmarks
-// (tier1/instruction_cost, tier1/loop_wait, and their shared
+// instruction_sequence, instruction_cost and loop_wait microbenchmarks of sarchlab/gpu_benchmarks
+// (tier1/instruction_sequence, tier1/instruction_cost, tier1/loop_wait, and their shared
 // common_hip/gfx942_loop_{kernels,host}.h) on the MGPUSim MI300X (CDNA3 /
 // gfx942) model.
 //
@@ -9,7 +9,8 @@
 // thread. The benchmark launches the selected kernel once and, with
 // verification, compares every thread's result with a CPU reference.
 //
-// The embedded gfx942 code objects are ROCm 10.2.0 builds of GPU Benchmarks.
+// instruction_cost and loop_wait use ROCm 10.2.0 builds of GPU Benchmarks.
+// For sequence.hsaco provenance see amd/samples/instruction_sequence/README.md.
 // The two instruction_cost objects come from cd5f922. The loop_wait object
 // adds the entry_offset kernels used for the fixed-clock layout sweep. Its
 // native source revision is recorded in mi300x-loop-wait-layout.json.gz.
@@ -31,8 +32,9 @@ import (
 
 // The benchmarks this package runs: the value of State.Benchmark.
 const (
-	InstructionCost = "instruction_cost"
-	LoopWait        = "loop_wait"
+	InstructionCost     = "instruction_cost"
+	LoopWait            = "loop_wait"
+	InstructionSequence = "instruction_sequence"
 )
 
 var (
@@ -42,12 +44,15 @@ var (
 	instructionCostOtherHSACO []byte
 	//go:embed loop_wait_kernels.hsaco
 	loopWaitHSACO []byte
+	//go:embed sequence.hsaco
+	sequenceHSACO []byte
 )
 
 var codeObjects = map[string][]byte{
 	InstructionCostObject:      instructionCostHSACO,
 	InstructionCostOtherObject: instructionCostOtherHSACO,
 	LoopWaitObject:             loopWaitHSACO,
+	InstructionSequenceObject:  sequenceHSACO,
 }
 
 // KernelArgs is the 272-byte kernarg segment hipcc lays out for
@@ -81,6 +86,16 @@ type Benchmark struct {
 func NewInstructionCost(rt *gpuruntime.Runtime) *Benchmark {
 	b := newBenchmark(rt, InstructionCost)
 	b.Dependency = "chained"
+	return b
+}
+
+// NewInstructionSequence selects a pair of instructions separated by a controlled gap.
+func NewInstructionSequence(rt *gpuruntime.Runtime) *Benchmark {
+	b := newBenchmark(rt, InstructionSequence)
+	b.Instruction = "valu_valu"
+	b.Dependency = "dependent"
+	b.Iterations = 4096
+	b.OpsPerIter = 0
 	return b
 }
 
@@ -118,6 +133,9 @@ func (b *Benchmark) SelectKernel() (Kernel, error) {
 	switch b.Benchmark {
 	case InstructionCost:
 		return InstructionCostKernel(b.Instruction, b.Dependency, b.OpsPerIter, b.Iterations)
+	case InstructionSequence:
+		return InstructionSequenceKernel(b.Instruction, b.Dependency, b.InstructionGap,
+			b.Iterations, b.NumBlocks, b.ThreadsPerBlock)
 	case LoopWait:
 		return LoopWaitKernel(b.Layout, b.Instruction, b.OpsPerIter, b.Iterations)
 	}
