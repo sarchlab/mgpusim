@@ -75,7 +75,7 @@ func (s *Scoreboard) MarkBusy(inst *insts.Inst, latency int) {
 		return
 	}
 
-	s.markOperandBusy(inst.Dst, latency)
+	s.markOperandBusy(destination(inst), latency)
 	s.markOperandBusy(inst.SDst, latency)
 
 	// Scalar ALU instructions implicitly write SCC.
@@ -164,7 +164,7 @@ func isFLATStore(inst *insts.Inst) bool {
 
 // destination returns the vector destination the instruction writes, if any.
 func destination(inst *insts.Inst) *insts.Operand {
-	if isFLATStore(inst) {
+	if isFLATStore(inst) || inst.InstName == "v_nop" {
 		return nil
 	}
 	return inst.Dst

@@ -421,6 +421,14 @@ func TestMFMAResultHoldsLDSSecondSource(t *testing.T) {
 	}
 }
 
+func TestMFMAIgnoresVNopDestination(t *testing.T) {
+	// The canonical v_nop encodes v0 in the unused VOP1 destination field.
+	got, free := issueAfterMFMA(t, encode(0x7e000000, 0))
+	if want := turnAt(free-fp32MFMACycles+1, 0); got != want {
+		t.Errorf("v_nop issued at %d, want the next turn %d", got, want)
+	}
+}
+
 func TestMFMAIgnoresUnusedFLATFields(t *testing.T) {
 	for name, next := range map[string][]byte{
 		"store whose unused destination field is v0": globalStoreDword(6, 8, 0),
