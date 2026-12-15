@@ -14,6 +14,10 @@ func TestCDNA3PrimitiveForms(t *testing.T) {
 		want   string
 	}{
 		{0x7d540ef9, 0x06029c09, "v_cmp_eq_u16_sdwa s[28:29], v9, v7 src0_sel:BYTE_2 src1_sel:DWORD"},
+		{0xdd058000, 0x007f0402, "global_atomic_cmpswap v0, v[2:3], v[4:5], off sc0"},
+		{0xdd048000, 0x007f0402, "global_atomic_cmpswap v[2:3], v[4:5], off"},
+		{0xdd158000, 0x007f0402, "global_atomic_umin v0, v[2:3], v4, off sc0"},
+		{0xdd148000, 0x007f0402, "global_atomic_umin v[2:3], v4, off"},
 		{0xdd098000, 0x020c0302, "global_atomic_add v2, v2, v3, s[12:13] sc0"},
 		{0xdd088000, 0x007f0400, "global_atomic_add v[0:1], v4, off"},
 		{0xdd348000, 0x007f0200, "global_atomic_add_f32 v[0:1], v2, off"},

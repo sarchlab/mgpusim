@@ -292,6 +292,9 @@ func (p *cuProcessor) runWfUntilBarrier(comp *Comp, wf *Wavefront, budget int) i
 			}
 			p.instCache[pc] = inst
 		}
+		if inst.IsGlobalAtomic() {
+			inst.RequireSupportedAtomicScope(wf.Wavefront != nil && wf.WG != nil && wf.WG.MultiMemberUnifiedGPU)
+		}
 		wf.inst = inst
 
 		wf.SetPC(wf.PC() + uint64(inst.ByteSize))

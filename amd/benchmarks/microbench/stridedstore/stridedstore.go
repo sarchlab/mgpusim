@@ -79,10 +79,18 @@ func (b *Benchmark) submit() error {
 
 func (b *Benchmark) initializeMemory() error {
 	size := b.size()
+	allocation := size
+	const mask = (2 << 20) - 1
+	if b.Sweep == "page" {
+		allocation += mask
+	}
 	if b.UseUnifiedMemory {
-		b.Output = b.rt.AllocateUnifiedMemory(b.Context, uint64(size))
+		b.Output = b.rt.AllocateUnifiedMemory(b.Context, uint64(allocation))
 	} else {
-		b.Output = b.rt.AllocateMemory(b.Context, uint64(size))
+		b.Output = b.rt.AllocateMemory(b.Context, uint64(allocation))
+	}
+	if b.Sweep == "page" {
+		b.Output = (b.Output + mask) &^ gpuruntime.Ptr(mask)
 	}
 	if b.Output%lineBytes != 0 {
 		return fmt.Errorf("output address %#x is not 128-byte aligned", b.Output)

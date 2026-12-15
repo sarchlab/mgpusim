@@ -14,6 +14,8 @@ import (
 
 // Spec contains the immutable configuration of the Command Processor.
 type Spec struct {
+	// AtomicControl releases device-wide atomic updates at the L2 fence.
+	AtomicControl messaging.RemotePort `json:"atomic_control"`
 	// WritebackL2OnKernelCompletion models the device-scoped release of a
 	// private-L2 system before returning the launch completion to the driver.
 	WritebackL2OnKernelCompletion bool                   `json:"writeback_l2_on_kernel_completion"`
@@ -116,6 +118,10 @@ type Spec struct {
 	// FlushTLBsOnKernelStart empties every TLB (Spec.TLBs) before a kernel
 	// that follows another kernel is admitted.
 	FlushTLBsOnKernelStart bool `json:"flush_tlbs_on_kernel_start"`
+	// FlushTLBsAfterCopy clears translations on the transition from a
+	// driver copy dispatch to an application dispatch. Consecutive
+	// application launches retain their warm translations.
+	FlushTLBsAfterCopy bool `json:"flush_tlbs_after_copy"`
 
 	// InstructionResumeCycles is how long after the first work-group of a
 	// kernel that follows another kernel the invalidated L1 instruction
@@ -213,6 +219,10 @@ type State struct {
 	ReleaseReady        bool   `json:"release_ready"`
 	WaitingForL2Acquire bool   `json:"waiting_for_l2_acquire"`
 	AcquireRemoteWrites bool   `json:"acquire_remote_writes"`
+
+	// LastDispatchWasCopy is set when a dispatch starts. FlushTLBsAfterCopy
+	// checks it before admitting the next application kernel.
+	LastDispatchWasCopy bool `json:"last_dispatch_was_copy"`
 
 	// Admission follows the launch request at the head of the driver port
 	// until the kernel-start sequence takes over (see admission.go).

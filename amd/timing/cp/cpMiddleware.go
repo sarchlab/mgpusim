@@ -212,6 +212,7 @@ func (m *cpMiddleware) processLaunchKernelReq(
 		m.comp.Resources.Sampler.Reset()
 	}
 	m.scheduleLaunch(index)
+	state.LastDispatchWasCopy = req.Payload.(protocol.LaunchKernelReq).InternalCopy
 	state.Admission = admissionState{}
 	d.StartDispatching(req)
 

@@ -73,6 +73,7 @@ func (b *gridBuilderImpl) NextWG() *WorkGroup {
 	x := (uint64(b.packet.GridSizeX)-1)/uint64(b.packet.WorkgroupSizeX) + 1
 	y := (uint64(b.packet.GridSizeY)-1)/uint64(b.packet.WorkgroupSizeY) + 1
 	wg := NewWorkGroup(b.ids.NewID())
+	wg.MultiMemberUnifiedGPU = b.selection.MultiMemberUnifiedGPU
 
 	for {
 		xLeft := int(b.packet.GridSizeX) - b.xid*int(b.packet.WorkgroupSizeX)

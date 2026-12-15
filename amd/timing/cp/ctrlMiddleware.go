@@ -488,6 +488,13 @@ func (m *ctrlMiddleware) execReleaseStep(step int) int {
 	return 0
 }
 
+func (m *ctrlMiddleware) withAtomics(dst []messaging.RemotePort) []messaging.RemotePort {
+	if port := m.comp.Spec.AtomicControl; port != "" {
+		return append(dst[:len(dst):len(dst)], port)
+	}
+	return dst
+}
+
 // Stop admissions, publish all dirty bytes, then evict every private copy of
 // the written lines, the writer's included: a later kernel on any die reads
 // them from the memory side. The L2 writeback ACK includes its lower-memory
@@ -498,6 +505,9 @@ func (m *ctrlMiddleware) execReleaseStep(step int) int {
 func (m *ctrlMiddleware) execL2FenceStep(step int) int {
 	s := &m.comp.State
 	caches := m.comp.Spec.L2Caches
+	if step != 2 {
+		caches = m.withAtomics(caches)
+	}
 	switch step {
 	case 0:
 		s.FenceStart = m.comp.CurrentTime()
@@ -568,10 +578,10 @@ func (m *ctrlMiddleware) execFlushStep(step int) int {
 			m.l1Caches(), memcontrolprotocol.CmdInvalidate, nil, 0)
 	case 3:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.comp.Spec.L2Caches, memcontrolprotocol.CmdDrain, nil, 0)
+			m.withAtomics(m.comp.Spec.L2Caches), memcontrolprotocol.CmdDrain, nil, 0)
 	case 4:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.comp.Spec.L2Caches, memcontrolprotocol.CmdFlush, nil, 0)
+			m.withAtomics(m.comp.Spec.L2Caches), memcontrolprotocol.CmdFlush, nil, 0)
 	case 5:
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
 			m.comp.Spec.L2Caches, memcontrolprotocol.CmdInvalidate, nil, 0)
@@ -580,7 +590,7 @@ func (m *ctrlMiddleware) execFlushStep(step int) int {
 			directory.Cleared()
 		}
 		return m.enqueueCtrlReqs(&state.PendingCacheReqs, m.toCaches(),
-			m.allCaches(), memcontrolprotocol.CmdEnable, nil, 0)
+			m.withAtomics(m.allCaches()), memcontrolprotocol.CmdEnable, nil, 0)
 	case 7:
 		state.PendingDriverRsps = append(
 			state.PendingDriverRsps, driverRspFlushDone)
@@ -636,7 +646,7 @@ func (m *ctrlMiddleware) execCopyStep(step int, copyReq protocol.FlushReq) int {
 			return issue(m.l1Caches(), memcontrolprotocol.CmdInvalidate)
 		}
 	case 1:
-		return issue(m.comp.Spec.L2Caches, memcontrolprotocol.CmdFlush)
+		return issue(m.withAtomics(m.comp.Spec.L2Caches), memcontrolprotocol.CmdFlush)
 	case 2:
 		if !copyReq.ReadOnly {
 			return issue(m.comp.Spec.L2Caches, memcontrolprotocol.CmdInvalidate)

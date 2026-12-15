@@ -32,6 +32,7 @@ func (v PacketValue) Restore() *HsaKernelDispatchPacket {
 // CodeObject contains metadata only; executable bytes live at Packet.KernelObject
 // in the request process address space.
 type WorkGroupValue struct {
+	MultiMemberUnifiedGPU           bool
 	UID                             uint64
 	CodeObject                      insts.CodeObjectMetadata
 	Packet                          PacketValue
@@ -56,10 +57,11 @@ type WavefrontValue struct {
 
 func WorkGroupSnapshot(wg *WorkGroup) WorkGroupValue {
 	v := WorkGroupValue{
-		UID:           wg.UID,
-		CodeObject:    insts.CodeObjectMetadataSnapshot(wg.CodeObject),
-		Packet:        PacketSnapshot(wg.Packet),
-		PacketAddress: wg.PacketAddress,
+		MultiMemberUnifiedGPU: wg.MultiMemberUnifiedGPU,
+		UID:                   wg.UID,
+		CodeObject:            insts.CodeObjectMetadataSnapshot(wg.CodeObject),
+		Packet:                PacketSnapshot(wg.Packet),
+		PacketAddress:         wg.PacketAddress,
 
 		SizeX: wg.SizeX, SizeY: wg.SizeY, SizeZ: wg.SizeZ, IDX: wg.IDX, IDY: wg.IDY, IDZ: wg.IDZ,
 		CurrSizeX: wg.CurrSizeX, CurrSizeY: wg.CurrSizeY, CurrSizeZ: wg.CurrSizeZ,
@@ -96,19 +98,20 @@ func WorkGroupSnapshot(wg *WorkGroup) WorkGroupValue {
 // Restore recreates the local graph, preserving IDs and work-item identity.
 func (v WorkGroupValue) Restore() (*WorkGroup, error) {
 	wg := &WorkGroup{
-		UID:           v.UID,
-		CodeObject:    v.CodeObject.Restore(),
-		Packet:        v.Packet.Restore(),
-		PacketAddress: v.PacketAddress,
-		SizeX:         v.SizeX,
-		SizeY:         v.SizeY,
-		SizeZ:         v.SizeZ,
-		IDX:           v.IDX,
-		IDY:           v.IDY,
-		IDZ:           v.IDZ,
-		CurrSizeX:     v.CurrSizeX,
-		CurrSizeY:     v.CurrSizeY,
-		CurrSizeZ:     v.CurrSizeZ,
+		MultiMemberUnifiedGPU: v.MultiMemberUnifiedGPU,
+		UID:                   v.UID,
+		CodeObject:            v.CodeObject.Restore(),
+		Packet:                v.Packet.Restore(),
+		PacketAddress:         v.PacketAddress,
+		SizeX:                 v.SizeX,
+		SizeY:                 v.SizeY,
+		SizeZ:                 v.SizeZ,
+		IDX:                   v.IDX,
+		IDY:                   v.IDY,
+		IDZ:                   v.IDZ,
+		CurrSizeX:             v.CurrSizeX,
+		CurrSizeY:             v.CurrSizeY,
+		CurrSizeZ:             v.CurrSizeZ,
 	}
 	for _, wi := range v.WorkItems {
 		wg.WorkItems = append(wg.WorkItems, &WorkItem{WG: wg, IDX: wi.IDX, IDY: wi.IDY, IDZ: wi.IDZ})

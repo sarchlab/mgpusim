@@ -256,9 +256,14 @@ again.
 
 Driver can resolve a translation to an already pinned remote page immediately.
 If a previously blocked requester still waits after placement has settled,
-Driver holds and releases the waiting GPUs so they translate again. Each
-Hold waits for in-flight translations to drain, including a NACK that is
-still traveling through the TLBs. This orders the Release after that NACK.
+Driver holds and releases the waiting GPUs so they translate again. For a
+pinned page, Driver installs the same temporary remote mapping for these
+requesters and waits for its acknowledgment before Release. Otherwise their
+retries could fault again during the next Hold. Pin expiry removes these
+temporary mappings.
+
+Each Hold waits for in-flight translations to drain, including a NACK still
+traveling through the TLBs. This orders the Release after that NACK.
 
 A memory copy never runs on a migrating page, and a page never migrates under
 a running memory copy: its faults wait for the copy. A copy of another command

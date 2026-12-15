@@ -39,6 +39,9 @@ type TextureSpec struct {
 	// WideQuads issues a load or store of two to four dwords per lane in
 	// groups of four consecutive lanes, also when the lanes are contiguous.
 	WideQuads bool `json:"wide_quads"`
+	// DescendingGroups gives the highest interleaved lane group priority
+	// within each SIMD16 slice. Contiguous quads keep their lane order.
+	DescendingGroups bool `json:"descending_groups"`
 	// A store's payload leaves TA StoreDataLatency cycles after its
 	// address stage. With StoreDataSerial the vector AT keeps StoreDataEntries
 	// payloads in order and serves one at a time when its address reaches the
@@ -279,6 +282,11 @@ func (u *textureUnit) enterTA() bool {
 		return false
 	}
 	b := s.Pending[0]
+	for _, member := range b.Members {
+		if u.cu.waitForPublication(member.Message) {
+			return false
+		}
+	}
 	if !u.queueStoreData(&b) {
 		return false
 	}

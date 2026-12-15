@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -46,6 +47,9 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	// AtomicWindow is the number of no-return wave atomics that can be
+	// outstanding per wave. Zero keeps the original per-lane protocol.
+	AtomicWindow int `json:"atomic_window"`
 	// CoherentScalar targets the shared device-wide coherent memory path when present.
 	CoherentScalar messaging.RemotePort `json:"coherent_scalar,omitempty"`
 	// StoreDataTarget is the paired vector AT on the optional store-data link.
@@ -232,6 +236,7 @@ type SampledCompletion struct {
 
 // State is the sole owner of mutable compute-unit execution data.
 type State struct {
+	AtomicPublish                             uint64
 	SampledCompletions                        []SampledCompletion
 	InstTasks, WFTasks, WGTasks, RequestTasks map[uint64]uint64
 	Groups                                    []WorkGroupState
@@ -261,7 +266,8 @@ type State struct {
 
 // Resources holds the shared references that a timing ComputeUnit needs.
 type Resources struct {
-	Sampler *sampling.SampledEngine
+	AtomicDirectory *scalaratomic.Directory
+	Sampler         *sampling.SampledEngine
 	// Decoder decodes raw instruction bytes. Defaults to
 	// insts.NewDisassembler() when nil at Build time.
 	Decoder emu.Decoder
@@ -295,6 +301,10 @@ func (m *Middlewares) Initialize(c *Comp) {
 	}
 	if len(c.Ports.CoherentScalar) > 1 || (len(c.Ports.CoherentScalar) == 1) != (c.Spec.CoherentScalar != "") {
 		panic("cu: bind one CoherentScalar port when a destination is configured")
+	}
+	if c.Spec.AtomicWindow < 0 || c.Spec.AtomicWindow > 0 &&
+		(c.Spec.CoherentScalar == "" || c.Resources.AtomicDirectory == nil) {
+		panic("cu: invalid atomic packet configuration")
 	}
 	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
 	paired := c.Spec.Texture.StorePairEntries > 0

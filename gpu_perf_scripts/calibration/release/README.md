@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
-points across 1,276 jobs in five matrices.
+The default v1.2 plan covers 63,777 configurations and 931,115 dispatch
+points across 1,500 jobs in six matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Micro | 34 | 13,360 | 56,573 | 62,205 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -350,6 +350,32 @@ uses at most 256 jobs per matrix and a shared limit of 40 parallel jobs.
   or `--part large` only with a single split series ID. Omitting `--part`
   runs all cases of the selected series.
 
+### Atomic operations
+
+The [atomic_operations sample](../../../amd/samples/atomic_operations/README.md)
+uses the same gfx942 code object as the Tier 1 hardware runs. The 35
+single-workgroup series share 19 jobs. The other 112 series have one
+job each, so a large contended sweep cannot consume another series' budget.
+
+Collect from the GPU Benchmarks checkout on a single MI300X using the
+revision recorded in the sample guide.
+
+```sh
+python3 scripts/collect_rocm.py --gpu 0 --tier 1 --benchmark atomic_operations \
+  --cpu-verify on --reps 7 --output /path/to/atomic-results
+```
+
+From this directory, generate the release baseline. The builder requires
+all 441 cases with seven warmed kernel traces each. Keep the original
+`clocks.jsonl` next to the `collection/` directory. The builder checks each kernel
+symbol and launch geometry and preserves the seven individual durations
+in nanoseconds alongside their median.
+
+```sh
+python3 build_atomic_operations_reference.py mi300x-atomic-operations.json.gz \
+  --collection /path/to/atomic-results/collection
+```
+
 ### Wide and sustained vector memory collections
 
 The default MI300X reference also includes two single-workgroup bandwidth
@@ -381,7 +407,7 @@ python3 build_wide_memory_reference.py \
 
 ### Cross-XCD line handoff
 
-`xcd_line_handoff` runs 512 work-groups of 64 threads per dispatch. The
+`xcd_line_handoff` in its default line pattern runs 512 work-groups of 64 threads per dispatch. The
 producer distributes each 128-byte line across one, two, or four work-groups.
 The consumer selects either the producer allocation or a second allocation with
 identical contents. With `-consumer-op=read` (the default) it reads the selected
@@ -469,6 +495,41 @@ cd gpu_perf_scripts/calibration/release
 python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300x-strided-access.json.gz \
   --buffer-timings mi300x-strided-access-buffer.csv \
   --buffer-archive-sha256 159a1114ff239f0b1dd3a94c63a33d1a7be0292679f4ac05855c93e92667b066
+```
+
+### Strided read and write page sweep
+
+The default release includes 69 read series and 63 write series with
+`sweep=page`. Each series times 64 and 512 operations per lane. The
+264 dispatch configurations come from a separate GPU Benchmarks plan,
+so the byte and cache-line grids retain their previous combinations.
+The timed loop waits after each global dword load or store. The wave
+pitch is `round_up(63 * lane_stride_bytes + 4, 128)`. The input or
+output array starts on a 2 MiB boundary. In the multi-workgroup reads,
+all groups share the input and have independent outputs. The recorded
+`pages_2mib` counts distinct 2 MiB virtual regions touched by that array.
+It does not identify physical page sizes or count TLB misses.
+
+Collect with GPU Benchmarks at `95fec4636d1a2d5555f38bfb7d1dd59befaab676`
+from its repository root on MI300X.
+
+```sh
+make -C tier1/strided_read/hip PLATFORM=rocm
+make -C tier1/strided_write/hip PLATFORM=rocm
+python3 scripts/collect_strided_page.py --plan > page-plan.json
+python3 scripts/collect_strided_page.py --gpu 0 --output page-results
+```
+
+From this directory, export matching simulator arguments or rebuild the
+release reference. The builder checks the plan, code object hashes, clock
+limits and launch geometry. It saves all seven verified, vector-add-warmed
+rocprofv3 kernel durations per configuration and compares the simulator
+against their median. It also records hashes of the original metadata,
+sample CSV and clock log.
+
+```sh
+python3 build_strided_page_reference.py --plan /path/to/page-plan.json page-cases.json
+python3 build_strided_page_reference.py /path/to/page-results mi300x-strided-page.json.gz
 ```
 
 ### Individual strided-access dispatches
@@ -559,6 +620,33 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### Instruction sequence
+
+The [instruction_sequence sample](../../../amd/samples/instruction_sequence)
+covers 384 dependency series of three iteration counts each. Legacy
+loop_control and loop_layout launches remain in their existing collections.
+
+From this directory, with GPU Benchmarks in `$GPU_BENCHMARKS`, collect
+the paired benchmark as described in its README. Point `$RUN` at
+the resulting iseq-results directory. Copy the native sequence.hsaco
+from the same build into the simulator package before rebuilding and
+checking the sample. The template is for matching dispatch signatures
+only and has no timing values.
+
+```sh
+python3 build_instruction_sequence_reference.py --template template.json.gz
+python3 "$GPU_BENCHMARKS/scripts/export_dispatch_reference.py" "$RUN/collection" \
+  --template template.json.gz --output exported.json.gz
+python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json.gz \
+  --export exported.json.gz --clocks "$RUN/clocks.jsonl" \
+  --hsaco "$GPU_BENCHMARKS/tier1/instruction_sequence/hip/sequence.hsaco"
+```
+
+The importer requires seven CPU-verified measurements with a vector-add
+warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
+launch dimension and simulator argument against the template. The default
+release baseline includes the verified file.
 
 ### Fixed-clock loop-head layout sweep
 
@@ -1027,3 +1115,32 @@ observations, progress, finish times and state stay unchanged. The tool
 rejects unknown benchmarks or unexpected layouts and skips an already
 split report. Neither release CI nor merging the tool applies the repair.
 The underlying hardware references still differ between releases.
+
+
+### Rotated block handoff collection
+
+The `block_handoff` pattern of `xcd_line_handoff` launches one wave64 per
+4 or 8 KiB chunk. The consumer visits chunk (workgroup + rotation) modulo
+the block count. The 22 sizes and 72 combinations of operations, buffer,
+rotation and chunk size yield 1,584 cases and 3,168 per-kernel medians.
+The separate placement diagnostic tests whether a chunk changed physical
+XCD in that run. A rotation alone cannot establish a physical handoff.
+
+Use GPU Benchmarks' `scripts/collect_block_handoff.py` without
+`--diagnostic` to obtain dispatches.csv, metadata.json and clocks.jsonl in
+one directory. After a complete collection, run from this directory
+
+```sh
+python3 build_block_handoff_reference.py "$COLLECTION" \
+  --benchmark-revision "$GPU_BENCHMARKS_COMMIT" --rocm-version "$ROCM_VERSION"
+```
+
+The importer requires the embedded timed object's SHA-256, matching
+clock caps on all eight XCDs, and seven ordered trace pairs per case.
+The v1.2 baseline includes `mi300x-xcd-block-handoff.json.gz`.
+The 156 original cases remain separate. Verify the unfiltered release
+matrix and both reference formats with
+
+```sh
+python3 -m unittest test_xcd_line_handoff_reference test_block_handoff_reference
+```

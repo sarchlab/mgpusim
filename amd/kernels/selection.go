@@ -7,6 +7,9 @@ type WGSelection struct {
 	Partitioned bool   `json:"partitioned"`
 	First       uint64 `json:"first"`
 	End         uint64 `json:"end"`
+	// MultiMemberUnifiedGPU records the launch scope even when only one
+	// member receives work. Partitioning alone does not change the scope.
+	MultiMemberUnifiedGPU bool `json:"multi_member_unified_gpu,omitempty"`
 }
 
 // Includes reports whether the flattened work-group index belongs to this
