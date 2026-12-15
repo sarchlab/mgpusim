@@ -178,6 +178,10 @@ func (u *cdna3LDSUnit) complete(r *LDSReturn) {
 	inst := u.cu.instruction(r.Inst)
 	op := w.operation()
 	if len(r.Data) > 0 {
+		// The shared FLAT return already includes the measured wait cost.
+		if n := u.cu.comp.Spec.IssueTiming.ReadResumeCycles; n > 0 && inst.FormatType == insts.DS {
+			w.state().Issue.DSReady = u.cu.comp.Spec.Freq.NCyclesLater(n, u.cu.CurrentTime())
+		}
 		width := len(r.Data) / bits.OnesCount64(r.Exec)
 		data := r.Data
 		for active := r.Exec; active != 0; active &= active - 1 {

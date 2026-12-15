@@ -767,8 +767,8 @@ func (b *Builder) buildSAs() {
 		// instruction_cost at 512 and 1024 threads per block, with two and
 		// four wavefronts on a SIMD: in its turn a SIMD issues two VALU
 		// instructions that read two 32-bit vector registers (v_add_f32,
-		// v_mul_lo_u32), or one of any other kind (v_fma_f32, v_mov_b64, a
-		// scalar register or constant source), and any number of s_nop.
+		// v_mul_lo_u32), or one v_fma_f32 or v_mov_b64, and any number of
+		// s_nop. Mixed turns are configured below.
 		WithIssueRotation(true).
 		WithVALUIssueOverlap(true).
 		WithUniformVALUCycles(true).
@@ -797,6 +797,15 @@ func (b *Builder) buildSAs() {
 		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
 		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
+		// MI300X instruction_sequence. Vector-to-scalar results hold up
+		// scalar issue even when a different SGPR is read. Mask branches
+		// wait one more turn. See docs/mi300x-cu-issue.md for the matched
+		// controls, model assumptions and remaining discrepancies.
+		WithIssueTiming(cu.IssueTimingSpec{
+			ScalarResultCycles: 20, MaskBranchCycles: 24, ExecBranchCycles: 8,
+			MaskFallthroughCycles: 20, ReadResumeCycles: 12, AsymmetricVALU: true,
+			VectorResumePriorityCycles: 64,
+		}).
 		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
 		// turns in which instruction_cost shows MI300X to issue (36, 40 and
 		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every

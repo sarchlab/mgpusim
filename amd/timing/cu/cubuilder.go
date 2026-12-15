@@ -104,6 +104,7 @@ func (b *Builder) mustHaveValidSpec() {
 		panic("cu: SCCToBranchCycles must be non-negative")
 	}
 	b.validateBlockFetch()
+	b.spec.IssueTiming.validate(b.spec.IssueRotation, b.spec.InstBlockByteSize)
 }
 
 func (b *Builder) validateBlockFetch() {

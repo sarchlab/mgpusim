@@ -30,6 +30,7 @@ type WaveState struct {
 	Execution           wavefront.ExecutionState
 	HasScoreboard       bool
 	Scoreboard          Scoreboard
+	Issue               IssueTimingState
 }
 type WorkGroupState struct {
 	Occupied bool

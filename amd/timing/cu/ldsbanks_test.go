@@ -63,6 +63,7 @@ func TestLDSWritebackAfterCheckpoint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := DefaultSpec()
 			spec.IsCDNA3 = true
+			spec.IssueTiming.ReadResumeCycles = 12
 			f := newVMUFixture(t, spec)
 			w := checkpointGroup(f.c).waves()[0]
 			i := lifecycleInstruction(t, f.c, tc.raw)
@@ -103,7 +104,11 @@ func TestLDSWritebackAfterCheckpoint(t *testing.T) {
 			}
 			assertLifecycleHolders(t, r.c)
 			r.run()
-			checkLDSResult(t, r.c.wave(w.handle), i)
+			restored := r.c.wave(w.handle)
+			checkLDSResult(t, restored, i)
+			if got, want := restored.state().Issue.DSReady != 0, tc.base == 0; got != want {
+				t.Fatalf("dedicated DS read notice present=%v, want %v", got, want)
+			}
 		})
 	}
 }

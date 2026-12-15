@@ -1,0 +1,102 @@
+# MI300X instruction issue
+
+The MI300X preset enables `cu.Spec.IssueTiming` through
+`shaderarray.Builder.WithIssueTiming`. Its zero value preserves the previous
+issue policy. Other presets keep that value. The new rules affect issue
+eligibility and arbitration. They leave the emulator, ISA decoder, register
+contents, instruction count and dispatch timing boundaries unchanged.
+
+## Eligibility
+
+Each wave records absolute deadlines in `WaveState.Issue`. The CU schedules a
+wake-up if an otherwise ready instruction has to wait. Deadlines overlap
+one another and independent issue. The longest applicable deadline wins.
+The existing scalar-result-to-SCC-branch delay still applies independently.
+
+| Event | Earliest issue in the same wave | Cycles |
+| --- | --- | ---: |
+| VALU produces a scalar result | Scalar ALU | 20 |
+| VALU produces a scalar result | VCC or EXEC conditional branch | 24 |
+| Scalar ALU writes EXEC | EXEC conditional branch | 8 |
+| VCC or EXEC branch falls through | Instruction in the next fetch block | 20 |
+| Native DS or vector load reports a result | Instruction after a zero-count wait for that path | 12 |
+
+The scalar-result rule covers explicit SGPR outputs, implicit VCC writes
+and carry outputs. It applies across register numbers. A VALU writing a
+VGPR can still issue on the next SIMD turn. A mask branch can use the
+remaining instructions in its current block on fallthrough. A taken branch
+clears the fallthrough deadline and uses the normal redirect path.
+
+For a native DS read, the notice is its LDS return. For a vector load, it
+is the [vector read notification](mi300x-vector-memory.md). The delay
+starts at notification, so intervening work can hide it. A wait arriving
+after the deadline adds no delay. Neither outstanding counts nor the
+time when data is written back change. Stores, scalar loads and shared
+FLAT use their existing completion timing. The shared FLAT model was
+already calibrated on a dependent read/update/write loop. Charging a
+further delay to every stalled wait counted that cost twice.
+
+## Arbitration
+
+With `AsymmetricVALU`, the oldest eligible wave on the served SIMD wins
+the general VALU slot. A younger wave can fill the other slot with a
+two-vector-source fast operation, a compact 32-bit integer add, subtract,
+bitwise AND, OR or XOR, or a 32-bit move. A compact vector comparison
+can fill it following a scalar broadcast. A shift by an inline amount
+and a read from a lane require the general slot. The second slot cannot
+promote an ineligible operation or displace the first. It remains open
+to a later eligible wave.
+
+A wave resuming after a vector load wait receives temporary priority
+on its own SIMD for 64 cycles. This corresponds to 16 four-cycle issue
+turns, the number of single-dword instructions in the preset's 64-byte
+buffer. The priority window is a scheduler approximation. Its exact
+length has limited evidence. Waves within a class retain age order.
+The separate fair vector-memory arbiter still governs vector-memory
+admission. Only the ordering of the candidates for the current turn
+changes. Pool membership and order remain intact.
+
+## Evidence and limits
+
+The [instruction sequence benchmark](../amd/samples/instruction_sequence/README.md)
+runs one aligned loop in one workgroup. It varies producer, consumer,
+register choice, intervening instructions and wave count. Each iteration
+includes a vector checksum update, scalar decrement, scalar compare and
+loop branch. The hardware reference is the median of seven verified
+rocprofv3 kernel traces with vector-add warmup and both GFX limits set to
+1,680 MHz. The configured speed is used only to express observed times
+as approximate cycle counts.
+
+* With one or four waves, both register choices of compare-to-SALU and
+  readfirstlane-to-SALU show about 64 cycles per iteration through four
+  intervening vector instructions. The previous model gave 48 plus four
+  cycles per intervening instruction. A register-specific dependency alone
+  cannot explain the independent controls.
+* A never-taken mask branch at dword 5 or 6 of a 32-byte block leaves
+  three or two issue turns before the next block. A five-turn crossing
+  deadline exposes two or three extra turns. This explains the steps
+  shared by VCC and EXEC branch loops at different instruction counts.
+* With 16 waves the VALU-to-VALU loop takes about 44, 48, 104, 112,
+  120, 152, 312 and 1,100 cycles at gaps 0, 1, 2, 3, 4, 8, 16 and 64.
+  Its fillers are shifts by an inline amount. Other instruction pairs
+  use two-vector-source adds. Identical slots or a limit based only on
+  the number of vector register sources miss this difference.
+* A scalar broadcast and comparison sharing a turn explains the short
+  16-wave compare-to-SALU plateau. Giving every compact comparison the
+  second slot makes the longer mixed loops too fast. The slot restrictions
+  are inferred from issue throughput. The experiments do not identify a
+  physical port layout.
+* The read-resume interval is a common fit across DS and vector-load
+  sweeps. Long runs of arithmetic separated by vector loads also expose
+  competition between waves. Permanent memory-first ordering starves
+  other work. The bounded priority rule is a hypothesis about how the
+  competition clears, with the largest effect on the long-gap VMEM case.
+
+For accuracy comparisons use the original dispatch duration at each
+iteration count, including launch, fill and drain. Report
+`abs(sim - hardware) / min(sim, hardware)` separately per point. A fit to
+the three iteration counts is useful for diagnosis. It can hide excursions
+in individual medians. Hardware repetitions vary even with the same
+configured clock limits. Calibration on these curves does not establish
+that all instruction combinations or physical scheduling details are
+correct.
