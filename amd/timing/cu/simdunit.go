@@ -108,9 +108,10 @@ func (u *SIMDUnit) runPipelined() bool {
 	}
 
 	madeProgress := false
-	remaining := make([]SIMDSlotState, 0, len(u.state().Slots))
+	slots := u.state().Slots
+	remaining := slots[:0]
 
-	for _, slot := range u.state().Slots {
+	for _, slot := range slots {
 		slot.Cycles--
 		madeProgress = true
 		wave := u.cu.wave(slot.WF)

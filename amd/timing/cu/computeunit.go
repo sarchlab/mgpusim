@@ -782,7 +782,7 @@ func (cu *ComputeUnit) hasCompleteInstruction(wf *Wavefront) bool {
 		return false
 	}
 
-	_, err := cu.Decoder.Decode(state.InstBuffer[offset:])
+	_, err := cu.decodeBuffered(state.InstBuffer[offset:])
 
 	return err == nil
 }
@@ -828,21 +828,22 @@ func (cu *ComputeUnit) beginInstruction(wf *Wavefront, inst uint64) {
 	instruction.ExecutionPending = true
 	cu.comp.State.Instructions[inst] = instruction
 
+	unit := cu.execUnitToString(description.ExeUnit)
+	location := cu.comp.Name() + "." + unit
 	if wf.execution().InFlightInsts == 0 {
 		// Issuing after a gap (nothing was in flight): the time since the last
 		// milestone was spent waiting to issue this instruction — decode is ~1
 		// cycle, so it is dominated by waiting for the exec unit to accept the
 		// wave. Attribute it to that unit as a hardware resource.
-		cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource,
-			cu.comp.Name()+"."+cu.execUnitToString(description.ExeUnit))
+		cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource, location)
 	}
 	wf.execution().InFlightInsts++
 
 	cu.comp.State.InstTasks[inst] = cu.comp.TaskTracker().StartTask(cu.comp, tasks.StartInfo{
 		ParentID: cu.comp.State.WFTasks[wf.UID],
 		Kind:     "inst",
-		What:     cu.execUnitToString(description.ExeUnit),
-		Location: cu.comp.Name() + "." + cu.execUnitToString(description.ExeUnit),
+		What:     unit,
+		Location: location,
 		Detail: map[string]interface{}{
 			"inst":   inst,
 			"format": description.FormatName,

@@ -434,3 +434,25 @@ func BenchmarkRegisterValueAccess(b *testing.B) {
 		w.WriteOperand(reg, 31, w.ReadOperand(reg, 31)+1)
 	}
 }
+
+func TestBufferedDecodeUsesOnlyCompleteMatchingInstructions(t *testing.T) {
+	c := checkpointCU(t)
+	c.Decoder = gfx942Decoder()
+	for _, words := range [][]uint32{encVAddU32, encVAndSdwaS, encVAndSdwaD} {
+		buf := straightLine(words, 1)
+		size := len(words) * 4
+		cached, err := c.decodeDescription(buf[:size], 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size == 8 {
+			if _, err := c.decodeBuffered(buf[:4]); err == nil {
+				t.Fatal("a cached instruction issued with only its first word fetched")
+			}
+		}
+		got, err := c.decodeBuffered(buf)
+		if err != nil || got != cached {
+			t.Fatalf("wrong description for %x followed by s_endpgm, error %v", words, err)
+		}
+	}
+}

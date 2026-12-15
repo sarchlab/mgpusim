@@ -35,6 +35,7 @@ func (u *textureUnit) writeback() bool {
 	if b.ZeroLanes != 0 && !u.writeBoundsZeros(b, budget) {
 		return true
 	}
+	inst := u.cu.instruction(b.Inst)
 	for s.Member < len(b.Members) {
 		m := &b.Members[s.Member]
 		for s.Destination < len(m.Destinations) {
@@ -43,7 +44,7 @@ func (u *textureUnit) writeback() bool {
 			}
 			d := m.Destinations[s.Destination]
 			data := m.Message.Payload.(memprotocol.DataReadyRsp).Data[d.LineOffset : d.LineOffset+d.Bytes]
-			if u.writeValue(&b, d, data) {
+			if u.writeValue(&b, inst, d, data) {
 				budget--
 			}
 			s.Destination++
@@ -56,7 +57,7 @@ func (u *textureUnit) writeback() bool {
 	s.InFlight -= b.slots()
 	if b.Task != 0 {
 		suffix := ".VGPR-writeback"
-		if u.cu.instruction(b.Inst).BufferLDS {
+		if inst.BufferLDS {
 			suffix = ".LDS-writeback"
 		}
 		u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
@@ -127,8 +128,7 @@ func (u *textureUnit) writeBoundsZeros(b textureBatch, budget int) bool {
 	return true
 }
 
-func (u *textureUnit) writeValue(b *textureBatch, d textureDest, data []byte) bool {
-	inst := u.cu.instruction(b.Inst)
+func (u *textureUnit) writeValue(b *textureBatch, inst *insts.Inst, d textureDest, data []byte) bool {
 	size, _ := textureAccessShape(inst)
 	var value [4]byte
 	if d.Bytes != size {

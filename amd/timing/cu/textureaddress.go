@@ -35,7 +35,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 			for lane := first; lane < last; lane += step {
 				if laneMasked(mask, uint(lane)) {
 					valid := zeros.validWords(words, lane)
-					members = u.planLane(members, w, lane, addrs[lane], size, valid)
+					members = u.planLane(members, op, lane, addrs[lane], size, valid)
 				}
 			}
 			for len(members) > 0 {
@@ -122,22 +122,23 @@ func textureAccessShape(inst *insts.Inst) (size, words int) {
 }
 
 func (u *textureUnit) planLane(
-	members []textureMember, w *Wavefront, lane int, addr uint64, size, words int,
+	members []textureMember, op *operationWave, lane int, addr uint64, size, words int,
 ) []textureMember {
-	read := u.addresses.isLoadInst(w.Inst())
+	inst := op.Inst()
+	read := u.addresses.isLoadInst(inst)
+	reg := inst.Data
+	if read {
+		reg = inst.Dst
+	}
 	for word := 0; word < words; word++ {
-		reg := w.Inst().Data
-		if read {
-			reg = w.Inst().Dst
-		}
 		idx := 0
-		if !w.Inst().BufferLDS {
+		if !inst.BufferLDS {
 			idx = reg.Register.RegIndex() + word
 		}
 		var value [4]byte
 		if !read {
-			op := insts.NewVRegOperand(idx, idx, 1)
-			binary.LittleEndian.PutUint32(value[:], uint32(w.emulation().ReadOperand(op, lane)))
+			src := insts.NewVRegOperand(idx, idx, 1)
+			binary.LittleEndian.PutUint32(value[:], uint32(op.ReadOperand(src, lane)))
 		}
 		for offset := 0; offset < size; {
 			at := addr + uint64(4*word+offset)
@@ -145,7 +146,7 @@ func (u *textureUnit) planLane(
 			inLine := int(at - line)
 			n := min(size-offset, (1<<u.addresses.log2CacheLineSize)-inLine)
 			var m *textureMember
-			members, m = u.lineMember(members, w, line, read)
+			members, m = u.lineMember(members, op, line, read)
 			if read {
 				m.Destinations = append(m.Destinations, textureDest{
 					Lane: lane, Register: idx, LineOffset: inLine, ValueOffset: offset, Bytes: n,
@@ -168,7 +169,7 @@ func (u *textureUnit) planLane(
 }
 
 func (u *textureUnit) lineMember(
-	members []textureMember, w *Wavefront, line uint64, read bool,
+	members []textureMember, w *operationWave, line uint64, read bool,
 ) ([]textureMember, *textureMember) {
 	for i, m := range members {
 		switch p := m.Message.Payload.(type) {

@@ -157,7 +157,7 @@ func (s *SchedulerImpl) decodeNextInst(tickScoreboards bool) bool {
 			if len(buf) < 4 {
 				continue
 			}
-			inst, err := s.cu.Decoder.Decode(buf)
+			inst, err := s.cu.decodeBuffered(buf)
 			if err != nil {
 				s.mustBeSupported(wf, err)
 				continue

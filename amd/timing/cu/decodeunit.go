@@ -63,8 +63,9 @@ func (du *DecodeUnit) AcceptWave(
 func (du *DecodeUnit) Run() bool {
 	madeProgress := false
 
-	remaining := make([]waveHandle, 0, len(du.state().ToDecode))
-	for _, id := range du.state().ToDecode {
+	pending := du.state().ToDecode
+	remaining := pending[:0]
+	for _, id := range pending {
 		wave := du.cu.wave(id)
 		simdID := wave.execution().SIMDID
 		execUnit := du.ExecUnits[simdID]
