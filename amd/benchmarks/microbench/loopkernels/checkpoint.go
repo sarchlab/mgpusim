@@ -16,11 +16,13 @@ type State struct {
 	Gpus      []int
 	Arch      arch.Type
 
-	// Benchmark is InstructionCost or LoopWait.
+	// Benchmark is InstructionCost, LoopWait or InstructionSequence.
 	Benchmark string
-	// Instruction is what the loop body is made of.
+	// Instruction is the instruction or instruction pair.
 	Instruction string
-	// Dependency is chained or independent (instruction_cost only).
+	// InstructionGap counts independent instructions between producer and consumer.
+	InstructionGap int
+	// Dependency is chained (instruction_cost), dependent (instruction_sequence) or independent.
 	Dependency string
 	// Layout is how the loop is laid out (loop_wait only).
 	Layout string

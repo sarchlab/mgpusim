@@ -289,12 +289,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 61,041 configurations and 926,795 dispatch
-points across 1,409 jobs in six matrices.
+The default v1.2 plan covers 62,193 configurations and 927,947 dispatch
+points across 1,428 jobs in six matrices.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 33 | 12,904 | 53,837 | 57,885 |
+| Micro | 34 | 13,288 | 54,989 | 59,037 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -620,6 +620,33 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### Instruction sequence
+
+The [instruction_sequence sample](../../../amd/samples/instruction_sequence)
+covers 384 dependency series of three iteration counts each. Legacy
+loop_control and loop_layout launches remain in their existing collections.
+
+From this directory, with GPU Benchmarks in `$GPU_BENCHMARKS`, collect
+the paired benchmark as described in its README. Point `$RUN` at
+the resulting iseq-results directory. Copy the native sequence.hsaco
+from the same build into the simulator package before rebuilding and
+checking the sample. The template is for matching dispatch signatures
+only and has no timing values.
+
+```sh
+python3 build_instruction_sequence_reference.py --template template.json.gz
+python3 "$GPU_BENCHMARKS/scripts/export_dispatch_reference.py" "$RUN/collection" \
+  --template template.json.gz --output exported.json.gz
+python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json.gz \
+  --export exported.json.gz --clocks "$RUN/clocks.jsonl" \
+  --hsaco "$GPU_BENCHMARKS/tier1/instruction_sequence/hip/sequence.hsaco"
+```
+
+The importer requires seven CPU-verified measurements with a vector-add
+warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
+launch dimension and simulator argument against the template. The default
+release baseline includes the verified file.
 
 ### Fixed-clock loop-head layout sweep
 
