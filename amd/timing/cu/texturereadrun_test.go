@@ -28,7 +28,8 @@ func TestTextureReadRuns(t *testing.T) {
 				t.Fatal("line sent before TA latency elapsed")
 			}
 		}
-		if len(f.p.sent) != 1 || len(f.p.sent[0].Payload.(batchmemprotocol.BatchReadReq).Members) != 2 || f.u.state().InFlight != 2 {
+		if len(f.p.sent) != 1 || f.u.state().InFlight != 2 ||
+			len(f.p.sent[0].Payload.(batchmemprotocol.BatchReadReq).Members) != 2 {
 			t.Fatal("expected a single two-line batch with two credits")
 		}
 		f.p.Deliver(f.reply(f.p.sent[0]))
