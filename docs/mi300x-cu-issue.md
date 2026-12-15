@@ -36,6 +36,15 @@ FLAT use their existing completion timing. The shared FLAT model was
 already calibrated on a dependent read/update/write loop. Charging a
 further delay to every stalled wait counted that cost twice.
 
+`mi300x.MakeBuilder().WithReadResumption(0, 0)` disables the delay and
+the temporary priority window without changing the cache return path.
+With four waves reading 64 non-temporal lines each across two or four
+sets, the direct response costs about 304 cycles per round. Resuming
+issue adds 12 cycles and the NT return pipeline adds another 12. The
+default therefore takes about 328 cycles, compared with 307 and 303
+on hardware for one- and two-line strides. When all lines use one set,
+its two-cycle service interval dominates at 512 cycles per round.
+
 ## Arbitration
 
 With `AsymmetricVALU`, the oldest eligible wave on the served SIMD wins
