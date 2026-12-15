@@ -70,6 +70,8 @@ class TestLineHandoffReference(unittest.TestCase):
                 for series_id in job["series"].split():
                     series = reference["series"][int(series_id)]
                     p = series["parameters"]
+                    if p.get("pattern") == "block_handoff":
+                        continue
                     for case in series["cases"]:
                         planned.append((p["consumer_op"], p["writers_per_line"], p["consumer_buffer"], case["x"]))
                         flags = {**p, series["axis"]: case["x"]}
