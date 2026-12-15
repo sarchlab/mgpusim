@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/stridedstore"
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/stridedtile"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/sample"
 )
@@ -19,11 +18,9 @@ func main() {
 	flag.IntVar(&p.WritesPerLane, "writes-per-lane", p.WritesPerLane, "Store rounds per lane (1, 8, 64, 512).")
 	flag.StringVar(&p.WaveLayout, "wave-layout", p.WaveLayout, "Wave address layout (shared or private).")
 	flag.StringVar(&p.CachePolicy, "cache-policy", p.CachePolicy, "Cache policy (T or NT).")
-	var tile stridedtile.Layout
-	tile.Register(flag.CommandLine)
+	p.Layout.Register(flag.CommandLine)
 	flag.Parse()
-	tile.SetDefaults(flag.CommandLine, p.Sweep)
-	p.Layout = tile
+	p.Layout.SetDefaults(flag.CommandLine, p.Sweep)
 	if err := p.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)

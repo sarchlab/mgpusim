@@ -28,7 +28,6 @@ func main() {
 	flag.Parse()
 	tile.SetDefaults(flag.CommandLine, *sweep)
 
-	checkFlags(*cache, *address, *policy)
 	cfg := sample.ParseConfig()
 	simulation, rt, finish := cfg.Build()
 	bench := stridedaccess.NewBenchmark(rt)
@@ -41,9 +40,7 @@ func main() {
 	bench.LaneStrideBytes = *stride
 	bench.ReadsPerLane = *reads
 	bench.LoadMode = *mode
-	bench.CacheSwizzle = *cache == "on"
-	bench.AddressSwizzle = *address == "on"
-	bench.NonTemporal = *policy == "NT"
+	configurePolicy(bench, *cache, *address, *policy)
 	if err := bench.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -63,10 +60,13 @@ func main() {
 	}
 }
 
-func checkFlags(cache, address, policy string) {
+func configurePolicy(bench *stridedaccess.Benchmark, cache, address, policy string) {
 	if (cache != "off" && cache != "on") || (address != "off" && address != "on") ||
 		(policy != "T" && policy != "NT") {
 		fmt.Fprintln(os.Stderr, "expected on/off for swizzle and T/NT for cache-policy")
 		os.Exit(2)
 	}
+	bench.CacheSwizzle = cache == "on"
+	bench.AddressSwizzle = address == "on"
+	bench.NonTemporal = policy == "NT"
 }
