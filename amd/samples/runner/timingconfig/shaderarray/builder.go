@@ -56,8 +56,9 @@ type ShaderArray struct {
 	L1VBatchATs   []*vectorat.Comp
 	L1VCaches     []*writethroughcache.Comp
 	TextureCaches []*vectorcache.Comp
-	L1VTLBs       []*tlb.Comp
-	VectorTLBs    []*vectortlb.Comp
+	// Only one vector TLB slice is populated. Use VectorTLBPorts to wire it.
+	L1VTLBs    []*tlb.Comp
+	VectorTLBs []*vectortlb.Comp
 
 	L1SROB   *rob.Comp
 	L1SAT    *addresstranslator.Comp
@@ -319,7 +320,8 @@ func (b Builder) WithVectorTLB(spec vectortlb.Spec) Builder {
 	return b
 }
 
-// WithL1VTLBGeometry sets the number of sets and ways in the generic vector L1 TLB.
+// WithL1VTLBGeometry sets the generic vector L1 TLB geometry. WithVectorTLB
+// takes precedence in either call order and uses its own Spec's sets and ways.
 func (b Builder) WithL1VTLBGeometry(sets, ways int) Builder {
 	if sets < 1 || ways < 1 {
 		panic("invalid vector L1 TLB geometry")

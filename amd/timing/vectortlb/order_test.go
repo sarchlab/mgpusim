@@ -20,8 +20,8 @@ func TestLookupWidthLeavesInputWidthUnchanged(t *testing.T) {
 		{0, []uint64{7, 7, 8, 8}}, {1, []uint64{7, 8, 9, 10}}, {2, []uint64{7, 7, 8, 8}},
 	} {
 		r := configuredSleepRig(t, 0, 8, func(s *Spec) { s.LookupWidth = tc.width })
-		for range 4 {
-			r.translate(5, 0x1000)
+		for i := range 4 {
+			r.translate(5, 0x1000+uint64(i%2)*0x1000)
 		}
 		if err := r.engine.Run(); err != nil {
 			t.Fatal(err)
@@ -29,6 +29,66 @@ func TestLookupWidthLeavesInputWidthUnchanged(t *testing.T) {
 		if r.comp.State.BufferItems.Capacity() != 2 || !slices.Equal(r.sends, tc.want) {
 			t.Fatalf("lookup width %d, queue capacity %d, responses %v", tc.width, r.comp.State.BufferItems.Capacity(), r.sends)
 		}
+	}
+}
+
+// The three requests for B in the first group share one resident lookup.
+// A fourth B admitted a cycle later cannot use that result, even after a
+// backlog brings all four together at the head of the queue.
+func TestResidentLookupServesItsInputGroup(t *testing.T) {
+	r := configuredSleepRig(t, 2, 8, func(s *Spec) {
+		s.NumReqPerCycle = 4
+		s.LookupWidth = 1
+	})
+	for _, page := range []uint64{0x1000, 0x2000, 0x2000, 0x2000} {
+		r.translate(5, page)
+	}
+	r.translate(6, 0x2000)
+	if err := r.engine.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.sends, []uint64{9, 10, 10, 10, 11}) {
+		t.Fatalf("unexpected resident response cycles %v", r.sends)
+	}
+}
+
+func TestSameGroupMissStillRequiresReplay(t *testing.T) {
+	r := configuredSleepRig(t, 0, 8, func(s *Spec) {
+		s.LookupWidth = 1
+		s.ReplayLatency = 3
+	})
+	r.translate(5, 0x3000)
+	r.translate(5, 0x3000)
+	r.at(15, func() {
+		fetch, ok := r.comp.Ports.Bottom.RetrieveOutgoing()
+		if !ok {
+			t.Fatal("missing page request")
+		}
+		deliverBottomRsp(r.comp, fetch.ID, 0x3000)
+	})
+	if err := r.engine.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.sends, []uint64{17, 19}) {
+		t.Fatalf("unexpected miss and replay cycles %v", r.sends)
+	}
+}
+
+func TestResidentLookupCannotCrossProcesses(t *testing.T) {
+	r := configuredSleepRig(t, 0, 8, func(s *Spec) { s.LookupWidth = 1 })
+	r.translate(5, 0x1000)
+	r.at(5, func() {
+		r.top.Deliver(messaging.Msg{
+			ID: r.sim.NewID(), Src: "Requester", Dst: r.top.AsRemote(),
+			Payload: addrtransprotocol.Req{PID: 2, VAddr: 0x1000, DeviceID: 1},
+		})
+	})
+	if err := r.engine.Run(); err != nil {
+		t.Fatal(err)
+	}
+	fetch, ok := r.comp.Ports.Bottom.RetrieveOutgoing()
+	if !ok || fetch.Payload.(addrtransprotocol.Req).PID != 2 || len(r.sends) != 1 {
+		t.Fatal("the second process must request its own translation")
 	}
 }
 

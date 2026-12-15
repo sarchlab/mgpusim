@@ -27,7 +27,7 @@ type Spec struct {
 	NumMSHREntries int         `json:"num_mshr_entries"`
 	Latency        int         `json:"latency"`
 
-	// LookupWidth limits lookups after the input pipeline. Zero uses
+	// LookupWidth limits independent lookups after the input pipeline. Zero uses
 	// NumReqPerCycle, which continues to size the pipeline and its queue.
 	LookupWidth int `json:"lookup_width"`
 	// MissIssueInterval is the minimum spacing in cycles between successful
@@ -125,7 +125,9 @@ func (e mshrEntryState) Matches(pid vm.PID, addr uint64) bool {
 // of the tracing pipeline subtask opened (as a child of req_in) when the request
 // enters the pipeline at retrieve and closed when it is popped at lookup.
 type pipelineTLBReqState struct {
-	RecvTaskID uint64 `json:"recv_task_id"`
+	// Only requests admitted together can share a resident lookup.
+	AdmittedAt timing.VTimeInPicoSec `json:"admitted_at"`
+	RecvTaskID uint64                `json:"recv_task_id"`
 
 	Msg            messaging.Msg `json:"msg"`
 	PipelineTaskID uint64        `json:"pipeline_task_id"`

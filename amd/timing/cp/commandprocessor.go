@@ -218,16 +218,19 @@ type State struct {
 	WaitingForL2Acquire bool   `json:"waiting_for_l2_acquire"`
 	AcquireRemoteWrites bool   `json:"acquire_remote_writes"`
 
+	// LastDispatchWasCopy is set when a dispatch starts. FlushTLBsAfterCopy
+	// checks it before admitting the next application kernel.
+	LastDispatchWasCopy bool `json:"last_dispatch_was_copy"`
+
 	// Admission follows the launch request at the head of the driver port
 	// until the kernel-start sequence takes over (see admission.go).
 	// KernelsDone is how many kernels have completed. LastWavesDone is when
 	// the work-groups of the last one ended, and LastKernelWaves how long
 	// they ran.
-	LastDispatchWasCopy bool                  `json:"last_dispatch_was_copy"`
-	Admission           admissionState        `json:"admission"`
-	KernelsDone         uint64                `json:"kernels_done"`
-	LastWavesDone       timing.VTimeInPicoSec `json:"last_waves_done"`
-	LastKernelWaves     timing.VTimeInPicoSec `json:"last_kernel_waves"`
+	Admission       admissionState        `json:"admission"`
+	KernelsDone     uint64                `json:"kernels_done"`
+	LastWavesDone   timing.VTimeInPicoSec `json:"last_waves_done"`
+	LastKernelWaves timing.VTimeInPicoSec `json:"last_kernel_waves"`
 	// L1IResume is the pending restart of the L1 instruction caches that a
 	// kernel start left paused (Spec.InstructionResumeCycles).
 	L1IResume l1iResumeState `json:"l1i_resume"`

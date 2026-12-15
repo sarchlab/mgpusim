@@ -115,7 +115,9 @@ func (m *tlbMiddleware) insertIntoPipeline() bool {
 
 		// Each stage takes one cycle, so a request spends spec.Latency
 		// cycles in the pipeline and a new request can enter every cycle.
-		item := pipelineTLBReqState{Msg: msg, RecvTaskID: recvTaskID, PipelineTaskID: pid}
+		item := pipelineTLBReqState{
+			Msg: msg, RecvTaskID: recvTaskID, PipelineTaskID: pid, AdmittedAt: m.comp.CurrentTime(),
+		}
 		if bypass {
 			next.BufferItems.Push(item)
 		} else {
@@ -137,12 +139,17 @@ func (m *tlbMiddleware) extractFromPipeline() bool {
 	if width == 0 {
 		width = spec.NumReqPerCycle
 	}
-	for range width {
-		if next.BufferItems.Size() == 0 {
+	// One resident translation can serve adjacent requests in the same
+	// input group. Keep this result local to the current lookup cycle.
+	var hit vm.Page
+	var admittedAt timing.VTimeInPicoSec
+	for next.BufferItems.Size() > 0 {
+		item, _ := next.BufferItems.Peek()
+		req := item.Msg.Payload.(addrtransprotocol.Req)
+		share := hit.Valid && admittedAt == item.AdmittedAt && hit.PID == req.PID && hit.VAddr == req.VAddr
+		if !share && width == 0 {
 			break
 		}
-
-		item, _ := next.BufferItems.Peek()
 
 		// The pipeline traversal is done; the request is now being looked up.
 		// Mark that interval as work (not a blocking reason) before lookup, so
@@ -155,16 +162,20 @@ func (m *tlbMiddleware) extractFromPipeline() bool {
 			What:   m.comp.Name() + ".pipeline",
 		})
 
-		ok := m.lookup(item)
-		if ok {
-			next.BufferItems.Pop()
-			// The request has left the pipeline (it is now being looked up):
-			// close the pipeline subtask opened at admission.
-			m.comp.TaskTracker().EndTask(item.PipelineTaskID)
-			madeProgress = true
+		var ok bool
+		if share {
+			ok = m.replyHit(item, hit)
 		} else {
+			hit, ok = m.lookup(item)
+			admittedAt = item.AdmittedAt
+			width--
+		}
+		if !ok {
 			break
 		}
+		next.BufferItems.Pop()
+		m.comp.TaskTracker().EndTask(item.PipelineTaskID)
+		madeProgress = true
 	}
 
 	return madeProgress
@@ -254,7 +265,7 @@ func (m *tlbMiddleware) respondMSHREntry() bool {
 	return true
 }
 
-func (m *tlbMiddleware) lookup(item pipelineTLBReqState) bool {
+func (m *tlbMiddleware) lookup(item pipelineTLBReqState) (vm.Page, bool) {
 	msg := item.Msg
 	request := msg.Payload.(addrtransprotocol.Req)
 
@@ -263,7 +274,7 @@ func (m *tlbMiddleware) lookup(item pipelineTLBReqState) bool {
 
 	if mshr.IsPresent(next.MSHREntries, request.PID, request.VAddr) {
 		next.WaitingForFill = spec.ReplayLatency > 0
-		return false
+		return vm.Page{}, false
 	}
 
 	if next.WaitingForFill {
@@ -271,30 +282,26 @@ func (m *tlbMiddleware) lookup(item pipelineTLBReqState) bool {
 		next.ReplayAt = m.comp.CurrentTime() + timing.VTimeInPicoSec(spec.ReplayLatency)*spec.Freq.Period()
 	}
 	if m.waitUntil(next.ReplayAt) {
-		return false
+		return vm.Page{}, false
 	}
 
 	setID := vAddrToSetID(request.VAddr, spec)
 	wayID, page, setFound := setLookup(&next.Sets[setID], request.PID, request.VAddr)
 
 	if setFound && page.Valid {
-		return m.handleTranslationHit(item, setID, wayID, page)
+		if !m.replyHit(item, page) {
+			return vm.Page{}, false
+		}
+		setVisit(&next.Sets[setID], wayID)
+		return page, true
 	}
-	return m.handleTranslationMiss(item)
+	return vm.Page{}, m.handleTranslationMiss(item)
 }
 
-func (m *tlbMiddleware) handleTranslationHit(
-	item pipelineTLBReqState,
-	setID, wayID int,
-	page vm.Page,
-) bool {
-	ok := m.sendRspToTop(item, page)
-	if !ok {
+func (m *tlbMiddleware) replyHit(item pipelineTLBReqState, page vm.Page) bool {
+	if !m.sendRspToTop(item, page) {
 		return false
 	}
-
-	next := &m.comp.State
-	setVisit(&next.Sets[setID], wayID)
 
 	m.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: item.RecvTaskID,

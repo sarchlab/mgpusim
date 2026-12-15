@@ -216,8 +216,11 @@ A checkpoint preserves the outstanding translations, pipeline lanes,
 reservations and replay deadlines.
 
 Each MI300X vector L1 TLB holds 32 translations in one set. It buffers
-requests from the vector address translator and looks up one request per CU
-cycle. Independent misses can overlap, with up to 24 in flight and five
+requests from the vector address translator and looks up one translation per
+CU cycle. Consecutive requests admitted together for the same process and
+system page can share a resident hit. Each still gets a separate response.
+This allows a batch crossing a 4 KiB region boundary inside a larger page to
+use one lookup. A miss cannot supply that result. Independent misses can overlap, with up to 24 in flight and five
 cycles between new downstream requests. The resident L2 translation path
 continues to take about 99 CU cycles.
 
