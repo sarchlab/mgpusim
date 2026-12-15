@@ -95,6 +95,7 @@ type Builder struct {
 	coherentScalar    *scalaratomic.Comp
 	coherentATs       []*addresstranslator.Comp
 	texture           cu.TextureSpec
+	issueTiming       cu.IssueTimingSpec
 	sampler           *sampling.SampledEngine
 	simulation        *simulation.Simulation
 	monitor           *monitoring2.Monitor
@@ -181,6 +182,7 @@ func MakeBuilder() Builder {
 		mallBankLatency: 185,
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		channelHash:     true,
+		issueTiming:     issueTimingSpec(),
 		texture: cu.TextureSpec{
 			// wide_memory, sustained_memory and the lane-permutation probe: loads and
 			// stores of two to four dwords per lane issue four consecutive lanes
@@ -230,6 +232,15 @@ func (b Builder) WithAtomicPacketWidth(width int) Builder {
 // and the admission width of each matching batching ROB.
 func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
 	b.texture = spec
+	return b
+}
+
+// WithReadResumption sets the delay from a DS or vector read notice to
+// resumed issue and the priority window after a vector read, in CU cycles.
+// Set both to zero to disable these two effects.
+func (b Builder) WithReadResumption(delay, vectorPriority int) Builder {
+	b.issueTiming.ReadResumeCycles = delay
+	b.issueTiming.VectorResumePriorityCycles = vectorPriority
 	return b
 }
 
@@ -797,7 +808,7 @@ func (b *Builder) buildSAs() {
 		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
 		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
-		WithIssueTiming(issueTimingSpec()).
+		WithIssueTiming(b.issueTiming).
 		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
 		// turns in which instruction_cost shows MI300X to issue (36, 40 and
 		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every
