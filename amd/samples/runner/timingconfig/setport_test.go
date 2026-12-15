@@ -2,6 +2,7 @@ package timingconfig
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
@@ -27,12 +28,12 @@ func roundCyclesBetween(
 	t *testing.T, fewer, more int, build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark,
 ) int {
 	t.Helper()
-	return measureRounds(t, fewer, more, build, true)
+	return int(measureRounds(t, fewer, more, build, true))
 }
 
 func measureRounds(t *testing.T, fewer, more int,
 	build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark, returnPipeline bool,
-) int {
+) float64 {
 	t.Helper()
 	var end [2]int64
 	var period int64
@@ -60,7 +61,7 @@ func measureRounds(t *testing.T, fewer, more int,
 		end[i] = int64(p.sim.Engine().CurrentTime())
 		period = int64(p.gpu.CommandProcessor.Spec.Freq.Period())
 	}
-	return int((end[1] - end[0]) / int64(more-fewer) / period)
+	return float64(end[1]-end[0]) / float64(int64(more-fewer)*period)
 }
 
 // The lines of a wave fall in the four sets of the vector L1 by their line
@@ -110,19 +111,47 @@ func TestMI300XBypassReadsOfOneSetTakeTurns(t *testing.T) {
 				b.NumWaves, b.LaneStrideBytes, b.ReadsPerLane = 4, 128*tc.strideLines, rounds
 				return b
 			}
-			got := roundCycles(t, build)
 			if tc.nt && tc.strideLines < 4 {
+				got := measureRounds(t, 8, 64, build, true)
 				direct := measureRounds(t, 8, 64, build, false)
-				if direct < tc.want-8 || direct > tc.want+8 {
-					t.Fatalf("without the return pipeline a round takes %d cycles, want %d", direct, tc.want)
+				if direct < float64(tc.want-8) || direct > float64(tc.want+8) {
+					t.Fatalf("without the return pipeline a round takes %.3f cycles, want %d", direct, tc.want)
 				}
-				if got-direct != 12 {
-					t.Fatalf("NT return adds %d cycles per four-wave round, want 12", got-direct)
+				// Round the difference once. Truncating two slopes separately
+				// can turn 316.03 - 303.99 cycles into 13 cycles.
+				if math.Round(got-direct) != 12 {
+					t.Fatalf("NT return adds %.3f cycles per four-wave round, want 12", got-direct)
 				}
 				return
 			}
+			got := roundCycles(t, build)
 			if got < tc.want-8 || got > tc.want+8 {
 				t.Fatalf("a round of reads takes %d cycles, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// With four private waves, nearby requests often revisit a pending
+// translation. Two waves with a page between lanes can have many distinct
+// misses in flight. A fixed serialized cost per page fails one of the two.
+func TestMI300XPendingPageTiming(t *testing.T) {
+	for _, tc := range []struct{ waves, strideKiB, pages, measured int }{
+		{4, 256, 32, 258},
+		{4, 264, 33, 3522},
+		{2, 2048, 127, 639},
+	} {
+		t.Run(fmt.Sprintf("%d_pages", tc.pages), func(t *testing.T) {
+			got := roundCyclesBetween(t, 64, 512, func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark {
+				b := stridedaccess.NewBenchmark(rt)
+				b.Arch, b.Sweep, b.WaveLayout = arch.CDNA3, "page", "private"
+				b.NumWaves, b.LaneStrideBytes, b.ReadsPerLane = tc.waves, tc.strideKiB<<10, rounds
+				return b
+			})
+			// MI300X strided_read, temporal, 64 to 512 rounds at 1680 MHz.
+			t.Logf("%d waves, %d KiB stride: %d cycles per round", tc.waves, tc.strideKiB, got)
+			if got < tc.measured*85/100 || got > tc.measured*115/100 {
+				t.Fatalf("got %d cycles per round, want within 15%% of %d", got, tc.measured)
 			}
 		})
 	}

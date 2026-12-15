@@ -72,7 +72,8 @@ the wave generates 64 requests in 16 batches.
 For a page-aligned wave these two strides produce 64 and 24 L1 TLB queries,
 respectively. Both MI300X vector paths model 32 fully associative L1 TLB
 entries with the system page size (2 MiB by default). Repeated queries for
-the same resident page hit this TLB. The cache handles physical data accesses
+the same resident page hit this TLB. See [Vector TLB misses](#vector-tlb-misses)
+for outstanding translations. The cache handles physical data accesses
 with modulo set indexing and a 13-cycle bank latency on the TA/TD path.
 The virtual tag-bank arbitration cost has already been paid at the AT.
 
@@ -201,6 +202,61 @@ of 8 B and more and the line strides below, the two policies differ by 2 % on
 average and their medians by less than 1 %. At 0 and 4 B a non-temporal store
 takes up to 50 cycles longer (305 against 265 for one wave), which the model
 does not reproduce.
+
+### Vector TLB misses
+
+Each MI300X vector L1 TLB allows up to 24 distinct pages in flight.
+If the lookup at the front of its queue targets an outstanding page of the
+same process, it waits for the translation to return. A successful fill
+normally serves this lookup as a hit. Later requests wait behind it.
+Independent misses already in flight can complete. The MI300X scalar,
+instruction and L2 TLBs still merge repeat lookups into the outstanding
+request. Other GPUs keep their existing defaults.
+
+The order of addresses matters. With a 264 KiB stride and a 2 MiB-aligned
+base, the first four lanes selected by TA (0, 4, 8 and 12) visit pages
+0, 0, 1 and 1. A miss on the first page holds up the second lookup before
+the TLB can start the next page. With a 2 MiB stride the same lanes visit
+four different pages, so those misses overlap. This distinction matters
+once the working set exceeds the 32 resident translations.
+
+In a four-wave temporal read over 33 regions, the previous simulation
+averaged about three misses per round, with at most one outstanding during
+steady execution. Reducing the limit from 64 to three alone left the
+round time near 291 cycles. Waiting for the fill also changes the LRU
+replacement order. The same addresses now cause 32 misses per round.
+A resident L2 translation still takes about 99 CU cycles.
+
+The two-wave read at a 2 MiB stride constrains the number of independent
+misses. Limits of 64, 32 and 24 give about 312, 426 and 600 cycles per
+round respectively, against 639 measured. The limit of 24 and the waiting
+policy are timing hypotheses. The sweep counts virtual regions and does
+not establish physical translation granularity or hardware queue depth.
+
+Temporal reads on MI300X, in reference cycles per round, use the difference
+between 512 and 64 rounds divided by 448 at a 1680 MHz clock limit. Each
+wave does one load followed by a wait per round. All rows use one work-group
+with private wave addresses.
+
+| Waves | Lane stride | 2 MiB regions | MI300X | Previous | With pending-page stalls |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 256 KiB | 32 | 258 | 256 | 256 |
+| 4 | 264 KiB | 33 | 3522 | 291 | 3167 |
+| 2 | 528 KiB | 33 | 995 | 264 | 1379 |
+| 4 | 512 KiB | 64 | 2145 | 312 | 2709 |
+| 2 | 2048 KiB | 127 | 639 | 312 | 600 |
+
+Separate hardware counter runs of the same cases measure
+`TCP_UTCL1_TRANSLATION_MISS_sum`. Subtracting the 64-round count from the
+512-round count and dividing by 448 gives zero misses per round at 32
+regions. At 33 regions, four waves give 30.7 misses per read round and
+29.9 per write round. Two waves give 25 for both operations. The two-wave
+read still takes too long in simulation despite having only 13.9 misses
+per round. The cost at 512 KiB is also high. At 127 regions the read
+counter varies from 127 to 129.3 misses per round over two to sixteen
+waves while the measured time varies from 639 to 13,414 cycles. These
+counts constrain how misses overlap but cannot identify the hardware
+stall mechanism on their own.
 
 ### Wide accesses
 

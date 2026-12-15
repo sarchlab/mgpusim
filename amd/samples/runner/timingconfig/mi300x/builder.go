@@ -715,6 +715,9 @@ func (b *Builder) buildSAs() {
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
 		WithL1VTLBGeometry(1, 32).
+		// Independent pages can overlap. A repeat lookup of a pending page
+		// blocks younger lookups. See docs/mi300x-vector-memory.md.
+		WithL1VTLBMissHandling(24, true).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).

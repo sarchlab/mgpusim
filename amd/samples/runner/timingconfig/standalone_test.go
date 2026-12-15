@@ -300,15 +300,21 @@ func checkVectorCacheTypes(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
 	t.Helper()
-	sets, ways := 4, 64
+	sets, ways, entries := 4, 64, 64
 	if mi300x {
-		sets, ways = 1, 32
+		sets, ways, entries = 1, 32, 24
 	}
 	for _, component := range p.sim.Components() {
-		if v, ok := component.(*tlb.Comp); ok && strings.Contains(v.Name(), ".L1VTLB[") {
-			if v.Spec.NumSets != sets || v.Spec.NumWays != ways {
-				t.Fatalf("%s: TLB geometry %d × %d, want %d × %d", v.Name(), v.Spec.NumSets, v.Spec.NumWays, sets, ways)
-			}
+		v, ok := component.(*tlb.Comp)
+		if !ok {
+			continue
+		}
+		vector := strings.Contains(v.Name(), ".L1VTLB[")
+		if v.Spec.StallOnMSHRHit != (mi300x && vector) {
+			t.Fatalf("%s: unexpected pending-page policy", v.Name())
+		}
+		if vector && (v.Spec.NumSets != sets || v.Spec.NumWays != ways || v.Spec.NumMSHREntries != entries) {
+			t.Fatalf("%s: want %d sets, %d ways, %d MSHRs, got %+v", v.Name(), sets, ways, entries, v.Spec)
 		}
 	}
 }

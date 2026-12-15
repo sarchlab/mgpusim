@@ -90,3 +90,14 @@ func TestShaderArrayRejectsInvalidInstructionFetch(t *testing.T) {
 		t.Fatalf("a valid block-fetch configuration panicked: %v", cause)
 	}
 }
+
+func TestVectorTLBRejectsNonpositiveMSHRCount(t *testing.T) {
+	for _, entries := range []int{0, -1} {
+		cause := buildPanic(t, func(b Builder) Builder {
+			return b.WithL1VTLBMissHandling(entries, true)
+		})
+		if cause != "invalid vector L1 TLB MSHR count" {
+			t.Fatalf("setting %d MSHRs gave %v", entries, cause)
+		}
+	}
+}

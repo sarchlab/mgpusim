@@ -115,7 +115,7 @@ type Builder struct {
 	cuMemPipelineBufferSize   int
 	l1vSetIndexing            cache.SetIndexing
 	l1vNumWays                int
-	l1vTLBSets, l1vTLBWays    int
+	l1vTLB                    tlb.Spec
 	l1vCacheSize              uint64
 	l1vBankLatency            int
 	l1vReadSlots, l1vMSHRs    int
@@ -165,8 +165,7 @@ func MakeBuilder() Builder {
 		l1vNumWays:              4,
 		l1vReadSlots:            128,
 		l1vMSHRs:                128,
-		l1vTLBSets:              4,
-		l1vTLBWays:              64,
+		l1vTLB:                  tlbSpec(4, 64, 64, 32, 2),
 		l1iCacheSize:            32 * mem.KB,
 		l1iNumWays:              4,
 		log2PageSize:            12,
@@ -304,7 +303,18 @@ func (b Builder) WithL1VTLBGeometry(sets, ways int) Builder {
 	if sets < 1 || ways < 1 {
 		panic("invalid vector L1 TLB geometry")
 	}
-	b.l1vTLBSets, b.l1vTLBWays = sets, ways
+	b.l1vTLB.NumSets, b.l1vTLB.NumWays = sets, ways
+	return b
+}
+
+// WithL1VTLBMissHandling configures the outstanding page limit and whether
+// a repeated lookup waits at the head of the queue for its page to return.
+func (b Builder) WithL1VTLBMissHandling(entries int, stallOnMSHRHit bool) Builder {
+	if entries < 1 {
+		panic("invalid vector L1 TLB MSHR count")
+	}
+	b.l1vTLB.NumMSHREntries = entries
+	b.l1vTLB.StallOnMSHRHit = stallOnMSHRHit
 	return b
 }
 
@@ -873,17 +883,16 @@ func (b *Builder) buildL1VAddressTranslators() {
 	}
 }
 
-func (b *Builder) buildTLB(
-	name string,
-	numSets, numWays, numMSHREntry, numReqPerCycle, latency int,
-) *tlb.Comp {
+func tlbSpec(sets, ways, entries, width, latency int) tlb.Spec {
 	spec := tlb.DefaultSpec()
-	spec.Freq = b.freq
-	spec.NumSets = numSets
-	spec.NumWays = numWays
-	spec.NumMSHREntries = numMSHREntry
-	spec.NumReqPerCycle = numReqPerCycle
+	spec.NumSets, spec.NumWays = sets, ways
+	spec.NumMSHREntries, spec.NumReqPerCycle = entries, width
 	spec.Latency = latency
+	return spec
+}
+
+func (b *Builder) buildTLB(name string, spec tlb.Spec) *tlb.Comp {
+	spec.Freq = b.freq
 	spec.Log2PageSize = b.log2PageSize
 	spec.Bottom = *b.l1TLBAddressMapper
 
@@ -892,8 +901,8 @@ func (b *Builder) buildTLB(
 
 	// v4 TLB data ports were NumReqPerCycle deep; the control port was 1
 	// deep.
-	b.buildPort(tlbComp, "Top", numReqPerCycle)
-	b.buildPort(tlbComp, "Bottom", numReqPerCycle)
+	b.buildPort(tlbComp, "Top", spec.NumReqPerCycle)
+	b.buildPort(tlbComp, "Bottom", spec.NumReqPerCycle)
 	b.buildPort(tlbComp, "Control", ctrlPortBufSize)
 
 	return tlbComp
@@ -902,13 +911,7 @@ func (b *Builder) buildTLB(
 func (b *Builder) buildL1VTLBs() {
 	for i := 0; i < b.numCUs; i++ {
 		name := fmt.Sprintf("%s.L1VTLB[%d]", b.name, i)
-		// v4 used a 1-cycle TLB. The v5 TLB inserts requests into its
-		// lookup pipeline with a 1-cycle dwell at stage 0; with a
-		// single-stage pipeline (Latency=1) the dwell counter of items
-		// already at the last stage is never decremented (akita
-		// v5.0.0-beta.2 queueing.Pipeline), so the request deadlocks.
-		// Latency=2 is the minimum functional value.
-		tlbComp := b.buildTLB(name, b.l1vTLBSets, b.l1vTLBWays, 64, 32, 2)
+		tlbComp := b.buildTLB(name, b.l1vTLB)
 		b.sa.L1VTLBs = append(b.sa.L1VTLBs, tlbComp)
 	}
 }
@@ -1027,7 +1030,7 @@ func (b *Builder) buildL1SAddressTranslator() {
 
 func (b *Builder) buildL1STLB() {
 	name := fmt.Sprintf("%s.L1STLB", b.name)
-	b.sa.L1STLB = b.buildTLB(name, 1, 64, 64, 32, 4)
+	b.sa.L1STLB = b.buildTLB(name, tlbSpec(1, 64, 64, 32, 4))
 }
 
 func (b *Builder) buildL1SCache() {
@@ -1068,7 +1071,7 @@ func (b *Builder) buildL1IAddressTranslator() {
 
 func (b *Builder) buildL1ITLB() {
 	name := fmt.Sprintf("%s.L1ITLB", b.name)
-	b.sa.L1ITLB = b.buildTLB(name, 1, 64, 4, 4, 4)
+	b.sa.L1ITLB = b.buildTLB(name, tlbSpec(1, 64, 4, 4, 4))
 }
 
 func (b *Builder) buildL1ICache() {
