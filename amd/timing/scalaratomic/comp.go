@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -54,8 +55,12 @@ func (r Request) isAtomic() bool {
 	return false
 }
 
+func (r Request) readOnly() bool { return r.Op == Load || r.Op == LoadPair }
+
+// Readers can share the same location. A following writer still waits
+// for every earlier reader and blocks any subsequent readers in turn.
 func (r Request) conflicts(other Request) bool {
-	if r.PID != other.PID {
+	if r.PID != other.PID || r.readOnly() && other.readOnly() {
 		return false
 	}
 	mask := max(r.width(), other.width()) - 1
@@ -63,14 +68,16 @@ func (r Request) conflicts(other Request) bool {
 }
 
 var Protocol = messaging.DefineProtocol(
-	messaging.RoleDef{Name: "requester", Sends: []any{Request{}}},
-	messaging.RoleDef{Name: "responder", Sends: []any{Response{}}},
+	messaging.RoleDef{Name: "requester", Sends: []any{Request{}, WaveRequest{}, Publish{}}},
+	messaging.RoleDef{Name: "responder", Sends: []any{Response{}, WaveResponse{}}},
 )
 
 type Spec struct {
-	Freq       timing.Freq          `json:"freq"`
-	Memory     messaging.RemotePort `json:"memory"`
-	MaxPending int                  `json:"max_pending"`
+	Wave        WaveSpec             `json:"wave"`
+	Translators mem.AddressMapper    `json:"translators"`
+	Freq        timing.Freq          `json:"freq"`
+	Memory      messaging.RemotePort `json:"memory"`
+	MaxPending  int                  `json:"max_pending"`
 }
 
 func DefaultSpec() Spec {
@@ -86,11 +93,16 @@ type transaction struct {
 	Writing                bool
 }
 
-type State struct{ Pending []transaction }
-type Resources struct{}
+// State holds unresolved word requests and the wave packet pipeline.
+type State struct {
+	Pending []transaction
+	Waves   waveService
+}
+type Resources struct{ Directory *Directory }
 type Ports struct {
-	Top    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic.responder"`
-	Bottom messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	Control []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.responder"`
+	Top     messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic.responder"`
+	Bottom  messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 }
 type Comp = ticking.Component[Spec, State, Resources, Ports, Middlewares]
 type Middlewares struct{ Access *access }
@@ -103,8 +115,19 @@ func (m *Middlewares) Initialize(c *Comp) {
 	m.Access = &access{c}
 }
 
+func (s *State) Initialize(c *Comp) {
+	if c.Spec.Wave.Width != 0 {
+		s.Waves.initialize(c)
+	} else if len(c.Ports.Control) > 0 || c.Resources.Directory != nil {
+		panic("scalaratomic: zero packet width requires no control port or directory")
+	}
+}
+
 func (a *access) Handle(timing.Event) bool { return a.Tick() }
 func (a *access) Tick() bool {
+	if a.c.Spec.Wave.Width > 0 {
+		return a.tickWaves()
+	}
 	progress := a.respond()
 	return a.issue() || progress
 }
@@ -115,7 +138,10 @@ func (a *access) issue() bool {
 	if !ok || len(c.State.Pending) >= c.Spec.MaxPending || !c.Ports.Bottom.CanSend() {
 		return false
 	}
-	r := msg.Payload.(Request)
+	r, valid := msg.Payload.(Request)
+	if !valid {
+		panic("scalaratomic: individual request path received a non-Request payload")
+	}
 	if r.Address%r.width() != 0 || r.Op > UnsignedMin {
 		panic("scalaratomic: invalid dword access")
 	}
@@ -176,23 +202,7 @@ func (a *access) respond() bool {
 		}
 	}
 	if update {
-		value := t.Request.Value
-		switch t.Request.Op {
-		case Add:
-			value += t.Old
-		case AddF32:
-			value = math.Float32bits(math.Float32frombits(t.Old) + math.Float32frombits(value))
-		case CompareSwap:
-			if t.Old != t.Request.High {
-				value = t.Old
-			}
-		case UnsignedMin:
-			value = min(t.Old, value)
-		case Decrement:
-			if t.Old != 0 && t.Old <= value {
-				value = t.Old - 1
-			}
-		}
+		value := t.Request.Op.apply(t.Old, t.Request.Value, t.Request.High)
 		a.send(t, true, value)
 		return true
 	}
@@ -201,4 +211,28 @@ func (a *access) respond() bool {
 	c.TaskTracker().EndReqIn(t.ParentTask)
 	c.State.Pending = slices.Delete(c.State.Pending, i, i+1)
 	return true
+}
+
+// apply performs one atomic update. Keep the arithmetic identical for a
+// standalone request and each active lane of a packet, including failed CAS.
+func (op Operation) apply(old, value, compare uint32) uint32 {
+	switch op {
+	case Add:
+		return old + value
+	case AddF32:
+		return math.Float32bits(math.Float32frombits(old) + math.Float32frombits(value))
+	case CompareSwap:
+		if old != compare {
+			return old
+		}
+	case UnsignedMin:
+		return min(old, value)
+	case Decrement:
+		if old != 0 && old <= value {
+			return old - 1
+		}
+	default:
+		panic("scalaratomic: unsupported update")
+	}
+	return value
 }

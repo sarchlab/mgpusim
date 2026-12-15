@@ -141,7 +141,10 @@ func (m *executionMW) launch(e *Execution) {
 			if end <= first {
 				continue
 			}
-			req.Selection = kernels.WGSelection{Partitioned: true, First: first, End: end}
+			// Only a Unified GPU dispatch expands a queue device into multiple GPUs.
+			req.Selection = kernels.WGSelection{
+				Partitioned: true, First: first, End: end, MultiMemberUnifiedGPU: true,
+			}
 			first = end
 		}
 		m.request(e, gpu, req)

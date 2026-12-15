@@ -466,21 +466,24 @@ func (cu *ComputeUnit) processInputFromScalarMem() bool {
 func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	rsp messaging.Msg,
 ) {
-	matchIdx := -1
-	for i, info := range cu.comp.State.Scalar {
-		if info.Req.ID == rsp.RspTo {
-			matchIdx = i
-			break
-		}
+	if rsp.RspTo != 0 && cu.comp.State.AtomicPublish == rsp.RspTo {
+		cu.completeRequest(rsp.RspTo)
+		cu.comp.State.AtomicPublish = 0
+		return
 	}
+	pending := cu.comp.State.Scalar
+	matchIdx := slices.IndexFunc(pending, func(info ScalarAccessState) bool { return info.Req.ID == rsp.RspTo })
 	if matchIdx < 0 {
 		return
 	}
-
-	info := cu.comp.State.Scalar[matchIdx]
-	req := info.Req
-
+	info := pending[matchIdx]
+	cu.comp.State.Scalar = slices.Delete(pending, matchIdx, matchIdx+1)
+	cu.completeRequest(info.Req.ID)
 	wf := cu.wave(info.WF)
+	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok {
+		cu.retireAtomicPacket(wf, info, reply)
+		return
+	}
 	if info.VectorLane != 0 {
 		i := cu.instruction(info.Inst)
 		if info.Req.Payload.(scalaratomic.Request).Op != scalaratomic.StorePair && i.Dst != nil {
@@ -501,12 +504,6 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 			WaveOffset: wf.execution().SRegOffset, Reg: insts.Regs[info.Register], RegCount: len(data) / 4, Data: data,
 		})
 	}
-
-	cu.comp.State.Scalar = append(
-		cu.comp.State.Scalar[:matchIdx],
-		cu.comp.State.Scalar[matchIdx+1:]...)
-
-	cu.completeRequest(req.ID)
 
 	// Coalesced responses can return out of order, so the last request
 	// generated is not necessarily the last received. Release the s_waitcnt

@@ -61,20 +61,18 @@ workgroup. The manifest test rebuilds and checks these dimensions. Two independe
 The simulator orders global atomic adds and aligned pairs of SC1 global
 dwords through its shared coherent service. In the prefix scan one
 workgroup can poll a value and its readiness flag while another
-publishes them. A full 64-bit pair is one request. These requests
-bypass per-XCD caches and issue lane by lane. This approximates the
-timing of contended operations. Ordinary vector memory traffic and
-unaligned SC1 pairs retain their existing paths.
+publishes them. A full 64-bit pair is one request per active lane.
+Concurrent readers can access a pair together. A writer waits for all
+earlier accesses to the pair. Both paths bypass per-XCD caches.
 
-
-A wave drains earlier vector accesses before issuing a global atomic
-add or SC1 pair and waits for an ordered operation to complete before
-issuing more vector memory instructions. This preserves partial
-`vmcnt` waits across the separate response paths. The alignment check
+The [MI300X atomic service](../../../docs/mi300x-atomics.md) accepts
+global atomic adds in wave packets. Posted packets can overlap, with
+in-order retirement for partial `vmcnt` waits. A wave drains earlier
+vector accesses when switching between these paths. The alignment check
 happens after issue, so even an unaligned SC1 pair can wait at issue.
 
-The shared service orders **all** GLOBAL atomic adds, including those
-without SC1. It does not snoop the XCD caches. Mixing ordinary cached
+The shared service orders device-scope GLOBAL atomic adds. System-scope
+atomics are unsupported. It does not snoop the XCD caches. Mixing ordinary cached
 and ordered operations on the same bytes can expose stale or dirty
 cache lines. This limitation also applies across launches if the L2
 retains a copy. The prefix scan uses aligned SC1 pairs for exchanging

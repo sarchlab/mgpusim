@@ -2,6 +2,7 @@ package emu
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/vm"
@@ -178,5 +179,27 @@ func TestReservedUserSGPRs(t *testing.T) {
 	new(cuProcessor).initWfRegs(wf)
 	if binary.LittleEndian.Uint32(wf.SRegFile[13*4:]) != 11 || binary.LittleEndian.Uint32(wf.SRegFile[2*4:]) != 0 {
 		t.Fatal("workgroup ID overlaps kernarg preload reservation")
+	}
+}
+
+func TestGlobalAtomicScopeBeforeEmulation(t *testing.T) {
+	for _, sc1 := range []bool{false, true} {
+		wf := NewWavefront(&kernels.Wavefront{WG: &kernels.WorkGroup{MultiMemberUnifiedGPU: !sc1}})
+		wf.SetPC(4096)
+		inst := insts.NewInst()
+		inst.FormatType, inst.Segment, inst.Opcode, inst.SC1, inst.ByteSize = insts.FLAT, 2, 66, sc1, 8
+		p := cuProcessor{instCache: map[uint64]*insts.Inst{4096: inst}}
+		func() {
+			defer func() {
+				msg, _ := recover().(string)
+				if !strings.Contains(msg, "unsupported system-scope GLOBAL atomic") {
+					t.Fatalf("SC1 %v: got %q", sc1, msg)
+				}
+			}()
+			p.runWfUntilBarrier(&Comp{}, wf, 1)
+		}()
+		if wf.PC() != 4096 || wf.Inst() != nil {
+			t.Fatal("unsupported atomic advanced the emulated wave")
+		}
 	}
 }

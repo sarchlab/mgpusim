@@ -263,7 +263,7 @@ func (u *ScalarUnit) sendRequest() bool {
 	madeProgress := false
 	for i := 0; i < 4 && len(u.state().Reads) > 0; i++ {
 		req := u.state().Reads[0]
-		if !u.cu.scalarMemPort().CanSend() {
+		if u.cu.waitForPublication(req) || !u.cu.scalarMemPort().CanSend() {
 			break
 		}
 

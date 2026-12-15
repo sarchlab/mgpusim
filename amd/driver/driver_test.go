@@ -368,3 +368,39 @@ func TestKernelSubmitAndCompletion(t *testing.T) {
 		t.Fatal("kernel did not complete")
 	}
 }
+
+func TestUnifiedGPULaunchScope(t *testing.T) {
+	f := newFixture(t, false)
+	ptr := f.r.AllocateUnifiedMemory(f.ctx, 4096)
+	single := f.r.CreateUnifiedGPU(f.ctx, []int{2})
+	both := f.r.CreateUnifiedGPU(f.ctx, []int{1, 2})
+	code := &insts.KernelCodeObject{
+		Data:                 []byte{0, 0, 0x81, 0xbf},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 8},
+	}
+	for _, test := range []struct {
+		gpu      int
+		grid     uint32
+		requests int
+		multi    bool
+	}{
+		{1, 512, 1, false}, {2, 512, 1, false}, {single, 512, 1, false},
+		{both, 512, 2, true}, {both, 64, 1, true},
+	} {
+		f.r.SelectGPU(f.ctx, test.gpu)
+		q := f.r.CreateCommandQueue(f.ctx)
+		f.r.EnqueueLaunchKernel(q, code, [3]uint32{test.grid, 1, 1}, [3]uint16{64, 1, 1}, &ptr)
+		pending := f.snapshot().Queues[q-1].Pending
+		e := Execution{Queue: q, Command: pending[len(pending)-1]}
+		f.c.Middlewares.Execute.launch(&e)
+		if len(e.Requests) != test.requests {
+			t.Fatalf("GPU %d grid %d: got %d requests", test.gpu, test.grid, len(e.Requests))
+		}
+		for _, req := range e.Requests {
+			selection := req.Payload.(protocol.LaunchKernelReq).Selection
+			if selection.MultiMemberUnifiedGPU != test.multi {
+				t.Fatalf("GPU %d grid %d: wrong scope %+v", test.gpu, test.grid, selection)
+			}
+		}
+	}
+}

@@ -419,7 +419,7 @@ func (u *VectorMemoryUnit) sendRequest() bool {
 			req = info.Write
 		}
 
-		if !u.cu.vectorMemPort().CanSend() {
+		if u.cu.waitForPublication(req) || !u.cu.vectorMemPort().CanSend() {
 			break
 		}
 

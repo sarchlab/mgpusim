@@ -109,6 +109,9 @@ func (u *ALU) runFlat(state emu.InstEmuState) {
 
 func (u *ALU) globalAtomic(state emu.InstEmuState) {
 	inst := state.Inst()
+	// Standalone ALU callers have no launch context. The emulation CU
+	// checks the dispatch scope before advancing the PC.
+	inst.RequireSupportedAtomicScope(false)
 	hasBase, base := u.flatPrecomputeScalarBase(state)
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) == 0 {

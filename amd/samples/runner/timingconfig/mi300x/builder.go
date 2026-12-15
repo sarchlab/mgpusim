@@ -91,12 +91,13 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
-	coherentScalar *scalaratomic.Comp
-	coherentAT     *addresstranslator.Comp
-	texture        cu.TextureSpec
-	sampler        *sampling.SampledEngine
-	simulation     *simulation.Simulation
-	monitor        *monitoring2.Monitor
+	atomicPacketWidth int
+	coherentScalar    *scalaratomic.Comp
+	coherentATs       []*addresstranslator.Comp
+	texture           cu.TextureSpec
+	sampler           *sampling.SampledEngine
+	simulation        *simulation.Simulation
+	monitor           *monitoring2.Monitor
 
 	gpuID                          uint64
 	name                           string
@@ -158,6 +159,7 @@ func MakeBuilder() Builder {
 		// CUs, L1s and command dispatch share this clock. The independent
 		// DRAM channels have their own transfer clock (see buildDRAMControllers).
 		freq:                1680 * timing.MHz,
+		atomicPacketWidth:   8,
 		numCUPerShaderArray: NumCUPerShaderArray,
 		numShaderArray:      NumShaderArray,
 		// MI300X L2 is a per-XCD 4 MB cache (16-way, 16x256 KB channels). A
@@ -213,6 +215,13 @@ func MakeBuilder() Builder {
 		memAddrOffset:                  0,
 		dramSize:                       4 * mem.GB,
 	}
+}
+
+// WithAtomicPacketWidth sets the shared service admission width. Zero
+// selects individual lane requests without a virtual write buffer.
+func (b Builder) WithAtomicPacketWidth(width int) Builder {
+	b.atomicPacketWidth = width
+	return b
 }
 
 // WithTexture sets the per-CU vector pipeline timing, writeback bandwidth,
@@ -497,6 +506,9 @@ func (b *Builder) connectCP() {
 	b.internalConn.BindPort(b.cp.Ports.ToHostMover)
 	b.internalConn.BindPort(b.cp.Ports.ToCaches)
 	b.internalConn.BindPort(b.cp.Ports.ToCUs)
+	for _, port := range b.coherentScalar.Ports.Control {
+		b.internalConn.BindPort(port)
+	}
 	b.internalConn.BindPort(b.cp.Ports.ToRDMA)
 	b.internalConn.BindPort(b.cp.Ports.ToTranslation)
 	b.internalConn.BindPort(b.cp.Ports.ToDataMover)
@@ -620,7 +632,9 @@ func (b *Builder) connectL2AndMALL() {
 	}
 
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
-	b.l2ToMALLConnection.BindPort(b.coherentAT.Ports.Bottom)
+	for _, at := range b.coherentATs {
+		b.l2ToMALLConnection.BindPort(at.Ports.Bottom)
+	}
 
 	// Page copies go around the L2 on both ends but still go
 	// through the MALL: the data mover of this GPU writes
@@ -655,7 +669,9 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	tlbConn := directconnection.NewConnection(b.name+".L1TLBToL2TLB", b.simulation, b.freq)
 
 	tlbConn.BindPort(b.l2TLBs[0].Ports.Top)
-	tlbConn.BindPort(b.coherentAT.Ports.Translation)
+	for _, at := range b.coherentATs {
+		tlbConn.BindPort(at.Ports.Translation)
+	}
 	tlbConn.BindPort(b.cp.Ports.ToKernelObjectTLB[0])
 
 	for _, sa := range b.sas {
@@ -683,6 +699,7 @@ func (b *Builder) buildSAs() {
 
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
 		WithCoherentScalar(b.coherentScalar.Ports.Top.AsRemote()).
+		WithAtomicWindow(b.atomicWindow(), b.coherentScalar.Resources.Directory).
 		WithSimulation(b.simulation).
 		WithFreq(b.freq).
 		WithGPUID(b.gpuID).
@@ -1211,6 +1228,9 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 
 func (b *Builder) buildCP() {
 	spec := cp.DefaultSpec()
+	if b.coherentScalar.Spec.Wave.Width != 0 {
+		spec.AtomicControl = b.coherentScalar.Ports.Control[0].AsRemote()
+	}
 	spec.Freq = b.freq
 	// The sustained dispatch rates are below; the fixed launch and completion
 	// delays are set with the kernel boundary.
@@ -1238,7 +1258,9 @@ func (b *Builder) buildCP() {
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
 	b.setComputePeers(&spec)
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
-	ats = append(ats, b.coherentAT.Ports.Control)
+	for _, at := range b.coherentATs {
+		ats = append(ats, at.Ports.Control)
+	}
 	spec.AddressTranslators = gpubuilder.RemotePorts(ats)
 	spec.TLBs = gpubuilder.RemotePorts(tlbs)
 	if b.dataMover != nil {
@@ -1280,7 +1302,9 @@ func (b *Builder) buildDataMover() {
 // page migration.
 func (b *Builder) connectCPWithMigrationPeers() {
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
-	ats = append(ats, b.coherentAT.Ports.Control)
+	for _, at := range b.coherentATs {
+		ats = append(ats, at.Ports.Control)
+	}
 	for _, port := range append(ats, tlbs...) {
 		b.internalConn.BindPort(port)
 	}
@@ -1339,24 +1363,77 @@ func (b *Builder) setComputePeers(spec *cp.Spec) {
 	}
 }
 
+func (b *Builder) atomicWindow() int {
+	if b.coherentScalar.Spec.Wave.Width == 0 {
+		return 0
+	}
+	return 32
+}
+
 // Scalar atomics and their polling loads share one serialization point
 // across XCDs. Translation and memory service still use the GPU's TLB and MALL.
+func (b *Builder) atomicWaveSpec() scalaratomic.WaveSpec {
+	// The device-wide service works on 64 B MALL sectors. The issue,
+	// same-word and fabric intervals are fitted independently from
+	// atomic_operations. See docs/mi300x-atomics.md.
+	return scalaratomic.WaveSpec{
+		Width: b.atomicPacketWidth, MaxPending: 65536, LineBytes: 1 << b.log2CacheLineSize,
+		// Calibrated posted FP32 service takes 1.25 times the integer
+		// packet demand. Round up to occupy the final channel-cycle.
+		PostedFloatPercent: 125, PostedSaturation: 65536,
+		Capacity:  int(b.mallCacheSize >> b.log2CacheLineSize),
+		ClaimCost: 128, FloatClaimCost: 285, SharedReturnCost: 10, SharedFloatReturnCost: 6,
+		PostedLatency: 340, AddressHalfCycles: 5, AddressOverlap: 3, ResponseSectorCycles: 5,
+		SharedIssueGap: 5, SharedReturnCycles: 23,
+		IntegerLineCycles: 50, FloatLineCycles: 66, CompareLineCycles: 130,
+		ReturnQueuePerChannel: 16, ReturnSaturation: 24,
+		PostedBurstCost: 33, PostedPacketCost: 37, PostedSpillCost: 15, PostedReplayCost: 41,
+		ReturnPacketCost: 48, ComparePacketCost: 58,
+		HotReturnCost: 76, HotFloatCost: 91, HotCompareCost: 266,
+		PackedSectorCost: 11, PackedFloatCost: 12, PackedCompareCost: 27,
+		BusySectorCost: 27, BusyFloatCost: 29, BusyCompareCost: 60,
+		MemoryWidth: 48, IntegerCycles: 16, FloatCycles: 18, ReturnCycles: 535, IssueCycles: 16,
+		SectorCycles: 7, FloatSectorCycles: 9, ReturnSectorCycles: 30, Channels: b.numMemoryBank,
+	}
+}
+
 func (b *Builder) buildCoherentScalar() {
 	at := addresstranslator.DefaultSpec()
 	at.Freq, at.DeviceID, at.Log2PageSize = b.freq, b.gpuID, b.log2PageSize
 	at.Bottom = b.sharedMemory
 	at.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.l2TLBs[0].Ports.Top.AsRemote()}}
-	b.coherentAT = modeling.MakeBuilder[*addresstranslator.Comp](at).WithSimulation(b.simulation).
-		Build(b.name + ".CoherentScalarAT")
-	for _, name := range []string{"Top", "Bottom", "Translation", "Control"} {
-		b.buildPort(b.coherentAT, name, 32)
-	}
 	spec := scalaratomic.DefaultSpec()
-	spec.Freq, spec.Memory = b.freq, b.coherentAT.Ports.Top.AsRemote()
+	spec.Freq, spec.Wave = b.freq, b.atomicWaveSpec()
+	// All translators use the shared L2 TLB. Stripe fills and writebacks
+	// across their ports so a single four-request translator does not cap
+	// the aggregate service rate.
+	translators := 32
+	if spec.Wave.Width == 0 {
+		translators = 1
+	}
+	for i := range translators {
+		comp := modeling.MakeBuilder[*addresstranslator.Comp](at).WithSimulation(b.simulation).
+			Build(fmt.Sprintf("%s.CoherentScalarAT[%d]", b.name, i))
+		for _, name := range []string{"Top", "Bottom", "Translation", "Control"} {
+			b.buildPort(comp, name, 64)
+		}
+		b.coherentATs = append(b.coherentATs, comp)
+		spec.Translators.Destinations = append(spec.Translators.Destinations, comp.Ports.Top.AsRemote())
+	}
+	spec.Translators.InterleavingSize = spec.Wave.LineBytes
+	spec.Memory = spec.Translators.Destinations[0]
+	var directory *scalaratomic.Directory
+	if spec.Wave.Width != 0 {
+		directory = scalaratomic.NewDirectory(b.simulation, b.name+".AtomicDirectory", spec.Wave.LineBytes)
+	}
 	b.coherentScalar = modeling.MakeBuilder[*scalaratomic.Comp](spec).WithSimulation(b.simulation).
+		WithResources(scalaratomic.Resources{Directory: directory}).
 		Build(b.name + ".CoherentScalar")
-	b.buildPort(b.coherentScalar, "Top", 64)
-	b.buildPort(b.coherentScalar, "Bottom", 32)
+	b.buildPort(b.coherentScalar, "Top", 256)
+	b.buildPort(b.coherentScalar, "Bottom", 512)
+	if spec.Wave.Width != 0 {
+		b.buildPort(b.coherentScalar, "Control[0]", 8)
+	}
 }
 
 func (b *Builder) connectCoherentScalar() {
@@ -1369,5 +1446,7 @@ func (b *Builder) connectCoherentScalar() {
 	}
 	translation := directconnection.NewConnection(b.name+".CoherentScalarToAT", b.simulation, b.freq)
 	translation.BindPort(b.coherentScalar.Ports.Bottom)
-	translation.BindPort(b.coherentAT.Ports.Top)
+	for _, at := range b.coherentATs {
+		translation.BindPort(at.Ports.Top)
+	}
 }
