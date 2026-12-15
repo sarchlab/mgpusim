@@ -34,7 +34,7 @@ func TestTimingCheckpointFreshProcess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, d, results := checkpointSystem(t, arch.Type(a))
+		s, d, results := checkpointSystem(t, arch.Type(a), os.Getenv("MGPUSIM_AMD_CU_MODEL"))
 		if err := s.LoadCheckpoint(path); err != nil {
 			t.Fatal(err)
 		}
@@ -57,26 +57,29 @@ func TestTimingCheckpointFreshProcess(t *testing.T) {
 		return
 	}
 	for _, a := range []arch.Type{arch.GCN3, arch.CDNA3} {
-		t.Run(a.String(), func(t *testing.T) {
-			runTimingCheckpointFreshProcess(t, a)
-		})
+		for _, model := range []string{"pipeline", "issue"} {
+			t.Run(a.String()+"/"+model, func(t *testing.T) {
+				runTimingCheckpointFreshProcess(t, a, model)
+			})
+		}
 	}
 }
 
-func runTimingCheckpointFreshProcess(t *testing.T, a arch.Type) {
+func runTimingCheckpointFreshProcess(t *testing.T, a arch.Type, model string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "mid-kernel.tar.gz")
 	// End the parent run and its cleanup scope before building a second
 	// simulation in the restore process. No simulation escapes this subtest.
 	if !t.Run("uninterrupted", func(t *testing.T) {
-		prepareTimingCheckpoint(t, a, path)
+		prepareTimingCheckpoint(t, a, path, model)
 	}) {
 		return
 	}
 	// Return the now-unreachable parent heap to the OS before starting the child.
 	debug.FreeOSMemory()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTimingCheckpointFreshProcess$", "-test.v")
-	cmd.Env = append(os.Environ(), "MGPUSIM_AMD_TIMING_RESTORE="+path, "MGPUSIM_AMD_ARCH="+strconv.Itoa(int(a)))
+	cmd.Env = append(os.Environ(), "MGPUSIM_AMD_TIMING_RESTORE="+path, "MGPUSIM_AMD_ARCH="+strconv.Itoa(int(a)),
+		"MGPUSIM_AMD_CU_MODEL="+model)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore child: %v\n%s", err, out)
 	} else {
@@ -96,9 +99,9 @@ func runTimingCheckpointFreshProcess(t *testing.T, a arch.Type) {
 	t.Logf("%s: FIR output verified; full final checkpoints match", a)
 }
 
-func prepareTimingCheckpoint(t *testing.T, a arch.Type, path string) {
+func prepareTimingCheckpoint(t *testing.T, a arch.Type, path, model string) {
 	t.Helper()
-	s, d, results := checkpointSystem(t, a)
+	s, d, results := checkpointSystem(t, a, model)
 	results.IDs = submitFIR(t, d, a)
 	for _, c := range s.Components() {
 		if d, ok := c.(*driver.Comp); ok {
@@ -151,14 +154,19 @@ func prepareTimingCheckpoint(t *testing.T, a arch.Type, path string) {
 	rewindTiming(t, s, d, results, path)
 }
 
-func checkpointSystem(t *testing.T, a arch.Type) (*sim.Simulation, *gpuruntime.Runtime, *firResults) {
+func checkpointSystem(t *testing.T, a arch.Type, model string) (*sim.Simulation, *gpuruntime.Runtime, *firResults) {
 	t.Helper()
 	s := sim.MakeBuilder().WithTaskTracking().Build()
 	gpuType := "r9nano"
 	if a == arch.CDNA3 {
 		gpuType = "mi300x"
 	}
-	d := timingconfig.MakeBuilder().WithSimulation(s).WithNumGPUs(1).WithGPUType(gpuType).Build()
+	d := timingconfig.MakeBuilder().WithSimulation(s).WithNumGPUs(1).WithGPUType(gpuType).WithCUModel(model).Build()
+	for _, c := range s.Components() {
+		if unit, ok := c.(*cu.Comp); ok && unit.Spec.ExecutionModel != model {
+			t.Fatalf("configured model %q, got %q", model, unit.Spec.ExecutionModel)
+		}
+	}
 	results := &firResults{}
 	s.RegisterResource(results)
 	if err := s.Initialize(); err != nil {

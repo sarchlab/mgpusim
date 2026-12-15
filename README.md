@@ -25,7 +25,9 @@ MGPUSim is a high-flexibility, high-performance, high-accuracy GPU simulator. It
 - Clone this repository, assuming the path is `[mgpusim_home]`.
 - Change your current directory to `[mgpusim_home]/amd/samples/fir`.
 - Compile the simulator with the benchmark with `go build`. The compiler will generate an executable file called `fir` (on Linux or Mac OS) or `fir.exe` (on Windows) for you.
-- Run the simulation with `./fir -timing --report-all` to run the simulation.
+- Run the simulation with `./fir -timing --report-all`. The default CU uses
+  pipeline timing. Add `-cu-model=issue` to try the
+  [instruction issue model](docs/cu-execution.md).
 - Check the generated `metrics.csv` file for high-level metrics output.
 
 ## Develop with Modified Version of Akita (or other depending libraries)

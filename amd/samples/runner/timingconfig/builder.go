@@ -408,8 +408,7 @@ func (b *Builder) createGPUBuilder(
 		gpuBuilder = gpu
 	case waferscale.GPUType + "-" + waferscale.TileR9Nano:
 		gpu := waferscale.MakeR9NanoTileBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
-			WithCUModel(b.cuModel).
-			WithSimulation(b.simulation).
+			WithCUModel(b.cuModel).WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)
 		if mmuComponent != nil {
@@ -420,8 +419,7 @@ func (b *Builder) createGPUBuilder(
 		gpuBuilder = gpu
 	default:
 		gpu := r9nano.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
-			WithCUModel(b.cuModel).
-			WithSimulation(b.simulation).
+			WithCUModel(b.cuModel).WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)
 		if mmuComponent != nil {

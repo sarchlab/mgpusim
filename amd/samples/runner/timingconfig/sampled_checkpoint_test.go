@@ -30,7 +30,7 @@ func TestSampledFIRCheckpointFreshProcess(t *testing.T) {
 		t.Skip("builds a full simulation and restores it in a child process")
 	}
 	if path := os.Getenv("MGPUSIM_SAMPLED_RESTORE"); path != "" {
-		s, _, _ := checkpointSystem(t, arch.GCN3)
+		s, _, _ := checkpointSystem(t, arch.GCN3, "pipeline")
 		if err := s.LoadCheckpoint(path); err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestSampledFIRCheckpointFreshProcess(t *testing.T) {
 
 func prepareSampledFIR(t *testing.T, path string) {
 	t.Helper()
-	s, runtime, results := checkpointSystem(t, arch.GCN3)
+	s, runtime, results := checkpointSystem(t, arch.GCN3, "pipeline")
 	results.IDs = submitFIR(t, runtime, arch.GCN3)
 	for _, c := range s.Components() {
 		if d, ok := c.(*driver.Comp); ok {

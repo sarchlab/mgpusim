@@ -140,7 +140,6 @@ func (u *scalarOps) executeALU(wave *Wavefront) {
 	} else {
 		u.alu.Run(operation)
 	}
-
 }
 
 func (u *scalarOps) executeSMEMInst(wave *Wavefront) bool {

@@ -78,6 +78,7 @@ func testOperationHolders(c *ComputeUnit) map[waveHandle][]string {
 			holders[id] = append(holders[id], where)
 		}
 	}
+	testIssueHolders(&s.Issue, add)
 	for _, d := range s.Decoders {
 		for _, id := range d.ToDecode {
 			add(id, "decoder")
@@ -109,6 +110,19 @@ func testOperationHolders(c *ComputeUnit) map[waveHandle][]string {
 	}
 	testMemoryHolders(s, add)
 	return holders
+}
+
+func testIssueHolders(s *IssueState, add func(waveHandle, string)) {
+	for _, queue := range s.Waiting {
+		for _, w := range queue {
+			add(w.Wave, "issue queue")
+		}
+	}
+	for _, r := range append([]issueResource{s.Scalar, s.Branch, s.LDS}, s.Vector...) {
+		for _, op := range r.Active {
+			add(op.Wave, "reservation")
+		}
+	}
 }
 
 func testMemoryHolders(s *State, add func(waveHandle, string)) {
