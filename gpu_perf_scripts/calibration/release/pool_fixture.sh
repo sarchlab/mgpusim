@@ -9,7 +9,7 @@ scripts="$GITHUB_WORKSPACE/gpu_perf_scripts/calibration/release"
 if [[ "$SAMPLE" == hipblaslt_gemm ]]; then
   curl -fsSL --retry 3 -o kernels.tar \
     https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/hipblaslt-10.2-gfx942.tar
-  echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | sha256sum --check
+  echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | sha256sum -c -
   mkdir bundled
   tar -xf kernels.tar -C bundled
   python -m pip install zstandard==0.23.0
@@ -27,8 +27,9 @@ elif [[ "$SAMPLE" == aiter_* ]]; then
     url="https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
   fi
   curl -fsSL --retry 3 -o "$image" "$url"
-  echo "$digest  $image" | sha256sum --check
-  echo "${SAMPLE^^}_HSACO=$image" >> "$GITHUB_ENV"
+  echo "$digest  $image" | sha256sum -c -
+  name=$(echo "$SAMPLE" | tr '[:lower:]' '[:upper:]')
+  echo "${name}_HSACO=$image" >> "$GITHUB_ENV"
 elif [[ "$SAMPLE" == tier5 ]]; then
   if [[ ! -e env ]]; then
     export RUNNER_TEMP=$PWD GITHUB_OUTPUT=$PWD/version

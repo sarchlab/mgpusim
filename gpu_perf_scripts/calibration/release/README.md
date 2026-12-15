@@ -45,23 +45,33 @@ fixtures in its own temporary directory.
 
 ### Ownership, timeouts and progress
 
-Claims use row locks with SKIP LOCKED, a unique token and a five-minute
+Claims use row locks with SKIP LOCKED, a unique token and a fifteen-minute
 lease renewed every minute. The worker runs one simulator process per
 configuration, including every launch. A live token gates the transaction
 that writes all points, records the result, releases the successor and
 marks dominated tasks. Replays cannot write twice. A dead worker can lose
 its claim up to three times per task before the series stalls and the
-summary marks it exhausted. Build or fixture failures leave claims for
-recovery. They never trigger pruning.
+summary marks it exhausted. A lost heartbeat signals the worker to stop
+the simulator. The lease remains a strict fence even if no new owner has
+claimed the case. A longer outage than the lease can waste in-flight work.
+Build or fixture failures leave claims for recovery and exclude the affected
+sample on this runner. Other samples can continue. Matrix jobs tolerate
+individual runner failures so the gate can size the next round. The final
+queue summary determines success. Gate jobs allow 45 minutes for setup
+and the 30-minute database retry window.
 
 The six-hour worker clock starts before checkout. Five minutes are reserved
-for upload and cleanup. A case can use all remaining simulation time.
-A timeout after receiving at least 340 minutes records **failed** with
-the duration and discards any partial dispatch trace. A shorter timeout
-returns the case to the queue for a fresh budget, without a checkpoint,
-partial observation or crash penalty. Only a worker with at least 340
-simulation minutes left can reclaim it. The round and global limits bound
-these retries.
+for upload and cleanup. A claim is full only when both runner and global
+clocks allow at least 340 minutes after that reservation, before building
+and fetching the case. A full attempt therefore gives the simulator
+**320–355 minutes**. Setup is bounded so at least 320 minutes remain. If
+setup exceeds its allowance, this consumes one infrastructure attempt
+without running or pruning. For example, 350 minutes at claim and a
+20-minute cold build allow 330 minutes of simulation. A simulator timeout
+then records **failed** with its actual budget and discards any partial
+trace. A shorter tail claim that runs out during setup or simulation
+returns the case for a full claim without a checkpoint, partial observation
+or crash penalty. The round and global limits bound these retries.
 
 Only a full simulation timeout prunes unstarted work. Within a series this
 covers strictly larger scaling values with other parameters fixed. For
@@ -84,10 +94,21 @@ prevent finalization, leaving the report running. A finalized pool is
 closed. Use a new manual dispatch for another preview. Rerunning individual
 worker jobs cannot extend the deadline or reopen a closed pool.
 
+The PR workflow `mi300x_pool_test.yml` runs the release tests on a disposable
+PostgreSQL 17 service with pinned upstream migrations. It includes an
+offline two-round AITER fixture failure and recovery, a local Tier 5 sparse
+checkout and cache, and checks on the eight-round workflow structure.
+This does not exercise the hosted release chain or real model downloads.
+Smoke-test a small preview before publishing the first pooled release.
+Fixture preparation receives no DSN in its child environment. The pinned
+helper and packages still run as the worker account, so review pin changes
+as trusted code. Keep the legacy local scheduler for rollback through
+the first successful pooled release.
+
 For local testing use a disposable PostgreSQL database with migrations
 0001–0006 and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
-`CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install the workflow's psycopg
-dependency, and run `python -m unittest discover` here. Database tests write
+`CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install psycopg and PyYAML
+as in the PR workflow, and run `python -m unittest discover` here. Database tests write
 only to the configured test database.
 
 The workflow keeps no artifacts. For a case that is not complete, the job log

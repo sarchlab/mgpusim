@@ -31,6 +31,9 @@ jobs:
     name: "Worker ${{ matrix.slot }}"
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    # The gate recovers crashed workers. Only a drained queue can finalize
+    # successfully, so one lost runner must not suppress the next matrix.
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +60,7 @@ jobs:
     needs: worker
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     outputs:
       slots: ${{ steps.next.outputs.slots }}
     steps:

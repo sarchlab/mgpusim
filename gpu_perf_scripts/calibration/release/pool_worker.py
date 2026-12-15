@@ -9,10 +9,15 @@ import time
 
 from build_tier5_reference import FIRST_CASE
 import pool_db
-from pool_db import FULL, GUARD, MIN_START
+from pool_db import GUARD, MIN_START
 from prepare_gfx942 import DIGESTS
 import report_db
 import workflow
+
+# A cold build and downloads may consume part of the fresh claim. Never
+# infer a workload timeout from a short run after an excessive setup delay.
+MIN_FULL_SIMULATION = 320 * 60
+INFERENCE = ("tinystories_inference", "smollm2_inference")
 
 
 def prepare(root, task, sample, case, deadline):
@@ -23,7 +28,7 @@ def prepare(root, task, sample, case, deadline):
         subprocess.run(["go", "build", "-o", binary, f"./amd/samples/{sample}"],
                        check=True, env=env, timeout=max(1, deadline-time.monotonic()))
 
-    tier5 = sample in ("tinystories_inference", "smollm2_inference")
+    tier5 = sample in INFERENCE
     if tier5 or sample in DIGESTS or sample == "hipblaslt_gemm" or sample.startswith("aiter_"):
         name = "tier5" if tier5 else sample
         folder = root / f"fixture-{name}"
@@ -37,20 +42,28 @@ def prepare(root, task, sample, case, deadline):
     return binary, env
 
 
-def simulate(root, task, series, case, directory, deadline):
+def simulate(root, task, series, case, directory, deadline, lost=None):
     if task.cause:
         return {"status": "unsupported", "reason": task.cause}, "skipped", 0
 
-    binary, env = prepare(root, task, series["sample"], case, deadline)
+    setup_end = deadline-MIN_FULL_SIMULATION if task.full_budget else deadline
+    try:
+        binary, env = prepare(root, task, series["sample"], case, setup_end)
+    except subprocess.TimeoutExpired:
+        if task.full_budget:
+            raise
+        return None
     start = time.monotonic()
     budget = deadline-start
+    if task.full_budget and budget < MIN_FULL_SIMULATION:
+        raise TimeoutError("Setup left fewer than 320 simulation minutes")
     if budget < MIN_START:
         return None
-    result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False)
+    result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False, lost=lost)
     seconds = time.monotonic()-start
     outcome = result["status"]
     if outcome == "timeout":
-        if budget < FULL:
+        if not task.full_budget:
             return None
         # Discard even a committed Tier 5 prefix. This is one atomic case.
         result = {"status": "failed",
@@ -60,9 +73,13 @@ def simulate(root, task, series, case, directory, deadline):
 
 def renew(stop, key, task, deadline):
     while not stop.wait(60):
-        ok = report_db.transaction(lambda db: pool_db.heartbeat(db, key, task), deadline=deadline)
-        if not ok:
-            return
+        try:
+            if report_db.transaction(lambda db: pool_db.heartbeat(db, key, task), deadline=deadline):
+                continue
+        except (report_db.psycopg.Error, TimeoutError) as error:
+            print(f"::warning::Heartbeat failed: {error}", flush=True)
+        stop.set()
+        return
 
 
 def process(key, task, series, definition, root, deadline):
@@ -73,7 +90,7 @@ def process(key, task, series, definition, root, deadline):
         with TemporaryDirectory(dir=root) as tmp:
             directory = Path(tmp) / "result"
             case = series["cases"][task.index]
-            simulation = simulate(root, task, series, case, directory, deadline-GUARD)
+            simulation = simulate(root, task, series, case, directory, deadline-GUARD, stop)
             if simulation is None:
                 report_db.transaction(lambda db: pool_db.defer(db, key, task), deadline=deadline)
                 print(f"Deferred series {task.series} x={case['x']} for a fresh worker.", flush=True)
@@ -90,7 +107,7 @@ def process(key, task, series, definition, root, deadline):
             accepted = report_db.transaction(
                 lambda db: pool_db.finish(db, key, task, points, outcome, seconds), deadline=deadline)
             if not accepted:
-                raise RuntimeError("Lease lost. Discarding stale result.")
+                raise InterruptedError("Lease lost. Discarding stale result.")
             return True
     finally:
         stop.set()
@@ -103,10 +120,11 @@ def worker(key, started, slot):
     definitions = workflow.benchmark_definitions(series)
     with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         count = 0
+        exclude = set()
         while deadline-time.monotonic() > GUARD+MIN_START:
             now = time.monotonic()
             remaining = deadline-now-GUARD
-            task = pool_db.claim(key, remaining, remaining >= FULL,
+            task = pool_db.claim(key, remaining, exclude=exclude,
                                  oldest=count > 0 and (slot+count) % 8 == 0)
             if not task:
                 # Any blocked successors will be picked up by the worker
@@ -114,6 +132,15 @@ def worker(key, started, slot):
                 return
             deadline = min(deadline, now+task.seconds_left)
             row = series[task.series]
-            if not process(key, task, row, definitions[row["benchmark"]], Path(tmp), deadline):
-                return
+            try:
+                if not process(key, task, row, definitions[row["benchmark"]], Path(tmp), deadline):
+                    return
+            except InterruptedError as error:
+                print(f"::warning::{error}", flush=True)
+            except (subprocess.SubprocessError, OSError) as error:
+                # Leave the lease for recovery, and avoid partial fixture
+                # directories and deterministic failures on this runner.
+                sample = row["sample"]
+                exclude.update(INFERENCE if sample in INFERENCE else [sample])
+                print(f"::warning::Worker skipping {sample} after {error}", flush=True)
             count += 1

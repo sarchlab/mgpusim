@@ -1,0 +1,56 @@
+name: MI300X calibration pool tests
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mi300x_*.yml'
+      - 'gpu_perf_scripts/calibration/release/**'
+
+permissions:
+  contents: read
+
+jobs:
+  pool:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CALIBRATION_REPORT_TEST_ADMIN_DSN: postgresql://postgres:local-test@localhost:5432/postgres
+      CALIBRATION_REPORT_TEST_DSN: postgresql://cr_ingest:local-ingest@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: sarchlab/calibration-report
+          ref: 6d4a971f79a301655acf369d3d189802aaadb2a1
+          path: report-fixtures
+          sparse-checkout: netlify/database/migrations
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]==3.2.13' PyYAML==6.0.3
+      - name: Initialize the disposable report database
+        run: |
+          for file in report-fixtures/netlify/database/migrations/*.sql; do
+            psql "$CALIBRATION_REPORT_TEST_ADMIN_DSN" -v ON_ERROR_STOP=1 -1 -f "$file"
+          done
+          psql "$CALIBRATION_REPORT_TEST_ADMIN_DSN" -v ON_ERROR_STOP=1 \
+            -c "ALTER ROLE cr_ingest LOGIN PASSWORD 'local-ingest'" \
+            -f gpu_perf_scripts/calibration/release/pool.sql
+      - name: Run calibration release and workflow integration tests
+        working-directory: gpu_perf_scripts/calibration/release
+        run: python -m unittest discover -v

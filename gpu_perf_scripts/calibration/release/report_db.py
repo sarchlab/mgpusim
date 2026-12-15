@@ -42,7 +42,7 @@ def retryable(error):
     state = error.sqlstate or ""
     if isinstance(error, psycopg.OperationalError) and not state:
         return True  # The connection failed or broke.
-    return state == "57014" or state.startswith(("08", "57P"))
+    return state in ("57014", "40001", "40P01") or state.startswith(("08", "57P"))
 
 
 def call(sql, *args, deadline=math.inf, connect=psycopg.connect, sleep=time.sleep,

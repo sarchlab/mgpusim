@@ -15,6 +15,7 @@ CREATE TABLE mi300x.task (
     series integer,
     position integer,
     case_index integer NOT NULL,
+    sample text NOT NULL,
     fingerprint text NOT NULL,
     family text NOT NULL,
     axes bigint[] NOT NULL,
@@ -24,7 +25,7 @@ CREATE TABLE mi300x.task (
     token uuid,
     lease timestamptz,
     attempts integer NOT NULL DEFAULT 0,
-    fresh boolean NOT NULL DEFAULT false,
+    needs_full boolean NOT NULL DEFAULT false,
     cause text,
     outcome text,
     seconds real,
@@ -32,7 +33,7 @@ CREATE TABLE mi300x.task (
     UNIQUE (run_key, token),
     CHECK (outcome IN ('complete','failed','verification_failed','unsupported','skipped','timeout'))
 );
-CREATE INDEX task_ready ON mi300x.task (run_key, breadth, fresh DESC, estimate, ready_at)
+CREATE INDEX task_ready ON mi300x.task (run_key, breadth, needs_full DESC, estimate, ready_at)
     WHERE ready_at IS NOT NULL AND outcome IS NULL AND lease IS NULL;
 CREATE INDEX task_age ON mi300x.task (run_key, ready_at)
     WHERE ready_at IS NOT NULL AND outcome IS NULL AND lease IS NULL;

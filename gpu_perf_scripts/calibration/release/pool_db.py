@@ -14,8 +14,8 @@ MAX_ATTEMPTS = 3
 GUARD = 5 * 60
 FULL = 340 * 60
 MIN_START = 60
-Task = namedtuple("Task", "series position index token cause seconds_left")
-LEASE = "interval '5 minutes'"
+Task = namedtuple("Task", "series position index token cause seconds_left full_budget")
+LEASE = "interval '15 minutes'"
 
 
 def seed(db, key, selected, version, revision, rounds):
@@ -41,13 +41,13 @@ def seed(db, key, selected, version, revision, rounds):
     """))
     with db.cursor().copy("""
         COPY mi300x.task(run_key,series,position,case_index,fingerprint,family,axes,
-                         breadth,estimate,ready_at) FROM STDIN
+                         breadth,sample,estimate,ready_at) FROM STDIN
     """) as copy:
         now = workflow.timestamp()
         for row in rows:
             sample = selected[row[0]]["sample"]
             estimate = history.get(row[3], 900 if sample in workflow.FAST_SAMPLES else None)
-            copy.write_row((key, *row, estimate, now if row[1] == 0 else None))
+            copy.write_row((key, *row, sample, estimate, now if row[1] == 0 else None))
 
 
 def expire(db, key, *, all_workers=False):
@@ -58,7 +58,7 @@ def expire(db, key, *, all_workers=False):
     """, (key, all_workers))
 
 
-def claim(key, remaining, fresh, oldest=False):
+def claim(key, remaining, *, oldest=False, exclude=()):
     token = uuid.uuid4()
 
     # Use a stable token across transaction retries, including lost COMMIT replies.
@@ -74,24 +74,26 @@ def claim(key, remaining, fresh, oldest=False):
         """, (key,)).fetchone()
         if not left or left[0] <= GUARD + MIN_START:
             return None
+        available = min(remaining, float(left[0])-GUARD)
+        full = available >= FULL
         if not saved:
-            available = min(remaining, float(left[0])-GUARD)
-            order = "ready_at" if oldest else "breadth, fresh DESC, estimate, ready_at"
+            order = "ready_at" if oldest else "breadth, needs_full DESC, estimate, ready_at"
             saved = db.execute(f"""
                 WITH next AS (
                     SELECT series,position FROM mi300x.task
                     WHERE run_key=%s AND ready_at IS NOT NULL AND lease IS NULL
                       AND outcome IS NULL AND attempts<%s
+                      AND (cause IS NOT NULL OR sample <> ALL(%s::text[]))
                       AND (%s OR cause IS NOT NULL OR
-                           (NOT fresh AND (estimate IS NULL OR estimate<%s)))
+                           (NOT needs_full AND (estimate IS NULL OR estimate<%s)))
                     ORDER BY {order} LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE mi300x.task t SET token=%s,lease=clock_timestamp()+{LEASE},
                                         attempts=attempts+1
                 FROM next n WHERE t.run_key=%s AND t.series=n.series AND t.position=n.position
                 RETURNING t.series,t.position,t.case_index,t.token,t.cause
-            """, (key, MAX_ATTEMPTS, fresh and available >= FULL, available, token, key)).fetchone()
-        return Task(*saved, float(left[0])) if saved else None
+            """, (key, MAX_ATTEMPTS, list(exclude), full, available, token, key)).fetchone()
+        return Task(*saved, float(left[0]), full) if saved else None
 
     return report_db.transaction(take, deadline=time.monotonic()+remaining)
 
@@ -106,7 +108,7 @@ def heartbeat(db, key, task):
 def defer(db, key, task):
     # A short tail consumes no crash attempt. Only a fresh worker can retry.
     db.execute("""
-        UPDATE mi300x.task SET token=NULL, lease=NULL, fresh=true, attempts=attempts-1
+        UPDATE mi300x.task SET token=NULL, lease=NULL, needs_full=true, attempts=attempts-1
         WHERE run_key=%s AND token=%s AND lease>clock_timestamp()
     """, (key, task.token))
 
@@ -130,7 +132,7 @@ def finish(db, key, task, points, outcome, seconds):
         cause = f"Pruned after full timeout at series {task.series}, x={axes[0]}, axes={axes}."
         db.execute("""
             UPDATE mi300x.task t SET cause=%s
-            WHERE run_key=%s AND family=%s AND attempts=0 AND NOT fresh AND cause IS NULL
+            WHERE run_key=%s AND family=%s AND attempts=0 AND NOT needs_full AND cause IS NULL
               AND axes<>%s::bigint[] AND NOT EXISTS (
                   SELECT FROM unnest(t.axes,%s::bigint[]) a(candidate,limit_value)
                   WHERE candidate < limit_value)
@@ -154,7 +156,7 @@ def summary(db, key, final=False):
         SELECT count(*) FROM mi300x.task t JOIN mi300x.pool p USING(run_key)
         WHERE run_key=%s AND outcome IS NULL AND ready_at IS NOT NULL
           AND attempts<%s AND NOT closed
-          AND deadline>now()+interval '1 second' * CASE WHEN fresh THEN %s ELSE %s END
+          AND deadline>now()+interval '1 second' * CASE WHEN needs_full THEN %s ELSE %s END
     """, (key, MAX_ATTEMPTS, FULL+GUARD, MIN_START+GUARD)).fetchone()[0]
     if final:
         incomplete = any(k in counts for k in ("queued", "pending_skip", "exhausted"))

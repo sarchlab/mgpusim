@@ -2,7 +2,10 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -57,19 +60,47 @@ class PoolTest(unittest.TestCase):
 
     def test_full_timeout_discards_prefix_tail_defers(self):
         series = example()
-        task = queue.Task(0, 0, 0, None, None, 30000)
+        task = queue.Task(0, 0, 0, None, None, 30000, True)
         with patch("pool_worker.prepare", return_value=("binary", {})), \
                 patch("workflow.run_case", return_value={"status": "timeout", "launches": [1]}):
             args = (None, task, series, series["cases"][0], None)
-            self.assertIsNone(pool_worker.simulate(*args, time.monotonic()+200))
+            tail = (None, task._replace(full_budget=False), *args[2:])
+            self.assertIsNone(pool_worker.simulate(*tail, time.monotonic()+200))
             result, outcome, _ = pool_worker.simulate(*args, time.monotonic()+21000)
             self.assertEqual(outcome, "timeout")
             self.assertEqual(result["status"], "failed")
             self.assertNotIn("launches", result)
             self.assertIn("timed out", result["reason"])
 
+    def test_slow_preparation_and_extreme_delay(self):
+        task = queue.Task(0, 0, 0, None, None, 30000, True)
+        series = example()
+        args = (None, task, series, series["cases"][0], None, 350*60)
+        with patch("pool_worker.prepare", return_value=("binary", {})), \
+                patch("workflow.run_case", return_value={"status": "timeout"}) as run, \
+                patch("time.monotonic", side_effect=[20*60, 350*60, 349*60]):
+            result, outcome, _ = pool_worker.simulate(*args)
+            self.assertEqual(outcome, "timeout")
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(run.call_args.args[3], 330*60)
+            with self.assertRaises(TimeoutError):
+                pool_worker.simulate(*args)
+            run.assert_called_once()
+
+    def test_lost_lease_interrupts_simulation(self):
+        lost = Event()
+        lost.set()
+        with tempfile.TemporaryDirectory() as root, patch("workflow.COMMON", []):
+            with self.assertRaises(InterruptedError):
+                workflow.run_case(Path(sys.executable), {"args": ["-c", "import time; time.sleep(10)"]},
+                                  Path(root)/"case", 1, lost=lost)
+
+    def test_transaction_retries(self):
+        for err in (psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure):
+            self.assertTrue(report_db.retryable(err()))
+
     def test_lazy_fixtures(self):
-        task = queue.Task(0, 0, 0, None, None, 30000)
+        task = queue.Task(0, 0, 0, None, None, 30000, True)
 
         def fake(cmd, **kw):
             self.assertNotIn("CALIBRATION_REPORT_DSN", kw["env"])
@@ -108,7 +139,7 @@ class QueueTest(unittest.TestCase):
         report_db.transaction(lambda db: queue.seed(db, self.key, self.selected, "test", "sha", 4))
 
     def claim(self, fresh=True):
-        return queue.claim(self.key, 21000, fresh)
+        return queue.claim(self.key, 21000 if fresh else 1200)
 
     def finish(self, task, outcome="failed"):
         series = self.selected[task.series]
@@ -194,7 +225,7 @@ class QueueTest(unittest.TestCase):
             WHERE run_key=%s
         """, (self.key,))
         self.assertEqual(self.claim().series, 2)
-        self.assertEqual(queue.claim(self.key, 21000, True, oldest=True).series, 1)
+        self.assertEqual(queue.claim(self.key, 21000, oldest=True).series, 1)
         self.admin.execute("UPDATE mi300x.pool SET deadline=now() WHERE run_key=%s", (self.key,))
         counts, active = report_db.transaction(lambda db: queue.summary(db, self.key))
         self.assertEqual(active, 0)
@@ -238,3 +269,24 @@ class QueueTest(unittest.TestCase):
         estimate, = self.admin.execute(
             "SELECT estimate FROM mi300x.task WHERE run_key=%s", (self.key,)).fetchone()
         self.assertLess(estimate, 900)
+
+
+    def test_global_tail_and_setup_faults_do_not_prune(self):
+        self.seed(example())
+        self.admin.execute("UPDATE mi300x.pool SET deadline=now()+interval '2 hours' WHERE run_key=%s",
+                           (self.key,))
+        task = self.claim()
+        self.assertFalse(task.full_budget)
+        report_db.transaction(lambda db: queue.defer(db, self.key, task))
+        self.assertIsNone(self.claim())
+        self.admin.execute("UPDATE mi300x.pool SET deadline=now()+interval '7 hours' WHERE run_key=%s",
+                           (self.key,))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp), \
+                patch("workflow.read_reference", return_value={"series": [self.selected[0]]}), \
+                patch("pool_worker.prepare", side_effect=subprocess.TimeoutExpired("build", 900)), \
+                patch("workflow.run_case") as run:
+            for _ in range(queue.MAX_ATTEMPTS):
+                pool_worker.worker(self.key, time.time(), 1)
+                counts, _ = report_db.transaction(lambda db: queue.summary(db, self.key))
+            run.assert_not_called()
+        self.assertEqual(counts, {"queued": 1, "exhausted": 1})
