@@ -51,12 +51,12 @@ func (a *IssueArbiter) Arbitrate(
 }
 
 // simdTurnVALUSlots is the number of VALU slots in one issue turn of a SIMD
-// under issue rotation. A fast VALU instruction takes one slot and any other
+// under issue rotation. By default a fast instruction takes one slot and any other
 // takes both, so a turn issues two fast VALU instructions or one slow one.
 const simdTurnVALUSlots = 2
 
 // arbitratePool picks the wavefronts of one SIMD that issue, oldest wavefront
-// first: at most one per type of execution unit, with two exceptions. A
+// first within each priority class: one per execution unit, with two exceptions. A
 // special instruction, such as s_nop, runs in no execution unit, so every
 // ready one issues. With rotation, the VALU instructions share the VALU slots
 // of the SIMD's turn.
@@ -68,8 +68,8 @@ func (a *IssueArbiter) arbitratePool(
 	wfPool := wfPools[simdID]
 	var vectorTurn waveHandle
 	typeMask := make([]bool, 7)
-	valuSlots := simdTurnVALUSlots
-	for _, handle := range wfPool.ids() {
+	var turn valuTurn
+	for _, handle := range a.issueOrder(wfPool) {
 		wf := wfPool.cu.wave(handle)
 		if wf.execution().State != wavefront.WfReady {
 			continue
@@ -83,11 +83,8 @@ func (a *IssueArbiter) arbitratePool(
 			a.cu.matrixCoreWaits(wf, next) {
 			continue
 		}
-		if a.scoreboardEnabled && wf.scoreboard() != nil {
-			sb := wf.scoreboard()
-			if sb.HasHazard(next) {
-				continue
-			}
+		if a.issueBlocked(wf, next) {
+			continue
 		}
 
 		// Only compare all SIMDs if this turn can issue vector memory.
@@ -104,9 +101,8 @@ func (a *IssueArbiter) arbitratePool(
 		case next.ExeUnit == insts.ExeUnitSpecial:
 			wfToIssue = append(wfToIssue, wf)
 		case a.rotation && next.ExeUnit == insts.ExeUnitVALU:
-			if slots := valuSlotsTaken(next); slots <= valuSlots {
+			if turn.take(next, a.cu.comp.Spec.IssueTiming.AsymmetricVALU) {
 				wfToIssue = append(wfToIssue, wf)
-				valuSlots -= slots
 			}
 		case !typeMask[next.ExeUnit]:
 			wfToIssue = append(wfToIssue, wf)
@@ -115,6 +111,11 @@ func (a *IssueArbiter) arbitratePool(
 	}
 
 	return wfToIssue
+}
+
+func (a *IssueArbiter) issueBlocked(wf *Wavefront, next *insts.Inst) bool {
+	return a.cu.issueDelayed(wf, next) ||
+		(a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next))
 }
 
 // fairVectorWave returns the wavefront, among those ready to issue a vector
@@ -136,7 +137,7 @@ func (a *IssueArbiter) fairVectorWave(wfPools []*WavefrontPool) waveHandle {
 				a.cu.matrixCoreWaits(wf, next) {
 				continue
 			}
-			if a.scoreboardEnabled && wf.scoreboard() != nil && wf.scoreboard().HasHazard(next) {
+			if a.issueBlocked(wf, next) {
 				continue
 			}
 			if at := wf.state().VectorIssuedAt; best == 0 || at < bestAt {

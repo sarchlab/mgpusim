@@ -154,6 +154,7 @@ type Builder struct {
 	indirectJumpFetchCycles   int
 	instBlockByteSize         int
 	instBlocks                int
+	issueTiming               cu.IssueTimingSpec
 	instBlockFetchCycles      int
 	instPrefetchLines         int
 	l1iCacheSize              uint64
@@ -419,8 +420,14 @@ func (b Builder) WithRegisterScoreboard(enabled bool) Builder {
 	return b
 }
 
+// WithIssueTiming configures the CU issue interlocks and paired VALU slots.
+func (b Builder) WithIssueTiming(spec cu.IssueTimingSpec) Builder {
+	b.issueTiming = spec
+	return b
+}
+
 // WithIssueRotation makes each CU serve one SIMD's wavefronts per cycle, in
-// rotation. A SIMD's turn issues two fast VALU instructions or one slow one.
+// rotation. By default a turn issues two fast VALU instructions or one slow one.
 func (b Builder) WithIssueRotation(enabled bool) Builder {
 	b.issueRotation = enabled
 	return b
@@ -708,6 +715,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec.SCCToBranchCycles = b.sccToBranchCycles
 	// The CU validates the fetch settings: prefetch without block fetch, for
 	// example, is rejected there rather than quietly dropped here.
+	spec.IssueTiming = b.issueTiming
 	spec.InstBlockByteSize = b.instBlockByteSize
 	spec.InstBlockFetchCycles = b.instBlockFetchCycles
 	spec.IndirectJumpFetchCycles = b.indirectJumpFetchCycles

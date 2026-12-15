@@ -113,6 +113,10 @@ func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
 			continue
 		}
 
+		if s.cu.issueDelayed(wf, inst) {
+			continue
+		}
+
 		if inst.ExeUnit == insts.ExeUnitSpecial ||
 			s.getUnitToIssueTo(inst.ExeUnit).CanAcceptWave() {
 			return true
@@ -323,6 +327,7 @@ func (s *SchedulerImpl) DoIssue() bool {
 				wf.state().VectorIssuedAt = s.cu.CurrentTime()
 			}
 
+			s.cu.noteIssue(wf, inst)
 			unit.AcceptWave(wf)
 			wf.execution().State = wavefront.WfRunning
 
@@ -622,6 +627,7 @@ func (s *SchedulerImpl) evalSWaitCnt(
 	}
 
 	if done {
+		s.cu.resumeAfterWait(wf, inst)
 		// The outstanding memory accesses the S_WAITCNT was waiting on have
 		// drained to the requested counts: mark the end of that wait.
 		s.markMemDrained(wf, "s_waitcnt")

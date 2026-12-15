@@ -137,7 +137,8 @@ type Spec struct {
 	// wavefront issues at most one instruction every four cycles. In its turn
 	// a SIMD issues two fast VALU instructions or one slow one, oldest
 	// wavefront first; a fast one reads two 32-bit vector registers and
-	// writes one (see isFastVALU). With RegisterScoreboard the SIMD executes
+	// writes one (see isFastVALU). IssueTiming can instead enable a narrower
+	// second slot. With RegisterScoreboard the SIMD executes
 	// the two of a turn side by side. It requires SIMDCount to be 4.
 	IssueRotation bool `json:"issue_rotation"`
 
@@ -167,6 +168,9 @@ type Spec struct {
 	// without RegisterScoreboard, and the compute unit wakes when the wait is
 	// over.
 	SCCToBranchCycles int `json:"scc_to_branch_cycles"`
+
+	// IssueTiming selects additional per-wave interlocks and VALU issue rules.
+	IssueTiming IssueTimingSpec `json:"issue_timing"`
 
 	// InFlightVectorMemAccessLimit caps the number of outstanding vector
 	// memory transactions.

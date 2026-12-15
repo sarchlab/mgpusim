@@ -95,6 +95,7 @@ type Builder struct {
 	coherentScalar    *scalaratomic.Comp
 	coherentATs       []*addresstranslator.Comp
 	texture           cu.TextureSpec
+	issueTiming       cu.IssueTimingSpec
 	sampler           *sampling.SampledEngine
 	simulation        *simulation.Simulation
 	monitor           *monitoring2.Monitor
@@ -181,6 +182,7 @@ func MakeBuilder() Builder {
 		mallBankLatency: 185,
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
 		channelHash:     true,
+		issueTiming:     issueTimingSpec(),
 		texture: cu.TextureSpec{
 			// wide_memory, sustained_memory and the lane-permutation probe: loads and
 			// stores of two to four dwords per lane issue four consecutive lanes
@@ -230,6 +232,15 @@ func (b Builder) WithAtomicPacketWidth(width int) Builder {
 // and the admission width of each matching batching ROB.
 func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
 	b.texture = spec
+	return b
+}
+
+// WithReadResumption sets the delay from a DS or vector read notice to
+// resumed issue and the priority window after a vector read, in CU cycles.
+// Set both to zero to disable these two effects.
+func (b Builder) WithReadResumption(delay, vectorPriority int) Builder {
+	b.issueTiming.ReadResumeCycles = delay
+	b.issueTiming.VectorResumePriorityCycles = vectorPriority
 	return b
 }
 
@@ -767,8 +778,8 @@ func (b *Builder) buildSAs() {
 		// instruction_cost at 512 and 1024 threads per block, with two and
 		// four wavefronts on a SIMD: in its turn a SIMD issues two VALU
 		// instructions that read two 32-bit vector registers (v_add_f32,
-		// v_mul_lo_u32), or one of any other kind (v_fma_f32, v_mov_b64, a
-		// scalar register or constant source), and any number of s_nop.
+		// v_mul_lo_u32), or one v_fma_f32 or v_mov_b64, and any number of
+		// s_nop. Mixed turns are configured below.
 		WithIssueRotation(true).
 		WithVALUIssueOverlap(true).
 		WithUniformVALUCycles(true).
@@ -797,6 +808,7 @@ func (b *Builder) buildSAs() {
 		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
 		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
+		WithIssueTiming(b.issueTiming).
 		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
 		// turns in which instruction_cost shows MI300X to issue (36, 40 and
 		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every
@@ -812,6 +824,21 @@ func (b *Builder) buildSAs() {
 		b.buildSA(saBuilder, i)
 	}
 	b.connectCoherentScalar()
+}
+
+// Vector-to-scalar results hold up scalar issue even when a different
+// SGPR is read. Mask branches wait one more turn. See docs/mi300x-cu-issue.md
+// for the matched controls, model assumptions and remaining discrepancies.
+func issueTimingSpec() cu.IssueTimingSpec {
+	return cu.IssueTimingSpec{
+		ScalarResultCycles:         20,
+		MaskBranchCycles:           24,
+		ExecBranchCycles:           8,
+		MaskFallthroughCycles:      20,
+		ReadResumeCycles:           12,
+		AsymmetricVALU:             true,
+		VectorResumePriorityCycles: 64,
+	}
 }
 
 // instructionCacheSpec is the measured MI300X instruction cache (see

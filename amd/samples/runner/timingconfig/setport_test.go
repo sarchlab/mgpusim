@@ -28,11 +28,16 @@ func roundCyclesBetween(
 	t *testing.T, fewer, more int, build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark,
 ) int {
 	t.Helper()
-	return int(measureRounds(t, fewer, more, build, true))
+	return int(measureRounds(t, fewer, more, build, readTiming{}))
+}
+
+type readTiming struct {
+	disableReturnPipeline bool
+	disableReadResume     bool
 }
 
 func measureRounds(t *testing.T, fewer, more int,
-	build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark, returnPipeline bool,
+	build func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark, timing readTiming,
 ) float64 {
 	t.Helper()
 	var end [2]int64
@@ -40,10 +45,13 @@ func measureRounds(t *testing.T, fewer, more int,
 	for i, rounds := range []int{fewer, more} {
 		p := buildStandaloneGPU(t, "mi300x", 21, false, func(b gpubuilder.GPUBuilder) gpubuilder.GPUBuilder {
 			gpu := b.(mi300x.Builder).WithNumShaderArray(mi300x.NumXCD).WithNumCUPerShaderArray(1)
-			if !returnPipeline {
+			if timing.disableReturnPipeline {
 				texture := expectedMI300XTexture()
 				texture.NTReadReturnPipeline = false
 				gpu = gpu.WithTexture(texture)
+			}
+			if timing.disableReadResume {
+				gpu = gpu.WithReadResumption(0, 0)
 			}
 			return gpu
 		})
@@ -93,8 +101,9 @@ func TestMI300XStoreLinesOfOneSetTakeTurns(t *testing.T) {
 
 // A non-temporal read takes the port of its set for two cycles. Four waves
 // that read 64 lines of one set need 512 cycles a round; spread over two or
-// four sets the port is not the limit. The direct response takes about 300
-// cycles. The four-wave round grows by 12 cycles with the return path.
+// four sets the port is not the limit. With one wave per SIMD the loop
+// exposes the CU read-resume delay on every round. Measure it separately
+// from both the direct response (about 300 cycles) and the NT return path.
 // TestNTReadReturnTiming separately checks the 14-cycle single response.
 // MI300X measures 307, 303 and 509 cycles. A temporal read is
 // served from the resident lines and does not use the port (256 cycles,
@@ -112,15 +121,21 @@ func TestMI300XBypassReadsOfOneSetTakeTurns(t *testing.T) {
 				return b
 			}
 			if tc.nt && tc.strideLines < 4 {
-				got := measureRounds(t, 8, 64, build, true)
-				direct := measureRounds(t, 8, 64, build, false)
+				direct := measureRounds(t, 8, 64, build, readTiming{
+					disableReturnPipeline: true, disableReadResume: true,
+				})
+				resumed := measureRounds(t, 8, 64, build, readTiming{disableReturnPipeline: true})
+				got := measureRounds(t, 8, 64, build, readTiming{})
 				if direct < float64(tc.want-8) || direct > float64(tc.want+8) {
-					t.Fatalf("without the return pipeline a round takes %.3f cycles, want %d", direct, tc.want)
+					t.Fatalf("direct response takes %.3f cycles, want %d", direct, tc.want)
 				}
-				// Round the difference once. Truncating two slopes separately
+				// Round each difference once. Truncating two slopes separately
 				// can turn 316.03 - 303.99 cycles into 13 cycles.
-				if math.Round(got-direct) != 12 {
-					t.Fatalf("NT return adds %.3f cycles per four-wave round, want 12", got-direct)
+				if math.Round(resumed-direct) != 12 {
+					t.Fatalf("CU read resumption adds %.3f cycles per four-wave round, want 12", resumed-direct)
+				}
+				if math.Round(got-resumed) != 12 {
+					t.Fatalf("NT return adds %.3f cycles per four-wave round, want 12", got-resumed)
 				}
 				return
 			}
