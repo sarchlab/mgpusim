@@ -630,3 +630,33 @@ func TestOrderedEmptyMask(t *testing.T) {
 		t.Fatal("empty EXEC should retire immediately")
 	}
 }
+
+func TestGlobalMinAndCompareSwapIssue(t *testing.T) {
+	for _, tc := range []struct {
+		code byte
+		op   scalaratomic.Operation
+		high uint32
+	}{
+		{0x05, scalaratomic.CompareSwap, 17},
+		{0x15, scalaratomic.UnsignedMin, 0},
+	} {
+		spec := DefaultSpec()
+		spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+		c := checkpointCU(t, spec)
+		w := checkpointGroup(c).waves()[0]
+		op := lifecycleInstruction(t, c, []byte{0, 0x80, tc.code, 0xdd, 2, 4, 0x7f, 0})
+		w.setTestInst(op)
+		w.SetEXEC(1)
+		w.WriteOperand(op.Addr, 0, 0x100000004)
+		w.WriteOperand(insts.NewVRegOperand(4, 4, 2), 0, (17<<32)|23)
+		c.beginInstruction(w, w.InstID())
+		if !c.orderedGlobal(w) || !c.issueGlobalLane(w) {
+			t.Fatal("atomic did not enter the ordered service")
+		}
+		req, ok := c.comp.Ports.CoherentScalar[0].RetrieveOutgoing()
+		want := scalaratomic.Request{PID: w.PID(), Address: 0x100000004, Op: tc.op, Value: 23, High: tc.high}
+		if !ok || req.Payload != want {
+			t.Fatalf("got %+v, want %+v", req.Payload, want)
+		}
+	}
+}

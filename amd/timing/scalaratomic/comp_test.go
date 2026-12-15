@@ -131,3 +131,33 @@ func TestF32Atomic(t *testing.T) {
 	rsp, _ := c.Ports.Top.RetrieveOutgoing()
 	g.Expect(rsp.Payload).To(gomega.Equal(Response{Value: 0x3f800000}))
 }
+
+func TestAtomicMinAndCompareSwap(t *testing.T) {
+	for _, tc := range []struct {
+		op                   Operation
+		value, compare, want uint32
+	}{
+		{UnsignedMin, 0xffffffff, 0, 5},
+		{UnsignedMin, 4, 0, 4},
+		{CompareSwap, 11, 5, 11},
+		{CompareSwap, 11, 7, 5},
+	} {
+		g := gomega.NewWithT(t)
+		_, c := atomicFixture(t)
+		r := Request{PID: 1, Address: 36, Op: tc.op, Value: tc.value, High: tc.compare}
+		c.Ports.Top.Deliver(messaging.Msg{ID: c.NewID(), Src: "CU0", Payload: r})
+		g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+		read, _ := c.Ports.Bottom.RetrieveOutgoing()
+		g.Expect(read.Payload).To(gomega.Equal(memprotocol.ReadReq{PID: 1, Address: 36, AccessByteSize: 4}))
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID,
+			Payload: memprotocol.DataReadyRsp{Data: []byte{5, 0, 0, 0}}})
+		g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+		write, _ := c.Ports.Bottom.RetrieveOutgoing()
+		g.Expect(write.Payload).To(gomega.Equal(memprotocol.WriteReq{
+			PID: 1, Address: 36, Data: []byte{byte(tc.want), 0, 0, 0}}))
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: write.ID, Payload: memprotocol.WriteDoneRsp{}})
+		g.Expect(modelingtest.Tick(c)).To(gomega.BeTrue())
+		rsp, _ := c.Ports.Top.RetrieveOutgoing()
+		g.Expect(rsp.Payload).To(gomega.Equal(Response{Value: 5}))
+	}
+}
