@@ -1,6 +1,7 @@
 """Release planner, worker and opt-in transactional queue tests."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -102,6 +103,24 @@ class PoolTest(unittest.TestCase):
                 self.assertFalse(lab_worker.capacity(args, slot))
             with patch("pathlib.Path.read_text", return_value="MemAvailable: 5000000 kB"):
                 self.assertTrue(lab_worker.capacity(args, None))
+
+    def test_setup_signal_and_fault(self):
+        for sig, refund in [(signal.SIGTERM, True), (signal.SIGKILL, True),
+                            (signal.SIGABRT, False), (signal.SIGSEGV, False)]:
+            stop = Event()
+            with self.subTest(sig=sig), \
+                    patch("pool_worker.process", side_effect=subprocess.CalledProcessError(-sig, "setup")), \
+                    patch("report_db.transaction", side_effect=lambda f: f(None)), \
+                    patch("pool_db.abandon") as abandon:
+                args = ("key", "token", example(), {}, None, 0, None, stop)
+                if refund:
+                    lab_worker.execute(*args)
+                    abandon.assert_called_once_with(None, "key", "token", refund=True)
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        lab_worker.execute(*args)
+                    abandon.assert_called_once_with(None, "key", "token")
+                self.assertTrue(stop.is_set())
 
     def test_slow_preparation_and_extreme_delay(self):
         task = queue.Task(0, 0, 0, None, None, 30000, True)
@@ -420,3 +439,25 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.admin.execute("""
             SELECT attempts, lease FROM mi300x.task WHERE run_key=%s AND position=0
         """, (self.key,)).fetchone(), (0, None))
+
+    def test_lab_external_signal_refund(self):
+        self.seed(example())
+        args = unittest.mock.Mock(max_concurrency=1, timeout_hours=24, poll_seconds=0.01,
+                                  run_key=self.key)
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp)/"killed"
+            binary.write_text("#!/bin/sh\nkill -TERM $$\n")
+            binary.chmod(0o755)
+            with patch("workflow.read_reference", return_value={"series": list(self.selected.values())}), \
+                    patch("lab_worker.capacity", return_value=True), \
+                    patch("pool_worker.prepare", return_value=(binary, {})), \
+                    patch("pool_db.finish") as finish:
+                stop = Event()
+                lab_worker.run(args, None, stop)
+                self.assertTrue(stop.is_set())
+                finish.assert_not_called()
+        self.assertEqual(self.admin.execute("""
+            SELECT attempts, lease, outcome, ready_at IS NOT NULL
+            FROM mi300x.task WHERE run_key=%s ORDER BY position
+        """, (self.key,)).fetchall(), [(0, None, None, True), (0, None, None, False)])
+        self.assertEqual(self.claim().position, 0)

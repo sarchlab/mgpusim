@@ -108,7 +108,7 @@ within a run. Older workflows do not honor lab leases or timeout routing.
 Start one worker per Linux machine under a trusted account. Use a clean,
 dedicated checkout at the exact SHA recorded in the pool. Keep that checkout
 fixed until the worker exits. Use a virtual environment outside the checkout
-with Python 3.12 and `psycopg[binary]==3.2.13`, Go from go.mod, and the
+with Python 3.12, `psycopg[binary]==3.2.13` and `zstandard==0.23.0`, Go from go.mod, and the
 fixture tools used in Actions (including bash, jq, tar, curl and git). Set
 `CALIBRATION_REPORT_DSN` privately in the environment. Do not pass it on the
 command line. Start in the repository root after the plan has been created.
@@ -130,11 +130,24 @@ failure without pruning. A scope without delegated memory control fails
 before claiming. Only on unsupported hosts, explicitly passing
 `--allow-unprotected` bypasses cgroup setup and removes this hard limit.
 
-The worker runs at normal priority. Every poll can start one more slot if
+Preinstall zstandard in the active environment for hipBLASLt. Lab slots do
+not run concurrent pip installs into the worker environment. The worker
+runs at normal priority. Every poll can start one more slot if
 host available memory exceeds the reserve, aggregate usage is below the
-soft limit and one-minute load is below the CPU affinity count. Each new
-configuration has its own wall clock including preparation. SIGTERM or
-SIGINT to the controller stops new admissions and drains active slots.
+soft limit and one-minute load is below the CPU affinity count. No-claim
+polls back off exponentially to 120 seconds (or the configured interval
+if larger). Every configuration has a separate wall budget including
+setup. Keep the timeout consistent across lab machines. Slow setup or
+memory throttling reduces simulation time and a lab simulation timeout
+prunes larger cases for the entire pool, including other workers.
+
+For a graceful drain use the printed `kill -TERM <controller-pid>` command.
+The controller stops admissions and waits for active slots. Child commands
+start in separate sessions to protect them from terminal Ctrl-C. Stopping
+the entire scope also signals children. If the controller survives to see
+a child interrupted by SIGINT, SIGTERM, SIGHUP or non-OOM SIGKILL, it
+stops admissions and refunds that claim without publishing a result. If
+the controller is killed first, lease expiry handles recovery.
 A lab setup or infrastructure error consumes one attempt, stops admissions
 before releasing that claim, drains other slots and exits nonzero. Correct
 the host issue before restarting. Lease loss alone stops only that case.

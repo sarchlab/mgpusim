@@ -108,12 +108,12 @@ def heartbeat(db, key, task):
     """, (key, task.token)).rowcount == 1
 
 
-def abandon(db, key, task, *, unstarted=False):
+def abandon(db, key, task, *, refund=False):
     # A setup error stopped this worker. Release only its own claim.
     db.execute("""
         UPDATE mi300x.task SET token=NULL, lease=NULL, attempts=attempts-%s
         WHERE run_key=%s AND token=%s AND outcome IS NULL
-    """, (int(unstarted), key, task.token))
+    """, (int(refund), key, task.token))
 
 
 def defer(db, key, task, *, lab_only=False):

@@ -63,6 +63,7 @@ def capacity(args, jobs):
 
 
 def execute(key, task, row, definition, root, deadline, slot, stop):
+    kills = lab_memory.oom_count(slot)
     try:
         pool_worker.process(key, task, row, definition, root, deadline, lab=True, slot=slot)
     except InterruptedError as error:
@@ -70,6 +71,12 @@ def execute(key, task, row, definition, root, deadline, slot, stop):
     except (subprocess.SubprocessError, OSError) as error:
         # Stop before releasing the token so this host cannot retry a broken setup.
         stop.set()
+        if (isinstance(error, subprocess.CalledProcessError)
+                and workflow.interrupted_child(error.returncode)
+                and lab_memory.oom_count(slot) == kills):
+            print(f"Interrupted {row['sample']}. Returning claim.", flush=True)
+            report_db.transaction(lambda db: pool_db.abandon(db, key, task, refund=True))
+            return
         print(f"Lab worker setup or execution failure for {row['sample']}: {error}", flush=True)
         report_db.transaction(lambda db: pool_db.abandon(db, key, task))
         raise
@@ -89,19 +96,22 @@ def run(args, jobs, stop):
                 slot.mkdir()
             slots[root] = slot
         active = {}
+        delay = args.poll_seconds
         while not stop.is_set():
             for root in list(active):
                 if active[root].done():
                     active.pop(root).result()
+                    delay = args.poll_seconds
             # Stagger starts to let RSS and load measurements catch up.
             if len(active) < len(slots) and capacity(args, jobs):
                 task = pool_db.claim(args.run_key, budget, lab=True)
                 if task and stop.is_set():
                     # A sibling failed or a drain was requested during claim().
                     report_db.transaction(lambda db: pool_db.abandon(db, args.run_key, task,
-                                                                      unstarted=True))
+                                                                      refund=True))
                     break
                 if task:
+                    delay = args.poll_seconds
                     root = next(r for r in slots if r not in active)
                     row = series[task.series]
                     active[root] = executor.submit(
@@ -109,7 +119,9 @@ def run(args, jobs, stop):
                         root, time.monotonic()+budget+pool_db.GUARD, slots[root], stop)
                 elif not active and drained(args.run_key):
                     return
-            stop.wait(args.poll_seconds)
+                else:
+                    delay = max(args.poll_seconds, min(120, 2 * delay))
+            stop.wait(delay)
         for future in active.values():
             future.result()
 
@@ -133,6 +145,7 @@ def main(args):
         jobs = lab_memory.configure(args.memory_high_gib, args.memory_max_gib,
                                     args.memory_swap_max_gib)
     stop = Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stop.set())
+    print(f"Drain with kill -TERM {os.getpid()}", flush=True)
     run(args, jobs, stop)

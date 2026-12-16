@@ -7,6 +7,7 @@ import json
 import math
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import time
@@ -280,12 +281,16 @@ def simulated_launches(path, *, recover=False):
         ).fetchall()
 
 
-def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=()):
+def interrupted_child(returncode):
+    return -returncode in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
+
+
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=(), lab=False):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
             command = [*prefix, str(binary), *COMMON, *case["args"]]
-            with subprocess.Popen(command, cwd=directory, env=env,
+            with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
                                   stdout=log, stderr=subprocess.STDOUT) as process:
                 deadline = time.monotonic() + remaining
                 try:
@@ -313,6 +318,8 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
                 except sqlite3.Error:
                     result["launches"] = []
             return result
+        if lab and interrupted_child(process.returncode):
+            raise subprocess.CalledProcessError(process.returncode, command)
         try:
             launches = simulated_launches(directory / "timing.sqlite3")
         except sqlite3.Error:

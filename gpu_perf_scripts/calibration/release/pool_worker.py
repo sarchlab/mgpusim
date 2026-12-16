@@ -21,14 +21,16 @@ MIN_FULL_SIMULATION = 320 * 60
 INFERENCE = ("tinystories_inference", "smollm2_inference")
 
 
-def prepare(root, task, sample, case, deadline, slot=None):
+def prepare(root, task, sample, case, deadline, slot=None, *, lab=False):
     env = dict(os.environ)
     env.pop("CALIBRATION_REPORT_DSN", None)
+    if lab:
+        env["MGPUSIM_LAB_WORKER"] = "1"
     prefix = lab_memory.prefix(slot)
     binary = root / sample
     if not binary.exists():
         subprocess.run(prefix + ["go", "build", "-o", binary, f"./amd/samples/{sample}"],
-                       check=True, env=env, timeout=max(1, deadline-time.monotonic()))
+                       check=True, env=env, start_new_session=lab, timeout=max(1, deadline-time.monotonic()))
 
     tier5 = sample in INFERENCE
     if tier5 or sample in DIGESTS or sample == "hipblaslt_gemm" or sample.startswith("aiter_"):
@@ -50,7 +52,7 @@ def simulate(root, task, series, case, directory, deadline, lost=None, *, lab=Fa
 
     setup_end = deadline-MIN_FULL_SIMULATION if task.full_budget and not lab else deadline
     try:
-        binary, env = prepare(root, task, series["sample"], case, setup_end, slot)
+        binary, env = prepare(root, task, series["sample"], case, setup_end, slot, lab=lab)
     except subprocess.TimeoutExpired:
         if task.full_budget:
             raise
@@ -64,9 +66,14 @@ def simulate(root, task, series, case, directory, deadline, lost=None, *, lab=Fa
         return None
     if lab and budget <= 0:
         raise TimeoutError("Lab setup exhausted the configuration budget")
-    result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False,
-                               lost=lost, prefix=lab_memory.prefix(slot))
-    if lab_memory.oom_count(slot) > kills:
+    try:
+        result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False,
+                                   lost=lost, prefix=lab_memory.prefix(slot), lab=lab)
+    except subprocess.CalledProcessError:
+        if lab_memory.oom_count(slot) == kills:
+            raise
+        result = None
+    if result is None or lab_memory.oom_count(slot) > kills:
         result = {"status": "failed", "reason": "Lab cgroup recorded an OOM kill."}
     seconds = time.monotonic()-start
     outcome = result["status"]
