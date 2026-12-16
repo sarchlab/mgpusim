@@ -26,13 +26,16 @@ MGPUSim v5, the Go module `github.com/sarchlab/mgpusim/v5`.
 | Wafer-scale GPU | `-gpu=waferscale` | GCN3 | Research mesh of R9 Nano based tiles. See its [README](amd/samples/runner/timingconfig/waferscale/README.md). |
 | NVIDIA H100 and A100 | separate [`nvidia`](nvidia/README.md) command | SASS traces | **Experimental.** Not validated against hardware. |
 
-`-arch` picks the kernel binary and the emulated ISA. `-gpu` picks the timing
+`-arch` selects the ISA. For a benchmark with several kernel images it also
+selects a compatible binary where one is available. `-gpu` picks the timing
 platform. With neither flag a sample runs CDNA3 on the MI300X, in emulation
 too. One flag is enough because the other follows it. `-gpu=mi355x` infers
 `cdna4`, `-gpu=r9nano` and `-gpu=waferscale` infer `gcn3`, and `-arch=gcn3`
 infers `r9nano`. `-arch` also accepts `gfx942` and `gfx950`. An explicit pair
 is always used exactly as given, so commands that pass both flags behave as
-they did before. The two flags are not checked against each other.
+they did before. The two flags are not checked against each other. Some legacy
+samples embed one fixed kernel image and ignore `-arch`. Run them on the device
+that matches their kernel, which can mean adding `-gpu=r9nano`.
 
 MI355X support is a first CDNA4 port, so treat its timing results as
 preliminary. It targets the 10 Tier 1 and 34 Tier 2 benchmarks that have gfx950
@@ -64,8 +67,9 @@ CSV. Read the simulated kernel time in seconds with the `sqlite3` tool.
 sqlite3 fir.sqlite3 "SELECT Location, Value FROM mgpusim_metrics WHERE What = 'kernel_time'"
 ```
 
-The `Driver` row covers the whole run and each `CommandProcessor` row covers
-one GPU. Functional emulation reports no timing metrics.
+The `Driver` row is the kernel busy time across all GPUs. Each
+`CommandProcessor` row is the kernel busy time of one GPU. Functional emulation
+reports no timing metrics.
 Every sample in [amd/samples](amd/samples) shares these flags. Run one with
 `-h` to list them. The most useful ones are `-gpus=1,2` for several GPUs,
 `-unified-gpus=1-4` to present several GPUs as one, `-use-unified-memory` for
