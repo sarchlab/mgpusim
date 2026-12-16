@@ -53,8 +53,8 @@ type benchmarkCase struct {
 	unifiedGPU    bool
 	unifiedMemory bool
 	parallel      bool
-	arch          string // GPU architecture: "gcn3" (when empty) or "cdna3"
-	gpuType       string // GPU model: "r9nano" or "mi300x"; empty follows arch
+	arch          string // GPU architecture, such as "cdna3"; empty is "gcn3"
+	gpuType       string // GPU model, such as "mi300x"; empty follows arch
 
 	// pageMigration marks the cases that are selected to exercise page
 	// migration between GPUs. Every timing case with unified memory on
@@ -164,30 +164,26 @@ func (b benchmark) populateArgs(c benchmarkCase) []string {
 		args = append(args, "-use-unified-memory=false")
 	}
 
-	arch, gpuType := c.target()
-	args = append(args, "-arch="+arch, "-gpu="+gpuType)
+	// The samples run CDNA3 on MI300X when they are given no target, so every
+	// case names its architecture. A case that names no GPU model leaves the
+	// model to the samples, which pick the one of the architecture.
+	args = append(args, "-arch="+c.archName())
+
+	if c.gpuType != "" {
+		args = append(args, "-gpu="+c.gpuType)
+	}
 
 	return args
 }
 
-// target names the architecture and the GPU model of a case. The samples run
-// CDNA3 on MI300X when they are given neither, so a case always passes both: a
-// case without an architecture is a GCN3 case, and a case without a GPU model
-// runs on the model of its architecture.
-func (c benchmarkCase) target() (arch, gpuType string) {
-	arch, gpuType = c.arch, c.gpuType
-	if arch == "" {
-		arch = "gcn3"
+// archName names the architecture of a case. A case without one is a legacy
+// GCN3 case.
+func (c benchmarkCase) archName() string {
+	if c.arch == "" {
+		return "gcn3"
 	}
 
-	if gpuType == "" {
-		gpuType = "r9nano"
-		if arch == "cdna3" {
-			gpuType = "mi300x"
-		}
-	}
-
-	return arch, gpuType
+	return c.arch
 }
 
 func (b benchmark) populateGPUArgs(c benchmarkCase) string {
@@ -266,7 +262,7 @@ func shouldRunBenchmarkCase(b benchmark, c benchmarkCase) bool {
 
 	// Filter by architecture
 	if *archFilter != "" {
-		if caseArch, _ := c.target(); caseArch != *archFilter {
+		if c.archName() != *archFilter {
 			return false
 		}
 	}

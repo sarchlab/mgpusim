@@ -14,7 +14,7 @@ MGPUSim v5, the Go module `github.com/sarchlab/mgpusim/v5`.
 > **The R9 Nano model (`-gpu=r9nano`, GCN3) is deprecated.** The samples now
 > run CDNA3 on the MI300X by default. The R9 Nano still works when you select
 > it, and its timing runs print a deprecation warning. Scripts that relied on
-> the old defaults must pass `-arch=gcn3 -gpu=r9nano`.
+> the old defaults can add `-gpu=r9nano`, which also selects GCN3.
 
 ## Devices
 
@@ -28,9 +28,11 @@ MGPUSim v5, the Go module `github.com/sarchlab/mgpusim/v5`.
 
 `-arch` picks the kernel binary and the emulated ISA. `-gpu` picks the timing
 platform. With neither flag a sample runs CDNA3 on the MI300X, in emulation
-too. With one flag the other follows it, so `-arch=gcn3` implies `r9nano` and
-`-gpu=waferscale` implies `gcn3`. `-arch` also accepts `gfx942` and `gfx950`.
-Two explicit flags are used as given and are not checked against each other.
+too. One flag is enough because the other follows it. `-gpu=mi355x` infers
+`cdna4`, `-gpu=r9nano` and `-gpu=waferscale` infer `gcn3`, and `-arch=gcn3`
+infers `r9nano`. `-arch` also accepts `gfx942` and `gfx950`. An explicit pair
+is always used exactly as given, so commands that pass both flags behave as
+they did before. The two flags are not checked against each other.
 
 MI355X support is a first CDNA4 port, so treat its timing results as
 preliminary. It targets the 10 Tier 1 and 34 Tier 2 benchmarks that have gfx950
@@ -87,9 +89,10 @@ groups them into five tiers that follow
 
 Tiers 3 to 5 run pinned gfx942 objects that you download first. GCN3 kernels
 exist for the original OpenCL workloads, mainly AMD APP SDK, HeteroMark and
-SHOC. A benchmark can run a different kernel on each target, so do not compare
-times across targets. [MI300X benchmark parity](docs/mi300x-v1.1-benchmark-parity.md)
-lists sample arguments for recorded hardware cases.
+SHOC. Compare devices on like-for-like configurations, with the same benchmark
+and arguments, and note that the kernel a benchmark runs can differ by target.
+[MI300X benchmark parity](docs/mi300x-v1.1-benchmark-parity.md) lists sample
+arguments for recorded hardware cases.
 
 Every stable release runs the
 [AMD Release Calibration workflow](.github/workflows/mi300x_release_calibration.yml).
