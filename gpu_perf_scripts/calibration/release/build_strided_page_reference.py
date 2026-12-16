@@ -1,4 +1,4 @@
-"""Export simulation arguments or build a paired MI300X strided page sweep."""
+"""Export simulation arguments or build a paired MI300X strided page or tile sweep."""
 
 import argparse
 import csv
@@ -13,40 +13,52 @@ from build_reference import write
 # Pin GPU Benchmarks' --plan output. Order determines the case IDs as well
 # as the mapping from trace directories to parameter sets.
 PLAN_SHA256 = "826183063ef39f908940b0bfb06156e18b818bed66c4266c86ed3846d8f70e43"
+TILE_PLAN_SHA256 = "08c406783c5941ebc8cbaecf953ca880da8c38b33d544b50e6decf693a52db62"
 FIRST_ID = 630001
+TILE_FIRST_ID = 635001
 KERNELS = {"strided_read": "strided_access", "strided_write": "strided_store"}
 AXES = {"strided_read": "reads_per_lane", "strided_write": "writes_per_lane"}
+TILE_SIZES = ("tile_width", "row_stride_bytes", "num_waves", "num_blocks", "rounds")
 SIZES = ("lane_stride_bytes", "num_waves", "num_blocks", "rounds", "pages_2mib")
 FIELDS = ("benchmark", "sweep", "wave_layout", "cache_policy", *SIZES)
 MICRO = Path(__file__).resolve().parents[3] / "amd/benchmarks/microbench"
 
 
 def identity(c):
+    if c["sweep"] == "tile":
+        return (c["benchmark"], c["sweep"], c["wave_layout"], c["cache_policy"], c["lane_order"],
+                *(int(c[k]) for k in TILE_SIZES))
     return tuple(int(c[k]) if k in SIZES else c[k] for k in FIELDS)
 
 
 def simulation_plan(cases):
     """Consume the hardware collector's plan, in exactly its published order."""
     encoded = json.dumps(cases, sort_keys=True, separators=(",", ":")).encode()
-    if sha256(encoded).hexdigest() != PLAN_SHA256:
-        raise ValueError("Expected the 264-case GPU Benchmarks page plan")
+    digest = sha256(encoded).hexdigest()
+    if digest not in {PLAN_SHA256, TILE_PLAN_SHA256}:
+        raise ValueError("Expected the GPU Benchmarks page or tile plan")
+    tile = digest == TILE_PLAN_SHA256
+    options = ("tile_width", "row_stride_bytes", "lane_order") if tile else ("lane_stride_bytes",)
     series = {}
-    for i, case in enumerate(cases, FIRST_ID):
+    for i, case in enumerate(cases, TILE_FIRST_ID if tile else FIRST_ID):
         name = case["benchmark"]
         axis = AXES[name]
-        stride, waves, groups, x, pages = (case[k] for k in SIZES)
-        fixed = dict(sweep="page", wave_layout="private", num_waves=waves,
-                     cache_policy=case["cache_policy"], lane_stride_bytes=stride)
+        x = case["rounds"]
+        fixed = {k: case[k] for k in ("sweep", "wave_layout", "num_waves", "cache_policy", *options)}
         if name == "strided_read":
-            fixed.update(num_blocks=groups, load_mode="global", cache_swizzle="off", address_swizzle="off")
+            fixed.update(num_blocks=case["num_blocks"], load_mode="global", cache_swizzle="off", address_swizzle="off")
         args = [f"-{k.replace('_', '-')}={v}" for k, v in {**fixed, axis: x}.items()]
         row = series.setdefault((name, tuple(fixed.items())),
                                 dict(benchmark=name, sample=name, kind="micro", parameters=fixed, axis=axis, cases=[]))
-        row["cases"].append(dict(case=i, x=x, args=args, pages_2mib=pages))
+        point = dict(case=i, x=x, args=args)
+        if not tile:
+            point["pages_2mib"] = case["pages_2mib"]
+        row["cases"].append(point)
     return list(series.values())
 
 
 def add_measurements(series, cases, samples):
+    first = TILE_FIRST_ID if cases[0]["sweep"] == "tile" else FIRST_ID
     times = {identity(c): {} for c in cases}
     for r in samples:
         key = identity(r)
@@ -60,7 +72,7 @@ def add_measurements(series, cases, samples):
         times[key][rep] = duration
     for row in series:
         for point in row["cases"]:
-            case = cases[point["case"] - FIRST_ID]
+            case = cases[point["case"] - first]
             observations = times[identity(case)]
             if len(observations) != 7:
                 raise ValueError(f"Missing measurements for {case}")
@@ -71,10 +83,11 @@ def add_measurements(series, cases, samples):
             point.update(launches=[launch], repetitions=7, measured_ns=samples_ns)
 
 
-def check_objects(hashes):
+def check_objects(hashes, sweep="page"):
     for bench, kernel in KERNELS.items():
-        for suffix in (".hsaco", "_nt.hsaco"):
-            mode = "_page" if bench == "strided_read" else ""
+        suffixes = ("_tile.hsaco", "_tile_interleave.hsaco") if sweep == "tile" else (".hsaco", "_nt.hsaco")
+        for suffix in suffixes:
+            mode = "_page" if sweep == "page" and bench == "strided_read" else ""
             path = MICRO / kernel.replace("_", "") / (kernel + mode + suffix)
             if sha256(path.read_bytes()).hexdigest() != hashes[bench + mode + suffix]:
                 raise ValueError(f"{path} differs from the measured code object")
@@ -94,9 +107,9 @@ def build(folder):
                 or set(r["domains"]) != {f"GFX_{i}" for i in range(8)}
                 or any(d["MIN_CLK"] != 1680 or d["MAX_CLK"] != 1680 for d in r["domains"].values())):
             raise ValueError("Unexpected GFX limits")
-    check_objects(meta["sha256"])
     cases = meta.pop("cases")
     series = simulation_plan(cases)
+    check_objects(meta["sha256"], cases[0]["sweep"])
     with (folder / "samples.csv").open(newline="") as src:
         add_measurements(series, cases, csv.DictReader(src))
     hashes = {name: sha256((folder / name).read_bytes()).hexdigest()

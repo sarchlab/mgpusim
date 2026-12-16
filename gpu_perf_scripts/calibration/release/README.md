@@ -364,12 +364,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 63,777 configurations and 931,115 dispatch
-points across 13,903 series.
+The default v1.2 plan covers 64,769 configurations and 932,107 dispatch
+points across 14,151 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 34 | 13,360 | 56,573 | 62,205 |
+| Micro | 34 | 13,608 | 57,565 | 63,197 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -585,6 +585,34 @@ sample CSV and clock log.
 ```sh
 python3 build_strided_page_reference.py --plan /path/to/page-plan.json page-cases.json
 python3 build_strided_page_reference.py /path/to/page-results mi300x-strided-page.json.gz
+```
+
+### Strided read and write tile sweep
+
+The default release includes 992 single-block temporal global dword cases.
+Each wave reads or writes one word per lane per round at the same address
+for 1, 8, 64 or 512 rounds. Layouts use 2, 4, 8 or 16 lanes per row and
+256, 384, 448, 512, 576 or 1024 bytes between row starts. A single wave
+uses the shared layout. Four and sixteen waves use either shared addresses
+or private tiles whose footprints are rounded up to 128 bytes per wave.
+
+The 960 linear cases map lane `i` to row `i / width`, column `i % width`
+using integer division. In 32 paired controls, each group of 16 lanes
+alternates between two rows of eight. These use the same addresses with a
+different lane mapping at 448 or 512 bytes per row and 1 or 16 shared waves.
+Use `-sweep=tile -tile-width=8 -row-stride-bytes=448 -lane-order=interleave`
+in either sample. The default tile order is `linear`.
+
+Build both native samples as above, then use the tile plan and collector
+from GPU Benchmarks. The reference builder verifies all four measured code
+objects against the corresponding embedded MGPUSim binaries.
+
+```bash
+python3 scripts/collect_strided_page.py --sweep tile --plan > tile-plan.json
+python3 scripts/collect_strided_page.py --sweep tile --gpu 0 --output tile-results
+# From MGPUSim's release directory
+python3 build_strided_page_reference.py --plan /path/to/tile-plan.json tile-cases.json
+python3 build_strided_page_reference.py /path/to/tile-results mi300x-strided-tile.json.gz
 ```
 
 ### Individual strided-access dispatches

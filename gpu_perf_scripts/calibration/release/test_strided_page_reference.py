@@ -1,4 +1,4 @@
-"""Check the page grid and release coverage independently of the collector."""
+"""Check page and tile grids and release coverage independently of the collector."""
 import copy
 import gzip
 from itertools import product
@@ -7,6 +7,7 @@ from pathlib import Path
 import unittest
 
 import build_strided_page_reference as page
+import pool_plan
 from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference, series_ids
 
 
@@ -55,16 +56,40 @@ class PageReferenceTest(unittest.TestCase):
             page.add_measurements(plan, cases, valid[:-1])
 
     def test_default_plan(self):
-        path = Path(__file__).with_name("mi300x-strided-page.json.gz")
-        with gzip.open(path, "rt") as stream:
-            baseline = json.load(stream)
-        page.check_objects(baseline["provenance"]["sha256"])
-        wanted = page.simulation_plan(list(expected()))
         reference = read_reference(REFERENCES)
         jobs = [job for batch in matrix_batches(matrix_jobs(reference, None)) for job in batch["jobs"]]
         selected = [reference["series"][n] for job in jobs for n in series_ids(job["series"])]
         rows = [s for s in selected if s["benchmark"] in page.KERNELS and s["parameters"].get("sweep") == "page"]
-        self.assertEqual(len(rows), 132)
+        self.check_reference("page", rows, page.simulation_plan(list(expected())))
+
+    def test_tile_pool(self):
+        cases = []
+        layouts = [(1, "shared"), (4, "shared"), (4, "private"), (16, "shared"), (16, "private")]
+        for bench, width, pitch, (waves, layout) in product(
+                page.KERNELS, [2, 4, 8, 16], [256, 384, 448, 512, 576, 1024], layouts):
+            orders = ["linear"]
+            if width == 8 and pitch in (448, 512) and waves in (1, 16) and layout == "shared":
+                orders.append("interleave")
+            for order, rounds in product(orders, [1, 8, 64, 512]):
+                cases.append(dict(benchmark=bench, sweep="tile", num_blocks=1, cache_policy="T",
+                                  tile_width=width, row_stride_bytes=pitch, num_waves=waves, wave_layout=layout,
+                                  lane_order=order, rounds=rounds))
+        self.assertEqual(len(set(map(page.identity, cases))), 992)
+        reference = read_reference(REFERENCES)
+        selected = pool_plan.select(reference, None)
+        tiles = {i: s for i, s in selected.items() if s["parameters"].get("sweep") == "tile"}
+        tasks = [(i, idx, fingerprint) for i, _, idx, fingerprint, *_ in pool_plan.tasks(selected) if i in tiles]
+        self.assertEqual(len(tasks), 992)
+        self.assertEqual(len({key for _, _, key in tasks}), 992)
+        self.assertCountEqual([tiles[i]["cases"][idx]["case"] for i, idx, _ in tasks],
+                              range(page.TILE_FIRST_ID, page.TILE_FIRST_ID + 992))
+        self.check_reference("tile", tiles.values(), page.simulation_plan(cases))
+
+    def check_reference(self, sweep, rows, wanted):
+        path = Path(__file__).with_name(f"mi300x-strided-{sweep}.json.gz")
+        with gzip.open(path, "rt") as stream:
+            baseline = json.load(stream)
+        page.check_objects(baseline["provenance"]["sha256"], sweep)
         actual = copy.deepcopy(sorted(rows, key=lambda r: r["cases"][0]["case"]))
         for row in actual:
             fixed = row["parameters"]

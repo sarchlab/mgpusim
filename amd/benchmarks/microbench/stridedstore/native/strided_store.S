@@ -1,3 +1,10 @@
+#ifdef TILE
+#define SGPRS 13
+#include "../../stridedtile/strided_tile.inc"
+#else
+#define SGPRS 9
+#endif
+
 #ifdef NON_TEMPORAL
 #define STORE_POLICY nt
 #else
@@ -13,11 +20,19 @@
 strided_store:
 	// s[0:1] = kernarg pointer; v0 = local work-item ID in the one workgroup.
 	s_load_dwordx4 s[4:7], s[0:1], 0     // base pointer, lane stride, wave pitch
+#ifdef TILE
+	s_load_dwordx2 s[8:9], s[0:1], 16   // count and log2(width)
+#else
 	s_load_dword s8, s[0:1], 16          // loop count
+#endif
 	v_and_b32 v1, 63, v0                 // lane within the wave
 	v_lshrrev_b32 v2, 6, v0              // wave within the workgroup
 	s_waitcnt lgkmcnt(0)
+#ifdef TILE
+	tile_offset v3, v0, v1, s6, s9
+#else
 	v_mul_lo_u32 v3, s6, v1
+#endif
 	v_mul_lo_u32 v2, s7, v2
 	v_add_u32 v2, v2, v3                 // byte offset = wave * pitch + lane * stride
 	v_lshlrev_b32 v1, 16, v1             // first value = lane << 16; each round adds 1
@@ -50,7 +65,7 @@ strided_store:
 		.amdhsa_system_vgpr_workitem_id 0
 		.amdhsa_next_free_vgpr 4
 		.amdhsa_accum_offset 4
-		.amdhsa_next_free_sgpr 9
+		.amdhsa_next_free_sgpr SGPRS
 	.end_amdhsa_kernel
 
 	.amdgpu_metadata
@@ -64,6 +79,9 @@ amdhsa.kernels:
       - { .offset: 8, .size: 4, .value_kind: by_value }
       - { .offset: 12, .size: 4, .value_kind: by_value }
       - { .offset: 16, .size: 4, .value_kind: by_value }
+#ifdef TILE
+      - { .offset: 20, .size: 4, .value_kind: by_value }
+#endif
       - { .offset: 24, .size: 4, .value_kind: hidden_block_count_x }
       - { .offset: 28, .size: 4, .value_kind: hidden_block_count_y }
       - { .offset: 32, .size: 4, .value_kind: hidden_block_count_z }
@@ -81,7 +99,7 @@ amdhsa.kernels:
     .kernarg_segment_align: 8
     .group_segment_fixed_size: 0
     .private_segment_fixed_size: 0
-    .sgpr_count: 9
+    .sgpr_count: SGPRS
     .vgpr_count: 4
     .agpr_count: 0
     .wavefront_size: 64

@@ -1,7 +1,11 @@
 // Package stridedstore measures repeated gfx942 global dword stores by one work-group.
 package stridedstore
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/stridedtile"
+)
 
 const (
 	waveSize  = 64
@@ -12,6 +16,7 @@ const (
 
 // Parameters select a point in the native strided_store sweep.
 type Parameters struct {
+	stridedtile.Layout
 	NumWaves, LaneStrideBytes, WritesPerLane int
 	WaveLayout, CachePolicy                  string
 	Sweep                                    string
@@ -35,6 +40,15 @@ func (p Parameters) Validate() error {
 	case 1, 8, 64, 512:
 	default:
 		return fmt.Errorf("unsupported writes per lane %d", p.WritesPerLane)
+	}
+	if err := p.Layout.Validate(p.Sweep, p.NumWaves, p.LaneStrideBytes, p.WaveLayout, p.CachePolicy == "NT"); err != nil {
+		return err
+	}
+	if p.Sweep == "tile" {
+		if p.CachePolicy != "T" {
+			return fmt.Errorf("tile stores require T")
+		}
+		return nil
 	}
 	if p.Sweep == "page" {
 		s := p.LaneStrideBytes
@@ -66,7 +80,12 @@ func (p Parameters) Validate() error {
 	return nil
 }
 
-func (p Parameters) span() int { return (waveSize-1)*p.LaneStrideBytes + wordBytes }
+func (p Parameters) span() int {
+	if p.Sweep == "tile" {
+		return p.Span()
+	}
+	return (waveSize-1)*p.LaneStrideBytes + wordBytes
+}
 
 func (p Parameters) pitch() int {
 	if p.WaveLayout == "shared" {
@@ -80,6 +99,13 @@ func (p Parameters) size() int { return (p.NumWaves-1)*p.pitch() + p.span() }
 // verifyWords also checks the fill between lanes and in private-wave padding.
 func (p Parameters) verifyWords(offset int, words []uint32) error {
 	pitch := p.pitch()
+	var lanes map[int]int
+	if p.Sweep == "tile" {
+		lanes = make(map[int]int, waveSize)
+		for lane := range waveSize {
+			lanes[p.Offset(lane)] = lane
+		}
+	}
 	for i, got := range words {
 		addr := offset + i*wordBytes
 		inWave := addr
@@ -94,7 +120,11 @@ func (p Parameters) verifyWords(offset int, words []uint32) error {
 			}
 			return fmt.Errorf("invalid broadcast result at byte %d: %#08x", addr, got)
 		}
-		if p.LaneStrideBytes > 0 && inWave < p.span() && inWave%p.LaneStrideBytes == 0 {
+		if p.Sweep == "tile" {
+			if lane, ok := lanes[inWave]; ok {
+				want = uint32(lane<<16 | (p.WritesPerLane - 1))
+			}
+		} else if p.LaneStrideBytes > 0 && inWave < p.span() && inWave%p.LaneStrideBytes == 0 {
 			lane := inWave / p.LaneStrideBytes
 			want = uint32(lane<<16 | (p.WritesPerLane - 1))
 		}
