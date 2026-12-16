@@ -109,6 +109,19 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(tiers, {"micro": 1017, "full": 2039})
         self.assertEqual((launches, sampled, observations), (455486, 4992, 12473))
 
+    def test_resource_column_order_and_width(self):
+        with gzip.open(ref.HERE / "reference.json.gz") as f:
+            data = json.load(f)
+        data["series"] = [s for s in data["series"] if s["benchmark"] == "memory_bandwidth"]
+        columns = data["resource_columns"]
+        columns[0], columns[2] = columns[2], columns[0]
+        with self.assertRaisesRegex(ValueError, "resource columns"):
+            kernels.reports(ref.HERE, data)
+        data["resource_columns"] = ref.RESOURCES
+        data["trace_resources"]["memory_bandwidth"]["__amd_rocclr_copyBuffer"].pop()
+        with self.assertRaisesRegex(ValueError, "resource count"):
+            kernels.reports(ref.HERE, data)
+
     def test_timed_symbols_and_checked_in_digests(self):
         with gzip.open(ref.HERE / "reference.json.gz") as f:
             data = json.load(f)

@@ -18,7 +18,13 @@ ROOT = HERE.parents[2]
 # rocm/dev-ubuntu-24.04:7.2.4
 IMAGE = "rocm/dev-ubuntu-24.04@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054"
 RUNTIME = "memory_bandwidth"
-COLUMNS = ["vgpr_count", "agpr_count", "sgpr_count", "group_segment_fixed_size", "private_segment_fixed_size"]
+TRACE_TO_ELF = {
+    "VGPR_Count": "vgpr_count",
+    "Accum_VGPR_Count": "agpr_count",
+    "SGPR_Count": "sgpr_count",
+    "LDS_Block_Size": "group_segment_fixed_size",
+    "Scratch_Size": "private_segment_fixed_size",
+}
 
 
 def object_path(name, tier):
@@ -49,10 +55,11 @@ def prepare(tmp, targets, source, revision):
         "--ulimit", "stack=-1:-1", "-v", f"{tmp}:/work", "-w", "/work", IMAGE,
         "bash", "-ec", """
 export PATH=/opt/rocm/llvm/bin:$PATH
-if test -f source.tar; then tar xf source.tar; fi
+# Keep root-owned build directories off the host volume so its owner can clean up.
+if test -f source.tar; then tar xf source.tar -C /tmp; fi
 while read -r name tier; do
     if test -f source.tar; then
-        dir="tier$tier/$name/hip"
+        dir="/tmp/tier$tier/$name/hip"
         make -B -C "$dir" PLATFORM=rocm CC="hipcc --offload-arch=gfx950 -fuse-cuid=none --genco"
         clang-offload-bundler --type=o --unbundle --targets=hipv4-amdgcn-amd-amdhsa--gfx950 \\
             --input="$dir/$name" --output="$name.hsaco"
@@ -130,6 +137,9 @@ def tsv(rows):
 
 
 def reports(tmp, reference):
+    if reference["resource_columns"] != list(TRACE_TO_ELF):
+        raise ValueError("unexpected profiler resource columns")
+    elf_columns = TRACE_TO_ELF.values()
     launches = defaultdict(Counter)
     groups = defaultdict(int)
     for series in reference["series"]:
@@ -141,7 +151,7 @@ def reports(tmp, reference):
 
     rows = [["benchmark", "kernel", "launches", "max_observed_workgroup", *reference["resource_columns"],
              "object_sha256", "elf_symbol", "max_flat_workgroup_size", "kernarg_segment_size",
-             *COLUMNS, "unequal_fields"]]
+             *elf_columns, "unequal_fields"]]
     counts = Counter()
     owners = defaultdict(set)
     for name, symbols in sorted(launches.items()):
@@ -155,6 +165,8 @@ def reports(tmp, reference):
             digest = hashlib.sha256((tmp / f"{name}.hsaco").read_bytes()).hexdigest()
         for symbol, n in sorted(symbols.items()):
             observed = timed[symbol]
+            if len(observed) != len(TRACE_TO_ELF):
+                raise ValueError(f"unexpected resource count for {name} {symbol}")
             max_group = groups[name, symbol]
             row = [name, symbol, n, max_group, *observed]
             if name == RUNTIME:
@@ -164,8 +176,8 @@ def reports(tmp, reference):
             limit = int(fields["max_flat_workgroup_size"])
             if max_group > limit:
                 raise ValueError(f"workgroup exceeds the ELF limit for {name} {symbol}")
-            metadata_counts = [int(fields[k]) for k in COLUMNS]
-            differences = [k for k, a, b in zip(COLUMNS, observed, metadata_counts) if a != b]
+            metadata_counts = [int(fields[k]) for k in elf_columns]
+            differences = [k for k, a, b in zip(elf_columns, observed, metadata_counts) if a != b]
             rows.append([*row, digest, fields["name"], limit, fields["kernarg_segment_size"],
                          *metadata_counts, ",".join(differences)])
             counts.update(code)
