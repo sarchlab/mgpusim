@@ -20,10 +20,6 @@ simulation, and its timing is compared with real hardware.
 - Study multi-GPU systems, including shared memory and page migration.
 - Characterize workloads with per-kernel times and cache and TLB statistics.
 
-<p align="center">
-  <a href="docs/overview.svg"><img src="docs/overview.svg" alt="An AMD kernel binary and a Go host program run in MGPUSim through functional emulation or timing simulation, which share the same instruction logic. Program output can optionally be verified against a CPU result. Simulated kernel time is compared with hardware time in a schematic chart." width="900"></a>
-</p>
-
 ## Quick start
 
 Install Go 1.27 or newer, then run the FIR sample on the MI300X timing model.
