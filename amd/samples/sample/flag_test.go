@@ -1,9 +1,110 @@
 package sample
 
 import (
+	"bytes"
+	"flag"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/arch"
 )
+
+func TestResolveTarget(t *testing.T) {
+	for _, c := range []struct {
+		archName, gpuType string
+		wantArch          arch.Type
+		wantGPU           string
+	}{
+		// Neither flag set.
+		{"", "", arch.CDNA3, "mi300x"},
+		// Only -arch set.
+		{"cdna3", "", arch.CDNA3, "mi300x"},
+		{"gfx942", "", arch.CDNA3, "mi300x"},
+		{"cdna4", "", arch.CDNA4, "mi355x"},
+		{"GFX950", "", arch.CDNA4, "mi355x"},
+		{"gcn3", "", arch.GCN3, "r9nano"},
+		// Only -gpu set.
+		{"", "mi300x", arch.CDNA3, "mi300x"},
+		{"", "MI355X", arch.CDNA4, "mi355x"},
+		{"", "r9nano", arch.GCN3, "r9nano"},
+		{"", "waferscale", arch.GCN3, "waferscale"},
+		{"", "waferscale-r9nano", arch.GCN3, "waferscale-r9nano"},
+		// Both set: taken as given, also when they do not match.
+		{"gcn3", "r9nano", arch.GCN3, "r9nano"},
+		{"cdna3", "mi300x", arch.CDNA3, "mi300x"},
+		{"gfx950", "mi355x", arch.CDNA4, "mi355x"},
+		{"cdna3", "r9nano", arch.CDNA3, "r9nano"},
+		{"gcn3", "mi300x", arch.GCN3, "mi300x"},
+		{"gcn3", "waferscale", arch.GCN3, "waferscale"},
+	} {
+		gotArch, gotGPU := resolveTarget(c.archName, c.gpuType)
+		if gotArch != c.wantArch || gotGPU != c.wantGPU {
+			t.Errorf("resolveTarget(%q, %q) = %v, %q; want %v, %q",
+				c.archName, c.gpuType, gotArch, gotGPU, c.wantArch, c.wantGPU)
+		}
+	}
+}
+
+func TestTargetFlags(t *testing.T) {
+	for _, name := range []string{"arch", "gpu"} {
+		if def := flag.Lookup(name).DefValue; def != "" {
+			t.Errorf("-%s defaults to %q; want it unset so that the target can be inferred", name, def)
+		}
+	}
+	if usage := flag.Lookup("gpu").Usage; !strings.Contains(usage, "r9nano (deprecated)") {
+		t.Errorf("-gpu help does not mark r9nano deprecated: %q", usage)
+	}
+
+	oldArch, oldGPU := *archFlag, *gpuTypeFlag
+	t.Cleanup(func() { *archFlag, *gpuTypeFlag = oldArch, oldGPU })
+
+	for _, c := range []struct {
+		archName, gpuType string
+		wantArch          arch.Type
+		wantGPU           string
+	}{
+		{"", "", arch.CDNA3, "mi300x"},
+		{"gcn3", "", arch.GCN3, "r9nano"},
+		{"", "mi355x", arch.CDNA4, "mi355x"},
+		{"gcn3", "r9nano", arch.GCN3, "r9nano"},
+	} {
+		*archFlag, *gpuTypeFlag = c.archName, c.gpuType
+		config := ParseConfig()
+		if config.ArchType != c.wantArch || config.GPUType != c.wantGPU {
+			t.Errorf("-arch=%q -gpu=%q parsed as %v, %q; want %v, %q",
+				c.archName, c.gpuType, config.ArchType, config.GPUType, c.wantArch, c.wantGPU)
+		}
+	}
+}
+
+func TestR9NanoTimingWarning(t *testing.T) {
+	var out bytes.Buffer
+	oldOutput := deprecationOutput
+	deprecationOutput, r9NanoWarningOnce = &out, new(sync.Once)
+	t.Cleanup(func() { deprecationOutput, r9NanoWarningOnce = oldOutput, new(sync.Once) })
+
+	for _, c := range []Config{
+		{Timing: false, GPUType: "r9nano"},
+		{Timing: true, GPUType: "mi300x"},
+		{Timing: true, GPUType: "mi355x"},
+		{Timing: true, GPUType: "waferscale"},
+		{Timing: true, GPUType: "waferscale-r9nano"},
+	} {
+		c.warnDeprecatedTarget()
+		if out.Len() != 0 {
+			t.Fatalf("timing=%t gpu=%q warned: %q", c.Timing, c.GPUType, out.String())
+		}
+	}
+
+	r9nano := Config{Timing: true, GPUType: "r9nano"}
+	r9nano.warnDeprecatedTarget()
+	r9nano.warnDeprecatedTarget()
+	if got := out.String(); got != r9NanoDeprecationWarning+"\n" {
+		t.Errorf("R9 Nano timing printed %q; want the warning once", got)
+	}
+}
 
 func TestParseGPUList(t *testing.T) {
 	for _, c := range []struct {

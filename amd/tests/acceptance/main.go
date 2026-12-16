@@ -53,8 +53,8 @@ type benchmarkCase struct {
 	unifiedGPU    bool
 	unifiedMemory bool
 	parallel      bool
-	arch          string // GPU architecture: "gcn3" (default) or "cdna3"
-	gpuType       string // GPU model: "r9nano" (default) or "mi300x"
+	arch          string // GPU architecture: "gcn3" (when empty) or "cdna3"
+	gpuType       string // GPU model: "r9nano" or "mi300x"; empty follows arch
 
 	// pageMigration marks the cases that are selected to exercise page
 	// migration between GPUs. Every timing case with unified memory on
@@ -164,15 +164,30 @@ func (b benchmark) populateArgs(c benchmarkCase) []string {
 		args = append(args, "-use-unified-memory=false")
 	}
 
-	if c.arch != "" {
-		args = append(args, "-arch="+c.arch)
-	}
-
-	if c.gpuType != "" {
-		args = append(args, "-gpu="+c.gpuType)
-	}
+	arch, gpuType := c.target()
+	args = append(args, "-arch="+arch, "-gpu="+gpuType)
 
 	return args
+}
+
+// target names the architecture and the GPU model of a case. The samples run
+// CDNA3 on MI300X when they are given neither, so a case always passes both: a
+// case without an architecture is a GCN3 case, and a case without a GPU model
+// runs on the model of its architecture.
+func (c benchmarkCase) target() (arch, gpuType string) {
+	arch, gpuType = c.arch, c.gpuType
+	if arch == "" {
+		arch = "gcn3"
+	}
+
+	if gpuType == "" {
+		gpuType = "r9nano"
+		if arch == "cdna3" {
+			gpuType = "mi300x"
+		}
+	}
+
+	return arch, gpuType
 }
 
 func (b benchmark) populateGPUArgs(c benchmarkCase) string {
@@ -251,11 +266,7 @@ func shouldRunBenchmarkCase(b benchmark, c benchmarkCase) bool {
 
 	// Filter by architecture
 	if *archFilter != "" {
-		caseArch := c.arch
-		if caseArch == "" {
-			caseArch = "gcn3" // default architecture
-		}
-		if caseArch != *archFilter {
+		if caseArch, _ := c.target(); caseArch != *archFilter {
 			return false
 		}
 	}
