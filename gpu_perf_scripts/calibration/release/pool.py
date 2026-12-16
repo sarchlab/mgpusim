@@ -18,6 +18,7 @@ def slots(active, rounds, current):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "worker", "gate", "finalize", "lab-worker"))
+    parser.add_argument("--device", choices=("mi300x", "mi355x"))
     lab_worker.arguments(parser)
     parser.add_argument("--rounds", type=int, choices=range(1, 9), default=8)
     parser.add_argument("--round", type=int, default=0)
@@ -25,11 +26,13 @@ def main():
     parser.add_argument("--started", type=int)
     args = parser.parse_args()
     env = os.environ
+    if args.command != "plan" and args.device is not None:
+        parser.error("--device is only used when planning a pool")
     if args.command == "lab-worker":
         return lab_worker.main(args)
     if args.command == "plan":
-        key = workflow.run_key(env.get("TAG"), env["GITHUB_RUN_ID"])
-        selected = pool_plan.select(workflow.read_reference(workflow.REFERENCES), env.get("BENCHMARK"))
+        key = workflow.run_key(env.get("TAG"), env["GITHUB_RUN_ID"], args.device or "mi300x")
+        selected = pool_plan.select(workflow.pool_reference(key), env.get("BENCHMARK"))
         report_db.transaction(lambda db: pool_db.seed(
             db, key, selected, env["VERSION"], env["GITHUB_SHA"], args.rounds))
         print(f"run_key={key}")

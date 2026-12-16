@@ -83,7 +83,7 @@ def execute(key, task, row, definition, root, deadline, slot, stop):
 
 
 def run(args, jobs, stop):
-    series = workflow.read_reference(workflow.REFERENCES)["series"]
+    series = workflow.pool_reference(args.run_key)["series"]
     definitions = workflow.benchmark_definitions(series)
     budget = args.timeout_hours * 3600
     with TemporaryDirectory() as tmp, ThreadPoolExecutor(args.max_concurrency) as executor:

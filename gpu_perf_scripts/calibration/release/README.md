@@ -1,13 +1,22 @@
 # Release calibration
 
-The **MI300X Release Calibration** workflow runs on stable MGPUSim releases at
+The **AMD Release Calibration** workflow runs on stable MGPUSim releases at
 the commit referenced by the release tag. Run it manually for a preview; the
 optional benchmark parameter limits a manual run to one benchmark.
+
+Stable releases plan MI300X and MI355X independently. Manual runs default
+to MI300X and accept `mi355x` or `both` as the device choice. Each device
+has its own pool, worker matrices, deadline and finalization. Both share the
+same logical run (tag or preview ID) in the mgpusim project. A lab worker
+uses the physical run key to load the right manifest and architecture.
+The historical schema name `mi300x` remains unchanged. No additional
+queue schema is needed. The report must provide the device-aware writer
+from migrations 0007 and 0008 before planning new runs.
 
 ### Deployment and scheduling
 
 Before enabling this workflow, the calibration-report database owner must apply
-[`pool.sql`](pool.sql) once after calibration-report migration 0006. It creates
+[`pool.sql`](pool.sql) once after calibration-report migration 0008. It creates
 the `mi300x` schema and grants the existing trusted `cr_ingest` role read,
 insert and update access only to the new queue tables. Report access still
 uses the existing ingest functions. Use the same `CALIBRATION_REPORT_DSN`
@@ -200,14 +209,22 @@ IDs. Case IDs, series order, dispatch symbols and hardware timings are preserved
 Results are at
 `https://sarchlab-calibration-report.netlify.app/?run=<run key>`; the `plan`
 job links the run from its summary. A release uses the run key
-`mgpusim-mi300x-<tag>` and a manual run uses
-`mgpusim-mi300x-preview-<workflow run ID>`. A run key must match
+`mgpusim-<device>-<tag>` and a manual run uses
+`mgpusim-<device>-preview-<workflow run ID>`. A run key must match
 `^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$`, so a release tag containing other
 characters fails the `plan` job.
 
 ## Reference data
 
-The release report uses one hardware baseline, **MI300X v1.2 kernel time
+Each MI355X run uses [the MI355X reference](../mi355x/README.md) and
+`-arch=cdna4 -gpu=mi355x`. The hardware value under `mi355x` is the raw
+per-dispatch median in ns. Interpolated clock estimates are for diagnostics
+only. All 3,056 configurations are scheduled, subject to the normal worker
+timeouts, verification and pruning rules. Select `both` and `empty_kernel`
+for a small cross-device preview. Only matching workloads contribute to
+the cross-device chart.
+
+The MI300X report uses **MI300X v1.2 kernel time
 (median)**, under the stable `mi300x` key for every benchmark. This includes
 `code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
 `strided_access`.
