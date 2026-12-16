@@ -6,7 +6,8 @@
 [![Spearman 0.9949](https://img.shields.io/badge/Spearman-0.9949-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sarchlab/mgpusim/v5.svg)](https://pkg.go.dev/github.com/sarchlab/mgpusim/v5)
 
-_Snapshot of 16 Dec 2026 22:34 UTC with 1,088 paired Full benchmarks program configurations on MI300X, from a [run still in progress](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)._
+*[MI300X snapshot](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2) · 1,088 paired program configurations · Full benchmarks · Dec 16, 2026*
+<!-- Snapshot taken on 2026-12-16 at 22:34 UTC while the v5.7.2 calibration run was still in progress. -->
 
 MGPUSim is a GPU simulator for computer architecture research, written in Go
 on the [Akita](https://github.com/sarchlab/akita) framework. It runs unmodified
@@ -20,7 +21,7 @@ simulation, and its timing is compared with real hardware.
 - Characterize workloads with per-kernel times and cache and TLB statistics.
 
 <p align="center">
-  <img src="docs/overview.svg" alt="An AMD kernel binary and a Go host program run in MGPUSim through functional emulation or timing simulation, which share the same instruction logic. Program output can optionally be verified against a CPU result. Simulated kernel time is compared with hardware time in a schematic chart." width="900">
+  <a href="docs/overview.svg"><img src="docs/overview.svg" alt="An AMD kernel binary and a Go host program run in MGPUSim through functional emulation or timing simulation, which share the same instruction logic. Program output can optionally be verified against a CPU result. Simulated kernel time is compared with hardware time in a schematic chart." width="900"></a>
 </p>
 
 ## Quick start
