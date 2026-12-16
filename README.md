@@ -20,7 +20,7 @@ simulation, and its timing is compared with real hardware.
 - Characterize workloads with per-kernel times and cache and TLB statistics.
 
 <p align="center">
-  <img src="docs/overview.svg" alt="AMD kernel binaries run through functional emulation or timing simulation. Program results can be verified on the CPU. Timing metrics are checked against MI300X and MI355X hardware." width="900">
+  <img src="docs/overview.svg" alt="An AMD kernel binary and a Go host program run in MGPUSim through functional emulation or timing simulation, which share the same instruction logic. Program output can optionally be verified against a CPU result. Simulated kernel time is compared with hardware time in a schematic chart." width="900">
 </p>
 
 ## Quick start

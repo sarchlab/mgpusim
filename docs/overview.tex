@@ -9,7 +9,7 @@
 % look, \usepackage[sfdefault]{roboto}. The figure is then resized to
 % \linewidth.
 %
-% Canvas: 1280 x 426 units, one unit is 0.375pt, y grows downwards.
+% Canvas: 1280 x 450 units, one unit is 0.375pt, y grows downwards.
 % Keep the picture free of blank lines and end lines outside it with %.
 \ifdefined\tikzpicture\else
 \documentclass[border=0pt]{standalone}
@@ -26,148 +26,135 @@
 \definecolor{ovTeal}{HTML}{219EBC}%
 \definecolor{ovDeep}{HTML}{138DAA}%
 \definecolor{ovOrange}{HTML}{FB8500}%
-\definecolor{ovPanel}{HTML}{E7F8FC}%
-\definecolor{ovFile}{HTML}{DFF1FA}%
+\definecolor{ovPale}{HTML}{E7F8FC}%
 \definecolor{ovSky}{HTML}{BDE6F5}%
 \definecolor{ovLight}{HTML}{8ECAE6}%
-% A dog-eared file with its upper left corner at (#1,#2), width #3, height #4.
-\def\OverviewFile#1#2#3#4{%
+\definecolor{ovGray}{HTML}{B4C0C8}%
+% A folded paper, 86 x 91 units, centered at (#1,#2).
+\def\OverviewFile#1#2{%
   \begin{scope}[shift={(#1,#2)}]%
-    \draw[ovFileLine, fill=ovFile] (0,0) -- (#3-24,0) -- (#3,24) -- (#3,#4) -- (0,#4) -- cycle;%
-    \draw[ovFileLine] (#3-24,0) -- (#3-24,24) -- (#3,24);%
+    \draw[ovPaper, fill=ovPale] (-43,-45.5) -- (19,-45.5) -- (43,-21.5) -- (43,45.5)
+      -- (-43,45.5) -- cycle;%
+    \draw[ovPaper] (19,-45.5) -- (19,-21.5) -- (43,-21.5);%
   \end{scope}}%
-% An instruction tile at (#1,124), 72 x 45 units, with code lines of
-% lengths #2, #3 and #4.
-\def\OverviewInst#1#2#3#4{%
-  \begin{scope}[shift={(#1,124)}]%
-    \draw[ovTile] (0,0) rectangle (72,45);%
-    \draw[ovCode] (12,12) -- (12+#2,12) (12,22.5) -- (12+#3,22.5) (12,33) -- (12+#4,33);%
+% A four-cell array, 120 x 34 units, with its upper left corner at (#1,#2),
+% fill #3 and the values #4 to #7.
+\def\OverviewArray#1#2#3#4#5#6#7{%
+  \begin{scope}[shift={(#1,#2)}]%
+    \draw[ovCell, fill=#3] (0,0) rectangle (120,34);%
+    \draw[draw=ovLight, line width=0.4pt] (30,0) -- (30,34) (60,0) -- (60,34) (90,0) -- (90,34);%
+    \node[ovSub] at (15,17) {#4};%
+    \node[ovSub] at (45,17) {#5};%
+    \node[ovSub] at (75,17) {#6};%
+    \node[ovSub] at (105,17) {#7};%
   \end{scope}}%
 \setbox0\hbox{%
 \begin{tikzpicture}[
     x=0.375pt, y=-0.375pt,
-    ovBox/.style={draw=ovTeal, line width=1pt, rounded corners=3pt, fill=ovPanel},
-    ovHead/.style={fill=ovInk, rounded corners=3pt},
-    ovHeadText/.style={text=white, font=\fontsize{12}{14}\selectfont\bfseries, inner sep=0pt},
-    ovTitle/.style={text=ovInk, font=\fontsize{10}{12}\selectfont\bfseries, inner sep=0pt,
-      anchor=west},
-    ovLabel/.style={text=ovInk, font=\fontsize{8.5}{10}\selectfont\bfseries, inner sep=0pt},
+    ovHeading/.style={text=ovInk, font=\fontsize{12}{14}\selectfont\bfseries, inner sep=0pt},
+    ovSub/.style={text=ovInk, font=\fontsize{9}{11}\selectfont\bfseries, inner sep=0pt},
     ovSmall/.style={text=ovInk, font=\fontsize{8}{9.5}\selectfont\bfseries, inner sep=0pt},
-    ovFileLine/.style={draw=ovTeal, line width=1pt, line join=round, line cap=round},
-    ovTile/.style={draw=ovTeal, line width=0.8pt, rounded corners=2pt, fill=white},
-    ovCode/.style={draw=ovTeal, line width=1.3pt, line cap=round},
+    ovHair/.style={draw=ovGray, line width=0.4pt},
+    ovPaper/.style={draw=ovTeal, line width=1pt, line join=round, line cap=round},
+    ovCell/.style={draw=ovTeal, line width=0.9pt, rounded corners=2pt},
     ovStrip/.style={draw=ovInk, line width=0.8pt, rounded corners=2pt, fill=ovSky},
-    ovAxis/.style={draw=ovInk, line width=0.9pt, line cap=round, line join=round},
+    ovAxis/.style={draw=ovInk, line width=0.9pt, line cap=round,
+      -{Triangle[length=3.4pt, width=3.4pt]}},
     ovBus/.style={draw=ovTeal, line width=0.9pt,
       {Triangle[length=2.6pt, width=2.8pt]}-{Triangle[length=2.6pt, width=2.8pt]}},
-    ovStep/.style={draw=ovOrange, line width=1pt, -{Triangle[length=3.4pt, width=3.4pt]}},
-    ovFlow/.style={draw=ovOrange, line width=1.875pt, line join=round,
-      -{Triangle[length=5.25pt, width=5.25pt]}},
+    ovFlow/.style={draw=ovOrange, line width=1.6pt, line cap=round,
+      -{Triangle[length=5pt, width=5pt]}},
+    ovThin/.style={draw=ovTeal, line width=0.8pt, line cap=round,
+      -{Triangle[length=3.2pt, width=3.2pt]}},
   ]
-  \useasboundingbox (0,0) rectangle (1280,426);
-  \fill[white] (0,0) rectangle (1280,426);
+  \useasboundingbox (0,0) rectangle (1280,450);
+  \fill[white] (0,0) rectangle (1280,450);
   %
-  % Heading bars.
-  \fill[ovHead] (15,14) rectangle (236,58);
-  \fill[ovHead] (269,14) rectangle (664,58);
-  \fill[ovHead] (694,14) rectangle (961,58);
-  \fill[ovHead] (992,14) rectangle (1269,58);
-  \node[ovHeadText] at (125.5,36) {Workload};
-  \node[ovHeadText] at (466.5,36) {MGPUSim};
-  \node[ovHeadText] at (827.5,36) {Results};
-  \node[ovHeadText] at (1130.5,36) {Validation};
+  % Column titles and separators.
+  \node[ovHeading] at (115,30) {Workload};
+  \node[ovHeading] at (575,30) {MGPUSim};
+  \node[ovHeading] at (1065,30) {Validation};
+  \draw[ovHair] (260,56) -- (260,432) (875,56) -- (875,432);
   %
-  % Panels.
-  \draw[ovBox, fill=white] (15,70) rectangle (197,409);
-  \draw[ovBox] (270,71) rectangle (663,194);
-  \draw[ovBox] (270,215) rectangle (663,409);
-  \draw[ovBox] (702,71) rectangle (958,194);
-  \draw[ovBox] (702,215) rectangle (958,409);
-  \draw[ovBox] (996,71) rectangle (1269,194);
-  \draw[ovBox] (996,215) rectangle (1269,409);
+  % Workload: the kernel binary and the host program.
+  \begin{scope}[shift={(-10,0)}]
+    \OverviewFile{125}{119}
+    \node[ovSmall, text=ovDeep, align=center] at (125,128) {0101\\1010};
+    \node[ovSmall] at (125,184) {AMD kernel binary};
+    \OverviewFile{125}{314}
+    \draw[ovPaper, line width=1.3pt]
+      (112,314) -- (103,323) -- (112,332)
+      (130,311) -- (120,335)
+      (138,314) -- (147,323) -- (138,332);
+    \node[ovSmall] at (125,379) {Go host program};
+  \end{scope}
+  \draw[draw=ovOrange, line width=1.6pt, line cap=round]
+    (158,119) .. controls (245,119) and (212,221) .. (238,221)
+    (158,314) .. controls (245,314) and (212,221) .. (238,221);
+  \fill[ovOrange] (238,221) circle [radius=5];
+  \draw[ovFlow] (238,221) .. controls (268,221) and (262,133) .. (307,133);
+  \draw[ovFlow] (238,221) .. controls (268,221) and (262,327) .. (307,327);
   %
-  % Workload: a stack of kernel binaries and the host program.
-  \OverviewFile{69}{94}{101}{122}
-  \OverviewFile{56}{107}{101}{122}
-  \OverviewFile{43}{120}{101}{122}
-  \node[ovLabel, font=\fontsize{8.6}{10}\selectfont\bfseries, align=center] at (93.5,190)
-    {AMD\\kernel\\binary};
-  \OverviewFile{54}{269}{102}{116}
-  \draw[ovFileLine, line width=1.2pt]
-    (92,293) -- (84,301) -- (92,309)
-    (109,291) -- (101,311)
-    (118,293) -- (126,301) -- (118,309);
-  \node[ovLabel, font=\fontsize{8.6}{10}\selectfont\bfseries, align=center] at (105,349)
-    {Go host\\program};
+  % MGPUSim, upper path: functional emulation of a vector addition.
+  \node[ovSub, anchor=west] at (323,80) {Functional emulation};
+  \OverviewArray{335}{123}{ovPale}{1}{2}{3}{4}
+  \node[ovHeading] at (477,140) {+};
+  \OverviewArray{499}{123}{ovPale}{2}{1}{4}{2}
+  \node[ovHeading] at (641,140) {=};
+  \OverviewArray{663}{123}{ovPale}{3}{3}{7}{6}
   %
-  % MGPUSim, upper row: functional emulation.
-  \node[ovTitle] at (294,92) {Functional emulation};
-  \OverviewInst{303}{48}{30}{40}
-  \OverviewInst{410}{34}{48}{24}
-  \OverviewInst{517}{42}{26}{48}
-  \draw[ovStep] (379,146.5) -- (406,146.5);
-  \draw[ovStep] (486,146.5) -- (513,146.5);
-  \foreach \x in {606,619,632} {\fill[ovTeal] (\x,146.5) circle [radius=3];}
+  % The instruction logic that both paths use.
+  \draw[ovHair] (323,216) -- (462,216) (674,216) -- (816,216);
+  \node[ovSmall] at (568,216) {Shared ISA logic};
+  \draw[ovThin] (568,198) -- (568,171);
+  \draw[ovThin] (568,233) -- (568,258);
   %
-  % MGPUSim, lower row: timing simulation.
-  \node[ovTitle] at (294,235) {Timing simulation};
-  \fill[ovDeep, rounded corners=2pt] (316,261) rectangle (390,293);
-  \fill[ovDeep, rounded corners=2pt] (412,261) rectangle (486,293);
-  \fill[ovDeep, rounded corners=2pt] (542,261) rectangle (616,293);
-  \node[ovSmall, text=white] at (353,277) {CU};
-  \node[ovSmall, text=white] at (449,277) {CU};
-  \node[ovSmall, text=white] at (579,277) {CU};
-  \foreach \x in {502,514,526} {\fill[ovTeal] (\x,277) circle [radius=3];}
-  \draw[ovStrip] (313,319) rectangle (620,346);
-  \node[ovSmall] at (466.5,332.5) {Cache};
-  \draw[ovStrip] (313,365) rectangle (620,393);
-  \node[ovSmall] at (466.5,379) {Memory};
-  \foreach \x in {353,449,579} {
-    \draw[ovBus] (\x,294) -- (\x,318);
-    \draw[ovBus] (\x,347) -- (\x,364);
+  % MGPUSim, lower path: timing simulation.
+  \node[ovSub, anchor=west] at (323,260) {Timing simulation};
+  \fill[ovDeep, rounded corners=2pt] (323,284) rectangle (393,314);
+  \fill[ovDeep, rounded corners=2pt] (407,284) rectangle (477,314);
+  \fill[ovDeep, rounded corners=2pt] (535,284) rectangle (605,314);
+  \node[ovSmall, text=white] at (358,299) {CU};
+  \node[ovSmall, text=white] at (442,299) {CU};
+  \node[ovSmall, text=white] at (570,299) {CU};
+  \foreach \x in {494,506,518} {\fill[ovTeal] (\x,299) circle [radius=3];}
+  \draw[ovStrip] (323,336) rectangle (605,362);
+  \node[ovSmall] at (464,349) {Cache};
+  \draw[ovStrip] (323,382) rectangle (605,408);
+  \node[ovSmall] at (464,395) {Memory};
+  \foreach \x in {358,442,570} {
+    \draw[ovBus] (\x,315) -- (\x,335);
+    \draw[ovBus] (\x,363) -- (\x,381);
   }
   %
-  % Results, upper row: program output.
-  \node[ovLabel, anchor=west] at (724,92) {Program output};
-  \OverviewFile{799}{114}{67}{70}
-  \draw[ovCode] (811,146) -- (854,146) (811,157) -- (854,157) (811,168) -- (838,168);
+  % Timing result: kernel time.
+  \node[ovSmall] at (733,294) {Kernel time};
+  \fill[ovDeep] (662,318) rectangle (722,329);
+  \fill[ovTeal] (700,337) rectangle (770,348);
+  \fill[ovLight] (748,356) rectangle (800,367);
+  \draw[ovAxis] (656,382) -- (816,382);
   %
-  % Results, lower row: kernel time and cache statistics.
-  \node[ovLabel, anchor=west] at (724,235) {Kernel time};
-  \fill[ovDeep] (740,257) rectangle (802,270);
-  \fill[ovTeal] (808,257) rectangle (882,270);
-  \fill[ovLight] (888,257) rectangle (925,270);
-  \draw[ovAxis] (726,276) -- (939,276) (726,270) -- (726,282) (939,270) -- (939,282);
-  \node[ovLabel, anchor=west] at (724,308) {Cache statistics};
-  \fill[ovDeep] (735,332.5) rectangle (905,343.5);
-  \fill[ovTeal] (735,351.5) rectangle (855,362.5);
-  \fill[ovLight] (735,370.5) rectangle (805,381.5);
-  \draw[ovAxis] (735,326) -- (735,388);
+  % Validation, upper part: program output on the GPU model and on the CPU.
+  \node[ovSub] at (1060,76) {Program output};
+  \node[ovSub, anchor=east] at (985,129) {GPU};
+  \OverviewArray{1000}{112}{ovPale}{3}{3}{7}{6}
+  \node[ovSub, anchor=east] at (985,175) {CPU};
+  \OverviewArray{1000}{158}{white}{3}{3}{7}{6}
+  \draw[ovFlow] (790,140) .. controls (842,140) and (878,125) .. (930,125);
+  \draw[ovThin] (605,260) -- (790,260) .. controls (862,260) and (868,141) .. (930,141);
   %
-  % Validation, upper row: CPU reference.
-  \node[ovLabel, anchor=west] at (1016,92) {CPU reference};
-  \draw[draw=ovTeal, line width=1.4pt, fill=white] (1133,148) circle [radius=32];
-  \draw[draw=ovTeal, line width=1.9pt, line cap=round, line join=round]
-    (1117,149) -- (1128,161) -- (1150,135);
-  %
-  % Validation, lower row: hardware measurements. The dots are a schematic
-  % and carry no data.
-  \node[ovSmall] at (1132,235) {Hardware measurements};
-  \draw[ovAxis] (1058,256) -- (1058,343) -- (1222,343);
-  \foreach \x/\y in {1070/331, 1083.8/321.7, 1097.6/321.4, 1111.4/310.1, 1125.2/307.8,
-      1139/299.5, 1152.8/290.2, 1166.6/288.9, 1180.4/278.6, 1194.2/277.3, 1208/268} {
+  % Validation, lower part: a schematic timing comparison. The dots are
+  % illustrative and carry no data.
+  \draw[ovAxis] (1000,392) -- (1000,262);
+  \draw[ovAxis] (1000,392) -- (1200,392);
+  \draw[draw=ovGray, line width=0.7pt, dash pattern=on 2.4pt off 1.8pt] (1000,392) -- (1185,272);
+  \foreach \x/\y in {1018.5/371, 1033.3/378.4, 1050/353.6, 1066.6/358.8, 1083.3/330,
+      1099.9/334.2, 1116.6/306.4, 1133.2/311.6, 1149.9/287.8, 1166.5/293} {
     \fill[ovTeal] (\x,\y) circle [radius=4];
   }
-  \node[ovLabel, font=\fontsize{9}{11}\selectfont\bfseries] at (1132,376)
-    {MI300X \textperiodcentered{} MI355X};
-  %
-  % Flow across the gutters.
-  \draw[ovFlow] (197,229) -- (228,229) -- (228,137) -- (270,137);
-  \draw[ovFlow] (228,229) -- (228,309) -- (270,309);
-  \draw[ovFlow] (663,137) -- (702,137);
-  \draw[ovFlow] (663,309) -- (702,309);
-  \draw[ovFlow] (958,137) -- (996,137);
-  \draw[ovFlow] (958,309) -- (996,309);
+  \node[ovSmall] at (1100,418) {Hardware time};
+  \node[ovSmall, rotate=90] at (978,327) {Simulated time};
+  \draw[ovFlow] (822,345) .. controls (872,345) and (900,327) .. (954,327);
 \end{tikzpicture}%
 }%
 \ifdefined\OverviewStandalone
