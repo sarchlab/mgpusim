@@ -8,6 +8,7 @@ from threading import Event, Thread
 import time
 
 from build_tier5_reference import FIRST_CASE
+import lab_memory
 import pool_db
 from pool_db import GUARD, MIN_START
 from prepare_gfx942 import DIGESTS
@@ -20,13 +21,16 @@ MIN_FULL_SIMULATION = 320 * 60
 INFERENCE = ("tinystories_inference", "smollm2_inference")
 
 
-def prepare(root, task, sample, case, deadline):
+def prepare(root, task, sample, case, deadline, slot=None, *, lab=False):
     env = dict(os.environ)
     env.pop("CALIBRATION_REPORT_DSN", None)
+    if lab:
+        env["MGPUSIM_LAB_WORKER"] = "1"
+    prefix = lab_memory.prefix(slot)
     binary = root / sample
     if not binary.exists():
-        subprocess.run(["go", "build", "-o", binary, f"./amd/samples/{sample}"],
-                       check=True, env=env, timeout=max(1, deadline-time.monotonic()))
+        subprocess.run(prefix + ["go", "build", "-o", binary, f"./amd/samples/{sample}"],
+                       check=True, env=env, start_new_session=lab, timeout=max(1, deadline-time.monotonic()))
 
     tier5 = sample in INFERENCE
     if tier5 or sample in DIGESTS or sample == "hipblaslt_gemm" or sample.startswith("aiter_"):
@@ -36,35 +40,45 @@ def prepare(root, task, sample, case, deadline):
         entries = folder / "env"
         if tier5 or not entries.exists():
             helper = Path(__file__).resolve().with_name("pool_fixture.sh")
-            subprocess.run(["bash", helper, name, str(task.series), str(case["case"]-FIRST_CASE)],
-                           cwd=folder, env=env, check=True, timeout=max(1, deadline-time.monotonic()))
+            subprocess.run(prefix + ["bash", helper, name, str(task.series), str(case["case"]-FIRST_CASE)],
+                           cwd=folder, env=env, check=True, start_new_session=lab,
+                           timeout=max(1, deadline-time.monotonic()))
         env.update(line.split("=", 1) for line in entries.read_text().splitlines())
     return binary, env
 
 
-def simulate(root, task, series, case, directory, deadline, lost=None):
+def simulate(root, task, series, case, directory, deadline, lost=None, *, lab=False, slot=None):
     if task.cause:
         return {"status": "unsupported", "reason": task.cause}, "skipped", 0
 
-    setup_end = deadline-MIN_FULL_SIMULATION if task.full_budget else deadline
+    setup_end = deadline-MIN_FULL_SIMULATION if task.full_budget and not lab else deadline
     try:
-        binary, env = prepare(root, task, series["sample"], case, setup_end)
+        binary, env = prepare(root, task, series["sample"], case, setup_end, slot, lab=lab)
     except subprocess.TimeoutExpired:
         if task.full_budget:
             raise
         return None
+    kills = lab_memory.oom_count(slot)
     start = time.monotonic()
     budget = deadline-start
-    if task.full_budget and budget < MIN_FULL_SIMULATION:
+    if not lab and task.full_budget and budget < MIN_FULL_SIMULATION:
         raise TimeoutError("Setup left fewer than 320 simulation minutes")
-    if budget < MIN_START:
+    if not lab and budget < MIN_START:
         return None
-    result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False, lost=lost)
+    if lab and budget <= 0:
+        raise TimeoutError("Lab setup exhausted the configuration budget")
+    try:
+        result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False,
+                                   lost=lost, prefix=lab_memory.prefix(slot), lab=lab)
+    except subprocess.CalledProcessError:
+        if lab_memory.oom_count(slot) == kills:
+            raise
+        result = None
+    if result is None or lab_memory.oom_count(slot) > kills:
+        result = {"status": "failed", "reason": "Lab cgroup recorded an OOM kill."}
     seconds = time.monotonic()-start
     outcome = result["status"]
     if outcome == "timeout":
-        if not task.full_budget:
-            return None
         # Discard even a committed Tier 5 prefix. This is one atomic case.
         result = {"status": "failed",
                   "reason": f"Full configuration simulation timed out after {budget:.0f} seconds."}
@@ -82,7 +96,7 @@ def renew(stop, key, task, deadline):
         return
 
 
-def process(key, task, series, definition, root, deadline):
+def process(key, task, series, definition, root, deadline, *, lab=False, slot=None):
     stop = Event()
     thread = Thread(target=renew, args=(stop, key, task, deadline), daemon=True)
     thread.start()
@@ -90,12 +104,17 @@ def process(key, task, series, definition, root, deadline):
         with TemporaryDirectory(dir=root) as tmp:
             directory = Path(tmp) / "result"
             case = series["cases"][task.index]
-            simulation = simulate(root, task, series, case, directory, deadline-GUARD, stop)
+            simulation = simulate(root, task, series, case, directory, deadline-GUARD, stop, lab=lab, slot=slot)
             if simulation is None:
                 report_db.transaction(lambda db: pool_db.defer(db, key, task), deadline=deadline)
                 print(f"Deferred series {task.series} x={case['x']} for a fresh worker.", flush=True)
                 return False
             result, outcome, seconds = simulation
+            if outcome == "timeout" and not lab:
+                report_db.transaction(lambda db: pool_db.defer(db, key, task, lab_only=True),
+                                      deadline=deadline)
+                print(f"Hosted timeout: series {task.series} x={case['x']} now lab-only.", flush=True)
+                return False
             fixed = [k for k in definition["params"] if k != definition["scaling_param"]]
             points = workflow.case_points(series, case, result, non_scaling=fixed)
             workflow.report_case(task.series, case, result, points, directory/"stdout.log")
@@ -138,7 +157,8 @@ def worker(key, started, slot):
             except InterruptedError as error:
                 print(f"::warning::{error}", flush=True)
             except (subprocess.SubprocessError, OSError) as error:
-                # Leave the lease for recovery, and avoid partial fixture
+                report_db.transaction(lambda db: pool_db.abandon(db, key, task), deadline=deadline)
+                # Avoid partial fixture
                 # directories and deterministic failures on this runner.
                 sample = row["sample"]
                 exclude.update(INFERENCE if sample in INFERENCE else [sample])

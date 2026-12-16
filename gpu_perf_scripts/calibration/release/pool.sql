@@ -25,6 +25,7 @@ CREATE TABLE mi300x.task (
     token uuid,
     lease timestamptz,
     attempts integer NOT NULL DEFAULT 0,
+    lab_only boolean NOT NULL DEFAULT false,
     needs_full boolean NOT NULL DEFAULT false,
     cause text,
     outcome text,

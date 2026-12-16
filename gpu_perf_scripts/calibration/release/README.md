@@ -19,13 +19,13 @@ The plan opens the report, declares its total hardware dispatch count and
 inserts one task per configuration in one PostgreSQL transaction. A replay
 must match the revision, ordered manifest and round count. The manual
 `rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
-releases use eight rounds. The database deadline is six hours per round
+releases use eight rounds. The hosted deadline is six hours per round
 from planning, including scheduling delays. A late runner shares that
 deadline. Cleanup and reporting may extend beyond it.
 
 Each round starts at most 40 standard Linux runners and at most one per
 eligible series. Only slot numbers travel through the Actions matrix. A
-round ends with a small gate job that releases abandoned claims and sizes
+round ends with a small gate job that releases expired claims and sizes
 the next matrix. Empty matrices skip all remaining rounds. Workers exit
 when only leased or blocked work remains. Workers holding leases can keep
 taking successors immediately, without waiting for other series.
@@ -54,26 +54,24 @@ its claim up to three times per task before the series stalls and the
 summary marks it exhausted. A lost heartbeat signals the worker to stop
 the simulator. The lease remains a strict fence even if no new owner has
 claimed the case. A longer outage than the lease can waste in-flight work.
-Build or fixture failures leave claims for recovery and exclude the affected
+Hosted build or fixture errors return claims for recovery and exclude the affected
 sample on this runner. Other samples can continue. Matrix jobs tolerate
 individual runner failures so the gate can size the next round. The final
 queue summary determines success. Gate jobs allow 45 minutes for setup
 and the 30-minute database retry window.
 
-The six-hour worker clock starts before checkout. Five minutes are reserved
-for upload and cleanup. A claim is full only when both runner and global
-clocks allow at least 340 minutes after that reservation, before building
-and fetching the case. A full attempt therefore gives the simulator
-**320–355 minutes**. Setup is bounded so at least 320 minutes remain. If
-setup exceeds its allowance, this consumes one infrastructure attempt
-without running or pruning. For example, 350 minutes at claim and a
-20-minute cold build allow 330 minutes of simulation. A simulator timeout
-then records **failed** with its actual budget and discards any partial
-trace. A shorter tail claim that runs out during setup or simulation
-returns the case for a full claim without a checkpoint, partial observation
-or crash penalty. The round and global limits bound these retries.
+The six-hour GitHub job clock starts before checkout. Five minutes are
+reserved for upload and cleanup. A fresh claim with at least 340 minutes
+remaining after that reservation preserves at least 320 minutes for the
+simulation. If setup alone runs out of time on a short tail, return the
+configuration for fresh setup. Setup errors never imply simulation timeout.
 
-Only a full simulation timeout prunes unstarted work. Within a series this
+After **one** hosted simulator timeout, even on a short tail, discard the
+partial result and route the same configuration to the lab only. It does
+not consume a crash attempt or advance the series. Lab workers prefer these
+tasks and can also claim ordinary work. Only a lab simulation timeout
+reports a failed case, discards the prefix and prunes unstarted work.
+Within a series this
 covers strictly larger scaling values with other parameters fixed. For
 benchmarks listed in `pool_plan.MORE_AXES`, the scaling axis and explicitly
 named work dimensions may grow together across series. Each must be at
@@ -86,13 +84,81 @@ simulation. Its report upload uses `unsupported` with ↷ and a reason
 identifying the timeout source. Pending skip uploads, unmeasured queued
 cases and exhausted claims are counted separately in the Actions summary.
 
-The final report is completed when every configuration has a recorded
-outcome, including failed simulations and explicit skips. Unfinished
-work fails finalization and retains the original declared point count.
-No measurements are fabricated for budget leftovers. Cancellation may
-prevent finalization, leaving the report running. A finalized pool is
-closed. Use a new manual dispatch for another preview. Rerunning individual
-worker jobs cannot extend the deadline or reopen a closed pool.
+The last hosted job summarizes the pool. The gate only reclaims expired
+leases. A hosted setup error explicitly releases its own claim and consumes
+one attempt. If every pending series has a live lease or needs lab time,
+the next matrix may be empty. A lab worker can pick up expired work later.
+If any configurations are ready or leased, the pool stays
+open beyond the GitHub deadline. Lab workers can continue to claim and
+upload without a GitHub runner. An idle report can appear finished after
+24 hours without writes and resume when new results arrive. The last
+summary on a drained queue closes it. If only exhausted tasks and blocked
+successors remain, the summary closes the pool as failed. Hosted CI fails
+on exhaustion but may succeed while lab work is pending. Check the summary
+for outstanding counts.
+
+### Linux lab worker
+
+For a database already using the previous pool schema, apply
+[`pool_lab.sql`](pool_lab.sql) as the database owner **before upgrading
+workers or releasing**. This additive migration can run twice. Fresh
+installations only need `pool.sql`. Do not mix old and new worker code
+within a run. Older workflows do not honor lab leases or timeout routing.
+
+Start one worker per Linux machine under a trusted account. Use a clean,
+dedicated checkout at the exact SHA recorded in the pool. Keep that checkout
+fixed until the worker exits. Use a virtual environment outside the checkout
+with Python 3.12, `psycopg[binary]==3.2.13` and `zstandard==0.23.0`, Go from go.mod, and the
+fixture tools used in Actions (including bash, jq, tar, curl and git). Set
+`CALIBRATION_REPORT_DSN` privately in the environment. Do not pass it on the
+command line. Start in the repository root after the plan has been created.
+
+```bash
+systemd-run --user --scope --unit=mgpusim-lab --property=Delegate=yes \
+  python gpu_perf_scripts/calibration/release/pool.py lab-worker \
+  --run-key "$RUN_KEY" --max-concurrency 6 --timeout-hours 24 \
+  --memory-high-gib 18 --memory-max-gib 20 --memory-swap-max-gib 2 \
+  --memory-reserve-gib 3 --poll-seconds 2
+```
+
+All values shown are defaults except concurrency (default 1) and the run
+key (required via flag or `RUN_KEY`). Each slot has its own build and
+fixture cache. Set `TMPDIR` to a writable disk-backed scratch directory
+with space for all slots, especially for Tier 5 weights. A tmpfs-backed
+`/tmp` may charge these files against the memory budget.
+
+All slots share one cgroup v2 budget covering builds,
+fixture commands and simulations. The controller and its heartbeat threads
+live in a separate sibling cgroup. A slot OOM during simulation records a
+failure without pruning. An OOM during a build or fixture setup counts as
+an infrastructure error, consumes an attempt and drains that host.
+A scope without delegated memory control fails
+before claiming. Only on unsupported hosts, explicitly passing
+`--allow-unprotected` bypasses cgroup setup and removes this hard limit.
+
+Preinstall zstandard in the active environment for hipBLASLt. Lab slots do
+not run concurrent pip installs into the worker environment. The worker
+runs at normal priority. Every poll can start one more slot if
+host available memory exceeds the reserve, aggregate usage is below the
+soft limit and one-minute load is below the CPU affinity count. No-claim
+polls back off exponentially to 120 seconds (or the configured interval
+if larger). Every configuration has a separate wall budget including
+setup. Keep the timeout consistent across lab machines. Slow setup or
+memory throttling reduces simulation time and a lab simulation timeout
+prunes larger cases for the entire pool, including other workers.
+
+For a graceful drain use the printed `kill -TERM <controller-pid>` command.
+The controller stops admissions and waits for active slots. Child commands
+start in separate sessions to protect them from terminal Ctrl-C. Stopping
+the entire scope also signals children. If the controller survives to see
+a child interrupted by SIGINT, SIGTERM, SIGHUP or non-OOM SIGKILL, it
+stops admissions and refunds that claim without publishing a result. If
+the controller is killed first, lease expiry handles recovery.
+A lab setup or infrastructure error consumes one attempt, stops admissions
+before releasing that claim, drains other slots and exits nonzero. Correct
+the host issue before restarting. Lease loss alone stops only that case.
+Keep the session open or use a persistent service. Tune concurrency and
+memory budgets per machine, allowing space for the OS and other users.
 
 The PR workflow `mi300x_pool_test.yml` runs the release tests on a disposable
 PostgreSQL 17 service with pinned upstream migrations. It includes an

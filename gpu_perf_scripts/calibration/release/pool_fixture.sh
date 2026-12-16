@@ -12,7 +12,9 @@ if [[ "$SAMPLE" == hipblaslt_gemm ]]; then
   echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | sha256sum -c -
   mkdir bundled
   tar -xf kernels.tar -C bundled
-  python -m pip install zstandard==0.23.0
+  if [[ ${MGPUSIM_LAB_WORKER:-} != 1 ]]; then
+    python -m pip install zstandard==0.23.0
+  fi
   python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
   echo "HIPBLASLT_CATALOG=$PWD/gfx942" >> "$GITHUB_ENV"
   rm -r kernels.tar bundled
