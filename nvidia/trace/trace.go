@@ -102,6 +102,9 @@ type InstructionTrace struct {
 	// distinct 4-byte words that its threads touch in one of the 32 banks.
 	// It is 0 for every other instruction.
 	SharedWavefronts int
+	// TMA is the copy that a TMA instruction starts, nil for every other
+	// instruction. The memory fields above are 0 for TMA instructions.
+	TMA *TMATransfer
 }
 
 func (th *KernelFileHeader) updateTraceHeaderParam(key string, value string) {

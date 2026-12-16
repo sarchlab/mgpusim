@@ -269,6 +269,10 @@ func mustSscanf(text, format string, args ...any) {
 //
 //	PC mask dest_num [reg_dests] opcode src_num [reg_srcs] mem_width
 //	[address_compress] [mem_addresses] immediate
+//
+// GMMA instructions have one more field, is_gmma_commit_group, before
+// mem_width. TMA instructions have other memory fields (see
+// parseTMATransfer).
 func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 	inst := &InstructionTrace{InstIndexInWarp: InstIndexInWarp}
 	elems := strings.Fields(text)
@@ -296,10 +300,21 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 			Register{Name: elems[5+inst.DestNum+i]})
 	}
 
-	updateInstMemoryPart(inst, elems[5+inst.DestNum+inst.SrcNum:])
+	rest := elems[5+inst.DestNum+inst.SrcNum:]
+
+	if IsTMAOpcode(string(inst.OpCode)) {
+		inst.TMA = parseTMATransfer(rest)
+		return inst
+	}
+
+	if hasCommitGroupFlag(string(inst.OpCode)) {
+		rest = rest[1:]
+	}
+
+	updateInstMemoryPart(inst, rest)
 
 	if IsSharedMemOpcode(string(inst.OpCode)) && inst.MemWidth != 0 {
-		addrs := sharedAccessAddresses(inst, elems[5+inst.DestNum+inst.SrcNum:])
+		addrs := sharedAccessAddresses(inst, rest)
 		if strings.HasPrefix(string(inst.OpCode), "ATOMS") {
 			inst.SharedWavefronts = SharedAtomicWavefronts(addrs)
 		} else {
