@@ -103,7 +103,8 @@ BASELINE_SOURCES = {
        "mi300x-strided-page.json.gz",
        "mi300x-atomic-operations.json.gz",
        "mi300x-instruction-sequence.json.gz",
-       "mi300x-xcd-block-handoff.json.gz"),
+       "mi300x-xcd-block-handoff.json.gz",
+       "mi300x-strided-tile.json.gz"),
 }
 
 
@@ -143,6 +144,7 @@ UNITS = {
     "buffer_size_mb": "MiB",
     "cacheline_bytes": "B",
     "lane_stride_bytes": "B",
+    "row_stride_bytes": "B",
     "grid_spacing": "Å",
     "amb_temp": "°C",
 }
