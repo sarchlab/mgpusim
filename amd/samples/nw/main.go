@@ -10,7 +10,7 @@ import (
 
 var length = flag.Int("length", 64, "The number bases in the gene sequence")
 
-var blockSize = flag.Int("block-size", 16, "Work-group width for the CDNA3 tiled kernel.")
+var blockSize = flag.Int("block-size", 16, "Work-group width for the CDNA tiled kernel.")
 var penalty = flag.Int("penalty", 10, "Gap penalty used by Needleman-Wunsch.")
 
 func main() {

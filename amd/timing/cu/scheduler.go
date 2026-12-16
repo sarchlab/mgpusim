@@ -340,7 +340,7 @@ func (s *SchedulerImpl) DoIssue() bool {
 func (s *SchedulerImpl) issueToInternal(wf *Wavefront) bool {
 	wf.issueNext()
 	s.state().Internal = append(s.state().Internal, s.cu.useWave(wf))
-	if inst := wf.Inst(); s.cu.comp.Spec.IsCDNA3 && inst.Opcode == 14 {
+	if inst := wf.Inst(); (s.cu.comp.Spec.IsCDNA3 || s.cu.comp.Spec.IsCDNA4) && inst.Opcode == 14 {
 		// CDNA3 S_SLEEP durations are approximate. Use the upper end of
 		// the specified 64-clock interval, starting at issue.
 		cycles := 64 * int(inst.SImm16.IntValue&127)

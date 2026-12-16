@@ -17,6 +17,7 @@ import uuid
 import psycopg
 
 import pool
+import pool_plan
 import workflow
 
 HERE = Path(__file__).resolve().parent
@@ -37,12 +38,57 @@ def script(path, content):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_mi355x_manifest(self):
+        key = workflow.run_key("v5.8.0", "123", "mi355x")
+        self.assertEqual(key, "mgpusim-mi355x-v5.8.0")
+        ref = workflow.pool_reference(key)
+        rows = pool_plan.select(ref, None)
+        self.assertEqual(len(list(pool_plan.tasks(rows))), 3056)
+        self.assertEqual(workflow.point_count(rows.values()), 455486)
+        definitions = workflow.benchmark_definitions(rows.values())
+        self.assertEqual(len(definitions), 44)
+        for definition in definitions.values():
+            self.assertEqual(set(definition["values"]), {"mi355x", "mgpusim"})
+        row = rows[0]
+        case = row["cases"][0]
+        points = workflow.case_points(row, case, {"status": "failed", "reason": "test"})
+        self.assertEqual(points[0]["values"]["mi355x"], case["launches"][0][-1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script(root/"probe", '#!/bin/sh\nprintf "%s\\n" "$@" > arguments\n')
+            workflow.run_case(root/"probe", case, root/"out", 10, device=row["device"])
+            flags = (root/"out/arguments").read_text().splitlines()
+            self.assertEqual(flags[:2], ["-arch=cdna4", "-gpu=mi355x"])
+            self.assertIn("-timing", flags)
+            self.assertIn("-verify", flags)
+            self.assertNotIn("-gpu=mi300x", flags)
+
+    @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
+    def test_two_devices_share_logical_run(self):
+        tag = "vtest-" + uuid.uuid4().hex
+        env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION=tag, TAG=tag,
+                   BENCHMARK="empty_kernel", GITHUB_RUN_ID="123")
+        with patch.dict(os.environ, env), psycopg.connect(ADMIN) as db:
+            for device in ("mi300x", "mi355x"):
+                plan = cli("plan", "--device", device)
+                key = plan["run_key"]
+                self.assertEqual(key, f"mgpusim-{device}-{tag}")
+                self.assertEqual(db.execute(
+                    "SELECT logical_run, device_key FROM cr.runs WHERE key=%s",
+                    (key,)).fetchone(), (tag, device.upper()))
+                self.assertGreater(db.execute(
+                    "SELECT count(*) FROM mi300x.task WHERE run_key=%s", (key,)).fetchone()[0], 0)
+
     def test_round_chain(self):
         try:
             import yaml
         except ImportError:
             self.skipTest("needs PyYAML")
-        jobs = yaml.safe_load((WORKFLOWS/"mi300x_release_calibration.yml").read_text())["jobs"]
+        release = yaml.safe_load((WORKFLOWS/"mi300x_release_calibration.yml").read_text())
+        job = release["jobs"]["calibration"]
+        self.assertEqual(job["uses"], "./.github/workflows/mi300x_device_calibration.yml")
+        self.assertIn('["mi300x","mi355x"]', job["strategy"]["matrix"]["device"])
+        jobs = yaml.safe_load((WORKFLOWS/"mi300x_device_calibration.yml").read_text())["jobs"]
         batch = yaml.safe_load((WORKFLOWS/"mi300x_calibration_batch.yml").read_text())["jobs"]
         prev = "plan"
         for i in range(1, 9):

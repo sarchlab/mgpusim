@@ -1,8 +1,10 @@
 # MI355X Tier 1 and 2 calibration inputs
 
-This directory prepares a future CDNA4 implementation. The existing Go
-benchmarks still load their original objects. The release workflow does
-not select this reference. No simulator or database run is required.
+The [release workflow](../release/README.md) selects this reference for
+MI355X. Use `-arch=cdna4 -gpu=mi355x -timing` with a listed sample and
+its case arguments. The simulator models a fixed 1,875 MHz clock. Compare
+with the raw trace medians first. Generating this reference requires no
+simulation or database.
 
 | Matched workload | Benchmarks | Configurations | Timed dispatch positions |
 | --- | ---: | ---: | ---: |
@@ -25,7 +27,9 @@ All 13 copies use the runtime's `__amd_rocclr_copyBuffer`. The HIP benchmark
 invokes the runtime and supplies no source for that kernel. These points
 are marked `runtime_only` in the [kernel report](kernels.tsv) and excluded
 from binary and ISA coverage. The current MI300X host uses a 304-group cap.
-A future MI355X host needs to account for the observed 256-group cap.
+The MI355X host caps launches at 256 groups and uses the existing ROCclr
+copy port rebuilt for gfx950. It approximates the runtime kernel. The
+original binary was unavailable.
 
 ## Reading the reference
 
@@ -94,12 +98,15 @@ occupancy.
 The [ISA report](isa.tsv) covers 143,330 static instructions within the
 80 timed ELF symbol ranges. It excludes alignment padding, warmers and
 unused kernels, with each symbol counted once regardless of workload
-repetitions. LLVM identifies 229 mnemonics. The current CDNA3 decoder
-rejects `v_bitop3_b16` (56 occurrences in AES) and `v_cvt_pk_f16_f32`
-(3 in FP16 throughput). A further 27 spellings differ, including aliases
-and encoding suffixes. Inspect these before assuming equivalence. The
+repetitions. LLVM identifies 229 mnemonics. The [CDNA4 model](../../../docs/mi355x.md)
+decodes the complete set, including `v_bitop3_b16` (56 occurrences in AES)
+and `v_cvt_pk_f16_f32` (3 in FP16 throughput). The 27 remaining spelling
+differences include encoding suffixes, carry instruction names, fused
+multiply-add aliases and the legacy unsigned halfword multiply-add. The
 probe checks instruction length and decoded name at each LLVM boundary.
-It does not establish operand semantics, execution support or timing.
+Run `go test ./gpu_perf_scripts/calibration/mi355x` from the repository
+root to walk the checked-in symbols with the simulator decoder. Neither
+test alone establishes operand semantics or timing accuracy.
 
 ## Reproduction
 

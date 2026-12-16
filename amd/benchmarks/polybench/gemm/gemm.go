@@ -1,11 +1,8 @@
 // Package gemm implements the PolyBench GEMM benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/polybench_gemm) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/polybench_gemm) for the MGPUSim MI300X and MI355X models.
 //
 // It computes C = alpha*A*B + beta*C for NxN square matrices, using a
-// shared-memory tiled kernel (TILE_SIZE = 16). The kernel binary is
-// compiled for gfx942 only (see native/), so the benchmark must be run
-// with `-arch cdna3` (the MI300X configuration).
+// shared-memory tiled kernel (TILE_SIZE = 16).
 package gemm
 
 import (
@@ -15,8 +12,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -28,7 +25,7 @@ const (
 	beta  float32 = 1.2
 )
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) kernel.
+// KernelArgs defines the kernel arguments for the CDNA kernel.
 //
 // The layout below is verified against the compiled kernel's AMDGPU
 // metadata (kernarg_segment_size = 36): three 8-byte global_buffer
@@ -57,6 +54,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new GEMM benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -70,8 +70,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "polybench_gemm_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("polybench_gemm_kernel", "_Z21polybench_gemm_kernelPKfS0_Pfiff")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -89,11 +89,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench gemm benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

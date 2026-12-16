@@ -42,6 +42,9 @@ type amdGPUCodeObjectMetadata struct {
 }
 
 const efAMDGPUMachGFX942 = 0x4c
+const efAMDGPUMachGFX950 = 0x4f
+
+func isCDNAMachine(id uint32) bool { return id == efAMDGPUMachGFX942 || id == efAMDGPUMachGFX950 }
 
 // Look up the target before decoding the descriptor. The open-ELF API
 // does not expose e_flags, but its HSA note still identifies gfx942.
@@ -65,7 +68,9 @@ func kernelMetadataNote(name string, file *elf.File, machID uint32) (amdGPUKerne
 			for _, kernel := range note.Kernels {
 				if kernel.describes(name) {
 					target, _, _ := strings.Cut(note.Target, ":")
-					if machID == 0 && strings.HasSuffix(target, "-gfx942") {
+					if machID == 0 && strings.HasSuffix(target, "-gfx950") {
+						machID = efAMDGPUMachGFX950
+					} else if machID == 0 && strings.HasSuffix(target, "-gfx942") {
 						machID = efAMDGPUMachGFX942
 					}
 					return kernel, machID
@@ -82,7 +87,7 @@ func applyAMDGPUNotes(meta *KernelCodeObjectMeta, kernel amdGPUKernelMetadata, m
 	if align := kernel.KernargAlign; align != 0 && align&(align-1) == 0 {
 		meta.KernargSegmentAlign = align
 	}
-	if machID == efAMDGPUMachGFX942 {
+	if isCDNAMachine(machID) {
 		applyKernargSize(meta, kernel)
 		applyAMDGPUMetadataCounts(meta, kernel)
 	}

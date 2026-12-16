@@ -1,6 +1,6 @@
 // Package int32throughput implements the int32_throughput microbenchmark,
 // ported from sarchlab/gpu_benchmarks (tier1/int32_throughput) for the
-// MGPUSim MI300X (CDNA3 / gfx942) model.
+// MGPUSim MI300X and MI355X models.
 //
 // Each thread runs a long chain of INT32 multiply-add operations
 // (a = a*madMul + madAdd) entirely in registers and then writes its accumulated
@@ -8,8 +8,6 @@
 // MAD chain (the original throughput microbenchmark), while the per-thread
 // store makes the result fully verifiable on the host with int32
 // wraparound.
-//
-// The compiled kernel targets MI300X (gfx942).
 package int32throughput
 
 import (
@@ -18,8 +16,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -52,6 +50,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new int32_throughput benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -65,8 +66,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "int32_mad_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("int32_mad_kernel", "_Z16int32_mad_kernelPjijj")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -84,11 +85,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the int32_throughput benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

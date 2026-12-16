@@ -22,9 +22,12 @@ def seed(db, key, selected, version, revision, rounds):
     rows = list(pool_plan.tasks(selected))
     manifest = pool_plan.digest([rows, rounds])
     series = list(selected.values())
-    db.execute("SELECT cr.open_run(%s,%s,%s,%s,'mgpusim')", (
-        key, Json(workflow.report_header(version, revision)),
-        Json(workflow.benchmark_definitions(series)), Json(workflow.queued_progress(series))))
+    device = series[0].get("device", "mi300x")
+    logical = key.removeprefix(f"mgpusim-{device}-")
+    db.execute("SELECT cr.open_run(%s,%s,%s,%s,'mgpusim',%s,%s)", (
+        key, Json(workflow.report_header(version, revision, device)),
+        Json(workflow.benchmark_definitions(series)), Json(workflow.queued_progress(series)),
+        logical, device.upper()))
     inserted = db.execute("""
         INSERT INTO mi300x.pool(run_key,revision,manifest,deadline)
         VALUES (%s,%s,%s,now()+%s*interval '6 hours') ON CONFLICT DO NOTHING

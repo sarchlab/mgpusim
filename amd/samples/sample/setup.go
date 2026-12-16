@@ -127,7 +127,10 @@ func (r *assembly) buildEmuPlatform() {
 		WithSimulation(r.simulation).
 		WithNumGPUs(slices.Max(r.GPUIDs)).
 		WithArchitecture(r.ArchType)
-	if r.ArchType == arch.CDNA3 {
+	if r.ArchType == arch.CDNA4 {
+		b = b.WithLog2PageSize(21).WithMemoryBytes(288 << 30)
+	}
+	if r.ArchType.IsCDNA() {
 		b = b.WithMemoryBytes(r.MI300XMemoryBytes)
 	}
 

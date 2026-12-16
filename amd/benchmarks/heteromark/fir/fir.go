@@ -10,6 +10,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -73,6 +74,9 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a benchmark
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -86,20 +90,19 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	var hsacoBytes []byte
-	if b.Arch == arch.CDNA3 {
-		hsacoBytes = cdna3HSACOBytes
-	} else {
-		hsacoBytes = gcn3HSACOBytes
-	}
-	kernel := "FIR"
 	if b.usesNativeFIR() {
-		kernel = "fir_filter_kernel"
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.hsaco = program.Load("fir_filter_kernel", "_Z17fir_filter_kernelPKfPfS0_ii")
+		return
 	}
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(hsacoBytes, kernel)
-	if b.hsaco == nil {
-		log.Panic("Failed to load kernel binary")
+	if b.Arch == arch.CDNA4 {
+		panic("CDNA4 FIR requires a single GPU and at most 128 taps")
 	}
+	image := gcn3HSACOBytes
+	if b.Arch == arch.CDNA3 {
+		image = cdna3HSACOBytes
+	}
+	b.hsaco = insts.LoadKernelCodeObjectFromBytes(image, "FIR")
 }
 
 // SelectGPU select GPU
@@ -123,7 +126,7 @@ func (b *Benchmark) submit() {
 }
 
 func (b *Benchmark) usesNativeFIR() bool {
-	return b.Arch == arch.CDNA3 && len(b.Gpus) == 1 && b.NumTaps <= 128
+	return b.Arch.IsCDNA() && len(b.Gpus) == 1 && b.NumTaps <= 128
 }
 
 func (b *Benchmark) configureTaps() {

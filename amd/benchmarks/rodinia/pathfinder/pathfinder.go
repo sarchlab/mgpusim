@@ -1,12 +1,10 @@
 // Package pathfinder implements the Rodinia PathFinder benchmark, ported
 // from sarchlab/gpu_benchmarks (tier2/rodinia_pathfinder) for the MGPUSim
-// MI300X (CDNA3 / gfx942) model.
+// MI300X and MI355X models.
 //
 // PathFinder is a dynamic-programming sweep that finds the minimum-cost path
 // through a 2D grid of weights from the top row to the bottom row. Work-groups use LDS to update a tile of
 // multiple rows per launch, with overlapping halos between adjacent tiles.
-// The kernel binary is compiled for gfx942 only (see
-// native/), so the benchmark must be run with `-arch cdna3` (MI300X).
 package pathfinder
 
 import (
@@ -16,8 +14,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -48,6 +46,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new PathFinder benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -61,8 +62,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "dynproc_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("dynproc_kernel", "_Z14dynproc_kerneliPiS_S_iiii")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -80,11 +81,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the rodinia pathfinder benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

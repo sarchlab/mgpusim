@@ -69,7 +69,8 @@ def simulate(root, task, series, case, directory, deadline, lost=None, *, lab=Fa
         raise TimeoutError("Lab setup exhausted the configuration budget")
     try:
         result = workflow.run_case(binary, case, directory, budget, env=env, recover_prefix=False,
-                                   lost=lost, prefix=lab_memory.prefix(slot), lab=lab)
+                                   lost=lost, prefix=lab_memory.prefix(slot), lab=lab,
+                                   device=series.get("device", "mi300x"))
     except subprocess.CalledProcessError:
         if lab_memory.oom_count(slot) == kills:
             raise
@@ -135,7 +136,7 @@ def process(key, task, series, definition, root, deadline, *, lab=False, slot=No
 def worker(key, started, slot):
     # Charge checkout, build and downloads against the same six-hour clock.
     deadline = time.monotonic() + 360*60 - (time.time()-started)
-    series = workflow.read_reference(workflow.REFERENCES)["series"]
+    series = workflow.pool_reference(key)["series"]
     definitions = workflow.benchmark_definitions(series)
     with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         count = 0

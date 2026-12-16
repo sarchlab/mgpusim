@@ -63,7 +63,8 @@ type Spec struct {
 	// InstPrefetchLines), usually the instruction cache itself.
 	InstPrefetchMem messaging.RemotePort `json:"inst_prefetch_mem"`
 
-	// IsCDNA3 is captured from the configured decoder by the builder.
+	// The architecture flags are captured from the configured decoder by the builder.
+	IsCDNA4 bool        `json:"is_cdna4"`
 	IsCDNA3 bool        `json:"is_cdna3"`
 	Freq    timing.Freq `json:"freq"`
 

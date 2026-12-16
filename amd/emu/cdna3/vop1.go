@@ -78,6 +78,13 @@ func (u *ALU) runVOP1(state emu.InstEmuState) {
 				state.WriteOperand(inst.Dst, lane, firstSetBit(state.ReadOperand(inst.Src0, lane)&0xffffffff))
 			}
 		}
+	case 48: // v_frexp_exp_i32_f64
+		for lane := range 64 {
+			if state.EXEC()&(1<<lane) != 0 {
+				_, power := math.Frexp(readF64Operand(state, inst.Src0, lane))
+				state.WriteOperand(inst.Dst, lane, uint64(uint32(power)))
+			}
+		}
 	case 51:
 		u.runFrexpF32(state, true)
 	case 52:

@@ -91,6 +91,7 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
+	cdna4             bool
 	atomicPacketWidth int
 	coherentScalar    *scalaratomic.Comp
 	coherentATs       []*addresstranslator.Comp
@@ -257,6 +258,17 @@ func (b Builder) WithSimulation(sim *simulation.Simulation) Builder {
 // WithGPUID sets the GPU ID to use.
 func (b Builder) WithGPUID(id uint64) gpubuilder.GPUBuilder {
 	b.gpuID = id
+	return b
+}
+
+// MI355XShaderArrays counts 16 pairs of active CUs per XCD.
+const MI355XShaderArrays = NumXCD * 16
+
+// MakeMI355XBuilder retains the MI300X baseline for unmeasured parameters.
+// The 1875 MHz clock follows the normalized Tier 1/2 comparison target.
+func MakeMI355XBuilder() Builder {
+	b := MakeBuilder().WithDramSize(288 * mem.GB).WithNumShaderArray(MI355XShaderArrays).WithFreq(1875 * timing.MHz)
+	b.cdna4 = true
 	return b
 }
 
@@ -712,6 +724,13 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	}
 }
 
+func (b *Builder) makeALU() emu.ALU {
+	if b.cdna4 {
+		return cdna3.NewCDNA4ALU(nil)
+	}
+	return cdna3.NewALU(nil)
+}
+
 func (b *Builder) buildSAs() {
 	// The conventional vector path includes the address and return timing in
 	// its calibrated L1 delay. TA/TD model those stages explicitly.
@@ -735,14 +754,15 @@ func (b *Builder) buildSAs() {
 		WithLog2VectorCacheLineSize(b.log2DataCacheLineSize).
 		WithLog2PageSize(b.log2PageSize).
 		WithL1TLBAddressMapper(b.l1TLBAddressMapper).
-		// Use the CDNA3 ALU for MI300X timing simulation.
-		WithALUBuilder(func() emu.ALU { return cdna3.NewALU(nil) }).
+		// Share the CDNA pipeline and select the device ISA.
+		WithALUBuilder(b.makeALU).
 		// Decode with CDNA3 semantics so FLAT/GLOBAL SADDR addressing is
 		// resolved correctly (the default disassembler decodes as GCN3, which
 		// mis-handles SADDR=0 -> wrong address / "page not found").
 		WithDecoderBuilder(func() emu.Decoder {
 			d := insts.NewDisassembler()
-			d.IsCDNA3 = true
+			d.IsCDNA3 = !b.cdna4
+			d.IsCDNA4 = b.cdna4
 			return d
 		}).
 		WithWfPoolSize(8).
@@ -1140,6 +1160,12 @@ func (b *Builder) buildDRAMControllers() {
 		spec.NumBanks = 1
 		spec.BankPipelineWidth = 1
 		spec.BankPipelineDepth = 56
+		if b.cdna4 {
+			// 128 channels x 64 bytes x 976.5625 MHz = 8 TB/s.
+			// Preserve the baseline 96 ns service latency to the nearest beat.
+			spec.Freq = 976562500
+			spec.BankPipelineDepth = 94
+		}
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
 

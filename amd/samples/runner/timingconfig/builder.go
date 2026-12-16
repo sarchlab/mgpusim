@@ -136,7 +136,7 @@ func (b Builder) WithGPUType(gpuType string) Builder {
 	return b
 }
 
-// WithMI300XMemoryBytes sets the size of each MI300X device address range.
+// WithMI300XMemoryBytes sets the size of each MI300X or MI355X device address range.
 // The host uses an equal range for physical address routing. Zero keeps the preset.
 func (b Builder) WithMI300XMemoryBytes(size uint64) Builder {
 	b.mi300xMemoryBytes = size
@@ -194,12 +194,12 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec.HostMemoryBytes = b.cpuMemSize
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
-	if b.gpuType == "mi300x" && !b.useMagicMemoryCopy {
+	if (b.gpuType == "mi300x" || b.gpuType == "mi355x") && !b.useMagicMemoryCopy {
 		runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
 	}
 	// The MI300X instruction cache indexes its lines by page number, so a
 	// kernel has to sit where its image puts it.
-	runtimeSpec.CodeAtImageOffset = b.gpuType == "mi300x"
+	runtimeSpec.CodeAtImageOffset = (b.gpuType == "mi300x" || b.gpuType == "mi355x")
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
@@ -276,12 +276,21 @@ func (b *Builder) cpuGPUMemSizeMustEqual() {
 
 func (b *Builder) adjustConfigForGPUType() {
 	switch b.gpuType {
-	case "mi300x":
+	case "mi300x", "mi355x":
+		if b.gpuType == "mi355x" {
+			b.gpuMemSize, b.cpuMemSize = 288*mem.GB, 288*mem.GB
+		}
 		if b.mi300xMemoryBytes != 0 {
 			b.cpuMemSize, b.gpuMemSize = b.mi300xMemoryBytes, b.mi300xMemoryBytes
 		}
+		if b.gpuType == "mi355x" && b.allocator == gpuruntime.AllocatorBuddy && b.gpuMemSize&(b.gpuMemSize-1) != 0 {
+			panic("mi355x: buddy allocator requires a power-of-two memory range via WithMI300XMemoryBytes")
+		}
 		b.numCUPerSA = mi300x.NumCUPerShaderArray
 		b.numSAPerGPU = mi300x.NumShaderArray
+		if b.gpuType == "mi355x" {
+			b.numSAPerGPU = mi300x.MI355XShaderArrays
+		}
 		// Model large device allocations with 2 MiB system pages. The MI300X
 		// vector L1 TLB has 32 effective entries.
 		b.log2PageSize = 21 // 2 MB huge pages
@@ -361,6 +370,13 @@ func (b *Builder) buildPort(
 	return port
 }
 
+func (b *Builder) cdnaBuilder() mi300x.Builder {
+	if b.gpuType == "mi355x" {
+		return mi300x.MakeMI355XBuilder()
+	}
+	return mi300x.MakeBuilder()
+}
+
 func (b *Builder) createGPUBuilder(
 	mmuComponent *mmu.Comp, index int,
 ) gpubuilder.GPUBuilder {
@@ -378,8 +394,8 @@ func (b *Builder) createGPUBuilder(
 	}
 
 	switch kind {
-	case "mi300x":
-		gpu := mi300x.MakeBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+	case "mi300x", "mi355x":
+		gpu := b.cdnaBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithProfilerPass(b.mi300xProfilerPass).

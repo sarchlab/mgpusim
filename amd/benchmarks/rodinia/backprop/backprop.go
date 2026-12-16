@@ -8,8 +8,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -43,6 +43,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := &Benchmark{rt: rt, State: &State{}}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
@@ -51,8 +54,9 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.forward = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "bpnn_layerforward_CUDA")
-	b.adjust = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "bpnn_adjust_weights_cuda")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.forward = program.Load("bpnn_layerforward_CUDA", "_Z22bpnn_layerforward_CUDAPfS_S_S_ii")
+	b.adjust = program.Load("bpnn_adjust_weights_cuda", "_Z24bpnn_adjust_weights_cudaPfiS_iS_S_")
 	if b.forward == nil || b.adjust == nil {
 		log.Panic("could not load the two Backprop GPU kernels")
 	}
@@ -62,9 +66,6 @@ func (b *Benchmark) SelectGPU(gpus []int) { b.Gpus = gpus }
 func (b *Benchmark) SetUnifiedMemory()    { b.UseUnifiedMemory = true }
 
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		panic("the Rodinia Backprop kernels require CDNA3")
-	}
 	b.loadProgram()
 	b.rt.SelectGPU(b.Context, b.Gpus[0])
 	b.Queue = b.rt.CreateCommandQueue(b.Context)

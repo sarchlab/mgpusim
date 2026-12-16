@@ -1,8 +1,10 @@
 // Package memorybandwidth implements the memory_bandwidth microbenchmark,
 // ported from sarchlab/gpu_benchmarks (tier1/memory_bandwidth) for the
-// MGPUSim MI300X (CDNA3 / gfx942) model.
+// MGPUSim MI300X and MI355X models.
 //
-// Measured device-to-device transfers use the ROCclr copy kernel. Host-link
+// The MI355X image approximates the runtime kernel with a gfx950 build of
+// the ROCclr source in native/. The captured trace has no runtime binary.
+// See README.md for the observed grid caps and build recipe. Host-link
 // transfer cases measure HIP and CPU-link behavior outside this benchmark.
 package memorybandwidth
 
@@ -15,13 +17,13 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
 const (
 	blockSize           = 512
-	copyGroupLimit      = 304
 	alignedElementBytes = 16
 )
 
@@ -49,6 +51,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new memory_bandwidth benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -62,8 +67,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "__amd_rocclr_copyBuffer")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = insts.LoadKernelCodeObjectFromBytes(program.Data, "__amd_rocclr_copyBuffer")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -81,11 +86,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the memory_bandwidth benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])
@@ -113,14 +113,18 @@ func (b *Benchmark) initMem() {
 	b.Upload(b.rt, b.Queue, b.GSrc, b.Src)
 }
 
-func (b *Benchmark) exec() {
+func (b *Benchmark) copyArgs() KernelArgs {
 	n := uint64(b.NumElements) * 4
 	items := (n + alignedElementBytes - 1) / alignedElementBytes
-	groups := min((items+blockSize-1)/blockSize, copyGroupLimit)
+	groupLimit := uint64(304)
+	if b.Arch == arch.CDNA4 {
+		groupLimit = 256
+	}
+	groups := min((items+blockSize-1)/blockSize, groupLimit)
 	globalX := uint32(groups * blockSize)
 	remainder := n % alignedElementBytes
 
-	args := KernelArgs{
+	return KernelArgs{
 		Src:           b.GSrc,
 		Dst:           b.GDst,
 		Size:          n,
@@ -130,11 +134,14 @@ func (b *Benchmark) exec() {
 		NextChunk:     globalX,
 		WorkgroupSize: blockSize,
 	}
+}
 
+func (b *Benchmark) exec() {
+	args := b.copyArgs()
 	b.rt.EnqueueLaunchKernel(
 		b.Queue,
 		b.hsaco,
-		[3]uint32{globalX, 1, 1},
+		[3]uint32{args.NextChunk, 1, 1},
 		[3]uint16{blockSize, 1, 1},
 		&args,
 	)

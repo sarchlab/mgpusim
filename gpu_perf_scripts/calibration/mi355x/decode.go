@@ -1,4 +1,4 @@
-// Command decode probes the current CDNA3 decoder at known gfx950 instruction
+// Command decode probes the current CDNA4 decoder at known gfx950 instruction
 // boundaries. Input is one hex-encoded instruction per line, in byte order.
 package main
 
@@ -39,7 +39,7 @@ func probe(decoder *insts.Disassembler, code []byte) (result string) {
 
 func main() {
 	decoder := insts.NewDisassembler()
-	decoder.IsCDNA3 = true
+	decoder.IsCDNA4 = true
 
 	in := bufio.NewScanner(os.Stdin)
 	out := bufio.NewWriter(os.Stdout)

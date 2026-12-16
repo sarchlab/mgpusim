@@ -9,7 +9,18 @@ const (
 	GCN3 Type = iota
 	// CDNA3 represents the CDNA3 architecture (gfx942).
 	CDNA3
+	// CDNA4 represents the gfx950 architecture.
+	CDNA4
 )
+
+// IsCDNA reports whether the target uses the shared CDNA execution model.
+func (t Type) IsCDNA() bool { return t == CDNA3 || t == CDNA4 }
+
+// CDNA4Config describes the MI355X per-CU LDS and wavefront resources.
+var CDNA4Config = &Config{
+	Name: "CDNA4", Type: CDNA4, NumVGPRsPerLane: 512,
+	NumSGPRs: 106, WavefrontSize: 64, LDSSize: 160 * 1024,
+}
 
 // String returns the string representation of the architecture type.
 func (t Type) String() string {
@@ -18,6 +29,8 @@ func (t Type) String() string {
 		return "GCN3"
 	case CDNA3:
 		return "CDNA3"
+	case CDNA4:
+		return "CDNA4"
 	default:
 		return "Unknown"
 	}

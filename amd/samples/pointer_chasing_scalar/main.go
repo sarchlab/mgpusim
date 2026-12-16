@@ -11,7 +11,7 @@ import (
 var arrayBytes = flag.Int("array-bytes", 16*1024,
 	"Size of the pointer-chasing array in bytes.")
 var cachelineBytes = flag.Int("cacheline-bytes", 64,
-	"Chase granularity: one chase node per cacheline (gfx942 line = 64 B).")
+	"Bytes between pointer-chase nodes (64 in the hardware sweep).")
 var measureLaps = flag.Int("measure-laps", 4,
 	"Timed laps used to derive the access count when -num-accesses is 0.")
 var numAccesses = flag.Int("num-accesses", 0,

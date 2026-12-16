@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/mi300x_*.yml'
       - 'gpu_perf_scripts/calibration/release/**'
+      - 'gpu_perf_scripts/calibration/mi355x/**'
 
 permissions:
   contents: read
@@ -35,7 +36,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: sarchlab/calibration-report
-          ref: 6d4a971f79a301655acf369d3d189802aaadb2a1
+          ref: ab9c0a2c262d0dd219948950549f83085172bcd9
           path: report-fixtures
           sparse-checkout: netlify/database/migrations
           persist-credentials: false

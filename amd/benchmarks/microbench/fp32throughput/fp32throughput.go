@@ -1,12 +1,10 @@
 // Package fp32throughput implements the fp32_throughput microbenchmark,
 // ported from sarchlab/gpu_benchmarks (tier1/fp32_throughput) for the
-// MGPUSim MI300X (CDNA3 / gfx942) model.
+// MGPUSim MI300X and MI355X models.
 //
 // Each work-item runs a chain of fused multiply-add (FMA) operations on
 // register-resident floats using four independent accumulators. The kernel
-// stores one checksum per work-item, which the CPU verifier reproduces. The kernel binary is
-// compiled for gfx942 only (see native/), so the benchmark must be run with
-// `-arch cdna3` (the MI300X configuration).
+// stores one checksum per work-item, which the CPU verifier reproduces.
 package fp32throughput
 
 import (
@@ -16,8 +14,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -50,6 +48,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new fp32_throughput benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -63,8 +64,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "fp32_fma_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("fp32_fma_kernel", "_Z15fp32_fma_kernelPfi")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -82,11 +83,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the fp32_throughput benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

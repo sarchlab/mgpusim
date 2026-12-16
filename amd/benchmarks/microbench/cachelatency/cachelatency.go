@@ -1,15 +1,11 @@
 // Package cachelatency implements the cache_latency microbenchmark, ported
-// from sarchlab/gpu_benchmarks (tier1/cache_latency) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// from sarchlab/gpu_benchmarks (tier1/cache_latency) for the MGPUSim MI300X and MI355X models.
 //
 // A single thread walks a linked-list-style index chain where each array
 // element holds the index of the next element to visit. Because each load
 // depends on the previous result (a true data dependency), the loads cannot
 // overlap, directly exposing per-access memory latency rather than bandwidth.
 // The thread writes its final index to result[0].
-//
-// The kernel binary is compiled for gfx942 only (see native/), so the
-// benchmark must be run with `-arch cdna3` (the MI300X configuration).
 package cachelatency
 
 import (
@@ -18,14 +14,14 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/internal/pointerchase"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) kernel.
+// KernelArgs defines the kernel arguments for the CDNA kernel.
 //
 // The explicit ABI uses a 64-bit access count aligned at offset 16.
 type KernelArgs struct {
@@ -48,6 +44,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new cache_latency benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -61,8 +60,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "pointer_chase_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("pointer_chase_kernel", "_Z20pointer_chase_kernelPKjjmPj")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -80,11 +79,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the cache_latency benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])
@@ -129,7 +123,7 @@ func (b *Benchmark) initMem() {
 		b.ArrayBytes = 16 * 1024 // 16 KB
 	}
 	if b.CachelineBytes <= 0 {
-		b.CachelineBytes = 64 // gfx942/MI300X cacheline
+		b.CachelineBytes = 64 // hardware sweep granularity
 	}
 	if b.MeasureLaps <= 0 {
 		b.MeasureLaps = 4

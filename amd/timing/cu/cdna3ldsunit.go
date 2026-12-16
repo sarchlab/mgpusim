@@ -111,8 +111,15 @@ func (u *cdna3LDSUnit) issue(w *Wavefront, port int) {
 			bases[lane] = uint32(op.ReadOperand(inst.Addr, lane))
 		}
 	}
-	rounds, replays := ldsBankRounds(access, op.EXEC(), &bases)
+	banks := uint32(32)
+	if u.cu.comp.Spec.IsCDNA4 {
+		banks = 64
+	}
+	rounds, replays := bankRounds(access, op.EXEC(), &bases, banks)
 	portCycles := ldsPortCycles(inst.FormatType, access)
+	if banks == 64 && !access.Write && inst.FormatType == insts.DS {
+		portCycles = max(4, portCycles/2)
+	}
 	if inst.FormatType == insts.DS && inst.Opcode == 48 {
 		// Compare-and-store sends the comparison and replacement dwords.
 		portCycles += 4

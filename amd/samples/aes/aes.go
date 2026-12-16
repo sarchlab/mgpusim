@@ -10,7 +10,7 @@ import (
 
 var lenInput = flag.Int("length", 65536, "The number of input bytes, a multiple of 16.")
 
-var blockSize = flag.Int("block-size", 256, "The number of work-items per group on CDNA3.")
+var blockSize = flag.Int("block-size", 256, "The number of work-items per group on CDNA.")
 
 func main() {
 	flag.Parse()

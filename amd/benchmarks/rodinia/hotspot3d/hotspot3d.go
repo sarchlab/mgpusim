@@ -1,6 +1,5 @@
 // Package hotspot3d implements the Rodinia HotSpot3D benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/rodinia_hotspot3d) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/rodinia_hotspot3d) for the MGPUSim MI300X and MI355X models.
 //
 // HotSpot3D is a 3D stencil thermal simulation. For an NxNxN grid, each
 // cell's temperature is updated from its six neighbors (+/-x, +/-y, +/-z),
@@ -8,9 +7,6 @@
 // clamped (an edge cell substitutes its own value for the missing neighbor).
 // The host iterates the stencil num_iterations times, ping-ponging between
 // two temperature buffers.
-//
-// The kernel binary is compiled for gfx942 only (see native/), so the
-// benchmark must be run with `-arch cdna3` (the MI300X configuration).
 package hotspot3d
 
 import (
@@ -20,8 +16,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -56,6 +52,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new HotSpot3D benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -69,8 +68,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "hotspot3d_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("hotspot3d_kernel", "_Z16hotspot3d_kernelPKfPfS0_iN9hotspot3d12CoefficientsEf")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -88,11 +87,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the rodinia hotspot3d benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

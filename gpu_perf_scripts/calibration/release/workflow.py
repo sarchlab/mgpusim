@@ -1,4 +1,4 @@
-"""Plan, run and report release calibration against recorded MI300X dispatches."""
+"""Plan, run and report release calibration against recorded hardware dispatches."""
 
 import argparse
 import gzip
@@ -121,9 +121,7 @@ GROUPS = {
     "micro": {"name": "Micro benchmarks"},
     "full": {"name": "Full benchmarks", "headline": True},
 }
-COMMON = [
-    "-arch=cdna3",
-    "-gpu=mi300x",
+SHARED_FLAGS = [
     "-timing",
     "-kernel-only-tracing",
     "-verify",
@@ -131,6 +129,8 @@ COMMON = [
     "-report-kernel-dispatches",
     "-metric-file-name=timing",
 ]
+COMMON = ["-arch=cdna3", "-gpu=mi300x", *SHARED_FLAGS]
+MI355X_FLAGS = ["-arch=cdna4", "-gpu=mi355x", *SHARED_FLAGS]
 UNSPECIFIED = "(unspecified)"
 UNITS = {
     "loop_head_offset": "B",
@@ -186,6 +186,16 @@ def read_reference(paths):
         if kinds.setdefault(bench, kind) != kind:
             raise ValueError(f"{bench} mixes kinds")
     return {"series": series}
+
+
+def pool_reference(key):
+    # Both hosted and lab workers derive their inputs from the same persisted key.
+    if not key.startswith("mgpusim-mi355x-"):
+        return read_reference(REFERENCES)
+    ref = read_reference([Path(__file__).parent.parent / "mi355x" / "reference.json.gz"])
+    for row in ref["series"]:
+        row["device"] = "mi355x"
+    return ref
 
 
 def matrix_rows(reference, benchmark):
@@ -285,11 +295,12 @@ def interrupted_child(returncode):
     return -returncode in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
 
 
-def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=(), lab=False):
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=(), lab=False, device="mi300x"):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
-            command = [*prefix, str(binary), *COMMON, *case["args"]]
+            flags = MI355X_FLAGS if device == "mi355x" else COMMON
+            command = [*prefix, str(binary), *flags, *case["args"]]
             with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
                                   stdout=log, stderr=subprocess.STDOUT) as process:
                 deadline = time.monotonic() + remaining
@@ -396,18 +407,18 @@ def same_dispatch(hardware, simulated, demangled, *, benchmark=""):
     return matches and list(simulated[1:-1]) == hardware[1:-1]
 
 
-def run_key(tag, run_id):
-    key = f"mgpusim-mi300x-{tag}" if tag else f"mgpusim-mi300x-preview-{run_id}"
+def run_key(tag, run_id, device="mi300x"):
+    key = f"mgpusim-{device}-{tag}" if tag else f"mgpusim-{device}-preview-{run_id}"
     if not RUN_KEY.fullmatch(key):
         raise ValueError(f"Invalid calibration report run key {key!r}")
     return key
 
 
-def report_header(version, revision):
+def report_header(version, revision, device="mi300x"):
     return {
-        "title": f"MGPUSim {version} MI300X calibration",
+        "title": f"MGPUSim {version} {device.upper()} calibration",
         "description": f"Simulation commit {revision}. Each point records one dispatch: its "
-        "simulated time and its median MI300X timing. Benchmark charts sum the calls of "
+        f"simulated time and its median {device.upper()} timing. Benchmark charts sum the calls of "
         "each kernel at each scaling value.",
         "live": True,  # Required by the schema; the database derives it from the run state.
         "groups": GROUPS,
@@ -417,6 +428,7 @@ def report_header(version, revision):
 def benchmark_definitions(series_list):
     benchmarks = {}
     for series in series_list:
+        device = series.get("device", "mi300x")
         bench, axis = series["benchmark"], series["axis"]
         # A case may add parameters of its own to those of its series.
         params = {axis: {"unit": UNITS.get(axis, "")}}
@@ -431,8 +443,8 @@ def benchmark_definitions(series_list):
                 "scaling_param": axis,
                 "params": params,
                 "values": {
-                    "mi300x": {
-                        "name": HARDWARE_VALUE_NAME,
+                    device: {
+                        "name": HARDWARE_VALUE_NAME if device == "mi300x" else "MI355X kernel time (median)",
                         "unit": "ns",
                         "role": "hardware_measurement",
                     },
@@ -533,6 +545,7 @@ def report_kernel_name(name):
 def case_points(series, case, result, *, non_scaling=()):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     group = report_group(series)
+    device = series.get("device", "mi300x")
     hardware = case["launches"]
     simulated = result.get("launches", [])
     # Some system demanglers cannot decode gfx942 BF16 template arguments.
@@ -566,7 +579,7 @@ def case_points(series, case, result, *, non_scaling=()):
             "x": case["x"],
             "non_scaling_params": params,
             "launch": {"kernel": report_kernel_name(kernel), "index": calls[kernel]},
-            "values": {"mi300x": real[-1], "mgpusim": paired[index]},
+            "values": {device: real[-1], "mgpusim": paired[index]},
         }
         if state == "complete" and paired[index] is None:
             point["statuses"] = {
@@ -581,8 +594,8 @@ def case_points(series, case, result, *, non_scaling=()):
                 status["symbol"] = "↷"
             point["statuses"] = {"mgpusim": status}
         if real[-1] is None:
-            point.setdefault("statuses", {})["mi300x"] = {
-                "state": "unsupported", "reason": "No verified MI300X hardware median."
+            point.setdefault("statuses", {})[device] = {
+                "state": "unsupported", "reason": f"No verified {device.upper()} hardware median."
             }
         points.append(point)
     return points

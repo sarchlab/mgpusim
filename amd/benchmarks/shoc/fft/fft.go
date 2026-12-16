@@ -10,8 +10,8 @@ import (
 	"math"
 	"math/rand"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -74,20 +74,24 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func (b *Benchmark) loadProgram() {
-	if b.Arch != arch.CDNA3 {
+	if !b.Arch.IsCDNA() {
 		b.fftKernel = insts.LoadKernelCodeObjectFromBytes(gcn3HSACOBytes, "fft1D_512")
 	} else {
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
 		forward := "_Z13FFT512_deviceI15HIP_vector_typeIfLj2EEfEvPT_"
 		inverse := "_Z14IFFT512_deviceI15HIP_vector_typeIfLj2EEfEvPT_"
 		if b.Precision == "double" {
 			forward = "_Z13FFT512_deviceI15HIP_vector_typeIdLj2EEdEvPT_"
 			inverse = "_Z14IFFT512_deviceI15HIP_vector_typeIdLj2EEdEvPT_"
 		}
-		b.fftKernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, forward)
-		b.inverseKernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, inverse)
+		b.fftKernel = insts.LoadKernelCodeObjectFromBytes(program.Data, forward)
+		b.inverseKernel = insts.LoadKernelCodeObjectFromBytes(program.Data, inverse)
 	}
-	if b.fftKernel == nil || (b.Arch == arch.CDNA3 && b.inverseKernel == nil) {
+	if b.fftKernel == nil || (b.Arch.IsCDNA() && b.inverseKernel == nil) {
 		log.Panic("failed to load the FFT kernel")
 	}
 }
@@ -103,7 +107,7 @@ func (b *Benchmark) setup() {
 }
 
 func (b *Benchmark) initMem() {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		b.initNativeFFT()
 		return
 	}
@@ -187,7 +191,7 @@ func (b *Benchmark) launchNativeFFT() {
 }
 
 func (b *Benchmark) exec() {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		b.launchNativeFFT()
 	} else {
 		local := [3]uint16{64, 1, 1}
@@ -244,7 +248,7 @@ func (b *Benchmark) verifyRoundTrip() error {
 }
 
 func (b *Benchmark) verify() error {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		return b.verifyRoundTrip()
 	}
 	mismatch := false
@@ -299,7 +303,7 @@ func (b *Benchmark) readbackTarget(target int) any {
 	if target != 0 {
 		return nil
 	}
-	if b.Arch == arch.CDNA3 && b.Precision == "double" {
+	if b.Arch.IsCDNA() && b.Precision == "double" {
 		return b.DoubleResult
 	}
 	return b.Result

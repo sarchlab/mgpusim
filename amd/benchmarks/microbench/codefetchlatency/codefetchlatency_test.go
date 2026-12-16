@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
 )
 
@@ -76,17 +77,29 @@ func TestEveryBodySizeHasAKernel(t *testing.T) {
 	}
 }
 
+func TestGFX950BodySizes(t *testing.T) {
+	for _, size := range BodySizes {
+		b := &Benchmark{State: &State{Arch: arch.CDNA4, BodyOps: size}}
+		if err := b.loadProgram(); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.hsaco.Symbol.Name; !strings.HasPrefix(got, "_Z") || !strings.Contains(got, KernelName(size)+"Pfffi") {
+			t.Fatalf("unexpected gfx950 symbol %q for %d operations", got, size)
+		}
+	}
+}
+
 // A checkpoint from an executable with other kernels or limits must be
 // reported, leaving the benchmark as it was.
 func TestAnUnsupportedCheckpointIsReportedAndLeavesTheBenchmarkUnchanged(t *testing.T) {
-	saved := &Benchmark{State: &State{BodyOps: 100, Loops: 4}}
+	saved := &Benchmark{State: &State{Arch: arch.CDNA3, BodyOps: 100, Loops: 4}}
 	saved.Checkpoint = benchmarks.NewCheckpoint(saved.State, saved.bind)
 	var checkpoint bytes.Buffer
 	if err := saved.SaveCheckpoint(&checkpoint); err != nil {
 		t.Fatal(err)
 	}
 
-	b := &Benchmark{State: &State{BodyOps: 64, Loops: 8}}
+	b := &Benchmark{State: &State{Arch: arch.CDNA3, BodyOps: 64, Loops: 8}}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
 	if err := b.bind(); err != nil {
 		t.Fatal(err)
@@ -109,20 +122,23 @@ func TestAnUnsupportedCheckpointIsReportedAndLeavesTheBenchmarkUnchanged(t *test
 }
 
 func TestACheckpointRestoresTheKernelOfItsBodySize(t *testing.T) {
-	saved := &Benchmark{State: &State{BodyOps: 1024, Loops: 4}}
+	saved := &Benchmark{State: &State{Arch: arch.CDNA3, BodyOps: 1024, Loops: 4}}
 	saved.Checkpoint = benchmarks.NewCheckpoint(saved.State, saved.bind)
 	var checkpoint bytes.Buffer
 	if err := saved.SaveCheckpoint(&checkpoint); err != nil {
 		t.Fatal(err)
 	}
 
-	b := &Benchmark{State: &State{BodyOps: 64}}
+	b := &Benchmark{State: &State{Arch: arch.CDNA4, BodyOps: 64}}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
 	if err := b.LoadCheckpoint(&checkpoint); err != nil {
 		t.Fatal(err)
 	}
 	if b.BodyOps != 1024 || b.Loops != 4 || b.hsaco == nil {
 		t.Fatalf("expected the saved parameters and a kernel, got %d x %d", b.BodyOps, b.Loops)
+	}
+	if b.Arch != arch.CDNA3 || b.hsaco.Symbol.Name != "fetch_kernel_1024" {
+		t.Fatalf("expected the saved gfx942 kernel, got %v %q", b.Arch, b.hsaco.Symbol.Name)
 	}
 	if got := len(b.hsaco.Data); got != 8*1024+116 {
 		t.Fatalf("expected the 1024-operation kernel of 8308 bytes, got %d bytes", got)

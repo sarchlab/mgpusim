@@ -37,7 +37,7 @@ func (b *Builder) createInterDeviceNetwork() interDeviceNetwork {
 		return waferscale.NewNetwork(b.simulation, b.waferMesh, b.switchLatency)
 	}
 
-	if b.gpuType == "mi300x" {
+	if b.gpuType == "mi300x" || b.gpuType == "mi355x" {
 		return mi300x.NewNetwork(b.simulation, b.numGPUs, b.switchLatency, b.rootComplexLatency)
 	}
 

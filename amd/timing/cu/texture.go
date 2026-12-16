@@ -242,7 +242,7 @@ func (u *textureUnit) prepare() bool {
 		return false
 	}
 	w := u.cu.wave(s.Wave)
-	if w.Inst().FormatType == insts.FLAT && u.cu.comp.Resources.ALU.ArchName() == "CDNA3" &&
+	if w.Inst().FormatType == insts.FLAT && isCDNAALU(u.cu.comp.Resources.ALU.ArchName()) &&
 		w.Inst().Segment == 0 && flatTargetsLDS(w) {
 		if !u.cu.LDSUnit.CanAcceptWave() {
 			return false

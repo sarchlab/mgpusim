@@ -8,8 +8,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -52,6 +52,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := &Benchmark{State: &State{}, rt: rt}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
@@ -76,15 +79,16 @@ func encodeFloats(values ...float32) []byte {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.copy = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "copy_variables_kernel")
-	b.factor = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "compute_step_factor_kernel")
-	b.update = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "rk_update_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.copy = program.Load("copy_variables_kernel", "_Z21copy_variables_kerneliPKfPf")
+	b.factor = program.Load("compute_step_factor_kernel", "_ZN10cfd_device26compute_step_factor_kernelEiPfS0_S0_")
+	b.update = program.Load("rk_update_kernel", "_ZN10cfd_device16rk_update_kernelEiiPfS0_S0_S0_")
 	ff := farfield()
 	speed := float32(1.2)
 	y, z := encodeFloats(0, 1, 0), encodeFloats(0, 0, 1)
 	farMomentum := encodeFloats(float32(speed*ff[1])+1, 0, 0)
 	farEnergy := encodeFloats(speed*float32(ff[4]+1), 0, 0)
-	b.flux = insts.LoadGFX942KernelWithReadOnlyData(cdna3HSACOBytes, "compute_flux_kernel",
+	b.flux = program.LoadReadOnly("compute_flux_kernel", "_ZN10cfd_device19compute_flux_kernelEiPiPfS1_S1_",
 		insts.ReadOnlyConstant{Name: "_ZN10cfd_device11ff_variableE", Data: encodeFloats(ff[:]...)},
 		insts.ReadOnlyConstant{Name: "_ZN10cfd_device31ff_flux_contribution_momentum_xE", Data: farMomentum},
 		insts.ReadOnlyConstant{Name: "_ZN10cfd_device31ff_flux_contribution_momentum_yE", Data: y},
@@ -99,9 +103,6 @@ func (b *Benchmark) SelectGPU(gpus []int) { b.Gpus = gpus }
 func (b *Benchmark) SetUnifiedMemory()    { b.UseUnifiedMemory = true }
 
 func (b *Benchmark) setup() {
-	if b.Arch != arch.CDNA3 {
-		panic("Altis CFD requires CDNA3")
-	}
 	if b.N == 0 {
 		b.N = 256
 	}

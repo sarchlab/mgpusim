@@ -1,6 +1,6 @@
 // Package correlation implements the PolyBench Correlation benchmark, ported
 // from sarchlab/gpu_benchmarks (tier2/polybench_correlation) for the MGPUSim
-// MI300X (CDNA3 / gfx942) model.
+// MI300X and MI355X models.
 //
 // Given an N-by-N data matrix (M = N samples, N features) it computes the
 // N-by-N correlation matrix in four steps:
@@ -10,11 +10,8 @@
 //  3. normalize_kernel   - normalize each element by mean/stddev/sqrt(M)
 //  4. correlation_kernel - tiled matmul of normalized^T * normalized
 //
-// The kernel binary is compiled for gfx942 only (see native/), so the
-// benchmark must be run with `-arch cdna3` (the MI300X configuration).
-//
-// The 1D kernels use a constant block size and the tiled kernel a constant
-// TILE_SIZE, so the compiled kernels carry no hidden ABI arguments.
+// The first three kernels consume implicit launch dimensions. The tiled
+// correlation kernel takes explicit arguments only.
 package correlation
 
 import (
@@ -24,8 +21,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -35,7 +32,7 @@ const (
 	blockSize = 256 // must match BLOCK_SIZE in native/polybench_correlation.cpp
 )
 
-// MeanArgs encodes explicit kernel arguments and gfx942 launch geometry.
+// MeanArgs encodes explicit kernel arguments and CDNA launch geometry.
 type MeanArgs struct {
 	Data   gpuruntime.Ptr // offset 0
 	Mean   gpuruntime.Ptr // offset 8
@@ -44,7 +41,7 @@ type MeanArgs struct {
 	Launch benchmarks.GFX942LaunchDimensions
 }
 
-// StddevArgs: kernarg_segment_size = 32.
+// StddevArgs places the launch dimensions after 32 bytes of explicit arguments.
 type StddevArgs struct {
 	Data   gpuruntime.Ptr // offset 0
 	Mean   gpuruntime.Ptr // offset 8
@@ -54,7 +51,7 @@ type StddevArgs struct {
 	Launch benchmarks.GFX942LaunchDimensions
 }
 
-// NormalizeArgs: kernarg_segment_size = 32.
+// NormalizeArgs places the launch dimensions after 32 bytes of explicit arguments.
 type NormalizeArgs struct {
 	Data   gpuruntime.Ptr // offset 0
 	Mean   gpuruntime.Ptr // offset 8
@@ -87,6 +84,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new Correlation benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -100,14 +100,11 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.meanKernel = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "mean_kernel")
-	b.stddevKernel = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "stddev_kernel")
-	b.normalizeKernel = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "normalize_kernel")
-	b.correlationKernel = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "correlation_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.meanKernel = program.Load("mean_kernel", "_Z11mean_kernelPKfPfii")
+	b.stddevKernel = program.Load("stddev_kernel", "_Z13stddev_kernelPKfS0_Pfii")
+	b.normalizeKernel = program.Load("normalize_kernel", "_Z16normalize_kernelPfPKfS1_ii")
+	b.correlationKernel = program.Load("correlation_kernel", "_Z18correlation_kernelPKfPfii")
 
 	if b.meanKernel == nil || b.stddevKernel == nil ||
 		b.normalizeKernel == nil || b.correlationKernel == nil {
@@ -127,11 +124,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench correlation benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

@@ -1,15 +1,13 @@
 // Package jacobi2d implements the PolyBench Jacobi-2D stencil benchmark,
 // ported from sarchlab/gpu_benchmarks (tier2/polybench_jacobi2d) for the
-// MGPUSim MI300X (CDNA3 / gfx942) model.
+// MGPUSim MI300X and MI355X models.
 //
 // It runs TSTEPS iterations of the 2D Jacobi stencil on an NxN grid:
 //
 //	B[i][j] = (A[i-1][j] + A[i+1][j] + A[i][j-1] + A[i][j+1] + A[i][j]) * 0.2
 //
 // with a double buffer swapped between A and B every step. Only interior
-// points (i=1..N-2, j=1..N-2) are updated; boundaries remain 0. The kernel
-// binary is compiled for gfx942 only (see native/), so the benchmark must be
-// run with `-arch cdna3` (the MI300X configuration).
+// points (i=1..N-2, j=1..N-2) are updated; boundaries remain 0.
 package jacobi2d
 
 import (
@@ -18,8 +16,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -47,6 +45,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new Jacobi-2D benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -60,8 +61,9 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.stencil = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "jacobi2d_kernel")
-	b.copyBack = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "jacobi2d_copy_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.stencil = program.Load("jacobi2d_kernel", "_Z15jacobi2d_kernelPKfPfi")
+	b.copyBack = program.Load("jacobi2d_copy_kernel", "_Z20jacobi2d_copy_kernelPKfPfi")
 	if b.stencil == nil || b.copyBack == nil {
 		log.Panic("could not load the PolyBench Jacobi kernels")
 	}
@@ -79,11 +81,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench jacobi2d benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

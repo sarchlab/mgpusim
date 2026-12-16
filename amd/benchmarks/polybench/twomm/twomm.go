@@ -1,6 +1,5 @@
 // Package twomm implements the PolyBench 2MM benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/polybench_2mm) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/polybench_2mm) for the MGPUSim MI300X and MI355X models.
 //
 // 2MM computes two chained matrix multiplications:
 //
@@ -8,9 +7,7 @@
 //	D = tmp*C + beta*D
 //
 // for NxN square matrices. Both multiplications use the same shared-memory
-// tiled GEMM kernel (mm_kernel, TILE_SIZE = 16), launched twice. The kernel
-// binary is compiled for gfx942 only (see native/), so the benchmark must be
-// run with `-arch cdna3` (the MI300X configuration).
+// tiled GEMM kernel (mm_kernel, TILE_SIZE = 16), launched twice.
 package twomm
 
 import (
@@ -20,8 +17,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -33,7 +30,7 @@ const (
 	beta  float32 = 1.2
 )
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) mm_kernel.
+// KernelArgs defines the kernel arguments for the CDNA mm_kernel.
 //
 // The layout below is verified against the compiled kernel's AMDGPU
 // metadata (kernarg_segment_size = 36): three 8-byte global_buffer
@@ -62,6 +59,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new 2MM benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -75,8 +75,9 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.firstKernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "_Z9mm_kernelILb0EEvPKfS1_Pfiff")
-	b.secondKernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "_Z9mm_kernelILb1EEvPKfS1_Pfiff")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.firstKernel = insts.LoadKernelCodeObjectFromBytes(program.Data, "_Z9mm_kernelILb0EEvPKfS1_Pfiff")
+	b.secondKernel = insts.LoadKernelCodeObjectFromBytes(program.Data, "_Z9mm_kernelILb1EEvPKfS1_Pfiff")
 	if b.firstKernel == nil || b.secondKernel == nil {
 		log.Panic("could not load PolyBench 2MM kernels")
 	}
@@ -94,11 +95,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench 2mm benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

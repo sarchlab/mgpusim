@@ -13,18 +13,26 @@ import (
 func LoadGFX942KernelWithReadOnlyData(
 	data []byte, name string, constantsByName ...ReadOnlyConstant,
 ) *KernelCodeObject {
+	if elfAMDGPUMach(data) != efAMDGPUMachGFX942 {
+		log.Panic("expected a linked CDNA code object")
+	}
+	return LoadCDNAKernelWithReadOnlyData(data, name, constantsByName...)
+}
+
+// LoadCDNAKernelWithReadOnlyData preserves linked gfx942 or gfx950 constants.
+func LoadCDNAKernelWithReadOnlyData(data []byte, name string, constantsByName ...ReadOnlyConstant) *KernelCodeObject {
 	executable, err := elf.NewFile(bytes.NewReader(data))
 	if err != nil {
-		log.Panicf("open gfx942 code object: %v", err)
+		log.Panicf("open CDNA code object: %v", err)
 	}
 	defer executable.Close()
-	const gfx942Machine = 0x4c
+
 	if executable.Machine != elf.EM_AMDGPU || executable.Type != elf.ET_DYN ||
-		elfAMDGPUMach(data) != gfx942Machine {
-		log.Panic("expected a linked gfx942 code object")
+		!isCDNAMachine(elfAMDGPUMach(data)) {
+		log.Panic("expected a linked CDNA code object")
 	}
 	if executable.Section(".rela.dyn") != nil || executable.Section(".rel.dyn") != nil {
-		log.Panic("gfx942 kernel with read-only data requires a fully linked image")
+		log.Panic("CDNA kernel with read-only data requires a fully linked image")
 	}
 	code := loadKernelCodeObjectFromELF(executable, name, elfAMDGPUMach(data))
 	if code == nil || code.Symbol == nil {
@@ -36,14 +44,14 @@ func LoadGFX942KernelWithReadOnlyData(
 	}
 	constants, err := section.Data()
 	if err != nil {
-		log.Panicf("read gfx942 constants: %v", err)
+		log.Panicf("read CDNA constants: %v", err)
 	}
 	applyReadOnlyConstants(executable, section, constants, constantsByName)
 	entry := code.Symbol.Value
 	base := min(section.Addr, entry)
 	end := max(section.Addr+uint64(len(constants)), entry+uint64(len(code.Data)))
 	if end < base || end-base > uint64(len(data))*4 {
-		log.Panicf("invalid linked range for gfx942 kernel %q", name)
+		log.Panicf("invalid linked range for CDNA kernel %q", name)
 	}
 	image := make([]byte, end-base)
 	copy(image[section.Addr-base:], constants)
@@ -66,7 +74,7 @@ func applyReadOnlyConstants(file *elf.File, section *elf.Section, data []byte, p
 	}
 	symbols, err := file.Symbols()
 	if err != nil {
-		log.Panicf("read gfx942 data symbols: %v", err)
+		log.Panicf("read CDNA data symbols: %v", err)
 	}
 	for _, patch := range patches {
 		var target *elf.Symbol
@@ -80,7 +88,7 @@ func applyReadOnlyConstants(file *elf.File, section *elf.Section, data []byte, p
 		if target == nil || target.Value < section.Addr || uint64(len(patch.Data)) > target.Size ||
 			target.Value-section.Addr > uint64(len(data)) ||
 			uint64(len(patch.Data)) > uint64(len(data))-(target.Value-section.Addr) {
-			log.Panicf("invalid gfx942 read-only constant %q", patch.Name)
+			log.Panicf("invalid CDNA read-only constant %q", patch.Name)
 		}
 		copy(data[target.Value-section.Addr:], patch.Data)
 	}
