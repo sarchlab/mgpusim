@@ -1,5 +1,5 @@
 // Package sharedmembandwidth implements the GPU Benchmarks v1.1 dependent
-// 48 KiB LDS read/update/write workload for MI300X (gfx942).
+// 48 KiB LDS read/update/write workload for MI300X and MI355X.
 package sharedmembandwidth
 
 import (
@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -41,6 +41,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new shared-memory bandwidth benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -54,14 +57,13 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "smem_bw_no_conflict")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("smem_bw_no_conflict", "_Z19smem_bw_no_conflictPfi")
 	if b.hsaco == nil {
 		log.Panic("Failed to load smem_bw_no_conflict kernel binary")
 	}
 
-	b.conf = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "smem_bw_conflict")
+	b.conf = program.Load("smem_bw_conflict", "_Z16smem_bw_conflictPfi")
 	if b.conf == nil {
 		log.Panic("Failed to load smem_bw_conflict kernel binary")
 	}
@@ -79,11 +81,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) setup() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the shared_mem_bandwidth benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

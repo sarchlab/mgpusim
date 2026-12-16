@@ -1,4 +1,4 @@
-"""Plan, run and report release calibration against recorded MI300X dispatches."""
+"""Plan, run and report release calibration against recorded hardware dispatches."""
 
 import argparse
 import gzip
@@ -7,6 +7,7 @@ import json
 import math
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import time
@@ -99,7 +100,12 @@ BASELINE_SOURCES = {
        "mi300x-rocsparse.json.gz",
        "mi300x-rocprim.json.gz",
        "mi300x-tier4.json.gz",
-       "mi300x-tier5.json.gz"),
+       "mi300x-tier5.json.gz",
+       "mi300x-strided-page.json.gz",
+       "mi300x-atomic-operations.json.gz",
+       "mi300x-instruction-sequence.json.gz",
+       "mi300x-xcd-block-handoff.json.gz",
+       "mi300x-strided-tile.json.gz"),
 }
 
 
@@ -115,9 +121,7 @@ GROUPS = {
     "micro": {"name": "Micro benchmarks"},
     "full": {"name": "Full benchmarks", "headline": True},
 }
-COMMON = [
-    "-arch=cdna3",
-    "-gpu=mi300x",
+SHARED_FLAGS = [
     "-timing",
     "-kernel-only-tracing",
     "-verify",
@@ -125,6 +129,9 @@ COMMON = [
     "-report-kernel-dispatches",
     "-metric-file-name=timing",
 ]
+COMMON = ["-arch=cdna3", "-gpu=mi300x", *SHARED_FLAGS]
+MI355X_FLAGS = ["-arch=cdna4", "-gpu=mi355x", *SHARED_FLAGS]
+UNSPECIFIED = "(unspecified)"
 UNITS = {
     "loop_head_offset": "B",
     "array_bytes": "B",
@@ -138,6 +145,7 @@ UNITS = {
     "buffer_size_mb": "MiB",
     "cacheline_bytes": "B",
     "lane_stride_bytes": "B",
+    "row_stride_bytes": "B",
     "grid_spacing": "Å",
     "amb_temp": "°C",
 }
@@ -178,6 +186,16 @@ def read_reference(paths):
         if kinds.setdefault(bench, kind) != kind:
             raise ValueError(f"{bench} mixes kinds")
     return {"series": series}
+
+
+def pool_reference(key):
+    # Both hosted and lab workers derive their inputs from the same persisted key.
+    if not key.startswith("mgpusim-mi355x-"):
+        return read_reference(REFERENCES)
+    ref = read_reference([Path(__file__).parent.parent / "mi355x" / "reference.json.gz"])
+    for row in ref["series"]:
+        row["device"] = "mi355x"
+    return ref
 
 
 def matrix_rows(reference, benchmark):
@@ -273,29 +291,46 @@ def simulated_launches(path, *, recover=False):
         ).fetchall()
 
 
-def run_case(binary, case, directory, remaining):
+def interrupted_child(returncode):
+    return -returncode in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
+
+
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=(), lab=False, device="mi300x"):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
-            process = subprocess.run(
-                [str(binary), *COMMON, *case["args"]],
-                cwd=directory,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=remaining,
-                check=False,
-            )
+            flags = MI355X_FLAGS if device == "mi355x" else COMMON
+            command = [*prefix, str(binary), *flags, *case["args"]]
+            with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
+                                  stdout=log, stderr=subprocess.STDOUT) as process:
+                deadline = time.monotonic() + remaining
+                try:
+                    while True:
+                        if lost is not None and lost.is_set():
+                            raise InterruptedError("Lease lost during simulation")
+                        left = deadline-time.monotonic()
+                        try:
+                            process.wait(timeout=min(5, left) if lost is not None else left)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() >= deadline:
+                                raise
+                except BaseException:
+                    process.kill()
+                    raise
         except subprocess.TimeoutExpired:
             result = {
                 "status": "timeout",
                 "reason": "Series budget expired during this configuration.",
             }
-            if "-flush-kernel-dispatches" in case["args"]:
+            if recover_prefix and "-flush-kernel-dispatches" in case["args"]:
                 try:
                     result["launches"] = simulated_launches(directory / "timing.sqlite3", recover=True)
                 except sqlite3.Error:
                     result["launches"] = []
             return result
+        if lab and interrupted_child(process.returncode):
+            raise subprocess.CalledProcessError(process.returncode, command)
         try:
             launches = simulated_launches(directory / "timing.sqlite3")
         except sqlite3.Error:
@@ -372,18 +407,18 @@ def same_dispatch(hardware, simulated, demangled, *, benchmark=""):
     return matches and list(simulated[1:-1]) == hardware[1:-1]
 
 
-def run_key(tag, run_id):
-    key = f"mgpusim-mi300x-{tag}" if tag else f"mgpusim-mi300x-preview-{run_id}"
+def run_key(tag, run_id, device="mi300x"):
+    key = f"mgpusim-{device}-{tag}" if tag else f"mgpusim-{device}-preview-{run_id}"
     if not RUN_KEY.fullmatch(key):
         raise ValueError(f"Invalid calibration report run key {key!r}")
     return key
 
 
-def report_header(version, revision):
+def report_header(version, revision, device="mi300x"):
     return {
-        "title": f"MGPUSim {version} MI300X calibration",
+        "title": f"MGPUSim {version} {device.upper()} calibration",
         "description": f"Simulation commit {revision}. Each point records one dispatch: its "
-        "simulated time and its median MI300X timing. Benchmark charts sum the calls of "
+        f"simulated time and its median {device.upper()} timing. Benchmark charts sum the calls of "
         "each kernel at each scaling value.",
         "live": True,  # Required by the schema; the database derives it from the run state.
         "groups": GROUPS,
@@ -393,20 +428,23 @@ def report_header(version, revision):
 def benchmark_definitions(series_list):
     benchmarks = {}
     for series in series_list:
-        bench, axis, fixed = series["benchmark"], series["axis"], series["parameters"]
+        device = series.get("device", "mi300x")
+        bench, axis = series["benchmark"], series["axis"]
         # A case may add parameters of its own to those of its series.
-        varied = (key for case in series["cases"] for key in case.get("parameters", {}))
-        params = {
-            key: {"unit": UNITS.get(key, "")} for key in (axis, *fixed, *varied)
-        }
+        params = {axis: {"unit": UNITS.get(axis, "")}}
+        for row in (series, *series["cases"]):
+            fields = row.get("parameters", {})
+            if UNSPECIFIED in fields.values():
+                raise ValueError(f"{bench}: {UNSPECIFIED} is reserved for absent parameters")
+            params.update({key: {"unit": UNITS.get(key, "")} for key in fields})
         definition = benchmarks.setdefault(
             bench,
             {
                 "scaling_param": axis,
                 "params": params,
                 "values": {
-                    "mi300x": {
-                        "name": HARDWARE_VALUE_NAME,
+                    device: {
+                        "name": HARDWARE_VALUE_NAME if device == "mi300x" else "MI355X kernel time (median)",
                         "unit": "ns",
                         "role": "hardware_measurement",
                     },
@@ -504,9 +542,10 @@ def report_kernel_name(name):
     return raw[:134].decode(errors="ignore") + ".." + hashlib.sha256(raw).hexdigest()
 
 
-def case_points(series, case, result):
+def case_points(series, case, result, *, non_scaling=()):
     bench, fixed, state = series["benchmark"], series["parameters"], result["status"]
     group = report_group(series)
+    device = series.get("device", "mi300x")
     hardware = case["launches"]
     simulated = result.get("launches", [])
     # Some system demanglers cannot decode gfx942 BF16 template arguments.
@@ -523,6 +562,11 @@ def case_points(series, case, result):
     ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
     if ordered and any(value is None for value in paired):
         paired = [None] * len(hardware)
+    # Only report data uses the benchmark-wide union. An absent field
+    # (e.g. launch_sequence) must stay absent for dispatch matching above.
+    params = dict.fromkeys(non_scaling, UNSPECIFIED)
+    params.update(fixed)
+    params.update(case.get("parameters", {}))
     points = []
     # Each point is one dispatch: the k-th call of its kernel in this case.
     calls = {}
@@ -533,9 +577,9 @@ def case_points(series, case, result):
             "benchmark": bench,
             "group": group,
             "x": case["x"],
-            "non_scaling_params": {**fixed, **case.get("parameters", {})},
+            "non_scaling_params": params,
             "launch": {"kernel": report_kernel_name(kernel), "index": calls[kernel]},
-            "values": {"mi300x": real[-1], "mgpusim": paired[index]},
+            "values": {device: real[-1], "mgpusim": paired[index]},
         }
         if state == "complete" and paired[index] is None:
             point["statuses"] = {
@@ -550,8 +594,8 @@ def case_points(series, case, result):
                 status["symbol"] = "↷"
             point["statuses"] = {"mgpusim": status}
         if real[-1] is None:
-            point.setdefault("statuses", {})["mi300x"] = {
-                "state": "unsupported", "reason": "No verified MI300X hardware median."
+            point.setdefault("statuses", {})[device] = {
+                "state": "unsupported", "reason": f"No verified {device.upper()} hardware median."
             }
         points.append(point)
     return points
@@ -576,13 +620,15 @@ def report_case(series_id, case, result, points, log):
         print(log_tail(log), flush=True)
 
 
-def run_series(series_list, binary, output, key, budget=BUDGET_SECONDS, start=None):
+def run_series(series_list, binary, output, key, *, benchmarks, budget=BUDGET_SECONDS, start=None):
     """Run the cases of every series, given by ID, within one budget."""
     start = time.monotonic() if start is None else start
     deadline = start + budget
     write = partial(report_db.put_points, key, deadline=start + WRITE_DEADLINE_SECONDS)
     skipped = []
     for series_id, series in series_list.items():
+        definition = benchmarks[series["benchmark"]]
+        non_scaling = [key for key in definition["params"] if key != definition["scaling_param"]]
         directory = output / str(series_id)
         directory.mkdir(parents=True)
         for case in sorted(series["cases"], key=lambda case: case["x"]):
@@ -595,7 +641,7 @@ def run_series(series_list, binary, output, key, budget=BUDGET_SECONDS, start=No
                 }
             else:
                 result = run_case(binary.resolve(), case, case_directory, remaining)
-            points = case_points(series, case, result)
+            points = case_points(series, case, result, non_scaling=non_scaling)
             report_case(series_id, case, result, points, case_directory / "stdout.log")
             if remaining > 0:
                 shutil.rmtree(case_directory)
@@ -654,7 +700,7 @@ def sweep(reference, args):
         queued_progress(list(series_list.values())),
         deadline=start + WRITE_DEADLINE_SECONDS,
     )
-    run_series(series_list, args.binary, args.output, args.run_key, start=start)
+    run_series(series_list, args.binary, args.output, args.run_key, benchmarks=benchmarks, start=start)
 
 
 def finalize(reference, args):

@@ -74,3 +74,51 @@ func TestReadbackContinuation(t *testing.T) {
 		t.Fatalf("restored continuation: %+v", state)
 	}
 }
+
+func TestPageLayout(t *testing.T) {
+	p := Parameters{NumWaves: 4, LaneStrideBytes: 524288 + 128, WritesPerLane: 64,
+		WaveLayout: "private", CachePolicy: "T", Sweep: "page"}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.pitch() != 63*p.LaneStrideBytes+128 {
+		t.Fatal("unexpected page wave pitch")
+	}
+	if err := p.verifyWords(p.pitch()-4, []uint32{fillWord, 63, fillWord}); err != nil {
+		t.Fatal(err)
+	}
+	p.WaveLayout = "shared"
+	if p.Validate() == nil {
+		t.Fatal("accepted shared page sweep")
+	}
+}
+
+func TestTileReadback(t *testing.T) {
+	p := Defaults()
+	p.Sweep, p.TileWidth, p.RowStrideBytes, p.LaneOrder = "tile", 8, 448, "interleave"
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.size() != 3168 {
+		t.Fatal(p.size())
+	}
+	if err := p.verifyWords(0, []uint32{511, 2<<16 | 511}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.verifyWords(448, []uint32{1<<16 | 511}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.verifyWords(32, []uint32{0}); err == nil {
+		t.Fatal("padding modified")
+	}
+	p.NumWaves, p.WaveLayout, p.LaneOrder = 16, "private", "linear"
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.pitch() != 3200 || p.size() != 51168 {
+		t.Fatal(p.pitch(), p.size())
+	}
+	if err := p.verifyWords(3196, []uint32{fillWord, 511}); err != nil {
+		t.Fatal(err)
+	}
+}

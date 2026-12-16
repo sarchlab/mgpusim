@@ -15,7 +15,7 @@ var Dim = flag.Int("dim", 128, "The number of rows in the input matrix.")
 var Sparsity = flag.Float64("sparsity", 0.01,
 	"The ratio between non-zero elements to all the elelements in the matrix")
 
-var nnzPerRow = flag.Int("nnz-per-row", 0, "Nonzeros per row for the CDNA3 CSR kernel.")
+var nnzPerRow = flag.Int("nnz-per-row", 0, "Nonzeros per row for the CDNA CSR kernel.")
 
 func main() {
 	flag.Parse()

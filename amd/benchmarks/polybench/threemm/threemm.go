@@ -1,6 +1,5 @@
 // Package threemm implements the PolyBench 3MM benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/polybench_3mm) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/polybench_3mm) for the MGPUSim MI300X and MI355X models.
 //
 // It computes three chained matrix multiplications:
 //
@@ -9,9 +8,7 @@
 //	G = E * F  (NI×NJ · NJ×NL → NI×NL)
 //
 // Each thread computes one output element with a simple dot-product loop,
-// using a constant 16×16 block. The kernel binary is compiled for gfx942
-// only (see native/), so the benchmark must be run with `-arch cdna3`
-// (the MI300X configuration).
+// using a constant 16×16 block.
 package threemm
 
 import (
@@ -21,15 +18,15 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
 const blockSize = 16
 
-// KernelArgs encodes explicit kernel arguments and gfx942 launch geometry.
+// KernelArgs encodes explicit kernel arguments and CDNA launch geometry.
 type KernelArgs struct {
 	In0    gpuruntime.Ptr // offset 0  (A / C / E)
 	In1    gpuruntime.Ptr // offset 8  (B / D / F)
@@ -55,6 +52,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new 3MM benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -68,12 +68,10 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco1 = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "mm3_kernel1")
-	b.hsaco2 = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "mm3_kernel2")
-	b.hsaco3 = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "mm3_kernel3")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco1 = program.Load("mm3_kernel1", "_Z11mm3_kernel1PKfS0_Pfiii")
+	b.hsaco2 = program.Load("mm3_kernel2", "_Z11mm3_kernel2PKfS0_Pfiii")
+	b.hsaco3 = program.Load("mm3_kernel3", "_Z11mm3_kernel3PKfS0_Pfiii")
 	if b.hsaco1 == nil || b.hsaco2 == nil || b.hsaco3 == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -91,11 +89,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench 3mm benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

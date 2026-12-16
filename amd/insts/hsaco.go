@@ -587,13 +587,13 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	// Retain the SGPRs reserved for argument preloading. When starting at
 	// byte zero the compatibility prologue reads the arguments itself, but
 	// workgroup IDs still follow the reserved user registers.
-	if machID == efAMDGPUMachGFX942 && binary.LittleEndian.Uint16(data[58:60])&0x7f != 0 {
+	if isCDNAMachine(machID) && binary.LittleEndian.Uint16(data[58:60])&0x7f != 0 {
 		userSgpr = origUserSgpr
 	}
 	rsrc2 = (rsrc2 &^ (0x1F << 1)) | (userSgpr << 1)
 	// When gfx942 explicitly requests Z, preserve the packed system
 	// SGPR layout. Forcing Y inserts a register before Z for X/Z kernels.
-	if machID != efAMDGPUMachGFX942 || rsrc2&(1<<9) == 0 {
+	if !isCDNAMachine(machID) || rsrc2&(1<<9) == 0 {
 		rsrc2 |= (1 << 7) | (1 << 8)
 	}
 	// Set enable_vgpr_workitem_id to at least 1 (enable X and Y)
@@ -608,7 +608,7 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 func parseV5Resources(meta *KernelCodeObjectMeta, data []byte, machID uint32) {
 	// Keep legacy descriptor handling for other targets.
 	resources := data[40:]
-	if machID == efAMDGPUMachGFX942 {
+	if isCDNAMachine(machID) {
 		resources = data[44:]
 	}
 	meta.ComputePgmRsrc3 = binary.LittleEndian.Uint32(resources)
@@ -624,7 +624,7 @@ func parseV5Resources(meta *KernelCodeObjectMeta, data []byte, machID uint32) {
 	granulatedVgpr := extractBits(meta.ComputePgmRsrc1, 0, 5)
 	granulatedSgpr := extractBits(meta.ComputePgmRsrc1, 6, 9)
 	meta.WIVgprCount = uint16((granulatedVgpr + 1) * 4)
-	if machID == efAMDGPUMachGFX942 {
+	if isCDNAMachine(machID) {
 		meta.WIVgprCount *= 2
 	}
 	meta.WFSgprCount = uint16((granulatedSgpr + 1) * 8)

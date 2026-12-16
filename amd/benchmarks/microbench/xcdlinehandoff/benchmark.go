@@ -1,5 +1,5 @@
 // Package xcdlinehandoff measures two consecutive gfx942 dispatches while
-// varying how many work-groups write each 128-byte line read by the second.
+// varying writers per line or the rotation of whole blocks between dispatches.
 package xcdlinehandoff
 
 import (
@@ -28,18 +28,30 @@ const (
 type Parameters struct {
 	PayloadKiB, WritersPerLine int
 	ConsumerBuffer, ConsumerOp string
+	Pattern, ProducerOp        string
+	BytesPerWave, Rotation     int
 }
 
 func (p Parameters) Validate() error {
+	if p.ConsumerBuffer != "same" && p.ConsumerBuffer != "other" {
+		return fmt.Errorf("consumer-buffer must be same or other")
+	}
+	if p.Pattern == "block_handoff" {
+		return p.validateBlock()
+	}
+	if p.Pattern != "" && p.Pattern != "line_handoff" {
+		return fmt.Errorf("unsupported pattern %q", p.Pattern)
+	}
+	if p.Rotation != 0 || (p.BytesPerWave != 0 && p.BytesPerWave != 4096) ||
+		(p.ProducerOp != "" && p.ProducerOp != "write") {
+		return fmt.Errorf("block parameters require -pattern=block_handoff")
+	}
 	sizes := []int{512, 1024, 4096, 16384, 32768, 65536, 131072, 196608, 229376, 262144, 294912, 327680, 393216}
 	if !slices.Contains(sizes, p.PayloadKiB) {
 		return fmt.Errorf("unsupported payload-kib %d", p.PayloadKiB)
 	}
 	if p.WritersPerLine != 1 && p.WritersPerLine != 2 && p.WritersPerLine != 4 {
 		return fmt.Errorf("writers-per-line must be 1, 2, or 4")
-	}
-	if p.ConsumerBuffer != "same" && p.ConsumerBuffer != "other" {
-		return fmt.Errorf("consumer-buffer must be same or other")
 	}
 	if p.ConsumerOp != "" && p.ConsumerOp != "read" && p.ConsumerOp != "read_write" {
 		return fmt.Errorf("consumer-op must be read or read_write")
@@ -84,6 +96,11 @@ func (b *Benchmark) submit() error {
 	if b.Arch != arch.CDNA3 || len(b.GPUs) != 1 {
 		return fmt.Errorf("xcd_line_handoff requires one CDNA3 GPU")
 	}
+	b.runtime.SelectGPU(b.Context, b.GPUs[0])
+	b.Queue = b.runtime.CreateCommandQueue(b.Context)
+	if b.Pattern == "block_handoff" {
+		return b.submitBlock()
+	}
 	producer := insts.LoadKernelCodeObjectFromBytes(object, "xcd_line_producer")
 	consumerSymbol := "xcd_line_consumer"
 	if b.ConsumerOp == "read_write" {
@@ -93,8 +110,6 @@ func (b *Benchmark) submit() error {
 	if producer == nil || consumer == nil {
 		return fmt.Errorf("missing xcd_line_handoff kernel")
 	}
-	b.runtime.SelectGPU(b.Context, b.GPUs[0])
-	b.Queue = b.runtime.CreateCommandQueue(b.Context)
 	b.initializeBuffers()
 	grid, group := [3]uint32{threads, 1, 1}, [3]uint16{groupSize, 1, 1}
 	tiles := uint32(b.PayloadKiB / tileKiB)
@@ -137,6 +152,9 @@ func (b *Benchmark) initializeBuffers() {
 }
 
 func (b *Benchmark) verify() error {
+	if b.Pattern == "block_handoff" {
+		return b.verifyBlock()
+	}
 	data := make([]uint32, b.PayloadKiB*256)
 	if err := benchmarks.Read(b.runtime, b.PayloadReadback, data); err != nil {
 		return err
@@ -201,10 +219,10 @@ func (b *Benchmark) Step() error {
 			return nil
 		}
 		b.PayloadReadback = benchmarks.Download(b.runtime, b.Queue, b.Producer, b.PayloadKiB*1024)
-		if b.ConsumerOp == "read_write" {
+		if b.ConsumerOp == "read_write" || b.Pattern == "block_handoff" {
 			b.OtherReadback = benchmarks.Download(b.runtime, b.Queue, b.Other, b.PayloadKiB*1024)
 		}
-		b.ChecksumReadback = benchmarks.Download(b.runtime, b.Queue, b.Checksums, threads*4)
+		b.ChecksumReadback = benchmarks.Download(b.runtime, b.Queue, b.Checksums, b.laneCount()*4)
 		b.Phase++
 	case 2:
 		if err := b.verify(); err != nil {

@@ -1,0 +1,208 @@
+package cu
+
+import (
+	"encoding/binary"
+	"slices"
+	"testing"
+
+	"github.com/sarchlab/mgpusim/v5/amd/insts"
+)
+
+// gfx942 instructions used by the issue tests.
+const (
+	cmpMask    = uint32(0x7d8200c1) // v_cmp_lt_i32 vcc, -1, v0
+	firstLane  = uint32(0x7e100505) // v_readfirstlane_b32 s8, v5
+	branchMask = uint32(0xbf860001) // s_cbranch_vccz +1
+	branchExec = uint32(0xbf880001) // s_cbranch_execz +1
+	setExec    = uint32(0xbefe01c1) // s_mov_b64 exec, -1
+	shiftK     = uint32(0x24140082) // v_lshlrev_b32 v10, 2, v0
+	broadcast  = uint32(0x7e06020c) // v_mov_b32 v3, s12
+)
+
+func issueCode(words ...uint32) []byte {
+	var code []byte
+	for _, w := range words {
+		code = binary.LittleEndian.AppendUint32(code, w)
+	}
+	return binary.LittleEndian.AppendUint32(code, encEndPgm[0])
+}
+
+func TestScalarResultIssue(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming = IssueTimingSpec{ScalarResultCycles: 20, MaskBranchCycles: 24, ExecBranchCycles: 8}
+	for _, tc := range []struct {
+		name  string
+		words []uint32
+		delta uint64
+	}{
+		{"compare to unrelated SALU", []uint32{cmpMask, encSCount}, 20},
+		{"readfirstlane to unrelated SALU", []uint32{firstLane, encSCount}, 20},
+		{"readfirstlane to dependent SALU", []uint32{firstLane, 0x800c8108}, 20},
+		{"independent VALU", []uint32{cmpMask, encVAddU32[0]}, 4},
+		{"intervening vector issues", []uint32{cmpMask, encVAddU32[0], encVAddU32[0], encSCount}, 20},
+		{"explicit scalar pair", []uint32{0xd0c10008, 0x000200c1, branchMask}, 24},
+		{"implicit mask", []uint32{cmpMask, branchMask}, 24},
+		{"EXEC write", []uint32{setExec, branchExec}, 8},
+		{"ordinary SGPR write", []uint32{encSCount, branchExec}, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFetchHarness(t, spec, issueCode(tc.words...), 1)
+			h.runEventDriven(120)
+			checkIssueDelta(t, h, 0, 4*(len(tc.words)-1), tc.delta)
+		})
+	}
+}
+
+func checkIssueDelta(t *testing.T, h *fetchHarness, from, to int, want uint64) {
+	t.Helper()
+	a, b := h.issueCycles(0, h.base+uint64(from)), h.issueCycles(0, h.base+uint64(to))
+	if len(a) != 1 || len(b) != 1 || b[0]-a[0] != want {
+		t.Fatalf("issue at %d and %d: got %v and %v, want %d cycles apart", from, to, a, b, want)
+	}
+}
+
+func TestMaskBranchFallthroughAndRedirect(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.MaskFallthroughCycles = 28
+	// Fallthrough can use the rest of the block, even after a checkpoint.
+	code := append(sNopBytes(20), issueCode(branchExec, encSCount, encSCount, encSCount)...)
+	h := newFetchHarness(t, spec, code, 1)
+	h.checkpointAt = 46
+	h.retiredAt(200)
+	checkIssueDelta(t, h, 20, 24, 4)
+	checkIssueDelta(t, h, 20, 32, 28)
+	// EXEC is nonzero so EXECNZ takes its branch over the last dword.
+	code = append(sNopBytes(24), issueCode(0xbf890001, encSCount, encSCount)...)
+	h = newFetchHarness(t, spec, code, 1)
+	h.retiredAt(200)
+	checkIssueDelta(t, h, 24, 32, 20)
+}
+
+func TestIssueDeadlineCheckpoint(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.ScalarResultCycles = 28
+	h := newFetchHarness(t, spec, issueCode(firstLane, encSCount), 1)
+	h.checkpointAt = 30
+	h.retiredAt(200)
+	checkIssueDelta(t, h, 0, 4, 28)
+}
+
+func TestAsymmetricVALUSlots(t *testing.T) {
+	decode := func(word uint32) *insts.Inst {
+		i, err := gfx942Decoder().Decode(issueCode(word))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i
+	}
+	for _, tc := range []struct {
+		first, second uint32
+		canPair       bool
+	}{
+		{shiftK, encVAddU32K[0], true},
+		{encVAddU32K[0], shiftK, false},
+		{firstLane, broadcast, true},
+		{broadcast, firstLane, false},
+		{broadcast, cmpMask, true},
+		{encVAddU32[0], cmpMask, false},
+		{shiftK, shiftK, false},
+	} {
+		var turn valuTurn
+		if !turn.take(decode(tc.first), true) || turn.take(decode(tc.second), true) != tc.canPair {
+			t.Fatalf("unexpected outcome for %08x followed by %08x", tc.first, tc.second)
+		}
+		if !tc.canPair && !turn.take(decode(encVAddU32[0]), true) {
+			t.Fatal("rejecting a candidate consumed the second slot")
+		}
+		if turn.take(decode(encVAddU32[0]), true) {
+			t.Fatal("accepted a third VALU")
+		}
+	}
+}
+
+func TestWaitResumeOrder(t *testing.T) {
+	engine := newFakeEngine()
+	c := newTestComputeUnit("CU", engine)
+	c.comp.Spec.IssueTiming = IssueTimingSpec{ReadResumeCycles: 8, VectorResumePriorityCycles: 64}
+	pool := NewWavefrontPool(c, 0, 4)
+	for range 4 {
+		testAddWave(pool, newTestWave())
+	}
+	ids := slices.Clone(pool.ids())
+	period := c.comp.Spec.Freq.Period()
+	a := NewIssueArbiter(c)
+	for _, index := range []int{1, 3} {
+		w := c.wave(ids[index])
+		w.state().Issue.VectorReady = 8 * period
+		c.resumeAfterWait(w, insts.NewInst())
+		if !c.issueDelayed(w, insts.NewInst()) {
+			t.Fatal("resumed too early")
+		}
+	}
+	engine.now = 8 * period
+	if c.issueDelayed(c.wave(ids[1]), insts.NewInst()) {
+		t.Fatal("resumed too late")
+	}
+	if !slices.Equal(a.issueOrder(pool), []waveHandle{ids[1], ids[3], ids[0], ids[2]}) {
+		t.Fatal("unstable wake priority")
+	}
+	engine.now = 72 * period
+	if !slices.Equal(pool.ids(), ids) || !slices.Equal(a.issueOrder(pool), ids) {
+		t.Fatal("changed pool or leaked priority")
+	}
+}
+
+func TestWaitInterlockStartsAtRelease(t *testing.T) {
+	engine := newFakeEngine()
+	c := newTestComputeUnit("CU", engine)
+	c.comp.Spec.IssueTiming = IssueTimingSpec{ReadResumeCycles: 8, VectorResumePriorityCycles: 64}
+	w := newTestWave()
+	startTestWave(c, w)
+	period := c.comp.Spec.Freq.Period()
+	s := NewScheduler(c, nil, nil)
+	i := testInst(testIDs.NewID(), insts.NewInst())
+	w.setTestInst(i)
+	startTestInst(c, i.ID)
+	w.execution().OutstandingVectorMemAccess = 1
+	if progress, _ := s.evalSWaitCnt(w); progress {
+		t.Fatal("released an outstanding read")
+	}
+	w.execution().OutstandingVectorMemAccess = 0
+	c.comp.Spec.Texture.ReadNoticeAfterHandoff = 20
+	u := &textureUnit{cu: c}
+	u.publishReadCompletion(textureBatch{Wave: w.handle, ReadDepth: 1})
+	if progress, _ := s.evalSWaitCnt(w); progress {
+		t.Fatal("released before read notice")
+	}
+	engine.now = 20 * period
+	if _, ok := s.evalSWaitCnt(w); !ok {
+		t.Fatal("did not release at read notice")
+	}
+	if st := w.state().Issue; st.Resume != 28*period || st.PriorityUntil != 92*period {
+		t.Fatalf("unexpected wait state %+v", st)
+	}
+	engine.now = 100 * period
+	if _, ok := s.evalSWaitCnt(w); !ok || c.issueDelayed(w, insts.NewInst()) {
+		t.Fatal("unstalled wait added latency")
+	}
+}
+
+func TestInvalidIssueTiming(t *testing.T) {
+	for _, bad := range []IssueTimingSpec{
+		{ScalarResultCycles: -1}, {MaskBranchCycles: -1}, {ExecBranchCycles: -1},
+		{ReadResumeCycles: -1}, {VectorResumePriorityCycles: -1},
+		{VectorResumePriorityCycles: 64}, {MaskFallthroughCycles: 4}, {AsymmetricVALU: true},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("accepted invalid timing %+v", bad)
+				}
+			}()
+			spec := DefaultSpec()
+			spec.IssueTiming = bad
+			builder := MakeBuilder().WithSpec(spec)
+			builder.mustHaveValidSpec()
+		}()
+	}
+}

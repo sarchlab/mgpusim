@@ -9,6 +9,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
+func isCDNAALU(name string) bool { return name == "CDNA3" || name == "CDNA4" }
+
 // DefaultSpec returns a copy of the default compute-unit configuration.
 // Callers obtain it, tweak the fields they care about, and pass it to
 // WithSpec.
@@ -83,6 +85,10 @@ func (b Builder) Build(name string) *Comp {
 	b.fillResourceDefaults()
 	if d, ok := b.resources.Decoder.(*insts.Disassembler); ok {
 		b.spec.IsCDNA3 = d.IsCDNA3
+		b.spec.IsCDNA4 = d.IsCDNA4
+		if d.IsCDNA4 {
+			b.spec.LDSBytes = 160 * 1024
+		}
 	}
 
 	comp := modeling.MakeBuilder[*Comp](b.spec).WithSimulation(b.registrar).WithResources(b.resources).Build(name)
@@ -104,6 +110,7 @@ func (b *Builder) mustHaveValidSpec() {
 		panic("cu: SCCToBranchCycles must be non-negative")
 	}
 	b.validateBlockFetch()
+	b.spec.IssueTiming.validate(b.spec.IssueRotation, b.spec.InstBlockByteSize)
 }
 
 func (b *Builder) validateBlockFetch() {
@@ -211,7 +218,7 @@ func (b *Builder) equipLDSUnit(cu *ComputeUnit) {
 	cu.LDSDecoder = ldsDecoder
 
 	cu.LDSUnit = NewLDSUnit(cu, b.resources.ALU)
-	if b.spec.IsCDNA3 {
+	if b.spec.IsCDNA3 || b.spec.IsCDNA4 {
 		cu.LDSUnit = &cdna3LDSUnit{cu: cu, alu: b.resources.ALU}
 	}
 
@@ -239,7 +246,7 @@ func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 	} else {
 		unit := NewVectorMemoryUnit(cu, coalescer)
 		unit.maxCoalescingPenalty = b.spec.MaxCoalescingPenalty
-		unit.sharedAperture = b.resources.ALU.ArchName() == "CDNA3"
+		unit.sharedAperture = isCDNAALU(b.resources.ALU.ArchName())
 		cu.VectorMemUnit = unit
 	}
 

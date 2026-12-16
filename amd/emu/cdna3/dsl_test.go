@@ -3,6 +3,7 @@ package cdna3
 import (
 	"encoding/binary"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -143,4 +144,49 @@ func TestDSAccumulatorPairAndByte(t *testing.T) {
 	if w.VRegValue(0, first) != 0x34 || w.VRegValue(0, 0) != 0 {
 		t.Fatal("DS byte must target accumulator")
 	}
+}
+
+func TestGlobalAtomicMinAndCompareSwap(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(5) // two lanes collide on the same word
+	mem := make(primitiveStorage, 4)
+	binary.LittleEndian.PutUint32(mem, 0xfffffffe)
+	w.alu = NewALU(mem)
+	data := insts.NewVRegOperand(4, 4, 1)
+	w.WriteOperand(data, 0, 10)
+	w.WriteOperand(data, 2, 20)
+	w.run(t, 0xdd158000, 0x007f0402)
+	if got := binary.LittleEndian.Uint32(mem); got != 10 || w.VRegValue(0, 0) != 0xfffffffe ||
+		w.VRegValue(2, 0) != 10 || w.VRegValue(1, 0) != 0 {
+		t.Fatal("unsigned min did not return the prior values to active lanes")
+	}
+	for _, lane := range []int{0, 2} {
+		w.WriteOperand(insts.NewVRegOperand(4, 4, 2), lane, (10<<32)|42)
+	}
+	w.run(t, 0xdd058000, 0x007f0402)
+	if binary.LittleEndian.Uint32(mem) != 42 || w.VRegValue(0, 0) != 10 || w.VRegValue(2, 0) != 42 {
+		t.Fatal("compare-swap match or mismatch")
+	}
+	w.SetEXEC(1)
+	w.run(t, 0xdd048000, 0x007f0402)
+	if w.Inst().Dst != nil || w.VRegValue(0, 0) != 10 || binary.LittleEndian.Uint32(mem) != 42 {
+		t.Fatal("non-returning mismatched compare-swap")
+	}
+}
+
+func TestSC1AtomicFailsBeforeWriteback(t *testing.T) {
+	w := newMatrixWave()
+	w.SetEXEC(1)
+	mem := make(primitiveStorage, 4)
+	w.alu = NewALU(mem)
+	w.WriteOperand(insts.NewVRegOperand(2, 2, 1), 0, f32bits(3))
+	w.WriteOperand(insts.NewVRegOperand(3, 3, 1), 0, 99)
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "unsupported system-scope GLOBAL atomic (SC1)") ||
+			binary.LittleEndian.Uint32(mem) != 0 || w.VRegValue(0, 3) != 99 {
+			t.Fatalf("diagnostic %q, memory %x, previous value %d", msg, mem, w.VRegValue(0, 3))
+		}
+	}()
+	w.run(t, 0xdf358000, 0x037f0200)
 }

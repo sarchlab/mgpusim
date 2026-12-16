@@ -17,6 +17,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 type pteTraffic struct {
@@ -149,6 +150,8 @@ func componentPageBits(c any) (uint64, bool) {
 	switch c := c.(type) {
 	case *pagetablemmu.Comp:
 		return uint64(c.Spec.Log2PageSize), true
+	case *vectortlb.Comp:
+		return c.Spec.Log2PageSize, true
 	case *tlb.Comp:
 		return c.Spec.Log2PageSize, true
 	case *vectorat.Comp:

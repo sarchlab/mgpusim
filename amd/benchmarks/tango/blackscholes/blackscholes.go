@@ -1,12 +1,10 @@
 // Package blackscholes implements the Tango Black-Scholes benchmark, ported
 // from sarchlab/gpu_benchmarks (tier2/tango_blackscholes) for the MGPUSim
-// MI300X (CDNA3 / gfx942) model.
+// MI300X and MI355X models.
 //
 // Each work-item prices one European option (call + put) using the
 // Black-Scholes closed-form formula with a polynomial approximation of the
-// cumulative normal distribution (Abramowitz & Stegun 26.2.17). The kernel
-// binary is compiled for gfx942 only (see native/), so the benchmark must be
-// run with `-arch cdna3` (the MI300X configuration).
+// cumulative normal distribution (Abramowitz & Stegun 26.2.17).
 package blackscholes
 
 import (
@@ -16,22 +14,20 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-// blockSize is the work-group size baked into the kernel (BLOCK_SIZE in
-// native/tango_blackscholes.cpp). Using a compile-time constant lets the
-// compiler emit no hidden ABI arguments.
+// blockSize matches the HIP launch configuration.
 const blockSize = 256
 
 // riskFreeRate is the constant risk-free interest rate (matches the HIP host).
 const riskFreeRate float32 = 0.02
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) kernel.
-// Explicit arguments are followed by the gfx942 launch geometry.
+// KernelArgs defines the kernel arguments for the CDNA kernel.
+// Explicit arguments are followed by the CDNA launch geometry.
 type KernelArgs struct {
 	S         gpuruntime.Ptr // offset 0
 	K         gpuruntime.Ptr // offset 8
@@ -58,6 +54,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new Black-Scholes benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -71,8 +70,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "blackscholes_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("blackscholes_kernel", "_Z19blackscholes_kernelPKfS0_S0_S0_fPfS1_i")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -90,11 +89,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the tango blackscholes benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

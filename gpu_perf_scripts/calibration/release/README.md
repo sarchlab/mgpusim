@@ -1,23 +1,190 @@
 # Release calibration
 
-The **MI300X Release Calibration** workflow runs on stable MGPUSim releases at
+The **AMD Release Calibration** workflow runs on stable MGPUSim releases at
 the commit referenced by the release tag. Run it manually for a preview; the
 optional benchmark parameter limits a manual run to one benchmark.
 
-The `plan` job opens a run in the hosted calibration report and declares every
-selected benchmark and the run's total number of points (one per hardware
-launch), so the report counts points not yet written as queued. It also divides
-the fixed-parameter series into jobs. Short series can share a job, and
-long sweeps can run in two independent jobs. Each job runs on one
-standard Linux GitHub-hosted runner, with at most 40 jobs at once. A job runs
-its series in order, each with increasing scaling values, within a shared
-5.5-hour simulation budget. When the budget expires, the active simulation is
-terminated and the remaining cases of all its series are recorded as unstarted.
-Each job writes the points of every simulated case to the report as soon as the
-case ends, so results appear while the workflow runs. The unstarted cases are
-written together in groups of points. The `finalize` job marks the run
-`completed` when every job succeeded, or `failed` otherwise. It leaves the
-declared progress unchanged, because the report counts the stored points.
+Stable releases plan MI300X and MI355X independently. Manual runs default
+to MI300X and accept `mi355x` or `both` as the device choice. Each device
+has its own pool, worker matrices, deadline and finalization. Both share the
+same logical run (tag or preview ID) in the mgpusim project. A lab worker
+uses the physical run key to load the right manifest and architecture.
+The historical schema name `mi300x` remains unchanged. No additional
+queue schema is needed. The report must provide the device-aware writer
+from migrations 0007 and 0008 before planning new runs.
+
+### Deployment and scheduling
+
+Before enabling this workflow, the calibration-report database owner must apply
+[`pool.sql`](pool.sql) once after calibration-report migration 0008. It creates
+the `mi300x` schema and grants the existing trusted `cr_ingest` role read,
+insert and update access only to the new queue tables. Report access still
+uses the existing ingest functions. Use the same `CALIBRATION_REPORT_DSN`
+secret. The workflow never performs DDL. Deleting a report cascades to its
+queue and runtime history. To retire this feature, switch the workflow back
+before removing the queue schema, after all workers have stopped.
+
+The plan opens the report, declares its total hardware dispatch count and
+inserts one task per configuration in one PostgreSQL transaction. A replay
+must match the revision, ordered manifest and round count. The manual
+`rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
+releases use eight rounds. The hosted deadline is six hours per round
+from planning, including scheduling delays. A late runner shares that
+deadline. Cleanup and reporting may extend beyond it.
+
+Each round starts at most 40 standard Linux runners and at most one per
+eligible series. Only slot numbers travel through the Actions matrix. A
+round ends with a small gate job that releases expired claims and sizes
+the next matrix. Empty matrices skip all remaining rounds. Workers exit
+when only leased or blocked work remains. Workers holding leases can keep
+taking successors immediately, without waiting for other series.
+
+`pool_plan.py` uses one source series and its ascending x order, with stable
+ties for case-specific fields such as layout and ops_per_iter. Old
+`dedicated_job` and large-case splits apply only to the legacy local
+`workflow.py` commands. Among eligible tasks the queue prefers a minimum per
+benchmark, then other series minima and then increasing depth. Deferred
+work gets first access to a fresh budget within its priority. Previous
+successful pool runs supply mean simulator wall times for matching
+benchmark, sample, arguments and x. The v5.6.5 FAST_SAMPLES list supplies
+a conservative 900-second fallback. Shorter estimates precede unknown
+costs. Every eighth pick per worker, staggered by slot, prefers the oldest
+eligible work. Each worker builds a sample once on demand and caches pinned
+fixtures in its own temporary directory.
+
+### Ownership, timeouts and progress
+
+Claims use row locks with SKIP LOCKED, a unique token and a fifteen-minute
+lease renewed every minute. The worker runs one simulator process per
+configuration, including every launch. A live token gates the transaction
+that writes all points, records the result, releases the successor and
+marks dominated tasks. Replays cannot write twice. A dead worker can lose
+its claim up to three times per task before the series stalls and the
+summary marks it exhausted. A lost heartbeat signals the worker to stop
+the simulator. The lease remains a strict fence even if no new owner has
+claimed the case. A longer outage than the lease can waste in-flight work.
+Hosted build or fixture errors return claims for recovery and exclude the affected
+sample on this runner. Other samples can continue. Matrix jobs tolerate
+individual runner failures so the gate can size the next round. The final
+queue summary determines success. Gate jobs allow 45 minutes for setup
+and the 30-minute database retry window.
+
+The six-hour GitHub job clock starts before checkout. Five minutes are
+reserved for upload and cleanup. A fresh claim with at least 340 minutes
+remaining after that reservation preserves at least 320 minutes for the
+simulation. If setup alone runs out of time on a short tail, return the
+configuration for fresh setup. Setup errors never imply simulation timeout.
+
+After **one** hosted simulator timeout, even on a short tail, discard the
+partial result and route the same configuration to the lab only. It does
+not consume a crash attempt or advance the series. Lab workers prefer these
+tasks and can also claim ordinary work. Only a lab simulation timeout
+reports a failed case, discards the prefix and prunes unstarted work.
+Within a series this
+covers strictly larger scaling values with other parameters fixed. For
+benchmarks listed in `pool_plan.MORE_AXES`, the scaling axis and explicitly
+named work dimensions may grow together across series. Each must be at
+least as large and one strictly larger. For example, instruction_cost uses
+iterations, ops_per_iter and num_blocks. Instruction, dependency and
+threads_per_block must match. Strides and cache policies stay fixed. This
+is a workload heuristic, not a runtime guarantee. Leased, previously
+attempted and completed cases remain untouched. A pruned task has no
+simulation. Its report upload uses `unsupported` with ↷ and a reason
+identifying the timeout source. Pending skip uploads, unmeasured queued
+cases and exhausted claims are counted separately in the Actions summary.
+
+The last hosted job summarizes the pool. The gate only reclaims expired
+leases. A hosted setup error explicitly releases its own claim and consumes
+one attempt. If every pending series has a live lease or needs lab time,
+the next matrix may be empty. A lab worker can pick up expired work later.
+If any configurations are ready or leased, the pool stays
+open beyond the GitHub deadline. Lab workers can continue to claim and
+upload without a GitHub runner. An idle report can appear finished after
+24 hours without writes and resume when new results arrive. The last
+summary on a drained queue closes it. If only exhausted tasks and blocked
+successors remain, the summary closes the pool as failed. Hosted CI fails
+on exhaustion but may succeed while lab work is pending. Check the summary
+for outstanding counts.
+
+### Linux lab worker
+
+For a database already using the previous pool schema, apply
+[`pool_lab.sql`](pool_lab.sql) as the database owner **before upgrading
+workers or releasing**. This additive migration can run twice. Fresh
+installations only need `pool.sql`. Do not mix old and new worker code
+within a run. Older workflows do not honor lab leases or timeout routing.
+
+Start one worker per Linux machine under a trusted account. Use a clean,
+dedicated checkout at the exact SHA recorded in the pool. Keep that checkout
+fixed until the worker exits. Use a virtual environment outside the checkout
+with Python 3.12, `psycopg[binary]==3.2.13` and `zstandard==0.23.0`, Go from go.mod, and the
+fixture tools used in Actions (including bash, jq, tar, curl and git). Set
+`CALIBRATION_REPORT_DSN` privately in the environment. Do not pass it on the
+command line. Start in the repository root after the plan has been created.
+
+```bash
+systemd-run --user --scope --unit=mgpusim-lab --property=Delegate=yes \
+  python gpu_perf_scripts/calibration/release/pool.py lab-worker \
+  --run-key "$RUN_KEY" --max-concurrency 6 --timeout-hours 24 \
+  --memory-high-gib 18 --memory-max-gib 20 --memory-swap-max-gib 2 \
+  --memory-reserve-gib 3 --poll-seconds 2
+```
+
+All values shown are defaults except concurrency (default 1) and the run
+key (required via flag or `RUN_KEY`). Each slot has its own build and
+fixture cache. Set `TMPDIR` to a writable disk-backed scratch directory
+with space for all slots, especially for Tier 5 weights. A tmpfs-backed
+`/tmp` may charge these files against the memory budget.
+
+All slots share one cgroup v2 budget covering builds,
+fixture commands and simulations. The controller and its heartbeat threads
+live in a separate sibling cgroup. A slot OOM during simulation records a
+failure without pruning. An OOM during a build or fixture setup counts as
+an infrastructure error, consumes an attempt and drains that host.
+A scope without delegated memory control fails
+before claiming. Only on unsupported hosts, explicitly passing
+`--allow-unprotected` bypasses cgroup setup and removes this hard limit.
+
+Preinstall zstandard in the active environment for hipBLASLt. Lab slots do
+not run concurrent pip installs into the worker environment. The worker
+runs at normal priority. Every poll can start one more slot if
+host available memory exceeds the reserve, aggregate usage is below the
+soft limit and one-minute load is below the CPU affinity count. No-claim
+polls back off exponentially to 120 seconds (or the configured interval
+if larger). Every configuration has a separate wall budget including
+setup. Keep the timeout consistent across lab machines. Slow setup or
+memory throttling reduces simulation time and a lab simulation timeout
+prunes larger cases for the entire pool, including other workers.
+
+For a graceful drain use the printed `kill -TERM <controller-pid>` command.
+The controller stops admissions and waits for active slots. Child commands
+start in separate sessions to protect them from terminal Ctrl-C. Stopping
+the entire scope also signals children. If the controller survives to see
+a child interrupted by SIGINT, SIGTERM, SIGHUP or non-OOM SIGKILL, it
+stops admissions and refunds that claim without publishing a result. If
+the controller is killed first, lease expiry handles recovery.
+A lab setup or infrastructure error consumes one attempt, stops admissions
+before releasing that claim, drains other slots and exits nonzero. Correct
+the host issue before restarting. Lease loss alone stops only that case.
+Keep the session open or use a persistent service. Tune concurrency and
+memory budgets per machine, allowing space for the OS and other users.
+
+The PR workflow `mi300x_pool_test.yml` runs the release tests on a disposable
+PostgreSQL 17 service with pinned upstream migrations. It includes an
+offline two-round AITER fixture failure and recovery, a local Tier 5 sparse
+checkout and cache, and checks on the eight-round workflow structure.
+This does not exercise the hosted release chain or real model downloads.
+Smoke-test a small preview before publishing the first pooled release.
+Fixture preparation receives no DSN in its child environment. The pinned
+helper and packages still run as the worker account, so review pin changes
+as trusted code. Keep the legacy local scheduler for rollback through
+the first successful pooled release.
+
+For local testing use a disposable PostgreSQL database with migrations
+0001–0006 and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
+`CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install psycopg and PyYAML
+as in the PR workflow, and run `python -m unittest discover` here. Database tests write
+only to the configured test database.
 
 The workflow keeps no artifacts. For a case that is not complete, the job log
 shows the series ID, scaling value, status, full reason and the end of the
@@ -42,31 +209,22 @@ IDs. Case IDs, series order, dispatch symbols and hardware timings are preserved
 Results are at
 `https://sarchlab-calibration-report.netlify.app/?run=<run key>`; the `plan`
 job links the run from its summary. A release uses the run key
-`mgpusim-mi300x-<tag>` and a manual run uses
-`mgpusim-mi300x-preview-<workflow run ID>`. A run key must match
+`mgpusim-<device>-<tag>` and a manual run uses
+`mgpusim-<device>-preview-<workflow run ID>`. A run key must match
 `^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$`, so a release tag containing other
 characters fails the `plan` job.
 
-**Re-run failed jobs** reruns the failed jobs and `finalize`. A re-run job
-reopens a `failed` run, runs all its series again and overwrites their points.
-A `completed` run cannot be changed. When the workflow is cancelled after
-`plan` succeeded, it attempts to run `finalize`, which marks the run `failed`
-and keeps the points already written; re-running the cancelled jobs reopens
-it. GitHub does not guarantee that `finalize` runs after a cancellation; if it
-does not, the run stays `running` and appears stale.
-
-The workflow needs the `CALIBRATION_REPORT_DSN` secret, a PostgreSQL connection
-string for the report database's `cr_ingest` role. Every database call uses a
-new connection and is retried for about 30 minutes when the connection fails
-or the statement times out. In a calibration job, no write attempt starts
-more than 345 minutes after the series start to run, which follows checkout,
-setup and the build. The cutoff is meant to leave headroom for setup within the
-360-minute job timeout, but does not guarantee it. `report_db.py` contains the
-writer.
-
 ## Reference data
 
-The release report uses one hardware baseline, **MI300X v1.2 kernel time
+Each MI355X run uses [the MI355X reference](../mi355x/README.md) and
+`-arch=cdna4 -gpu=mi355x`. The hardware value under `mi355x` is the raw
+per-dispatch median in ns. Interpolated clock estimates are for diagnostics
+only. All 3,056 configurations are scheduled, subject to the normal worker
+timeouts, verification and pruning rules. Select `both` and `empty_kernel`
+for a small cross-device preview. Only matching workloads contribute to
+the cross-device chart.
+
+The MI300X report uses **MI300X v1.2 kernel time
 (median)**, under the stable `mi300x` key for every benchmark. This includes
 `code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
 `strided_access`.
@@ -138,8 +296,8 @@ python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.j
 
 ### Empty kernel dispatch sweep
 
-The release runs one job per block size at 32 threads and every multiple of 64
-through 1024. Each job sweeps the same 11 grid sizes (1 through 2,097,152
+The release runs one series per block size at 32 threads and every multiple of 64
+through 1024. Each series sweeps the same 11 grid sizes (1 through 2,097,152
 workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
 `mi300x-empty-kernel.json.gz` adds the other 13 sizes. Its per-case samples
 are seven independent ROCprofiler dispatch durations in nanoseconds, collected
@@ -289,12 +447,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 60,336 configurations and 926,090 dispatch
-points across 1,276 jobs in five matrices.
+The default v1.2 plan covers 64,769 configurations and 932,107 dispatch
+points across 14,151 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 32 | 12,625 | 53,132 | 57,180 |
+| Micro | 34 | 13,608 | 57,565 | 63,197 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -306,22 +464,20 @@ Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
 [AITER RMSNorm](../../../amd/benchmarks/aiter/rmsnorm/README.md),
 [other AITER workloads](../../../amd/benchmarks/aiter/README.md),
 [Tier 4 DSL](../../../amd/benchmarks/tier4/README.md) and
-[Tier 5 inference](../../../amd/benchmarks/tier5/README.md) series
-has one 5.5-hour job. Only these jobs fetch the corresponding pinned gfx942 code objects.
+[Tier 5 inference](../../../amd/benchmarks/tier5/README.md) sample
+fetches its pinned gfx942 code objects on first use per worker.
 Dispatch matching uses the complete kernel name and launch geometry. For
 the report's 200-byte kernel field, names above that limit use a UTF-8
 prefix of up to 134 bytes, two dots and the SHA-256 digest of the full name.
 
 The Tier 5 reference contributes 168 TinyStories cases and 96 SmolLM2 cases
-to Full, with 408,812 measured dispatches. Its 96 dedicated jobs vary model
+to Full, with 408,812 measured dispatches. Its 96 series vary model
 size at fixed precision, batch and prompt length. CI downloads the pinned
-v2 archive of plans, gfx942 objects and expected outputs. Each job prepares
+v2 archive of plans, gfx942 objects and expected outputs. Each task prepares
 only its selected inputs from upstream checkpoints using the pinned GPU
 Benchmarks helper in a separate Python virtual environment. Dispatches are
 paired in launch order because adjacent profiler start timestamps can be
-inverted. A timed-out inference case keeps the timings of its matching
-prefix and marks every point as timed out. Unfinished dispatches have null
-simulator values.
+inverted. A full timeout marks every dispatch failed and leaves simulator values null.
 
 The main tiered collection and the original loop-kernel
 collection derive the kind from each plan case (tier 1 for micro, tier 2 for
@@ -331,24 +487,32 @@ preview declares both groups. For a Tier 1 preview, select Micro benchmarks
 to see its summary.
 
 The workflow concatenates the sources of the selected baseline in
-`REFERENCES` order. Series IDs are their positions in that list. The release
-uses at most 256 jobs per matrix and a shared limit of 40 parallel jobs.
+`REFERENCES` order. Series IDs are their positions in that list.
 
-- Only series using the same sample share a job and its build. Series marked
-  `dedicated_job` are never pooled.
-- `FAST_SAMPLES` lists samples whose v5.6.5 jobs all succeeded in under
-  15 minutes each. For each such sample the planner groups all selected
-  non-dedicated series in order, with up to 64 series per job. If any of
-  those series has more than four cases, the limit drops to 16 for every
-  job in that pool. Other samples retain round-robin batching for series
-  of up to four cases, with at most 64 series per job.
-- For long sweeps that exhausted their budget in v5.6.5 or v5.6.6,
-  `LARGE_CASE_START` gives the first scaling value assigned to a second
-  job. For example, SGEMM sizes through 1280 run together, and sizes from
-  1536 up share a fresh 5.5 hours. Both jobs keep the original series ID.
-  This can increase total runner time. For a manual `run`, use `--part small`
-  or `--part large` only with a single split series ID. Omitting `--part`
-  runs all cases of the selected series.
+### Atomic operations
+
+The [atomic_operations sample](../../../amd/samples/atomic_operations/README.md)
+uses the same gfx942 code object as the Tier 1 hardware runs. There are 35
+single-workgroup and 112 contended series.
+
+Collect from the GPU Benchmarks checkout on a single MI300X using the
+revision recorded in the sample guide.
+
+```sh
+python3 scripts/collect_rocm.py --gpu 0 --tier 1 --benchmark atomic_operations \
+  --cpu-verify on --reps 7 --output /path/to/atomic-results
+```
+
+From this directory, generate the release baseline. The builder requires
+all 441 cases with seven warmed kernel traces each. Keep the original
+`clocks.jsonl` next to the `collection/` directory. The builder checks each kernel
+symbol and launch geometry and preserves the seven individual durations
+in nanoseconds alongside their median.
+
+```sh
+python3 build_atomic_operations_reference.py mi300x-atomic-operations.json.gz \
+  --collection /path/to/atomic-results/collection
+```
 
 ### Wide and sustained vector memory collections
 
@@ -381,7 +545,7 @@ python3 build_wide_memory_reference.py \
 
 ### Cross-XCD line handoff
 
-`xcd_line_handoff` runs 512 work-groups of 64 threads per dispatch. The
+`xcd_line_handoff` in its default line pattern runs 512 work-groups of 64 threads per dispatch. The
 producer distributes each 128-byte line across one, two, or four work-groups.
 The consumer selects either the producer allocation or a second allocation with
 identical contents. With `-consumer-op=read` (the default) it reads the selected
@@ -469,6 +633,69 @@ cd gpu_perf_scripts/calibration/release
 python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300x-strided-access.json.gz \
   --buffer-timings mi300x-strided-access-buffer.csv \
   --buffer-archive-sha256 159a1114ff239f0b1dd3a94c63a33d1a7be0292679f4ac05855c93e92667b066
+```
+
+### Strided read and write page sweep
+
+The default release includes 69 read series and 63 write series with
+`sweep=page`. Each series times 64 and 512 operations per lane. The
+264 dispatch configurations come from a separate GPU Benchmarks plan,
+so the byte and cache-line grids retain their previous combinations.
+The timed loop waits after each global dword load or store. The wave
+pitch is `round_up(63 * lane_stride_bytes + 4, 128)`. The input or
+output array starts on a 2 MiB boundary. In the multi-workgroup reads,
+all groups share the input and have independent outputs. The recorded
+`pages_2mib` counts distinct 2 MiB virtual regions touched by that array.
+It does not identify physical page sizes or count TLB misses.
+
+Collect with GPU Benchmarks at `95fec4636d1a2d5555f38bfb7d1dd59befaab676`
+from its repository root on MI300X.
+
+```sh
+make -C tier1/strided_read/hip PLATFORM=rocm
+make -C tier1/strided_write/hip PLATFORM=rocm
+python3 scripts/collect_strided_page.py --plan > page-plan.json
+python3 scripts/collect_strided_page.py --gpu 0 --output page-results
+```
+
+From this directory, export matching simulator arguments or rebuild the
+release reference. The builder checks the plan, code object hashes, clock
+limits and launch geometry. It saves all seven verified, vector-add-warmed
+rocprofv3 kernel durations per configuration and compares the simulator
+against their median. It also records hashes of the original metadata,
+sample CSV and clock log.
+
+```sh
+python3 build_strided_page_reference.py --plan /path/to/page-plan.json page-cases.json
+python3 build_strided_page_reference.py /path/to/page-results mi300x-strided-page.json.gz
+```
+
+### Strided read and write tile sweep
+
+The default release includes 992 single-block temporal global dword cases.
+Each wave reads or writes one word per lane per round at the same address
+for 1, 8, 64 or 512 rounds. Layouts use 2, 4, 8 or 16 lanes per row and
+256, 384, 448, 512, 576 or 1024 bytes between row starts. A single wave
+uses the shared layout. Four and sixteen waves use either shared addresses
+or private tiles whose footprints are rounded up to 128 bytes per wave.
+
+The 960 linear cases map lane `i` to row `i / width`, column `i % width`
+using integer division. In 32 paired controls, each group of 16 lanes
+alternates between two rows of eight. These use the same addresses with a
+different lane mapping at 448 or 512 bytes per row and 1 or 16 shared waves.
+Use `-sweep=tile -tile-width=8 -row-stride-bytes=448 -lane-order=interleave`
+in either sample. The default tile order is `linear`.
+
+Build both native samples as above, then use the tile plan and collector
+from GPU Benchmarks. The reference builder verifies all four measured code
+objects against the corresponding embedded MGPUSim binaries.
+
+```bash
+python3 scripts/collect_strided_page.py --sweep tile --plan > tile-plan.json
+python3 scripts/collect_strided_page.py --sweep tile --gpu 0 --output tile-results
+# From MGPUSim's release directory
+python3 build_strided_page_reference.py --plan /path/to/tile-plan.json tile-cases.json
+python3 build_strided_page_reference.py /path/to/tile-results mi300x-strided-tile.json.gz
 ```
 
 ### Individual strided-access dispatches
@@ -559,6 +786,33 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### Instruction sequence
+
+The [instruction_sequence sample](../../../amd/samples/instruction_sequence)
+covers 384 dependency series of three iteration counts each. Legacy
+loop_control and loop_layout launches remain in their existing collections.
+
+From this directory, with GPU Benchmarks in `$GPU_BENCHMARKS`, collect
+the paired benchmark as described in its README. Point `$RUN` at
+the resulting iseq-results directory. Copy the native sequence.hsaco
+from the same build into the simulator package before rebuilding and
+checking the sample. The template is for matching dispatch signatures
+only and has no timing values.
+
+```sh
+python3 build_instruction_sequence_reference.py --template template.json.gz
+python3 "$GPU_BENCHMARKS/scripts/export_dispatch_reference.py" "$RUN/collection" \
+  --template template.json.gz --output exported.json.gz
+python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json.gz \
+  --export exported.json.gz --clocks "$RUN/clocks.jsonl" \
+  --hsaco "$GPU_BENCHMARKS/tier1/instruction_sequence/hip/sequence.hsaco"
+```
+
+The importer requires seven CPU-verified measurements with a vector-add
+warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
+launch dimension and simulator argument against the template. The default
+release baseline includes the verified file.
 
 ### Fixed-clock loop-head layout sweep
 
@@ -736,8 +990,8 @@ python3 build_global_memory_concurrency_reference.py original/final.tgz extended
 
 The release includes 52 vector chase configurations from GPU Benchmarks
 revision `bf41ccd6155b55b15820c250c2a4fe9450edf190`. Each active-lane count
-(1 or 64) has one series and one job, covering 26 working sets from 4 KiB to
-4 GiB under the usual 5.5-hour job budget. A budget expiry can leave larger
+(1 or 64) has one series, covering 26 working sets from 4 KiB to
+4 GiB under the pool budget. A budget expiry can leave larger
 working sets unmeasured. The MI300X vector chase sample configures 8 GiB of
 simulated device memory to accommodate the largest chain alongside launch
 metadata, page tables and results.
@@ -750,6 +1004,12 @@ the release calibration directory:
 ```sh
 python3 build_vector_pointer_chase_reference.py final.tgz mi300x-vector-pointer-chase.json.gz
 ```
+
+All series of a benchmark share one report parameter list. When a collection
+omits a parameter declared by a peer (for example, `sweep` in earlier
+`strided_read` measurements), the report uses the reserved string
+`(unspecified)`. This marker records absence without guessing a setting.
+The original reference parameters and simulation arguments stay unchanged.
 
 Each point is one hardware dispatch. Besides its non-scaling parameters, a
 point carries a `launch` property, `{"kernel": <name>, "index": k}`: the
@@ -833,7 +1093,7 @@ simulation time is accepted.
 The default plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
 Hardware values appear after seven verified, vec-add-warmed kernel traces per
 configuration. A blank hardware reference permits reporting the simulated
-duration independently. Larger sizes have independent CI job budgets.
+duration independently.
 To refresh the reference from the verified individual timings, run this in
 the release calibration directory. Each capture retains its own GPU Benchmarks
 revision and executable hash.
@@ -930,22 +1190,9 @@ sweeps per pass. It cancels costs common to both pass counts, such as the
 launch and the cold first sweep, only to the extent they are equal.
 
 All 3,240 configurations are in the release plan: 1,080 series of three pass
-counts, pooled into 19 jobs of 56 or 57 series. Plan position `p` goes to job
-`p mod 19`, and each job runs its series in plan order until its budget
-expires and records the rest as unstarted. The builder therefore orders the
-series by priority. Tier 1 is the headline variants, `read` with
-`device_scope` and `write` with `default` at burst 32, over every working set
-at 1, 8, 64 and 304 workgroups (120 series). Tier 2 is the same variants at
-the other five workgroup counts. Tiers 3 and 4 repeat this for `read` with
-`default` and `write` with `device_scope`, and tier 5 holds every burst-8
-series. Within a tier, the series are dealt most expensive first to the job
-with the least work so far, and each job runs its share cheapest first. The
-cost of a case is the MiB it moves, `passes × k × W + 2 × W` for the kernel,
-the upload and the download, at 1.455 s/MiB, a least-squares fit to four
-simulations on a laptop that is accurate within a factor of 1.8. At that rate
-tier 1 takes 5.5 to 6.3 hours per job, so every tier-1 series is expected to
-finish its 1- and 2-pass cases, 19 of its 4-pass cases at 320 MiB and above
-miss the budget, and later tiers run only on faster runners. Case numbers start at 2000001.
+counts. The archived order retains the original collection priority and
+case numbers start at 2000001. The pool gives each series one eligible
+configuration at a time.
 To rebuild the reference, run this in this directory:
 
 ```sh
@@ -1021,3 +1268,32 @@ observations, progress, finish times and state stay unchanged. The tool
 rejects unknown benchmarks or unexpected layouts and skips an already
 split report. Neither release CI nor merging the tool applies the repair.
 The underlying hardware references still differ between releases.
+
+
+### Rotated block handoff collection
+
+The `block_handoff` pattern of `xcd_line_handoff` launches one wave64 per
+4 or 8 KiB chunk. The consumer visits chunk (workgroup + rotation) modulo
+the block count. The 22 sizes and 72 combinations of operations, buffer,
+rotation and chunk size yield 1,584 cases and 3,168 per-kernel medians.
+The separate placement diagnostic tests whether a chunk changed physical
+XCD in that run. A rotation alone cannot establish a physical handoff.
+
+Use GPU Benchmarks' `scripts/collect_block_handoff.py` without
+`--diagnostic` to obtain dispatches.csv, metadata.json and clocks.jsonl in
+one directory. After a complete collection, run from this directory
+
+```sh
+python3 build_block_handoff_reference.py "$COLLECTION" \
+  --benchmark-revision "$GPU_BENCHMARKS_COMMIT" --rocm-version "$ROCM_VERSION"
+```
+
+The importer requires the embedded timed object's SHA-256, matching
+clock caps on all eight XCDs, and seven ordered trace pairs per case.
+The v1.2 baseline includes `mi300x-xcd-block-handoff.json.gz`.
+The 156 original cases remain separate. Verify the unfiltered release
+matrix and both reference formats with
+
+```sh
+python3 -m unittest test_xcd_line_handoff_reference test_block_handoff_reference
+```

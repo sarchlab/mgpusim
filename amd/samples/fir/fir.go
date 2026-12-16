@@ -11,7 +11,7 @@ import (
 var numData = flag.Int("length", 4096, "The number of samples to filter.")
 var numTaps = flag.Int("taps", 16, "The number of filter taps.")
 
-var blockSize = flag.Int("block-size", 256, "The number of work-items per group on CDNA3.")
+var blockSize = flag.Int("block-size", 256, "The number of work-items per group on CDNA.")
 
 func main() {
 	flag.Parse()

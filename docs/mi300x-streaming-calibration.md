@@ -1,5 +1,127 @@
 # MI300X memory-level bandwidth calibration
 
+## Vector store contention at the private L2
+
+At 32 workgroups, the existing 64 B per shader array per core cycle
+closely predicts the default store stream. At 304 workgroups, 152
+independent links can send 16.34 TB/s. A tag lookup can accept a full
+128 B overwrite, so the one-lookup limit on each L2 slice can pass
+that rate. Hardware reaches about 8.3 TB/s at 8 and 16 MiB with a wait
+every 32 stores and 8.5 to 8.6 TB/s with a wait every 8 stores.
+Lowering the per-array bandwidth would also slow the 32-workgroup case.
+
+Each XCD now routes those array links to a shared store input on each
+of its 16 private L2 slices. The input uses the existing line adapter.
+It passes a packed 128 B overwrite as one request that occupies two
+64 B beats. A single sector takes one beat. A blocked slice can fill
+its input queue and hold up an array link. An acknowledgement still
+depends on the L2 completion, and an SC1 store also waits for
+its separate publication to shared memory. Reads keep their existing
+route directly to L2. The XCD, slice hash, remote fallback and cache
+replacement policy are unchanged.
+
+The effective rate of 1050 MHz gives 128 × 64 B × 1.05 GHz = 8.60 TB/s
+before contention. The rate is a fit to the resident write plateau.
+The timing data do not establish the physical location, width, clock or
+queue depth of the bottleneck. For 304 workgroups at 8, 24 and 32 MiB
+and a wait every 32 stores, the 1-to-2 pass hardware slopes are 8.56,
+6.34 and 5.65 TB/s. The 2-to-4 pass slopes are 8.34, 6.50 and 5.64.
+The observed decrease is robust to that change of pass interval.
+
+### Paired measurements
+
+Both simulator builds use the [measurement procedure](#measurement)
+below with `GOMAXPROCS=1` on Linux and verification enabled. The baseline
+is MGPUSim `2994cc5f`. For each pass count the hardware time is the
+median of seven MI300X dispatches in the release archive. The wait
+interval counts vector memory instructions. Bandwidth is marginal
+logical TB/s using the two-pass and four-pass dispatches. Signed errors
+are 100 × (simulated bandwidth / hardware bandwidth − 1).
+
+| Operation | Active CUs | Wait | MiB | HW | Main | Shared input | Main error | New error |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Default write | 304 | 32 | 2 | 7.398 | 12.193 | 6.843 | +64.8% | -7.5% |
+| Default write | 304 | 32 | 8 | 8.338 | 15.684 | 7.317 | +88.1% | -12.2% |
+| Default write | 304 | 32 | 16 | 8.276 | 15.702 | 7.075 | +89.7% | -14.5% |
+| Default write | 304 | 32 | 24 | 6.499 | 15.547 | 7.284 | +139.2% | +12.1% |
+| Default write | 304 | 32 | 32 | 5.636 | 16.239 | 7.266 | +188.1% | +28.9% |
+| Default write | 304 | 32 | 48 | 5.482 | 4.896 | 7.244 | -10.7% | +32.1% |
+| Default write | 304 | 32 | 64 | 5.580 | 4.662 | 5.414 | -16.4% | -3.0% |
+| Default write | 304 | 8 | 8 | 8.529 | 15.541 | 7.408 | +82.2% | -13.1% |
+| Default write | 304 | 8 | 24 | 6.421 | 15.603 | 7.336 | +143.0% | +14.2% |
+| Default write | 304 | 8 | 32 | 5.584 | 6.450 | 7.454 | +15.5% | +33.5% |
+| Default write | 224 | 32 | 8 | 7.062 | 11.002 | 6.575 | +55.8% | -6.9% |
+| Default write | 128 | 32 | 8 | 5.511 | 6.892 | 6.836 | +25.1% | +24.1% |
+| Default write | 64 | 32 | 8 | 3.202 | 3.443 | 3.443 | +7.5% | +7.5% |
+| Default write | 32 | 32 | 8 | 1.716 | 1.721 | 1.721 | +0.3% | +0.3% |
+| SC1 write | 304 | 32 | 8 | 5.777 | 4.746 | 4.748 | -17.8% | -17.8% |
+| Default read | 304 | 32 | 8 | 29.889 | 31.516 | 31.540 | +5.4% | +5.5% |
+
+### Timing and cache traffic
+
+For the ten 304-CU default write points above, mean absolute percentage
+error relative to hardware changed as follows.
+
+| Interval | Points | Mean absolute bandwidth error |
+|---|---:|---:|
+| Every 32 stores | 7 | 85.3% → 15.8% |
+| Every 8 stores | 3 | 80.2% → 20.3% |
+| Both intervals | 10 | 83.8% → 17.1% |
+
+Across the four smaller CU counts at 8 MiB, mean absolute percentage
+error fell from 22.2% to 9.7%. Most of that gain came from 224 CUs. The 128-CU
+point remains 24% high.
+
+At 32 MiB with a wait every 8 stores the two-pass time rose from 41,461
+to 45,300 ns (hardware 52,479), while the four-pass time fell from
+83,076 to 81,314 ns (hardware 100,550). The resulting smaller difference
+gives a higher bandwidth and a larger error. At 48 MiB with a wait every
+32 stores the error also grew. The model moves much of the decline in bandwidth
+from the 16–32 MiB interval to the 48–64 MiB interval.
+
+Separate one-pass `-report-cache-hit-rate` runs at 304 workgroups
+count all simulator traffic, including setup and release. A packed L2
+write can become two 64 B MALL transactions. The 24 MiB and 48 MiB
+cases each move 144 MiB per pass. The others move 128 MiB.
+
+| Build | Wait | MiB | L2 write hits | L2 write misses | L2 merged writes | MALL writes |
+|---|---:|---:|---:|---:|---:|---:|
+| Main | 32 | 8 | 983,050 | 65,664 | 128 | 131,328 |
+| Shared input | 32 | 8 | 983,050 | 65,664 | 128 | 131,328 |
+| Shared input | 32 | 24 | 983,058 | 196,736 | 128 | 393,472 |
+| Main | 32 | 32 | 770,962 | 277,764 | 128 | 555,528 |
+| Shared input | 32 | 32 | 786,196 | 262,530 | 128 | 525,060 |
+| Main | 32 | 48 | 305,925 | 873,881 | 128 | 1,747,762 |
+| Shared input | 32 | 48 | 730,514 | 449,292 | 128 | 898,584 |
+| Main | 8 | 32 | 750,811 | 297,915 | 128 | 595,830 |
+| Shared input | 8 | 32 | 785,939 | 262,787 | 128 | 525,574 |
+
+The 8 MiB write counts agree exactly. The additional contention can
+change the arrival order and which lines remain resident near capacity.
+At 48 MiB with a wait every 32 stores the MALL write count fell from
+1,747,762 to 898,584.
+With a wait every 8 stores at 32 MiB it changed from 595,830 to 525,574.
+At 48 MiB the new model counted 730,514 direct L2 write hits despite
+the footprint exceeding the 32 MiB aggregate capacity. The logical
+bandwidth includes repeated overwrites, so it can exceed the rate of
+transfers to shared memory. The counts describe
+one-pass behavior. They do not determine the individual two-pass and
+four-pass writeback counts, the arbitration policy in hardware, or the
+cause of the hardware transition.
+
+### Other controls
+
+The two builds verified 12 `strided_write` cases each (1 or 16 waves,
+4, 128 or 512 B lane stride, T or NT, shared layout, 64 writes per lane).
+Kernel durations changed by at most 1.36%. With the same timing flags,
+verified FIR (8,192 samples, 128 taps) took 0.05% longer, vector addition
+(1,024 × 512) took 0.06% less time and a square matrix transpose (512 ×
+512) took 3.90% longer. These compare simulated durations. The default
+read control includes a checksum store. SC1 still publishes in parallel
+and can repeat a dirty writeback, as discussed under [counter
+comparisons](#counter-comparisons). The 16 points are a targeted subset
+of the 1,080 bandwidth configurations.
+
 ## Single-CU read window at the MALL capacity boundary
 
 For one workgroup of four waves reading with SC1 and burst 32,

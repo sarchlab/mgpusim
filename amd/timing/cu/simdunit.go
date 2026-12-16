@@ -96,7 +96,8 @@ func (u *SIMDUnit) AcceptWave(wave *Wavefront) {
 // Run executes three pipeline stages that are controlled by the SIMDUnit
 func (u *SIMDUnit) Run() bool {
 	if u.scoreboardEnabled {
-		return u.runPipelined()
+		madeProgress := u.runPipelined()
+		return u.cu.finishMatrixCore(u.index) || madeProgress
 	}
 	return u.runExecStage()
 }
@@ -125,7 +126,10 @@ func (u *SIMDUnit) runPipelined() bool {
 
 		if slot.Cycles <= 0 {
 			u.logPipelineTaskEnd(slot.Task)
-			u.cu.completeInstruction(wave, slot.Inst)
+			// An MFMA completes when the matrix core finishes it.
+			if !u.cu.holdsMatrixInstruction(u.index, slot.Inst) {
+				u.cu.completeInstruction(wave, slot.Inst)
+			}
 		} else {
 			remaining = append(remaining, slot)
 		}

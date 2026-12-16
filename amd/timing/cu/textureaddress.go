@@ -11,7 +11,8 @@ import (
 )
 
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
-// Other patterns merge matching blocks among lanes i, i+4, i+8 and i+12.
+// Other patterns group lanes i, i+4, i+8 and i+12. A temporal dword
+// load can still coalesce runs within individual lines of the slice.
 // With WideQuads an access of two to four dwords per lane does neither: it
 // issues the four consecutive lanes 4i to 4i+3 together, a quad.
 // Each member covers a real configured cache block, even for unaligned accesses.
@@ -29,11 +30,9 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		} else if regularSlice(&addrs, mask, base, size*words) {
 			groups, step = 1, 1
 		}
+		start := len(batches)
 		for i := 0; i < groups; i++ {
-			first, last := base+i, base+16
-			if quads {
-				first, last = base+4*i, base+4*i+4
-			}
+			first, last := textureGroupBounds(base, i, groups, quads, u.cu.comp.Spec.Texture.DescendingGroups)
 			var members []textureMember
 			for lane := first; lane < last; lane += step {
 				if laneMasked(mask, uint(lane)) {
@@ -47,6 +46,11 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1})
 				members = members[n:]
 			}
+		}
+		if groups > 1 && words == 1 && size == 4 && u.addresses.isLoadInst(op.Inst()) &&
+			!op.Inst().NonTemporal && !op.Inst().SC1 {
+			n := mergeReadRuns(batches[start:])
+			batches = batches[:start+n]
 		}
 	}
 	if !u.addresses.isLoadInst(op.Inst()) {
@@ -71,6 +75,67 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	return batches
+}
+
+// mergeReadRuns collects consecutive dwords of a line in one SIMD16 slice.
+// The last contributing group sends the request. Other lines retain
+// their original groups. Return the number of nonempty TA batches.
+func mergeReadRuns(batches []textureBatch) int {
+	type run struct {
+		last      *textureMember
+		offset    int
+		irregular bool
+	}
+	lines := make(map[uint64]run)
+	for i := range batches {
+		for j := range batches[i].Members {
+			m := &batches[i].Members[j]
+			line := m.Message.Payload.(memprotocol.ReadReq).Address
+			r := lines[line]
+			if r.last == nil {
+				d := m.Destinations[0]
+				// As in regularSlice, masked lanes can leave holes.
+				r.offset = d.LineOffset - d.Lane*4
+			}
+			r.last = m
+			for _, d := range m.Destinations {
+				if d.Bytes != 4 || d.LineOffset-d.Lane*4 != r.offset {
+					r.irregular = true
+				}
+			}
+			lines[line] = r
+		}
+	}
+	for i := range batches {
+		b := &batches[i]
+		kept := b.Members[:0]
+		for j := range b.Members {
+			m := &b.Members[j]
+			r := lines[m.Message.Payload.(memprotocol.ReadReq).Address]
+			if !r.irregular && r.last != m {
+				r.last.Destinations = append(r.last.Destinations, m.Destinations...)
+			} else {
+				kept = append(kept, *m)
+			}
+		}
+		b.Members = kept
+	}
+	return len(slices.DeleteFunc(batches, func(b textureBatch) bool {
+		return len(b.Members) == 0
+	}))
+}
+
+// textureGroupBounds returns the first lane and exclusive end of one group.
+// Quads always issue in lane order. A regular slice has just one group.
+func textureGroupBounds(base, group, groups int, quads, descending bool) (int, int) {
+	if quads {
+		first := base + 4*group
+		return first, first + 4
+	}
+	if descending {
+		group = groups - 1 - group
+	}
+	return base + group, base + 16
 }
 
 func regularSlice(addrs *[64]uint64, mask uint64, base, size int) bool {

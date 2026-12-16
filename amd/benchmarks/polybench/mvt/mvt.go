@@ -1,6 +1,5 @@
 // Package mvt implements the PolyBench MVT benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/polybench_mvt) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/polybench_mvt) for the MGPUSim MI300X and MI355X models.
 //
 // MVT (matrix-vector-product and transpose) computes:
 //
@@ -8,9 +7,7 @@
 //	x2 = A^T * y2    (x2[j] = sum_i A[i,j] * y2[i])
 //
 // for an N x N matrix A and N-vectors x1, x2, y1, y2. Two 1D kernels are
-// launched, one output element per thread. The kernel binary is compiled
-// for gfx942 only (see native/), so the benchmark must be run with
-// `-arch cdna3` (the MI300X configuration).
+// launched, one output element per thread.
 package mvt
 
 import (
@@ -20,18 +17,16 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-// blockSize matches the constant BLOCK_SIZE compiled into the gfx942
-// kernels. Because the kernels use this constant (not blockDim.x), the
-// compiler emits no hidden ABI arguments.
+// blockSize matches the hardware sweep for both kernels.
 const blockSize = 256
 
-// KernelArgs encodes explicit kernel arguments and gfx942 launch geometry.
+// KernelArgs encodes explicit kernel arguments and CDNA launch geometry.
 type KernelArgs struct {
 	A      gpuruntime.Ptr // offset 0
 	Y      gpuruntime.Ptr // offset 8  (y1 for kernel1, y2 for kernel2)
@@ -54,6 +49,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new MVT benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -67,14 +65,13 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.kernel1 = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "mvt_kernel1")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.kernel1 = program.Load("mvt_kernel1", "_Z11mvt_kernel1PKfS0_Pfi")
 	if b.kernel1 == nil {
 		log.Panic("Failed to load kernel binary (mvt_kernel1)")
 	}
 
-	b.kernel2 = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "mvt_kernel2")
+	b.kernel2 = program.Load("mvt_kernel2", "_Z11mvt_kernel2PKfS0_Pfi")
 	if b.kernel2 == nil {
 		log.Panic("Failed to load kernel binary (mvt_kernel2)")
 	}
@@ -92,11 +89,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench mvt benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

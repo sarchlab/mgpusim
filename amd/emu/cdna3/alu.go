@@ -10,6 +10,7 @@ import (
 
 // ALU is the CDNA3 (gfx942) ALU implementation.
 type ALU struct {
+	cdna4           bool
 	storageAccessor emu.StorageAccessor
 	lds             []byte
 }
@@ -19,8 +20,16 @@ func NewALU(storageAccessor emu.StorageAccessor) *ALU {
 	return &ALU{storageAccessor: storageAccessor}
 }
 
+// NewCDNA4ALU shares CDNA execution for the gfx950 Tier 1/2 instruction set.
+func NewCDNA4ALU(storageAccessor emu.StorageAccessor) *ALU {
+	return &ALU{storageAccessor: storageAccessor, cdna4: true}
+}
+
 // ArchName returns the architecture name.
 func (u *ALU) ArchName() string {
+	if u.cdna4 {
+		return "CDNA4"
+	}
 	return "CDNA3"
 }
 

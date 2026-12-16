@@ -432,7 +432,8 @@ func (b *Builder) connectL1TLBToL2TLB() {
 
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
-			tlbConn.BindPort(sa.L1VTLBs[i].Ports.Bottom)
+			_, bottom, _ := sa.VectorTLBPorts(i)
+			tlbConn.BindPort(bottom)
 		}
 
 		tlbConn.BindPort(sa.L1STLB.Ports.Bottom)

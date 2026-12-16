@@ -2,7 +2,7 @@ package stridedstore
 
 import (
 	"bytes"
-	_ "embed"
+	"embed"
 	"fmt"
 	"log"
 
@@ -12,11 +12,8 @@ import (
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
-//go:embed strided_store.hsaco
-var temporal []byte
-
-//go:embed strided_store_nt.hsaco
-var nonTemporal []byte
+//go:embed *.hsaco
+var objects embed.FS
 
 // State holds configuration and the checkpointable readback continuation.
 type State struct {
@@ -55,9 +52,18 @@ func (b *Benchmark) submit() error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	obj := temporal
-	if b.CachePolicy == "NT" {
-		obj = nonTemporal
+	name := "strided_store"
+	if b.Sweep == "tile" {
+		name += "_tile"
+		if b.LaneOrder == "interleave" {
+			name += "_interleave"
+		}
+	} else if b.CachePolicy == "NT" {
+		name += "_nt"
+	}
+	obj, err := objects.ReadFile(name + ".hsaco")
+	if err != nil {
+		return err
 	}
 	code := insts.LoadKernelCodeObjectFromBytes(obj, "strided_store")
 	if code == nil {
@@ -68,21 +74,38 @@ func (b *Benchmark) submit() error {
 	if err := b.initializeMemory(); err != nil {
 		return err
 	}
+	threads := b.NumWaves * waveSize
+	grid, group := [3]uint32{uint32(threads), 1, 1}, [3]uint16{uint16(threads), 1, 1}
+	if b.Sweep == "tile" {
+		args := struct {
+			Output                             gpuruntime.Ptr
+			RowStride, Pitch, Writes, LogWidth uint32
+		}{b.Output, uint32(b.RowStrideBytes), uint32(b.pitch()), uint32(b.WritesPerLane), b.LogWidth()}
+		b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
+		return nil
+	}
 	args := struct {
 		Output                gpuruntime.Ptr
 		Stride, Pitch, Writes uint32
 	}{b.Output, uint32(b.LaneStrideBytes), uint32(b.pitch()), uint32(b.WritesPerLane)}
-	threads := b.NumWaves * waveSize
-	b.rt.EnqueueLaunchKernel(b.Queue, code, [3]uint32{uint32(threads), 1, 1}, [3]uint16{uint16(threads), 1, 1}, &args)
+	b.rt.EnqueueLaunchKernel(b.Queue, code, grid, group, &args)
 	return nil
 }
 
 func (b *Benchmark) initializeMemory() error {
 	size := b.size()
+	allocation := size
+	const mask = (2 << 20) - 1
+	if b.Sweep == "page" {
+		allocation += mask
+	}
 	if b.UseUnifiedMemory {
-		b.Output = b.rt.AllocateUnifiedMemory(b.Context, uint64(size))
+		b.Output = b.rt.AllocateUnifiedMemory(b.Context, uint64(allocation))
 	} else {
-		b.Output = b.rt.AllocateMemory(b.Context, uint64(size))
+		b.Output = b.rt.AllocateMemory(b.Context, uint64(allocation))
+	}
+	if b.Sweep == "page" {
+		b.Output = (b.Output + mask) &^ gpuruntime.Ptr(mask)
 	}
 	if b.Output%lineBytes != 0 {
 		return fmt.Errorf("output address %#x is not 128-byte aligned", b.Output)

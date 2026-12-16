@@ -7,7 +7,14 @@ var objects embed.FS
 
 func (b *Benchmark) codeObject() []byte {
 	name := "strided_access"
-	if b.LoadMode == "buffer" {
+	if b.Sweep == "tile" {
+		name += "_tile"
+		if b.LaneOrder == "interleave" {
+			name += "_interleave"
+		}
+	} else if b.Sweep == "page" {
+		name += "_page"
+	} else if b.LoadMode == "buffer" {
 		name += "_buffer"
 	}
 	if b.NonTemporal {

@@ -75,7 +75,7 @@ func (s *Scoreboard) MarkBusy(inst *insts.Inst, latency int) {
 		return
 	}
 
-	s.markOperandBusy(inst.Dst, latency)
+	s.markOperandBusy(destination(inst), latency)
 	s.markOperandBusy(inst.SDst, latency)
 
 	// Scalar ALU instructions implicitly write SCC.
@@ -136,11 +136,49 @@ func (s *Scoreboard) markOperandBusy(op *insts.Operand, latency int) {
 	}
 }
 
+// vgprSpan returns the physical registers of a vector operand in the unified
+// register file, where AGPRs start at AccumulatorOffset. It reports false for
+// any other operand.
+func (s *Scoreboard) vgprSpan(op *insts.Operand) (first, count int, ok bool) {
+	if op == nil || op.OperandType != insts.RegOperand || op.Register == nil || !op.Register.IsVReg() {
+		return 0, 0, false
+	}
+	index := op.Register.RegIndex()
+	first, count = index, min(max(op.RegCount, 1), 256-index)
+	if op.Accumulator {
+		first += s.AccumulatorOffset
+	}
+	return first, count, true
+}
+
+// isFLATLoad and isFLATStore classify FLAT, GLOBAL and SCRATCH loads and
+// stores. Their decoder fills both the data and the destination field: a
+// load has no data operand, and a store has no destination.
+func isFLATLoad(inst *insts.Inst) bool {
+	return inst.Format != nil && inst.FormatType == insts.FLAT && inst.Opcode >= 16 && inst.Opcode <= 23
+}
+
+func isFLATStore(inst *insts.Inst) bool {
+	return inst.Format != nil && inst.FormatType == insts.FLAT && inst.Opcode >= 24 && inst.Opcode <= 31
+}
+
+// destination returns the vector destination the instruction writes, if any.
+func destination(inst *insts.Inst) *insts.Operand {
+	if isFLATStore(inst) || inst.InstName == "v_nop" {
+		return nil
+	}
+	return inst.Dst
+}
+
 // HasHazard checks if any source operand reads a register that is still busy.
 func (s *Scoreboard) HasHazard(inst *insts.Inst) bool {
+	data := inst.Data
+	if isFLATLoad(inst) {
+		data = nil
+	}
 	operands := []*insts.Operand{
 		inst.Src0, inst.Src1, inst.Src2,
-		inst.Addr, inst.Data, inst.Base, inst.Offset,
+		inst.Addr, data, inst.Data1, inst.Base, inst.Offset,
 	}
 
 	for _, op := range operands {

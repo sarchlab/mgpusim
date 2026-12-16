@@ -23,11 +23,12 @@ straight-line loop body. This compiler crashes in a loop pass on it under the
 default 8 MiB stack, so run `ulimit -s unlimited` in the shell before building
 that object or rebuilding every kernel.
 
-The `amd/benchmarks/microbench/loopkernels` objects (`instruction_cost` and
-`loop_wait`) have no native directory: they are hand-written gfx942 assembly
-from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
+The `amd/benchmarks/microbench/loopkernels` objects (`instruction_cost`,
+`loop_wait` and `instruction_sequence`) have no native directory.
+They use hand-written gfx942 assembly from [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks), assembled
 there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
+For `sequence.hsaco`, see the [pinned source, build command and digest](../amd/samples/instruction_sequence/README.md#rebuild-the-recorded-mi300x-object).
 
 The `strided_write` sample embeds separate temporal and non-temporal objects
 assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
@@ -173,6 +174,30 @@ for f in measured.hsaco xcd_line_handoff.hsaco; do
 done
 cmp measured.hsaco.normalized xcd_line_handoff.hsaco.normalized
 echo '38bc6f9dffe22196199ade669f50ea0c295def4148fdfc8618131ec369ae89fb  measured.hsaco.normalized' | sha256sum -c -
+```
+
+### Rotated XCD block handoff
+
+The block pattern embeds the timed object built for MI300X, including two
+producer symbols and three consumer symbols. The legacy line object stays
+unchanged. Use the [GPU Benchmarks source](https://github.com/sarchlab/gpu_benchmarks/tree/a9df3fcfa49363a01d1e0a0e1c4271f4847f0bf1/tier1/xcd_line_handoff/hip)
+with AMD Clang and AMD LLD 24.0.0 at revision
+`bdc35841c97ff51400273b91d7bc05c96e19c2d9`.
+
+```sh
+cd "$GPU_BENCHMARKS/tier1/xcd_line_handoff/hip"
+make -B PLATFORM=rocm ROCM_PATH=/opt/rocm/core-10.2 all check-isa
+echo '3014efe39a23be3c6c32849f2ca1468c881524d23f7c957b9c0dbec9d39da573  xcd_block_handoff.hsaco' | sha256sum -c -
+```
+
+Only `xcd_block_handoff.hsaco` belongs in the simulator. The diagnostic
+object reads hardware XCD IDs and is never timed. Run a small verified
+case from the simulator repository with
+
+```sh
+go run ./amd/samples/xcd_line_handoff -arch=cdna3 -gpu=mi300x -timing -verify \
+  -pattern=block_handoff -payload-kib=2048 -bytes-per-wave=8192 -rotation=8 \
+  -producer-op=read_write -consumer-op=read_write -consumer-buffer=same
 ```
 
 ### H2D overwrite

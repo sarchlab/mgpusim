@@ -89,7 +89,7 @@ func (p *InstPrinter) flatString(i *Inst) string {
 	} else if i.Opcode >= 24 && i.Opcode <= 31 {
 		s = instName + " " + i.Addr.String() + ", " + i.Data.String()
 	}
-	if i.Opcode == 66 || i.Opcode == 77 {
+	if i.IsGlobalAtomic() {
 		s = instName + " "
 		if i.Dst != nil {
 			s += i.Dst.String() + ", "
@@ -104,7 +104,7 @@ func (p *InstPrinter) flatString(i *Inst) string {
 			s += ", " + NewSRegOperand(index, index, 2).String()
 		}
 	}
-	if (i.Opcode == 66 || i.Opcode == 77) && i.GlobalLevelCoherent {
+	if i.IsGlobalAtomic() && i.GlobalLevelCoherent {
 		s += " sc0"
 	}
 	if i.SC1 {
@@ -179,7 +179,11 @@ func (p *InstPrinter) BranchTargetAnnotation(i *Inst) string {
 
 func (p *InstPrinter) waitcntOperandString(i *Inst) string {
 	operandStr := ""
-	if i.VMCNT != 15 {
+	maxVM := 15
+	if i.cdna3Wait {
+		maxVM = 63
+	}
+	if i.VMCNT != maxVM {
 		operandStr += fmt.Sprintf(" vmcnt(%d)", i.VMCNT)
 	}
 
@@ -273,6 +277,9 @@ func (p *InstPrinter) vop3aString(i *Inst) string {
 	s += ", " + p.vop3aInputOperandString(i.Src2,
 		i.Src2Neg,
 		i.Src2Abs)
+	if i.Opcode == 563 {
+		s += fmt.Sprintf(", 0x%02x", i.TruthTable)
+	}
 
 	return s
 }

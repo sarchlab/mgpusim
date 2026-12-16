@@ -38,10 +38,10 @@ backward pass. The host checks every result for finiteness, then compares up to
 independent CPU calculations with per-output tolerances. Sampling can miss
 localized errors.
 
-Split-K uses native global FP32 atomic adds. Timing uses the existing
-serialized atomic service, which bypasses private caches. This can
-overestimate run times for highly concurrent atomic streams. The suite
-checks functional outputs separately from timing accuracy.
+Split-K uses native global FP32 atomic adds. The [MI300X atomic
+service](../../../docs/mi300x-atomics.md) bypasses private caches and
+combines updates to a sector. The suite checks functional outputs
+separately from timing accuracy.
 
 ## Rebuild the release inputs
 

@@ -1,12 +1,9 @@
 // Package fdtd2d implements the PolyBench FDTD-2D benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/polybench_fdtd2d) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/polybench_fdtd2d) for the MGPUSim MI300X and MI355X models.
 //
 // FDTD-2D is a 2D Finite Difference Time Domain electromagnetic simulation
 // over three NX x NY field arrays (ex, ey, hz). Each time step launches three
-// kernels (update ex, update ey, update hz). The kernel binary is compiled for
-// gfx942 only (see native/), so the benchmark must be run with `-arch cdna3`
-// (the MI300X configuration).
+// kernels (update ex, update ey, update hz).
 package fdtd2d
 
 import (
@@ -16,8 +13,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -63,6 +60,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new FDTD-2D benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -76,12 +76,10 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.kernelEx = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "fdtd_update_ex")
-	b.kernelEy = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "fdtd_update_ey")
-	b.kernelHz = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "fdtd_update_hz")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.kernelEx = program.Load("fdtd_update_ex", "_Z14fdtd_update_exPfPKfii")
+	b.kernelEy = program.Load("fdtd_update_ey", "_Z14fdtd_update_eyPfPKfiif")
+	b.kernelHz = program.Load("fdtd_update_hz", "_Z14fdtd_update_hzPKfS0_Pfii")
 	if b.kernelEx == nil || b.kernelEy == nil || b.kernelHz == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -99,11 +97,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench fdtd2d benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

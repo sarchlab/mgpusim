@@ -37,6 +37,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // MI300X hardware configuration constants.
@@ -90,12 +91,15 @@ const (
 
 // Builder builds a hardware platform for timing simulation.
 type Builder struct {
-	coherentScalar *scalaratomic.Comp
-	coherentAT     *addresstranslator.Comp
-	texture        cu.TextureSpec
-	sampler        *sampling.SampledEngine
-	simulation     *simulation.Simulation
-	monitor        *monitoring2.Monitor
+	cdna4             bool
+	atomicPacketWidth int
+	coherentScalar    *scalaratomic.Comp
+	coherentATs       []*addresstranslator.Comp
+	texture           cu.TextureSpec
+	issueTiming       cu.IssueTimingSpec
+	sampler           *sampling.SampledEngine
+	simulation        *simulation.Simulation
+	monitor           *monitoring2.Monitor
 
 	gpuID                          uint64
 	name                           string
@@ -114,6 +118,7 @@ type Builder struct {
 	log2DataCacheLineSize          uint64
 	log2PageSize                   uint64
 	log2MemoryBankInterleavingSize uint64
+	channelHash                    bool
 	memAddrOffset                  uint64
 	dramSize                       uint64
 	globalStorage                  *mem.Storage
@@ -140,6 +145,7 @@ type Builder struct {
 	l2ToMALLConnection *directconnection.Connection
 
 	xcdL2              [NumXCD]mem.AddressMapper
+	xcdStores          [NumXCD]mem.AddressMapper
 	walkerL2           mem.AddressMapper
 	sharedMemory       mem.AddressMapper
 	writeDirectory     *xcd.Directory
@@ -157,6 +163,7 @@ func MakeBuilder() Builder {
 		// CUs, L1s and command dispatch share this clock. The independent
 		// DRAM channels have their own transfer clock (see buildDRAMControllers).
 		freq:                1680 * timing.MHz,
+		atomicPacketWidth:   8,
 		numCUPerShaderArray: NumCUPerShaderArray,
 		numShaderArray:      NumShaderArray,
 		// MI300X L2 is a per-XCD 4 MB cache (16-way, 16x256 KB channels). A
@@ -176,13 +183,15 @@ func MakeBuilder() Builder {
 		// Calibrated against MI300X vector pointer chasing with 8–32 MiB working sets.
 		mallBankLatency: 185,
 		numMemoryBank:   numIODs * stacksPerIOD * channelsPerStack,
+		channelHash:     true,
+		issueTiming:     issueTimingSpec(),
 		texture: cu.TextureSpec{
 			// wide_memory, sustained_memory and the lane-permutation probe: loads and
 			// stores of two to four dwords per lane issue four consecutive lanes
 			// together, and a stream of one-beat store batches keeps one batch per
 			// cycle (32 addresses can wait for their data, 16 payloads behind a
 			// held data exit).
-			WideQuads:        true,
+			WideQuads: true, DescendingGroups: true,
 			StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6,
 			StoreDataWaitEntries: 16,
 			TALatency:            25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
@@ -214,10 +223,26 @@ func MakeBuilder() Builder {
 	}
 }
 
+// WithAtomicPacketWidth sets the shared service admission width. Zero
+// selects individual lane requests without a virtual write buffer.
+func (b Builder) WithAtomicPacketWidth(width int) Builder {
+	b.atomicPacketWidth = width
+	return b
+}
+
 // WithTexture sets the per-CU vector pipeline timing, writeback bandwidth,
 // and the admission width of each matching batching ROB.
 func (b Builder) WithTexture(spec cu.TextureSpec) Builder {
 	b.texture = spec
+	return b
+}
+
+// WithReadResumption sets the delay from a DS or vector read notice to
+// resumed issue and the priority window after a vector read, in CU cycles.
+// Set both to zero to disable these two effects.
+func (b Builder) WithReadResumption(delay, vectorPriority int) Builder {
+	b.issueTiming.ReadResumeCycles = delay
+	b.issueTiming.VectorResumePriorityCycles = vectorPriority
 	return b
 }
 
@@ -236,9 +261,28 @@ func (b Builder) WithGPUID(id uint64) gpubuilder.GPUBuilder {
 	return b
 }
 
+// MI355XShaderArrays counts 16 pairs of active CUs per XCD.
+const MI355XShaderArrays = NumXCD * 16
+
+// MakeMI355XBuilder retains the MI300X baseline for unmeasured parameters.
+// The 1875 MHz clock follows the normalized Tier 1/2 comparison target.
+func MakeMI355XBuilder() Builder {
+	b := MakeBuilder().WithDramSize(288 * mem.GB).WithNumShaderArray(MI355XShaderArrays).WithFreq(1875 * timing.MHz)
+	b.cdna4 = true
+	return b
+}
+
 // WithFreq sets the frequency that the GPU works at.
 func (b Builder) WithFreq(freq timing.Freq) Builder {
 	b.freq = freq
+	return b
+}
+
+// WithChannelHash enables or disables the modeled XOR channel selection
+// for the standard 128 channels and 128-byte stripes. Other geometries
+// keep modulo interleaving. The private L2 slice mapping is independent.
+func (b Builder) WithChannelHash(enabled bool) Builder {
+	b.channelHash = enabled
 	return b
 }
 
@@ -392,27 +436,7 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	if b.numShaderArray < NumXCD || b.numShaderArray%NumXCD != 0 {
 		panic("mi300x: shader arrays must partition evenly across the eight XCDs")
 	}
-	router := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize,
-		RangeLow: b.memAddrOffset, RangeHigh: b.memAddrOffset + b.dramSize,
-		Fallback: messaging.RemotePort(name + ".RDMA.RDMARequestInside")}
-	sliceMasks := b.l2SliceMasks()
-	for die := range b.xcdL2 {
-		b.xcdL2[die] = router
-		b.xcdL2[die].XORMasks = sliceMasks
-	}
-	b.walkerL2 = router
-	if len(sliceMasks) > 0 {
-		// Preserve the walker's original three XCD bits above the
-		// four independently selected slice bits.
-		b.walkerL2.XORMasks = append(sliceMasks[:len(sliceMasks):len(sliceMasks)], 1<<4, 1<<5, 1<<6)
-	}
-	b.sharedMemory = router
-	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
-	b.writeDirectory = xcd.NewDirectory(b.simulation, name+".L2ReleaseDirectory", NumXCD,
-		1<<b.log2DataCacheLineSize, router.InterleavingSize).
-		WithPresence(1<<b.log2CacheLineSize, int(b.l2CacheSize>>b.log2DataCacheLineSize))
-
-	b.writeDirectory.SetSliceXORMasks(sliceMasks)
+	b.configureMemoryRouting()
 	b.l1TLBAddressMapper = &mem.AddressMapper{}
 
 	// Build order is bottom-up so the mappers the shader arrays snapshot at
@@ -445,6 +469,31 @@ func (b Builder) Build(name string) *gpubuilder.GPU {
 	b.populateGPU()
 
 	return b.gpu
+}
+
+func (b *Builder) configureMemoryRouting() {
+	router := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize,
+		RangeLow: b.memAddrOffset, RangeHigh: b.memAddrOffset + b.dramSize,
+		Fallback: messaging.RemotePort(b.name + ".RDMA.RDMARequestInside")}
+	sliceMasks := b.l2SliceMasks()
+	for die := range b.xcdL2 {
+		b.xcdL2[die] = router
+		b.xcdL2[die].XORMasks = sliceMasks
+	}
+	b.walkerL2 = router
+	if len(sliceMasks) > 0 {
+		// Preserve the walker's original three XCD bits above the
+		// four independently selected slice bits.
+		b.walkerL2.XORMasks = append(sliceMasks[:len(sliceMasks):len(sliceMasks)], 1<<4, 1<<5, 1<<6)
+	}
+	b.sharedMemory = router
+	b.sharedMemory.XORMasks = b.channelRouting().XORMasks
+	// A written sector is one MALL line; one XCD's L2 holds l2CacheSize of lines.
+	b.writeDirectory = xcd.NewDirectory(b.simulation, b.name+".L2ReleaseDirectory", NumXCD,
+		1<<b.log2DataCacheLineSize, router.InterleavingSize).
+		WithPresence(1<<b.log2CacheLineSize, int(b.l2CacheSize>>b.log2DataCacheLineSize))
+
+	b.writeDirectory.SetSliceXORMasks(sliceMasks)
 }
 
 // buildPort creates a port instance for a declared port and assigns it to
@@ -496,6 +545,9 @@ func (b *Builder) connectCP() {
 	b.internalConn.BindPort(b.cp.Ports.ToHostMover)
 	b.internalConn.BindPort(b.cp.Ports.ToCaches)
 	b.internalConn.BindPort(b.cp.Ports.ToCUs)
+	for _, port := range b.coherentScalar.Ports.Control {
+		b.internalConn.BindPort(port)
+	}
 	b.internalConn.BindPort(b.cp.Ports.ToRDMA)
 	b.internalConn.BindPort(b.cp.Ports.ToTranslation)
 	b.internalConn.BindPort(b.cp.Ports.ToDataMover)
@@ -619,7 +671,9 @@ func (b *Builder) connectL2AndMALL() {
 	}
 
 	b.l2ToMALLConnection.BindPort(b.rdmaEngine.Ports.RDMADataInside)
-	b.l2ToMALLConnection.BindPort(b.coherentAT.Ports.Bottom)
+	for _, at := range b.coherentATs {
+		b.l2ToMALLConnection.BindPort(at.Ports.Bottom)
+	}
 
 	// Page copies go around the L2 on both ends but still go
 	// through the MALL: the data mover of this GPU writes
@@ -654,17 +708,27 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	tlbConn := directconnection.NewConnection(b.name+".L1TLBToL2TLB", b.simulation, b.freq)
 
 	tlbConn.BindPort(b.l2TLBs[0].Ports.Top)
-	tlbConn.BindPort(b.coherentAT.Ports.Translation)
+	for _, at := range b.coherentATs {
+		tlbConn.BindPort(at.Ports.Translation)
+	}
 	tlbConn.BindPort(b.cp.Ports.ToKernelObjectTLB[0])
 
 	for _, sa := range b.sas {
 		for i := range b.numCUPerShaderArray {
-			tlbConn.BindPort(sa.L1VTLBs[i].Ports.Bottom)
+			_, bottom, _ := sa.VectorTLBPorts(i)
+			tlbConn.BindPort(bottom)
 		}
 
 		tlbConn.BindPort(sa.L1STLB.Ports.Bottom)
 		tlbConn.BindPort(sa.L1ITLB.Ports.Bottom)
 	}
+}
+
+func (b *Builder) makeALU() emu.ALU {
+	if b.cdna4 {
+		return cdna3.NewCDNA4ALU(nil)
+	}
+	return cdna3.NewALU(nil)
 }
 
 func (b *Builder) buildSAs() {
@@ -681,6 +745,7 @@ func (b *Builder) buildSAs() {
 
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
 		WithCoherentScalar(b.coherentScalar.Ports.Top.AsRemote()).
+		WithAtomicWindow(b.atomicWindow(), b.coherentScalar.Resources.Directory).
 		WithSimulation(b.simulation).
 		WithFreq(b.freq).
 		WithGPUID(b.gpuID).
@@ -689,14 +754,15 @@ func (b *Builder) buildSAs() {
 		WithLog2VectorCacheLineSize(b.log2DataCacheLineSize).
 		WithLog2PageSize(b.log2PageSize).
 		WithL1TLBAddressMapper(b.l1TLBAddressMapper).
-		// Use the CDNA3 ALU for MI300X timing simulation.
-		WithALUBuilder(func() emu.ALU { return cdna3.NewALU(nil) }).
+		// Share the CDNA pipeline and select the device ISA.
+		WithALUBuilder(b.makeALU).
 		// Decode with CDNA3 semantics so FLAT/GLOBAL SADDR addressing is
 		// resolved correctly (the default disassembler decodes as GCN3, which
 		// mis-handles SADDR=0 -> wrong address / "page not found").
 		WithDecoderBuilder(func() emu.Decoder {
 			d := insts.NewDisassembler()
-			d.IsCDNA3 = true
+			d.IsCDNA3 = !b.cdna4
+			d.IsCDNA4 = b.cdna4
 			return d
 		}).
 		WithWfPoolSize(8).
@@ -714,7 +780,12 @@ func (b *Builder) buildSAs() {
 		// Model 64 ways (four sets), following the adjacent-generation design.
 		WithL1VNumWays(64).
 		WithL1VSetIndexing(cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}).
-		WithL1VTLBGeometry(1, 32).
+		// Independent pages can overlap. A repeated pending page holds
+		// younger lookups until replay. See docs/mi300x-vector-memory.md.
+		WithVectorTLB(vectortlb.Spec{
+			NumSets: 1, NumWays: 32, NumMSHREntries: 24, NumReqPerCycle: 32,
+			Latency: 2, LookupWidth: 1, MissIssueInterval: 5, ReplayLatency: 8,
+		}).
 		WithL1VTagBanks(cache.TagBanks{NumBanks: 2, PortsPerBank: 1, Mapping: cache.TagBankMappingModulo}, 2, 32).
 		WithL1VBankLatency(l1vBankLatency).
 		WithMemPipelineBufferSize(64).
@@ -728,11 +799,16 @@ func (b *Builder) buildSAs() {
 		// instruction_cost at 512 and 1024 threads per block, with two and
 		// four wavefronts on a SIMD: in its turn a SIMD issues two VALU
 		// instructions that read two 32-bit vector registers (v_add_f32,
-		// v_mul_lo_u32), or one of any other kind (v_fma_f32, v_mov_b64, a
-		// scalar register or constant source), and any number of s_nop.
+		// v_mul_lo_u32), or one v_fma_f32 or v_mov_b64, and any number of
+		// s_nop. Mixed turns are configured below.
 		WithIssueRotation(true).
 		WithVALUIssueOverlap(true).
 		WithUniformVALUCycles(true).
+		// An MFMA occupies its SIMD's matrix core for four cycles per pass
+		// (MI300 ISA guide). The 16 fp16 and 32 fp32 cycles of the 16x16
+		// forms bound the hipBLASLt GEMMs measured on MI300X at 1680 MHz:
+		// 0.80 and 0.94 of the kernel time at most.
+		WithMatrixCoreTiming(true).
 		// instruction_cost and loop_wait on MI300X: a wavefront buffers two
 		// 32-byte instruction blocks and requests the next block once it has
 		// issued the instruction holding the last byte of one, at most one
@@ -753,6 +829,7 @@ func (b *Builder) buildSAs() {
 		// instructions and s_setpc_b64) take 40 to 42 cycles on MI300X at
 		// every footprint, against 32 without the wait.
 		WithSCCToBranchCycles(8).
+		WithIssueTiming(b.issueTiming).
 		// With that wait a hop takes 36 cycles, nine of the 4-cycle issue
 		// turns in which instruction_cost shows MI300X to issue (36, 40 and
 		// 48 cycles for loops of 1, 2 and 4 s_add_u32; 20 more for every
@@ -768,6 +845,21 @@ func (b *Builder) buildSAs() {
 		b.buildSA(saBuilder, i)
 	}
 	b.connectCoherentScalar()
+}
+
+// Vector-to-scalar results hold up scalar issue even when a different
+// SGPR is read. Mask branches wait one more turn. See docs/mi300x-cu-issue.md
+// for the matched controls, model assumptions and remaining discrepancies.
+func issueTimingSpec() cu.IssueTimingSpec {
+	return cu.IssueTimingSpec{
+		ScalarResultCycles:         20,
+		MaskBranchCycles:           24,
+		ExecBranchCycles:           8,
+		MaskFallthroughCycles:      20,
+		ReadResumeCycles:           12,
+		AsymmetricVALU:             true,
+		VectorResumePriorityCycles: 64,
+	}
 }
 
 // instructionCacheSpec is the measured MI300X instruction cache (see
@@ -795,7 +887,7 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 	die := i / (b.numShaderArray / NumXCD)
 	array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
 	if b.texture != (cu.TextureSpec{}) {
-		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdL2[die])).
+		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdStores[die])).
 			// Limit concurrent publications independently of the local L2.
 			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
 			// corresponds to about 80 full lines. The depth is inferred.
@@ -820,7 +912,26 @@ func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.Re
 	// A complete L2 overwrite needs no read for ownership. Still charge
 	// one beat per 64 B, including the second beat of a packed line.
 	spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
-	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name + ".StoreLink")
+	return b.buildStoreAdapter(name+".StoreLink", spec)
+}
+
+// Each private L2 slice has one shared store input. The 1050 MHz rate is
+// a throughput fit (8.60 TB/s total), see docs/mi300x-streaming-calibration.md.
+func (b *Builder) buildStoreInputs(die int) {
+	routes := b.xcdL2[die]
+	routes.Destinations = make([]messaging.RemotePort, l2SlicesPerXCD)
+	for slice, dst := range b.xcdL2[die].Destinations {
+		spec := lineadapter.DefaultSpec()
+		spec.Freq, spec.Width, spec.Destination = 1050*timing.MHz, 1, dst
+		spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
+		name := fmt.Sprintf("%s.XCD[%d].L2StoreInput[%d]", b.name, die, slice)
+		routes.Destinations[slice] = b.buildStoreAdapter(name, spec)
+	}
+	b.xcdStores[die] = routes
+}
+
+func (b *Builder) buildStoreAdapter(name string, spec lineadapter.Spec) messaging.RemotePort {
+	link := modeling.MakeBuilder[*lineadapter.Comp](spec).WithSimulation(b.simulation).Build(name)
 	b.buildPort(link, "Top", 8)
 	b.buildPort(link, "Bottom", 8)
 	b.storeLinks = append(b.storeLinks, link)
@@ -833,19 +944,35 @@ func (b *Builder) pairedL2() bool {
 	return b.log2DataCacheLineSize == 7 && b.log2MemoryBankInterleavingSize == 7 && b.l2CacheSize == 4*mem.MB
 }
 
-// A physical 128-byte line number uses at most 57 bits. The low
-// stripe bit distinguishes the halves of a 256-byte pair.
-func (b *Builder) l2SliceMasks() []uint64 {
-	if !b.pairedL2() {
-		return nil
-	}
-	masks := make([]uint64, 4)
+// Fold a 57-bit absolute stripe number seven bits at a time. Within
+// each aligned window of 128 stripes the high bits permute all 128
+// channels. Rows a power of two stripes apart also span the channels.
+// The high-bit fold is a hypothesis based on the private L2 slice model.
+func foldedStripeMasks() []uint64 {
+	masks := make([]uint64, 7)
 	for i := range masks {
-		for bit := i + 1; bit < 57; bit += 7 {
+		for bit := i; bit < 57; bit += 7 {
 			masks[i] |= 1 << bit
 		}
 	}
 	return masks
+}
+
+// Keep the same routing on the L2 miss, direct MALL and host HBM paths.
+func (b *Builder) channelRouting() mem.AddressMapper {
+	route := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	if b.channelHash && b.numMemoryBank == 128 && route.InterleavingSize == 128 {
+		route.XORMasks = foldedStripeMasks()
+	}
+	return route
+}
+
+func (b *Builder) l2SliceMasks() []uint64 {
+	if !b.pairedL2() {
+		return nil
+	}
+	// Bit zero distinguishes the two halves of a 256-byte pair.
+	return foldedStripeMasks()[1:5:5]
 }
 
 func (b *Builder) l2SetIndexing() (cache.SetIndexing, []uint64) {
@@ -906,10 +1033,13 @@ func (b *Builder) buildL2Caches() {
 		dst := b.buildLineAdapter(mall.Name())
 		b.sharedMemory.Destinations = append(b.sharedMemory.Destinations, dst)
 	}
-	spec.Bottom = mem.AddressMapper{Destinations: b.sharedMemory.Destinations,
-		InterleavingSize: b.sharedMemory.InterleavingSize}
+	spec.Bottom = b.channelRouting()
+	spec.Bottom.Destinations = b.sharedMemory.Destinations
 	for die := range b.xcdL2 {
 		b.buildPrivateL2(die, spec)
+		if b.texture != (cu.TextureSpec{}) {
+			b.buildStoreInputs(die)
+		}
 	}
 	// The package GMMU consistently accesses each PTE through the same
 	// physical L2 slice. Upper stripe bits spread the walker's accesses across
@@ -1012,7 +1142,8 @@ func (b *Builder) buildMALL() {
 }
 
 func (b *Builder) buildDRAMControllers() {
-	b.lowerMemory = &mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	route := b.channelRouting()
+	b.lowerMemory = &route
 
 	for i := 0; i < b.numMemoryBank; i++ {
 		dramName := fmt.Sprintf("%s.DRAM[%d]", b.memoryStackName(i), i/numIODs%channelsPerStack)
@@ -1029,6 +1160,12 @@ func (b *Builder) buildDRAMControllers() {
 		spec.NumBanks = 1
 		spec.BankPipelineWidth = 1
 		spec.BankPipelineDepth = 56
+		if b.cdna4 {
+			// 128 channels x 64 bytes x 976.5625 MHz = 8 TB/s.
+			// Preserve the baseline 96 ns service latency to the nearest beat.
+			spec.Freq = 976562500
+			spec.BankPipelineDepth = 94
+		}
 		spec.StageLatency = 1
 		spec.BankSelectorLog2InterleaveSize = 6
 
@@ -1077,7 +1214,7 @@ func (b *Builder) buildRDMAEngine() {
 }
 
 func (b *Builder) buildHostMover() {
-	dram := mem.AddressMapper{InterleavingSize: 1 << b.log2MemoryBankInterleavingSize}
+	dram := b.channelRouting()
 	for _, channel := range b.drams {
 		dram.Destinations = append(dram.Destinations, channel.Ports.Top.AsRemote())
 	}
@@ -1187,6 +1324,9 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	spec.IdleExitCycles = idleExitCycles
 	spec.IdleHoldRatio = idleHoldRatio
 	spec.PerDieCursorStride = b.numCUPerShaderArray
+	// Model cold translations when an application takes over from
+	// driver copy kernels, leaving ordinary kernel-to-kernel reuse intact.
+	spec.FlushTLBsAfterCopy = true
 	spec.KernelObjectTLB = b.l2TLBs[0].Ports.Top.AsRemote()
 	spec.KernelObjectLog2PageSize = b.log2PageSize
 	spec.DeviceID = b.gpuID
@@ -1201,6 +1341,9 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 
 func (b *Builder) buildCP() {
 	spec := cp.DefaultSpec()
+	if b.coherentScalar.Spec.Wave.Width != 0 {
+		spec.AtomicControl = b.coherentScalar.Ports.Control[0].AsRemote()
+	}
 	spec.Freq = b.freq
 	// The sustained dispatch rates are below; the fixed launch and completion
 	// delays are set with the kernel boundary.
@@ -1228,7 +1371,9 @@ func (b *Builder) buildCP() {
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
 	b.setComputePeers(&spec)
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
-	ats = append(ats, b.coherentAT.Ports.Control)
+	for _, at := range b.coherentATs {
+		ats = append(ats, at.Ports.Control)
+	}
 	spec.AddressTranslators = gpubuilder.RemotePorts(ats)
 	spec.TLBs = gpubuilder.RemotePorts(tlbs)
 	if b.dataMover != nil {
@@ -1270,7 +1415,9 @@ func (b *Builder) buildDataMover() {
 // page migration.
 func (b *Builder) connectCPWithMigrationPeers() {
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
-	ats = append(ats, b.coherentAT.Ports.Control)
+	for _, at := range b.coherentATs {
+		ats = append(ats, at.Ports.Control)
+	}
 	for _, port := range append(ats, tlbs...) {
 		b.internalConn.BindPort(port)
 	}
@@ -1329,24 +1476,77 @@ func (b *Builder) setComputePeers(spec *cp.Spec) {
 	}
 }
 
+func (b *Builder) atomicWindow() int {
+	if b.coherentScalar.Spec.Wave.Width == 0 {
+		return 0
+	}
+	return 32
+}
+
 // Scalar atomics and their polling loads share one serialization point
 // across XCDs. Translation and memory service still use the GPU's TLB and MALL.
+func (b *Builder) atomicWaveSpec() scalaratomic.WaveSpec {
+	// The device-wide service works on 64 B MALL sectors. The issue,
+	// same-word and fabric intervals are fitted independently from
+	// atomic_operations. See docs/mi300x-atomics.md.
+	return scalaratomic.WaveSpec{
+		Width: b.atomicPacketWidth, MaxPending: 65536, LineBytes: 1 << b.log2CacheLineSize,
+		// Calibrated posted FP32 service takes 1.25 times the integer
+		// packet demand. Round up to occupy the final channel-cycle.
+		PostedFloatPercent: 125, PostedSaturation: 65536,
+		Capacity:  int(b.mallCacheSize >> b.log2CacheLineSize),
+		ClaimCost: 128, FloatClaimCost: 285, SharedReturnCost: 10, SharedFloatReturnCost: 6,
+		PostedLatency: 340, AddressHalfCycles: 5, AddressOverlap: 3, ResponseSectorCycles: 5,
+		SharedIssueGap: 5, SharedReturnCycles: 23,
+		IntegerLineCycles: 50, FloatLineCycles: 66, CompareLineCycles: 130,
+		ReturnQueuePerChannel: 16, ReturnSaturation: 24,
+		PostedBurstCost: 33, PostedPacketCost: 37, PostedSpillCost: 15, PostedReplayCost: 41,
+		ReturnPacketCost: 48, ComparePacketCost: 58,
+		HotReturnCost: 76, HotFloatCost: 91, HotCompareCost: 266,
+		PackedSectorCost: 11, PackedFloatCost: 12, PackedCompareCost: 27,
+		BusySectorCost: 27, BusyFloatCost: 29, BusyCompareCost: 60,
+		MemoryWidth: 48, IntegerCycles: 16, FloatCycles: 18, ReturnCycles: 535, IssueCycles: 16,
+		SectorCycles: 7, FloatSectorCycles: 9, ReturnSectorCycles: 30, Channels: b.numMemoryBank,
+	}
+}
+
 func (b *Builder) buildCoherentScalar() {
 	at := addresstranslator.DefaultSpec()
 	at.Freq, at.DeviceID, at.Log2PageSize = b.freq, b.gpuID, b.log2PageSize
 	at.Bottom = b.sharedMemory
 	at.Translation = mem.AddressMapper{Destinations: []messaging.RemotePort{b.l2TLBs[0].Ports.Top.AsRemote()}}
-	b.coherentAT = modeling.MakeBuilder[*addresstranslator.Comp](at).WithSimulation(b.simulation).
-		Build(b.name + ".CoherentScalarAT")
-	for _, name := range []string{"Top", "Bottom", "Translation", "Control"} {
-		b.buildPort(b.coherentAT, name, 32)
-	}
 	spec := scalaratomic.DefaultSpec()
-	spec.Freq, spec.Memory = b.freq, b.coherentAT.Ports.Top.AsRemote()
+	spec.Freq, spec.Wave = b.freq, b.atomicWaveSpec()
+	// All translators use the shared L2 TLB. Stripe fills and writebacks
+	// across their ports so a single four-request translator does not cap
+	// the aggregate service rate.
+	translators := 32
+	if spec.Wave.Width == 0 {
+		translators = 1
+	}
+	for i := range translators {
+		comp := modeling.MakeBuilder[*addresstranslator.Comp](at).WithSimulation(b.simulation).
+			Build(fmt.Sprintf("%s.CoherentScalarAT[%d]", b.name, i))
+		for _, name := range []string{"Top", "Bottom", "Translation", "Control"} {
+			b.buildPort(comp, name, 64)
+		}
+		b.coherentATs = append(b.coherentATs, comp)
+		spec.Translators.Destinations = append(spec.Translators.Destinations, comp.Ports.Top.AsRemote())
+	}
+	spec.Translators.InterleavingSize = spec.Wave.LineBytes
+	spec.Memory = spec.Translators.Destinations[0]
+	var directory *scalaratomic.Directory
+	if spec.Wave.Width != 0 {
+		directory = scalaratomic.NewDirectory(b.simulation, b.name+".AtomicDirectory", spec.Wave.LineBytes)
+	}
 	b.coherentScalar = modeling.MakeBuilder[*scalaratomic.Comp](spec).WithSimulation(b.simulation).
+		WithResources(scalaratomic.Resources{Directory: directory}).
 		Build(b.name + ".CoherentScalar")
-	b.buildPort(b.coherentScalar, "Top", 64)
-	b.buildPort(b.coherentScalar, "Bottom", 32)
+	b.buildPort(b.coherentScalar, "Top", 256)
+	b.buildPort(b.coherentScalar, "Bottom", 512)
+	if spec.Wave.Width != 0 {
+		b.buildPort(b.coherentScalar, "Control[0]", 8)
+	}
 }
 
 func (b *Builder) connectCoherentScalar() {
@@ -1359,5 +1559,7 @@ func (b *Builder) connectCoherentScalar() {
 	}
 	translation := directconnection.NewConnection(b.name+".CoherentScalarToAT", b.simulation, b.freq)
 	translation.BindPort(b.coherentScalar.Ports.Bottom)
-	translation.BindPort(b.coherentAT.Ports.Top)
+	for _, at := range b.coherentATs {
+		translation.BindPort(at.Ports.Top)
+	}
 }

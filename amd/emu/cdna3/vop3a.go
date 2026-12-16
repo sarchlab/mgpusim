@@ -55,6 +55,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 	u.vop3aPreprocess(state)
 
 	switch inst.Opcode {
+	case 563, 615:
+		runCDNA4VOP3(state)
 	case 0x27:
 		state.WriteOperand(inst.Dst, 0, orderedHalfMask(state))
 	case 336:
@@ -129,6 +131,8 @@ func (u *ALU) runVOP3A(state emu.InstEmuState) {
 		u.runVMAXF32(state)
 	case 315:
 		u.runVFMACF32(state)
+	case 491:
+		runLegacyMADU16(state)
 	case 493:
 		runPermute(state)
 	case 649:
@@ -1818,5 +1822,27 @@ func runPermute(state emu.InstEmuState) {
 			out |= uint64(b) << (8 * j)
 		}
 		state.WriteOperand(inst.Dst, lane, out)
+	}
+}
+
+// V_MAD_LEGACY_U16 zeroes the high half on a low write. A high write
+// preserves the low half. Saturation precedes the final truncation.
+func runLegacyMADU16(state emu.InstEmuState) {
+	i := state.Inst()
+	for active := state.EXEC(); active != 0; active &= active - 1 {
+		lane := bits.TrailingZeros64(active)
+		half := func(x uint64, n int) uint64 { return (x >> (16 * ((i.OpSel >> n) & 1))) & 0xffff }
+		a := half(state.ReadOperand(i.Src0, lane), 0)
+		b := half(state.ReadOperand(i.Src1, lane), 1)
+		c := half(state.ReadOperand(i.Src2, lane), 2)
+		v := a*b + c
+		if i.Clamp {
+			v = min(v, 0xffff)
+		}
+		v &= 0xffff
+		if i.OpSel&8 != 0 {
+			v = v<<16 | state.ReadOperand(i.Dst, lane)&0xffff
+		}
+		state.WriteOperand(i.Dst, lane, v)
 	}
 }

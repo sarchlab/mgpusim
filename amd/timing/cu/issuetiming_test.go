@@ -116,6 +116,34 @@ var _ = Describe("Issue rotation", func() {
 		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[0]}))
 	})
 
+	It("should hold back an MFMA until its SIMD's matrix core is free", func() {
+		cu.comp.Spec.MatrixCoreTiming = true
+		mfma := insts.NewInst()
+		mfma.ExeUnit = insts.ExeUnitVALU
+		mfma.InstName = "v_mfma_f32_16x16x4_f32"
+		waves[1].setTestNextInst(testInst(testIDs.NewID(), mfma))
+		waves[1].execution().SIMDID = 1
+		cu.comp.State.SIMDs[1].Matrix.FreeAt = 13 * period
+		engine.now = 5 * period
+
+		Expect(arbiter.Arbitrate(wfPools)).To(BeEmpty())
+		Expect(engine.scheduled).To(HaveLen(1))
+		Expect(engine.scheduled[0].Time()).To(Equal(13 * period))
+
+		engine.now = 13 * period
+
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[1]}))
+	})
+
+	It("should not hold back other VALU instructions on a busy matrix core", func() {
+		cu.comp.Spec.MatrixCoreTiming = true
+		cu.comp.State.SIMDs[1].Matrix.FreeAt = 13 * period
+		waves[1].execution().SIMDID = 1
+		engine.now = 5 * period
+
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[1]}))
+	})
+
 	It("should not hold back other branches after a scalar ALU instruction", func() {
 		description := insts.NewInst()
 		description.ExeUnit = insts.ExeUnitBranch

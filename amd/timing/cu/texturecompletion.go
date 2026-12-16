@@ -51,4 +51,7 @@ func (u *textureUnit) publishReadCompletion(b textureBatch) {
 	}
 	w := u.cu.wave(b.Wave).state()
 	w.VectorReadVisibleAt = max(w.VectorReadVisibleAt, at)
+	if n := c.Spec.IssueTiming.ReadResumeCycles; n > 0 {
+		w.Issue.VectorReady = max(w.Issue.VectorReady, c.Spec.Freq.NCyclesLater(n, at))
+	}
 }

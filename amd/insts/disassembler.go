@@ -35,6 +35,7 @@ type Opcode uint16
 type decodeTable struct {
 	insts map[Opcode]*InstType
 	cdna3 map[Opcode]*InstType
+	cdna4 map[Opcode]*InstType
 }
 
 func newDecodeTable() *decodeTable {
@@ -44,6 +45,7 @@ func newDecodeTable() *decodeTable {
 // Disassembler is the unit that can decode .hsaco file
 type Disassembler struct {
 	IsCDNA3 bool
+	IsCDNA4 bool
 
 	formatList []*Format
 
@@ -85,6 +87,10 @@ func NewDisassembler() *Disassembler {
 
 	d.initFormatList()
 	d.initializeDecodeTable()
+	d.decodeTables[VOP3a].cdna4 = map[Opcode]*InstType{
+		563: {"v_bitop3_b16", 563, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 32, 0},
+		615: {"v_cvt_pk_f16_f32", 615, FormatTable[VOP3a], 0, ExeUnitVALU, 32, 32, 32, 0, 0},
+	}
 
 	return d
 }
@@ -113,12 +119,18 @@ func (d *Disassembler) matchFormat(firstFourBytes uint32) (*Format, error) {
 		"bytes are " + bytesString)
 }
 
+// IsCDNA reports whether the decoder uses the common gfx942/gfx950 encodings.
+func (d *Disassembler) IsCDNA() bool { return d.IsCDNA3 || d.IsCDNA4 }
+
 func (d *Disassembler) lookUp(
 	format *Format,
 	opcode Opcode,
 ) (*InstType, error) {
 	if table := d.decodeTables[format.FormatType]; table != nil {
-		if info := table.cdna3[opcode]; d.IsCDNA3 && info != nil {
+		if info := table.cdna4[opcode]; d.IsCDNA4 && info != nil {
+			return info, nil
+		}
+		if info := table.cdna3[opcode]; d.IsCDNA() && info != nil {
 			return info, nil
 		}
 		if info := table.insts[opcode]; info != nil {
@@ -168,13 +180,13 @@ func (d *Disassembler) decodeVOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	src0Value := extractBits(bytes, 0, 8)
-	if d.IsCDNA3 && src0Value == 250 {
+	if d.IsCDNA() && src0Value == 250 {
 		return decodeRowDPP(inst, bytes, buf)
 	}
-	if d.IsCDNA3 && src0Value == 249 && inst.Opcode == 8 {
+	if d.IsCDNA() && src0Value == 249 && inst.Opcode == 8 {
 		return decodeSDWAInt8(inst, bytes, buf)
 	}
-	if d.IsCDNA3 && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
+	if d.IsCDNA() && src0Value == 249 && (inst.Opcode == 10 || inst.Opcode == 11) {
 		return decodeSDWAF16(inst, bytes, buf)
 	}
 
@@ -259,7 +271,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	operandBits := uint16(extractBits(bytes, 0, 8))
-	if d.IsCDNA3 && operandBits == 250 {
+	if d.IsCDNA() && operandBits == 250 {
 		return decodeRowDPP(inst, bytes, buf)
 	}
 	if operandBits == 249 {
@@ -336,7 +348,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 			var supported bool
 			switch inst.Opcode {
 			case 19, 20, 21, 43: // v_and_b32, v_or_b32, v_xor_b32, v_lshrrev_b16
-				supported = d.IsCDNA3
+				supported = d.IsCDNA()
 			}
 			if !supported {
 				return fmt.Errorf("SDWA source sign extension is unsupported for %s", inst.InstName)
@@ -438,7 +450,7 @@ func (d *Disassembler) decodeVOP2(inst *Inst, buf []byte) error {
 
 	switch inst.Opcode {
 	case 4, 22, 59: // CDNA3 FMAC/MAC reuses the destination as the accumulator.
-		if d.IsCDNA3 {
+		if d.IsCDNA() {
 			inst.Src2 = inst.Dst
 		}
 	case 23, 36: // v_madmk / v_fmamk: D = S0 * K + S1
@@ -468,14 +480,14 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	bytesLo := binary.LittleEndian.Uint32(buf)
 	bytesHi := binary.LittleEndian.Uint32(buf[4:])
 
-	if d.IsCDNA3 {
+	if d.IsCDNA() {
 		inst.Segment = extractBits(bytesLo, 14, 15)
 		inst.SC1 = bytesLo&(1<<25) != 0
 	}
 	// CDNA3 SEG=0 is FLAT, SEG=1 is SCRATCH, and SEG=2 is GLOBAL.
 	// AMD MI300 ISA section 10.1: FLAT has a 12-bit unsigned offset and
 	// ignores SADDR. GLOBAL/SCRATCH have a 13-bit signed offset.
-	flatSegment := d.IsCDNA3 && inst.Segment == 0
+	flatSegment := d.IsCDNA() && inst.Segment == 0
 	rawOffset := extractBits(bytesLo, 0, 12)
 	if flatSegment {
 		inst.Offset0 = rawOffset & 0xfff
@@ -486,12 +498,12 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	}
 
 	policyBit := extractBits(bytesLo, 17, 17) != 0
-	inst.NonTemporal = d.IsCDNA3 && policyBit
-	inst.SystemLevelCoherent = !d.IsCDNA3 && policyBit
+	inst.NonTemporal = d.IsCDNA() && policyBit
+	inst.SystemLevelCoherent = !d.IsCDNA() && policyBit
 
 	inst.GlobalLevelCoherent = bytesLo&(1<<16) != 0
-	acc := d.IsCDNA3 && bytesHi&(1<<23) != 0
-	inst.TextureFailEnable = !d.IsCDNA3 && bytesHi&(1<<23) != 0
+	acc := d.IsCDNA() && bytesHi&(1<<23) != 0
+	inst.TextureFailEnable = !d.IsCDNA() && bytesHi&(1<<23) != 0
 	if acc && (inst.Segment != 2 || inst.Opcode != 23 || bytesHi>>24 > 252) {
 		return fmt.Errorf("unsupported FLAT accumulator form %#x/%#x", bytesLo, bytesHi)
 	}
@@ -513,7 +525,7 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 	//   for s[0:1]) is a valid scalar base register.
 	// - GCN3: SAddr=0x7F or SAddr=0 means OFF mode (VGPR pair as 64-bit address).
 	// SCRATCH still follows the legacy path; its addressing is not implemented.
-	if saddrBits != 0x7f && (d.IsCDNA3 || saddrBits != 0) {
+	if saddrBits != 0x7f && (d.IsCDNA() || saddrBits != 0) {
 		inst.Addr = NewVRegOperand(bits, bits, 1)
 	} else {
 		inst.Addr = NewVRegOperand(bits, bits, 2)
@@ -530,7 +542,11 @@ func (d *Disassembler) decodeFLAT(inst *Inst, buf []byte) error {
 
 func setFlatOperands(inst *Inst) error {
 	switch inst.Opcode {
-	case 66, 77:
+	case 65, 66, 69, 77:
+		if inst.Opcode == 65 {
+			// AMD MI300 ISA §12.15: DATA[31:0] is the new value, DATA[63:32] the comparison.
+			inst.Data.RegCount = 2
+		}
 		if inst.Segment != 2 {
 			return fmt.Errorf("unsupported atomic segment %d", inst.Segment)
 		}
@@ -606,8 +622,15 @@ func (d *Disassembler) decodeSOPP(inst *Inst, buf []byte) error {
 	inst.SImm16 = NewIntOperand(0, int64(extractBits(bytes, 0, 15)))
 
 	if inst.Opcode == 12 { // WAIT_CNT
-		inst.VMCNT = int(extractBits(uint32(inst.SImm16.IntValue), 0, 3))
-		inst.LKGMCNT = int(extractBits(uint32(inst.SImm16.IntValue), 8, 12))
+		inst.VMCNT = int(extractBits(bytes, 0, 3))
+		if d.IsCDNA() {
+			// MI300 ISA, S_WAITCNT: SIMM16[15:14] holds VM_CNT[5:4].
+			inst.VMCNT |= int(extractBits(bytes, 14, 15)) << 4
+			inst.LKGMCNT = int(extractBits(bytes, 8, 11))
+			inst.cdna3Wait = true
+		} else {
+			inst.LKGMCNT = int(extractBits(bytes, 8, 12))
+		}
 	}
 
 	return nil
@@ -641,7 +664,7 @@ func decodeSDWACompare(inst *Inst, buf []byte) error {
 }
 
 func (d *Disassembler) decodeVOPC(inst *Inst, buf []byte) error {
-	if d.IsCDNA3 && binary.LittleEndian.Uint32(buf)&511 == 249 {
+	if d.IsCDNA() && binary.LittleEndian.Uint32(buf)&511 == 249 {
 		return decodeSDWACompare(inst, buf)
 	}
 	bytes := binary.LittleEndian.Uint32(buf)
@@ -656,7 +679,7 @@ func (d *Disassembler) decodeVOPC(inst *Inst, buf []byte) error {
 
 	bits := int(extractBits(bytes, 9, 16))
 	inst.Src1 = NewVRegOperand(bits, bits, 0)
-	if d.IsCDNA3 {
+	if d.IsCDNA() {
 		if inst.SRC0Width == 64 && inst.Src0.OperandType == RegOperand {
 			inst.Src0.RegCount = 2
 		}
@@ -774,7 +797,9 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 	}
 
 	inst.Abs = int(extractBits(bytesLo, 8, 10))
-	d.parseAbs(inst, inst.Abs)
+	if inst.Opcode != 563 {
+		d.parseAbs(inst, inst.Abs)
+	}
 
 	if extractBits(bytesLo, 15, 15) != 0 {
 		inst.Clamp = true
@@ -800,7 +825,13 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 
 	inst.Omod = int(extractBits(bytesHi, 27, 28))
 	inst.Neg = int(extractBits(bytesHi, 29, 31))
-	d.parseNeg(inst, inst.Neg)
+	if inst.Opcode == 563 {
+		// V_BITOP3 uses the modifier fields as a ternary truth table.
+		inst.TruthTable = uint8(inst.Omod<<6 | inst.Abs<<3 | inst.Neg)
+		inst.Omod, inst.Abs, inst.Neg = 0, 0, 0
+	} else {
+		d.parseNeg(inst, inst.Neg)
+	}
 
 	decodeOpSel(inst, bytesLo, bytesHi)
 	return nil
@@ -809,7 +840,7 @@ func (d *Disassembler) decodeVOP3a(inst *Inst, buf []byte) error {
 func decodeOpSel(inst *Inst, bytesLo, bytesHi uint32) {
 	// VOP3P reuses the output-modifier bits as high input selectors.
 	switch inst.Opcode {
-	case 674: // V_CVT_PK_FP8_F32 selects the destination half with OP_SEL[3].
+	case 491, 563, 674: // V_CVT_PK_FP8_F32 selects the destination half with OP_SEL[3].
 		inst.OpSel = int(extractBits(bytesLo, 11, 14))
 	case 910, 928, 929, 930, 944:
 		inst.OpSel = int(extractBits(bytesLo, 11, 13))
@@ -853,7 +884,7 @@ func (d *Disassembler) decodeSOP1(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
 
 	source := uint16(extractBits(bytes, 0, 7))
-	if d.IsCDNA3 && source == 235 {
+	if d.IsCDNA() && source == 235 {
 		inst.Src0 = NewIntOperand(int(source), int64(CDNA3SharedApertureBase))
 	} else {
 		inst.Src0, _ = getOperand(source)
@@ -886,7 +917,7 @@ func (d *Disassembler) decodeSOP1(inst *Inst, buf []byte) error {
 
 func (d *Disassembler) decodeSOPK(inst *Inst, buf []byte) error {
 	bytes := binary.LittleEndian.Uint32(buf)
-	if d.IsCDNA3 && inst.Opcode == 20 {
+	if d.IsCDNA() && inst.Opcode == 20 {
 		// S_SETREG_IMM32_B32 has a second dword and no SGPR destination.
 		// Only HW_REG_MODE.FP16_OVFL, used by the FP8 packer, is modeled.
 		inst.ByteSize = 8
@@ -916,7 +947,7 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 	inst.Offset1 = extractBits(bytesLo, 8, 15)
 	d.combineDSOffsets(inst)
 	// gfx942 offsets >= 0xc000 select rotate or FFT, not a quad swizzle.
-	if d.IsCDNA3 && inst.Opcode == 61 && inst.Offset0 >= 0xc000 {
+	if d.IsCDNA() && inst.Opcode == 61 && inst.Offset0 >= 0xc000 {
 		return fmt.Errorf("unsupported DS_SWIZZLE_B32 rotate or FFT offset %#x", inst.Offset0)
 	}
 
@@ -945,7 +976,7 @@ func (d *Disassembler) decodeDS(inst *Inst, buf []byte) error {
 		inst.Dst = NewVRegOperand(dstBits, dstBits, 1)
 		d.setRegCountFromWidth(inst.Dst, inst.DSTWidth)
 	}
-	if d.IsCDNA3 && extractBit(bytesLo, 25) != 0 {
+	if d.IsCDNA() && extractBit(bytesLo, 25) != 0 {
 		switch inst.Opcode {
 		case 54, 58, 120, 255:
 			inst.Dst.Accumulator = true

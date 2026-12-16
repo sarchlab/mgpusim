@@ -1,13 +1,10 @@
 // Package raytracing implements the Altis ray tracing benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/altis_raytracing) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/altis_raytracing) for the MGPUSim MI300X and MI355X models.
 //
 // It casts one ray per pixel through an image plane and intersects each ray
 // with a set of randomly-placed spheres, shading the nearest hit with Phong
 // lighting. One thread handles one pixel, writing an RGBA byte per pixel into
-// the output image. The kernel binary is compiled for gfx942 only (see
-// native/), so the benchmark must be run with `-arch cdna3` (the MI300X
-// configuration).
+// the output image.
 package raytracing
 
 import (
@@ -17,8 +14,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -31,9 +28,9 @@ const blockSize = 256
 // (cx, cy, cz, radius, r, g, b).
 const floatsPerSphere = 7
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) kernel.
+// KernelArgs defines the kernel arguments for the CDNA kernel.
 //
-// Explicit arguments are followed by the gfx942 launch geometry.
+// Explicit arguments are followed by the CDNA launch geometry.
 type KernelArgs struct {
 	Image      gpuruntime.Ptr // offset 0
 	Spheres    gpuruntime.Ptr // offset 8
@@ -56,6 +53,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new ray tracing benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -69,8 +69,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "raytrace_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("raytrace_kernel", "_Z15raytrace_kernelPhPK6Sphereiii")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -88,11 +88,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the altis raytracing benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

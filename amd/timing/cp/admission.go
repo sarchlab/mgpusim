@@ -63,7 +63,7 @@ func (m *cpMiddleware) admit(req messaging.Msg) (ready, progress bool) {
 	for {
 		switch a.Phase {
 		case admitNew:
-			if !m.startTLBFlush() {
+			if !m.startTLBFlush(req) {
 				return false, progress
 			}
 		case admitFlushTLBs:
@@ -86,10 +86,13 @@ func (m *cpMiddleware) admit(req messaging.Msg) (ready, progress bool) {
 // reports whether the admission can go on without waiting for it. It shares
 // the TLBs with the shootdown rounds of page migration, so each waits for the
 // other.
-func (m *cpMiddleware) startTLBFlush() bool {
+func (m *cpMiddleware) startTLBFlush(req messaging.Msg) bool {
 	s := &m.comp.State
 	a := &s.Admission
-	if !m.comp.Spec.FlushTLBsOnKernelStart || s.KernelsDone == 0 || len(m.comp.Spec.TLBs) == 0 {
+	spec := &m.comp.Spec
+	profile := spec.FlushTLBsOnKernelStart && s.KernelsDone > 0
+	afterCopy := spec.FlushTLBsAfterCopy && s.LastDispatchWasCopy && !req.Payload.(protocol.LaunchKernelReq).InternalCopy
+	if (!profile && !afterCopy) || len(spec.TLBs) == 0 {
 		a.Phase = admitTranslate
 		return true
 	}

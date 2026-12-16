@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
 
@@ -46,6 +47,9 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	// AtomicWindow is the number of no-return wave atomics that can be
+	// outstanding per wave. Zero keeps the original per-lane protocol.
+	AtomicWindow int `json:"atomic_window"`
 	// CoherentScalar targets the shared device-wide coherent memory path when present.
 	CoherentScalar messaging.RemotePort `json:"coherent_scalar,omitempty"`
 	// StoreDataTarget is the paired vector AT on the optional store-data link.
@@ -59,7 +63,8 @@ type Spec struct {
 	// InstPrefetchLines), usually the instruction cache itself.
 	InstPrefetchMem messaging.RemotePort `json:"inst_prefetch_mem"`
 
-	// IsCDNA3 is captured from the configured decoder by the builder.
+	// The architecture flags are captured from the configured decoder by the builder.
+	IsCDNA4 bool        `json:"is_cdna4"`
 	IsCDNA3 bool        `json:"is_cdna3"`
 	Freq    timing.Freq `json:"freq"`
 
@@ -133,7 +138,8 @@ type Spec struct {
 	// wavefront issues at most one instruction every four cycles. In its turn
 	// a SIMD issues two fast VALU instructions or one slow one, oldest
 	// wavefront first; a fast one reads two 32-bit vector registers and
-	// writes one (see isFastVALU). With RegisterScoreboard the SIMD executes
+	// writes one (see isFastVALU). IssueTiming can instead enable a narrower
+	// second slot. With RegisterScoreboard the SIMD executes
 	// the two of a turn side by side. It requires SIMDCount to be 4.
 	IssueRotation bool `json:"issue_rotation"`
 
@@ -146,6 +152,15 @@ type Spec struct {
 	// Otherwise instructions whose name contains "f64" take twice as long.
 	UniformVALUCycles bool `json:"uniform_valu_cycles"`
 
+	// MatrixCoreTiming gives each SIMD a matrix core that executes one MFMA
+	// at a time, for four cycles per pass of the instruction. The next MFMA
+	// on the SIMD waits for it. Until it finishes, the wavefront's
+	// instructions that read or write its result registers wait too, and the
+	// wavefront cannot end; its other instructions issue meanwhile. The MFMA
+	// completes when the matrix core finishes it. It applies only with
+	// RegisterScoreboard.
+	MatrixCoreTiming bool `json:"matrix_core_timing"`
+
 	// SCCToBranchCycles is the number of cycles from issuing a scalar ALU
 	// instruction, which writes SCC, to the earliest issue of a branch that
 	// reads a scalar ALU result: a conditional branch on SCC (s_cbranch_scc0
@@ -154,6 +169,9 @@ type Spec struct {
 	// without RegisterScoreboard, and the compute unit wakes when the wait is
 	// over.
 	SCCToBranchCycles int `json:"scc_to_branch_cycles"`
+
+	// IssueTiming selects additional per-wave interlocks and VALU issue rules.
+	IssueTiming IssueTimingSpec `json:"issue_timing"`
 
 	// InFlightVectorMemAccessLimit caps the number of outstanding vector
 	// memory transactions.
@@ -223,6 +241,7 @@ type SampledCompletion struct {
 
 // State is the sole owner of mutable compute-unit execution data.
 type State struct {
+	AtomicPublish                             uint64
 	SampledCompletions                        []SampledCompletion
 	InstTasks, WFTasks, WGTasks, RequestTasks map[uint64]uint64
 	Groups                                    []WorkGroupState
@@ -252,7 +271,8 @@ type State struct {
 
 // Resources holds the shared references that a timing ComputeUnit needs.
 type Resources struct {
-	Sampler *sampling.SampledEngine
+	AtomicDirectory *scalaratomic.Directory
+	Sampler         *sampling.SampledEngine
 	// Decoder decodes raw instruction bytes. Defaults to
 	// insts.NewDisassembler() when nil at Build time.
 	Decoder emu.Decoder
@@ -286,6 +306,10 @@ func (m *Middlewares) Initialize(c *Comp) {
 	}
 	if len(c.Ports.CoherentScalar) > 1 || (len(c.Ports.CoherentScalar) == 1) != (c.Spec.CoherentScalar != "") {
 		panic("cu: bind one CoherentScalar port when a destination is configured")
+	}
+	if c.Spec.AtomicWindow < 0 || c.Spec.AtomicWindow > 0 &&
+		(c.Spec.CoherentScalar == "" || c.Resources.AtomicDirectory == nil) {
+		panic("cu: invalid atomic packet configuration")
 	}
 	c.Spec.Texture.validate(c.Spec.InFlightVectorMemAccessLimit)
 	paired := c.Spec.Texture.StorePairEntries > 0

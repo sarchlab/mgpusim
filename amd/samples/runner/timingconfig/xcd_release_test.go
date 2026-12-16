@@ -361,8 +361,9 @@ func TestCleanKernelReleaseKeepsResidentLinesWithoutWritingToMemory(t *testing.T
 func TestKernelReleaseFansOutAndCollectsAllReadyAcknowledgements(t *testing.T) {
 	r := newXCDReleaseRig(t)
 	type key struct {
-		cmd memcontrolprotocol.Command
-		pos *hooking.HookPos
+		cmd    memcontrolprotocol.Command
+		pos    *hooking.HookPos
+		atomic bool
 	}
 	times := map[key][]int64{}
 	p := r.processor
@@ -371,15 +372,21 @@ func TestKernelReleaseFansOutAndCollectsAllReadyAcknowledgements(t *testing.T) {
 			return
 		}
 		var cmd memcontrolprotocol.Command
-		switch v := h.Item.(messaging.Msg).Payload.(type) {
+		msg := h.Item.(messaging.Msg)
+		var peer messaging.RemotePort
+		switch v := msg.Payload.(type) {
 		case memcontrolprotocol.Req:
-			cmd = v.Command
+			cmd, peer = v.Command, msg.Dst
 		case memcontrolprotocol.Rsp:
-			cmd = v.Command
+			cmd, peer = v.Command, msg.Src
 		default:
 			return
 		}
-		k := key{cmd, h.Pos}
+		atomic := peer == p.Spec.AtomicControl
+		if !atomic && !slices.Contains(p.Spec.L2Caches, peer) {
+			t.Fatalf("unexpected release endpoint %q", peer)
+		}
+		k := key{cmd, h.Pos, atomic}
 		times[k] = append(times[k], int64(p.CurrentTime()))
 	}})
 	r.fence(t)
@@ -389,7 +396,10 @@ func TestKernelReleaseFansOutAndCollectsAllReadyAcknowledgements(t *testing.T) {
 	for _, phase := range phases {
 		for _, pos := range []*hooking.HookPos{messaging.HookPosPortMsgSend, messaging.HookPosPortMsgRecvd,
 			messaging.HookPosPortMsgRetrieveIncoming} {
-			at := times[key{phase, pos}]
+			if at := times[key{phase, pos, true}]; len(at) != 1 {
+				t.Fatalf("command %d, %s: want one atomic service, got %v", phase, pos.Name, at)
+			}
+			at := times[key{phase, pos, false}]
 			if len(at) != 128 || at[0] != at[len(at)-1] {
 				t.Fatalf("command %d, %s: want all 128 slices on the same cycle, got %v", phase, pos.Name, at)
 			}

@@ -8,8 +8,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -106,6 +106,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := &Benchmark{State: &State{}, rt: rt}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
@@ -114,7 +117,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.kernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "lbm_collide_stream_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.kernel = program.Load("lbm_collide_stream_kernel", "_ZN3lbm25lbm_collide_stream_kernelEPKfPfNS_6LayoutE")
 	if b.kernel == nil {
 		panic("could not load Parboil LBM kernel")
 	}
@@ -124,9 +128,6 @@ func (b *Benchmark) SelectGPU(gpus []int) { b.Gpus = gpus }
 func (b *Benchmark) SetUnifiedMemory()    { b.UseUnifiedMemory = true }
 
 func (b *Benchmark) setup() {
-	if b.Arch != arch.CDNA3 {
-		panic("Parboil LBM requires CDNA3")
-	}
 	if b.GridDim == 0 {
 		b.GridDim = 64
 	}

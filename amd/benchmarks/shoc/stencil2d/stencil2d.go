@@ -11,6 +11,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -168,6 +169,9 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 type v11KernelArgs struct {
 	In, Out gpuruntime.Ptr
 	N       int32
@@ -176,16 +180,20 @@ type v11KernelArgs struct {
 }
 
 func (b *Benchmark) usesNativeStencil() bool {
-	return b.Arch == arch.CDNA3 && b.NumRows == b.NumCols
+	return b.Arch.IsCDNA() && b.NumRows == b.NumCols
 }
 
 func (b *Benchmark) loadKernels() {
 	if b.usesNativeStencil() {
-		b.stencilKernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "stencil2d_kernel")
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.stencilKernel = program.Load("stencil2d_kernel", "_Z16stencil2d_kernelPKfPfi")
 		if b.stencilKernel == nil {
 			log.Panic("could not load stencil2d_kernel")
 		}
 		return
+	}
+	if b.Arch == arch.CDNA4 {
+		panic("CDNA4 Stencil2D requires a square grid")
 	}
 	var hsacoBytes []byte
 	if b.Arch == arch.CDNA3 {

@@ -96,8 +96,8 @@ func (u *ALU) runFlat(state emu.InstEmuState) {
 		u.runFlatLoadUShort(state)
 	case 20, 21, 22, 23:
 		u.runFlatLoadDWords(state, uint64(inst.Opcode-19))
-	case 66, 77:
-		u.globalAtomicAdd(state)
+	case 65, 66, 69, 77:
+		u.globalAtomic(state)
 	case 26:
 		u.runFlatStore(state, 2)
 	case 28, 29, 30, 31:
@@ -107,8 +107,11 @@ func (u *ALU) runFlat(state emu.InstEmuState) {
 	}
 }
 
-func (u *ALU) globalAtomicAdd(state emu.InstEmuState) {
+func (u *ALU) globalAtomic(state emu.InstEmuState) {
 	inst := state.Inst()
+	// Standalone ALU callers have no launch context. The emulation CU
+	// checks the dispatch scope before advancing the PC.
+	inst.RequireSupportedAtomicScope(false)
 	hasBase, base := u.flatPrecomputeScalarBase(state)
 	for lane := range 64 {
 		if state.EXEC()&(1<<lane) == 0 {
@@ -116,12 +119,21 @@ func (u *ALU) globalAtomicAdd(state emu.InstEmuState) {
 		}
 		addr := u.flatAddrWithScalar(state, lane, hasBase, base)
 		old := binary.LittleEndian.Uint32(u.readFlat(inst, state.PID(), addr, 4))
-		addend := uint32(state.ReadOperand(inst.Data, lane))
-		sum := old + addend
-		if inst.Opcode == 77 {
-			sum = math.Float32bits(math.Float32frombits(old) + math.Float32frombits(addend))
+		data := state.ReadOperand(inst.Data, lane)
+		value := uint32(data)
+		switch inst.Opcode {
+		case 65:
+			if uint32(data>>32) != old {
+				value = old
+			}
+		case 66:
+			value += old
+		case 69:
+			value = min(value, old)
+		case 77:
+			value = math.Float32bits(math.Float32frombits(old) + math.Float32frombits(value))
 		}
-		u.writeFlat(inst, state.PID(), addr, binary.LittleEndian.AppendUint32(nil, sum))
+		u.writeFlat(inst, state.PID(), addr, binary.LittleEndian.AppendUint32(nil, value))
 		if inst.Dst != nil {
 			state.WriteOperand(inst.Dst, lane, uint64(old))
 		}

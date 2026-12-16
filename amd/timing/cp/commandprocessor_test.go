@@ -448,6 +448,32 @@ var _ = Describe("CommandProcessor", func() {
 		})
 	})
 
+	When("translation state is cold across the driver-copy boundary", func() {
+		BeforeEach(func() { spec.FlushTLBsAfterCopy = true })
+		It("flushes once on the transition into application kernels", func() {
+			useMockDispatcher()
+			dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+			for i, copyKernel := range []bool{false, true, true, false, false} {
+				toDriver.Deliver(messaging.Msg{ID: cp.NewID(), Src: driverPort, Dst: toDriver.AsRemote(),
+					Payload: protocol.LaunchKernelReq{InternalCopy: copyKernel}})
+				tickUntilQuiet()
+				if i == 3 {
+					for _, cmd := range []memcontrolprotocol.Command{
+						memcontrolprotocol.CmdPause, memcontrolprotocol.CmdInvalidate, memcontrolprotocol.CmdEnable} {
+						expectCtrlStep(toTranslation, cmd, cp.Spec.TLBs)
+					}
+				}
+				Expect(collectCtrlReqs(toTranslation)).To(BeEmpty())
+				data := append(append([]messaging.RemotePort{}, cp.Spec.L1SCaches...), cp.Spec.L1VCaches...)
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, data)
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, data)
+				dispatcher.EXPECT().StartDispatching(gomock.Any())
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, data)
+				Expect(cp.State.LastDispatchWasCopy).To(Equal(copyKernel))
+			}
+		})
+	})
+
 	When("every kernel starts as between two dispatches of a profiler pass", func() {
 		BeforeEach(func() {
 			spec.InvalidateL1IOnKernelStart = true

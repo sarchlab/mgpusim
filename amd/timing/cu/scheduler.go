@@ -108,7 +108,12 @@ func (s *SchedulerImpl) hasIssuableInst(wfPool *WavefrontPool) bool {
 		}
 
 		inst := wf.NextInst()
-		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) {
+		if inst == nil || s.cu.sccBranchWaits(wf, inst) || s.cu.waitsForOrderedVector(wf, inst) ||
+			s.cu.matrixCoreWaits(wf, inst) {
+			continue
+		}
+
+		if s.cu.issueDelayed(wf, inst) {
 			continue
 		}
 
@@ -303,6 +308,10 @@ func (s *SchedulerImpl) DoIssue() bool {
 
 			if s.scoreboardEnabled && wf.scoreboard() != nil {
 				latency := scoreboardLatency(inst, s.uniformVALUCycles)
+				if cycles := s.cu.matrixCoreCycles(inst); cycles > 0 {
+					latency = cycles
+					s.cu.occupyMatrixCore(wf, inst)
+				}
 				if latency > 0 {
 					wf.scoreboard().MarkBusy(
 						inst, latency)
@@ -318,6 +327,7 @@ func (s *SchedulerImpl) DoIssue() bool {
 				wf.state().VectorIssuedAt = s.cu.CurrentTime()
 			}
 
+			s.cu.noteIssue(wf, inst)
 			unit.AcceptWave(wf)
 			wf.execution().State = wavefront.WfRunning
 
@@ -330,7 +340,7 @@ func (s *SchedulerImpl) DoIssue() bool {
 func (s *SchedulerImpl) issueToInternal(wf *Wavefront) bool {
 	wf.issueNext()
 	s.state().Internal = append(s.state().Internal, s.cu.useWave(wf))
-	if inst := wf.Inst(); s.cu.comp.Spec.IsCDNA3 && inst.Opcode == 14 {
+	if inst := wf.Inst(); (s.cu.comp.Spec.IsCDNA3 || s.cu.comp.Spec.IsCDNA4) && inst.Opcode == 14 {
 		// CDNA3 S_SLEEP durations are approximate. Use the upper end of
 		// the specified 64-clock interval, starting at issue.
 		cycles := 64 * int(inst.SImm16.IntValue&127)
@@ -429,15 +439,16 @@ func (s *SchedulerImpl) EvaluateInternalInst() bool {
 	return madeProgress
 }
 
-// evalSEndPgm ends the wavefront once its memory accesses have drained. It
-// reports whether that opens the barrier its work-group waits at: the
-// wavefront was the last one the others at the barrier waited for.
+// evalSEndPgm ends the wavefront once its memory accesses have drained and
+// its MFMA, if any, has completed. It reports whether that opens the barrier
+// its work-group waits at: the wavefront was the last one the others at the
+// barrier waited for.
 func (s *SchedulerImpl) evalSEndPgm(
 	wf *Wavefront,
 ) (madeProgress bool, instCompleted bool, opensBarrier bool) {
 	wf.state().StopFetch = true
 	if wf.execution().OutstandingVectorMemAccess > 0 ||
-		wf.execution().OutstandingScalarMemAccess > 0 {
+		wf.execution().OutstandingScalarMemAccess > 0 || s.cu.matrixPending(wf) {
 		return false, false, false
 	}
 
@@ -616,6 +627,7 @@ func (s *SchedulerImpl) evalSWaitCnt(
 	}
 
 	if done {
+		s.cu.resumeAfterWait(wf, inst)
 		// The outstanding memory accesses the S_WAITCNT was waiting on have
 		// drained to the requested counts: mark the end of that wait.
 		s.markMemDrained(wf, "s_waitcnt")

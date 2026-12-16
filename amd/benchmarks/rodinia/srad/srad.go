@@ -8,8 +8,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -46,6 +46,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := &Benchmark{rt: rt, State: &State{}}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
@@ -54,8 +57,9 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.first = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "srad_cuda_1")
-	b.second = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "srad_cuda_2")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.first = program.Load("srad_cuda_1", "_Z11srad_cuda_1PfS_S_S_S_S_iif")
+	b.second = program.Load("srad_cuda_2", "_Z11srad_cuda_2PfS_S_S_S_S_iiff")
 	if b.first == nil || b.second == nil {
 		panic("could not load archived SRAD kernels")
 	}
@@ -65,9 +69,6 @@ func (b *Benchmark) SelectGPU(gpus []int) { b.Gpus = gpus }
 func (b *Benchmark) SetUnifiedMemory()    { b.UseUnifiedMemory = true }
 
 func (b *Benchmark) setup() {
-	if b.Arch != arch.CDNA3 {
-		panic("SRAD requires CDNA3")
-	}
 	if b.ImageSize <= 0 {
 		b.ImageSize = 32
 	}

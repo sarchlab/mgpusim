@@ -41,6 +41,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
 )
 
 // standaloneGPU is one GPU that a caller assembles itself with the exported
@@ -300,16 +301,31 @@ func checkVectorCacheTypes(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func checkVectorTLBGeometry(t *testing.T, p standaloneGPU, mi300x bool) {
 	t.Helper()
-	sets, ways := 4, 64
-	if mi300x {
-		sets, ways = 1, 32
-	}
+	var units, vectors int
 	for _, component := range p.sim.Components() {
-		if v, ok := component.(*tlb.Comp); ok && strings.Contains(v.Name(), ".L1VTLB[") {
-			if v.Spec.NumSets != sets || v.Spec.NumWays != ways {
-				t.Fatalf("%s: TLB geometry %d × %d, want %d × %d", v.Name(), v.Spec.NumSets, v.Spec.NumWays, sets, ways)
+		switch v := component.(type) {
+		case *cu.Comp:
+			units++
+		case *vectortlb.Comp:
+			s := v.Spec
+			if !mi300x || !strings.Contains(v.Name(), ".L1VTLB[") ||
+				s.NumSets != 1 || s.NumWays != 32 || s.NumMSHREntries != 24 ||
+				s.NumReqPerCycle != 32 || s.Latency != 2 || s.LookupWidth != 1 || s.MissIssueInterval != 5 || s.ReplayLatency != 8 {
+				t.Fatalf("%s: unexpected ordered vector TLB: %+v", v.Name(), s)
 			}
+			vectors++
+		case *tlb.Comp:
+			if !strings.Contains(v.Name(), ".L1VTLB[") {
+				continue
+			}
+			if mi300x || v.Spec.NumSets != 4 || v.Spec.NumWays != 64 || v.Spec.NumMSHREntries != 64 {
+				t.Fatalf("%s: unexpected generic vector TLB: %+v", v.Name(), v.Spec)
+			}
+			vectors++
 		}
+	}
+	if units == 0 || vectors != units {
+		t.Fatalf("got %d vector TLBs for %d CUs", vectors, units)
 	}
 }
 
@@ -371,7 +387,7 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func expectedMI300XTexture() cu.TextureSpec {
 	return cu.TextureSpec{
-		WideQuads:        true,
+		WideQuads: true, DescendingGroups: true,
 		StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
 		TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 		L1ReadBanks: 8, L1ReadReplayCycles: 5,
@@ -502,16 +518,18 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 		{"L2Cache", 7, 16, 4 * mem.MB / 16}, {"MALL", 6, 16, 2 * mem.MB},
 	})
 	checkMALLReadPolicy(t, p)
-	var adapters, banks, links int
+	var adapters, banks int
+	links := make(map[messaging.RemotePort]*lineadapter.Comp)
+	inputs := make(map[messaging.RemotePort]*lineadapter.Comp)
 	for _, component := range p.sim.Components() {
 		switch c := component.(type) {
 		case *lineadapter.Comp:
 			if strings.HasSuffix(c.Name(), ".StoreLink") {
-				links++
-				if c.Spec.Width != 1 || c.Spec.LowerLineBytes != 128 || c.Spec.WriteBeatBytes != 64 ||
-					len(c.Spec.LowerMemory.Destinations) != 16 {
-					t.Errorf("%s: expected one sector per cycle to the private L2", c.Name())
-				}
+				links[c.Ports.Top.AsRemote()] = c
+				continue
+			}
+			if strings.Contains(c.Name(), ".L2StoreInput[") {
+				inputs[c.Ports.Top.AsRemote()] = c
 				continue
 			}
 			adapters++
@@ -529,11 +547,55 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			checkPrivateL2(t, c)
 		}
 	}
-	if links != 152 {
-		t.Errorf("%d store links, want one per shader array", links)
-	}
+	checkStoreRoutes(t, p, links, inputs)
 	if adapters != 128 || banks != 128 {
 		t.Errorf("%d adapters for %d L2 banks", adapters, banks)
+	}
+}
+
+// Both CUs of an array share a link. All arrays on the XCD write each
+// private slice through one input, while reads go directly to that slice.
+func checkStoreRoutes(t *testing.T, p standaloneGPU, links, inputs map[messaging.RemotePort]*lineadapter.Comp) {
+	t.Helper()
+	if len(links) != 152 || len(inputs) != 128 {
+		t.Fatalf("got %d array links and %d L2 store inputs", len(links), len(inputs))
+	}
+	for _, group := range []map[messaging.RemotePort]*lineadapter.Comp{links, inputs} {
+		for _, c := range group {
+			if c.Spec.Width != 1 || c.Spec.LowerLineBytes != 128 || c.Spec.WriteBeatBytes != 64 || c.Spec.CombineWrites {
+				t.Errorf("%s: expected one sector per cycle without combining", c.Name())
+			}
+		}
+	}
+	users := make(map[messaging.RemotePort]int)
+	for _, comp := range p.sim.Components() {
+		l1, ok := comp.(*vectorcache.Comp)
+		if !ok {
+			continue
+		}
+		users[l1.Spec.StoreTarget]++
+		link := links[l1.Spec.StoreTarget]
+		if link == nil {
+			t.Fatalf("%s: store link missing", l1.Name())
+		}
+		reads, writes := l1.Spec.Bottom, link.Spec.LowerMemory
+		if len(reads.Destinations) != 16 || len(writes.Destinations) != 16 ||
+			writes.InterleavingSize != reads.InterleavingSize ||
+			!slices.Equal(writes.XORMasks, reads.XORMasks) || reads.RangeLow != writes.RangeLow ||
+			reads.RangeHigh != writes.RangeHigh || writes.Fallback != reads.Fallback {
+			t.Fatalf("%s: read and store slice selection differ", l1.Name())
+		}
+		for i, dst := range writes.Destinations {
+			input := inputs[dst]
+			if input == nil || input.Spec.Freq != 1050*timing.MHz || input.Spec.Destination != reads.Destinations[i] {
+				t.Fatalf("%s: incorrect store input for L2 slice %d", l1.Name(), i)
+			}
+		}
+	}
+	for dst := range links {
+		if users[dst] != 2 {
+			t.Errorf("%s: store link serves %d CUs, want two", dst, users[dst])
+		}
 	}
 }
 

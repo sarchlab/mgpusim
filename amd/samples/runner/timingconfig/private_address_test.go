@@ -41,8 +41,8 @@ func checkFoldedSets(t *testing.T, c *writeback.Comp) {
 // 32 in the route, leaving a page-aligned frame and two adjacent lines.
 const sliceZeroFrame = deviceBytes + 1<<18
 
-// Preserve the original eight channels, eight lines each. Alternate bit 18
-// to cancel bit 11, then vary bits 19..21 and 14 for the remaining lines.
+// Use all eight channels of slice zero, eight lines each. Bit 18
+// cancels bit 11 and the device base. Bits 19..21 vary the channel.
 func sliceZeroLine(i int) uint64 {
 	return deviceBytes + uint64(i%8)*16*128 + uint64(1-i%2)<<18 +
 		uint64(i/8%8)<<19 + uint64(i/64)<<14

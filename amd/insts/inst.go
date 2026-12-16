@@ -55,6 +55,7 @@ type Inst struct {
 
 	Abs                 int
 	Omod                int
+	TruthTable          uint8 // V_BITOP3 ternary logic function
 	Neg                 int
 	OpSel               int // VOP3P: bits 11-14 for packed instructions
 	OpSelHi             int // VOP3P: bits 59-60 for packed instructions
@@ -72,6 +73,7 @@ type Inst struct {
 	GDS                 bool
 	VMCNT               int
 	LKGMCNT             int
+	cdna3Wait           bool
 
 	DPPControl  uint16
 	DPPRowMask  uint8
@@ -99,6 +101,26 @@ type Inst struct {
 // next instruction.
 func (i *Inst) AssignsPC() bool {
 	return i.FormatType == SOP1 && (i.Opcode == 29 || i.Opcode == 30)
+}
+
+// IsGlobalAtomic reports a supported CDNA3 GLOBAL read-modify-write operation.
+func (i *Inst) IsGlobalAtomic() bool {
+	return i.FormatType == FLAT && i.Segment == 2 &&
+		(i.Opcode == 65 || i.Opcode == 66 || i.Opcode == 69 || i.Opcode == 77)
+}
+
+// RequireSupportedAtomicScope rejects GLOBAL atomics that require ordering
+// beyond a single physical GPU. SC1 loads and stores retain their usual paths.
+func (i *Inst) RequireSupportedAtomicScope(multiMemberUnifiedGPU bool) {
+	if !i.IsGlobalAtomic() {
+		return
+	}
+	if i.SC1 {
+		panic("unsupported system-scope GLOBAL atomic (SC1)")
+	}
+	if multiMemberUnifiedGPU {
+		panic("unsupported system-scope GLOBAL atomic on a multi-member Unified GPU")
+	}
 }
 
 // NewInst creates a zero-filled instruction

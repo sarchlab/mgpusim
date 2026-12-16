@@ -11,8 +11,8 @@ import (
 	"math/rand"
 	"os"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/matrix/csr"
 	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -78,20 +78,15 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
-func (b *Benchmark) loadProgram() {
-	var hsacoBytes []byte
-	symbol := "spmv_csr_scalar_kernel"
-	if b.Arch == arch.CDNA3 {
-		hsacoBytes = cdna3HSACOBytes
-		symbol = "spmv_csr_kernel"
-	} else {
-		hsacoBytes = gcn3HSACOBytes
-	}
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
 
-	b.spmvKernel = insts.LoadKernelCodeObjectFromBytes(
-		hsacoBytes, symbol)
-	if b.spmvKernel == nil {
-		log.Panic("Failed to load kernel binary")
+func (b *Benchmark) loadProgram() {
+	if b.Arch.IsCDNA() {
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.spmvKernel = program.Load("spmv_csr_kernel", "_Z15spmv_csr_kernelPKiS0_PKfS2_Pfi")
+	} else {
+		b.spmvKernel = insts.LoadKernelCodeObjectFromBytes(gcn3HSACOBytes, "spmv_csr_scalar_kernel")
 	}
 }
 
@@ -106,7 +101,7 @@ func (b *Benchmark) setup() {
 }
 
 func (b *Benchmark) initMem() {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		b.initCDNA3Inputs()
 	} else {
 		b.initLegacyInputs()
@@ -193,7 +188,7 @@ func (b *Benchmark) exec() {
 	globalSize := [3]uint32{uint32(b.Dim), 1, 1}
 	localSize := [3]uint16{uint16(blockSize), 1, 1}
 
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		const group = 256
 		globalSize[0] = uint32((uint64(b.Dim) + group - 1) / group * group)
 		localSize[0] = group
@@ -271,8 +266,8 @@ func (b *Benchmark) spmvCPU() []float32 {
 		for j := b.Matrix.RowOffsets[i]; j < b.Matrix.RowOffsets[i+1]; j++ {
 			col := b.Matrix.ColumnNumbers[j]
 			value, input := b.Matrix.Values[j], b.Vec[col]
-			if b.Arch == arch.CDNA3 {
-				// The gfx942 kernel accumulates with v_fmac_f32.
+			if b.Arch.IsCDNA() {
+				// The CDNA kernel accumulates with v_fmac_f32.
 				t = bitops.FMAF32(value, input, t)
 			} else {
 				t += value * input

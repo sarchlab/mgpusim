@@ -130,10 +130,9 @@ func (b Builder) buildMemory(name string) *idealmemcontroller.Comp {
 func (b Builder) buildComputeUnit(
 	name string,
 ) *emu.Comp {
-	isCDNA3 := b.archType == arch.CDNA3
-
 	disassembler := insts.NewDisassembler()
-	disassembler.IsCDNA3 = isCDNA3
+	disassembler.IsCDNA3 = b.archType == arch.CDNA3
+	disassembler.IsCDNA4 = b.archType == arch.CDNA4
 
 	storageAccessor := emu.NewStorageAccessor(
 		b.storage,
@@ -143,7 +142,9 @@ func (b Builder) buildComputeUnit(
 	)
 
 	var alu emu.ALU
-	if isCDNA3 {
+	if b.archType == arch.CDNA4 {
+		alu = cdna3.NewCDNA4ALU(storageAccessor)
+	} else if b.archType == arch.CDNA3 {
 		alu = cdna3.NewALU(storageAccessor)
 	} else {
 		alu = gcn3.NewALU(storageAccessor)

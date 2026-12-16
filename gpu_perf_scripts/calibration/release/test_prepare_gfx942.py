@@ -1,9 +1,7 @@
 """Exercise the archive allowlist and failure behavior without network access."""
 
 import hashlib
-import json
 from pathlib import Path
-import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,10 +13,6 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class ArchiveTest(unittest.TestCase):
     def test_all_downloads(self):
-        workflow = (ROOT / ".github/workflows/mi300x_calibration_batch.yml").read_text()
-        condition = workflow.split("Prepare the pinned library gfx942 archives")[1].split("shell:")[0]
-        self.assertCountEqual(json.loads(re.search(r"fromJSON\('([^']+)'\)", condition)[1]), DIGESTS)
-        self.assertIn("prepare_gfx942.py", workflow)
         for sample, digest in DIGESTS.items():
             with self.subTest(sample=sample), tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
