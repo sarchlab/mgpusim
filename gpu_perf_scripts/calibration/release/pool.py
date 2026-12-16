@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 
+import lab_worker
 import pool_db
 import pool_plan
 from pool_worker import worker
@@ -16,13 +17,16 @@ def slots(active, rounds, current):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("plan", "worker", "gate", "finalize"))
+    parser.add_argument("command", choices=("plan", "worker", "gate", "finalize", "lab-worker"))
+    lab_worker.arguments(parser)
     parser.add_argument("--rounds", type=int, choices=range(1, 9), default=8)
     parser.add_argument("--round", type=int, default=0)
     parser.add_argument("--slot", type=int)
     parser.add_argument("--started", type=int)
     args = parser.parse_args()
     env = os.environ
+    if args.command == "lab-worker":
+        return lab_worker.main(args)
     if args.command == "plan":
         key = workflow.run_key(env.get("TAG"), env["GITHUB_RUN_ID"])
         selected = pool_plan.select(workflow.read_reference(workflow.REFERENCES), env.get("BENCHMARK"))
@@ -42,7 +46,7 @@ def main():
             print("Configuration counts", json.dumps(counts), file=log)
         if final:
             print(counts)
-            if counts["state"] != "completed":
+            if counts["state"] == "failed" or "exhausted" in counts:
                 raise SystemExit("Incomplete calibration. See queued and exhausted configurations.")
             return
     print("slots=" + json.dumps(slots(active, args.rounds, args.round)))

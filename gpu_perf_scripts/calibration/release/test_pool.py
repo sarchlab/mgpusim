@@ -13,6 +13,7 @@ import uuid
 
 import psycopg
 
+import lab_worker
 import pool
 import pool_db as queue
 import pool_plan
@@ -58,19 +59,49 @@ class PoolTest(unittest.TestCase):
         for active, cap, current in [(0, 8, 2), (10, 4, 4), (10, 8, 8)]:
             self.assertEqual(pool.slots(active, cap, current), [])
 
-    def test_full_timeout_discards_prefix_tail_defers(self):
+    def test_timeout_discards_prefix_even_on_a_short_tail(self):
         series = example()
         task = queue.Task(0, 0, 0, None, None, 30000, True)
         with patch("pool_worker.prepare", return_value=("binary", {})), \
                 patch("workflow.run_case", return_value={"status": "timeout", "launches": [1]}):
             args = (None, task, series, series["cases"][0], None)
             tail = (None, task._replace(full_budget=False), *args[2:])
-            self.assertIsNone(pool_worker.simulate(*tail, time.monotonic()+200))
+            self.assertEqual(pool_worker.simulate(*tail, time.monotonic()+200)[1], "timeout")
             result, outcome, _ = pool_worker.simulate(*args, time.monotonic()+21000)
             self.assertEqual(outcome, "timeout")
             self.assertEqual(result["status"], "failed")
             self.assertNotIn("launches", result)
             self.assertIn("timed out", result["reason"])
+
+    def test_lab_memory_and_capacity(self):
+        import lab_memory
+        with self.assertRaises(ValueError):
+            lab_memory.configure(21, 20, 2)
+        with patch("pathlib.Path.read_text", return_value="0::/wrong.scope"):
+            with self.assertRaises(RuntimeError):
+                lab_memory.configure(18, 20, 2)
+        with tempfile.TemporaryDirectory() as tmp, patch("os.getloadavg", return_value=(1, 1, 1)), \
+                patch("os.sched_getaffinity", create=True, return_value={0, 1}):
+            slot = Path(tmp)
+            (slot/"memory.events").write_text("oom 2\noom_kill 1\n")
+            self.assertEqual(lab_memory.oom_count(slot), 1)
+            task = queue.Task(0, 0, 0, None, None, 86400, True)
+            with patch("pool_worker.prepare", return_value=("binary", {})), \
+                    patch("workflow.run_case", return_value={"status": "failed"}), \
+                    patch("lab_memory.oom_count", side_effect=[0, 1]):
+                result, outcome, _ = pool_worker.simulate(
+                    slot, task, example(), example()["cases"][0], slot, time.monotonic()+120,
+                    lab=True, slot=slot)
+                self.assertEqual(outcome, "failed")
+                self.assertIn("OOM", result["reason"])
+            args = unittest.mock.Mock(memory_reserve_gib=3, memory_high_gib=18)
+            with patch("pathlib.Path.read_text", return_value="MemAvailable: 100 kB"):
+                self.assertFalse(lab_worker.capacity(args, slot))
+            with patch("pathlib.Path.read_text", side_effect=[
+                    "MemAvailable: 5000000 kB", str(19 * lab_memory.GIB), "inactive_file 0"]):
+                self.assertFalse(lab_worker.capacity(args, slot))
+            with patch("pathlib.Path.read_text", return_value="MemAvailable: 5000000 kB"):
+                self.assertTrue(lab_worker.capacity(args, None))
 
     def test_slow_preparation_and_extreme_delay(self):
         task = queue.Task(0, 0, 0, None, None, 30000, True)
@@ -174,11 +205,13 @@ class QueueTest(unittest.TestCase):
         report_db.transaction(lambda db: queue.defer(db, self.key, task))
         self.assertIsNone(self.claim(False))
         for i in range(queue.MAX_ATTEMPTS):
-            self.assertEqual(self.claim().index, 1)
+            current = self.claim()
+            self.assertEqual(current.index, 1)
+            self.admin.execute("UPDATE mi300x.task SET lease=now() WHERE token=%s", (current.token,))
             report_db.transaction(lambda db: queue.summary(db, self.key))
         self.assertIsNone(self.claim())
         counts, active = report_db.transaction(lambda db: queue.summary(db, self.key, True))
-        self.assertEqual(counts, {"exhausted": 1, "queued": 1, "state": "failed"})
+        self.assertEqual(counts, {"exhausted": 1, "queued": 1, "state": "running"})
         self.assertEqual(active, 0)
 
     def test_timeout_dominance_and_incomparable(self):
@@ -229,7 +262,7 @@ class QueueTest(unittest.TestCase):
         self.admin.execute("UPDATE mi300x.pool SET deadline=now() WHERE run_key=%s", (self.key,))
         counts, active = report_db.transaction(lambda db: queue.summary(db, self.key))
         self.assertEqual(active, 0)
-        self.assertEqual(counts, {"queued": 6})
+        self.assertEqual(counts, {"queued": 3, "running": 3})
         self.assertIsNone(self.claim())
 
     def test_numerical_failure_does_not_prune(self):
@@ -290,3 +323,45 @@ class QueueTest(unittest.TestCase):
                 counts, _ = report_db.transaction(lambda db: queue.summary(db, self.key))
             run.assert_not_called()
         self.assertEqual(counts, {"queued": 1, "exhausted": 1})
+
+    def test_handoff_priority_and_live_lease(self):
+        self.seed(example(), example(2))
+        hosted = self.claim(False)
+        row = self.selected[hosted.series]
+        with patch("pool_worker.prepare", return_value=("binary", {})), \
+                patch("workflow.run_case", return_value={"status": "timeout"}), \
+                tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(pool_worker.process(self.key, hosted, row, {}, Path(tmp),
+                                                  time.monotonic()+1200))
+        self.assertEqual(report_db.transaction(lambda db: queue.summary(db, self.key))[1], 1)
+        lab = queue.claim(self.key, 86400, lab=True)
+        self.assertEqual(lab.series, hosted.series)
+        self.assertNotEqual(self.claim().series, lab.series)
+        counts, _ = report_db.transaction(lambda db: queue.summary(db, self.key, final=True))
+        self.assertEqual(counts["running"], 2)
+        self.assertEqual(counts["state"], "running")
+        self.assertTrue(report_db.transaction(lambda db: queue.heartbeat(db, self.key, lab)))
+        self.admin.execute("UPDATE mi300x.task SET lease=now() WHERE token=%s", (lab.token,))
+        self.assertIsNone(self.claim())
+        self.admin.execute("UPDATE mi300x.pool SET deadline=now() WHERE run_key=%s", (self.key,))
+        replacement = queue.claim(self.key, 86400, lab=True)
+        self.assertEqual(lab.series, replacement.series)
+        self.assertFalse(self.finish(lab))
+        self.assertTrue(self.finish(replacement, "timeout"))
+        self.assertIsNotNone(queue.claim(self.key, 86400, lab=True).cause)
+
+    def test_lab_after_hosted_deadline(self):
+        self.seed(example(sizes=(1,)), example(2, sizes=(1,)))
+        self.admin.execute("UPDATE mi300x.pool SET deadline=now() WHERE run_key=%s", (self.key,))
+        self.assertIsNone(self.claim())
+        args = unittest.mock.Mock(max_concurrency=2, timeout_hours=24, poll_seconds=0.01,
+                                  run_key=self.key)
+        with patch("workflow.read_reference", return_value={"series": list(self.selected.values())}), \
+                patch("lab_worker.capacity", return_value=True), \
+                patch("pool_worker.prepare", return_value=("binary", {})), \
+                patch("workflow.run_case", return_value={"status": "failed", "reason": "test"}) as run:
+            lab_worker.run(args, None, Event())
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                self.assertTrue(86390 < call.args[3] <= 86400)
+        self.assertTrue(lab_worker.drained(self.key))

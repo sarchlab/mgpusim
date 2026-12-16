@@ -280,11 +280,11 @@ def simulated_launches(path, *, recover=False):
         ).fetchall()
 
 
-def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None):
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=()):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
-            command = [str(binary), *COMMON, *case["args"]]
+            command = [*prefix, str(binary), *COMMON, *case["args"]]
             with subprocess.Popen(command, cwd=directory, env=env,
                                   stdout=log, stderr=subprocess.STDOUT) as process:
                 deadline = time.monotonic() + remaining
