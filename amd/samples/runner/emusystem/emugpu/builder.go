@@ -130,7 +130,6 @@ func (b Builder) buildMemory(name string) *idealmemcontroller.Comp {
 func (b Builder) buildComputeUnit(
 	name string,
 ) *emu.Comp {
-
 	disassembler := insts.NewDisassembler()
 	disassembler.IsCDNA3 = b.archType == arch.CDNA3
 	disassembler.IsCDNA4 = b.archType == arch.CDNA4

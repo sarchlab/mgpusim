@@ -17,7 +17,10 @@ const (
 func (t Type) IsCDNA() bool { return t == CDNA3 || t == CDNA4 }
 
 // CDNA4Config describes the MI355X per-CU LDS and wavefront resources.
-var CDNA4Config = &Config{Name: "CDNA4", Type: CDNA4, NumVGPRsPerLane: 512, NumSGPRs: 106, WavefrontSize: 64, LDSSize: 160 * 1024}
+var CDNA4Config = &Config{
+	Name: "CDNA4", Type: CDNA4, NumVGPRsPerLane: 512,
+	NumSGPRs: 106, WavefrontSize: 64, LDSSize: 160 * 1024,
+}
 
 // String returns the string representation of the architecture type.
 func (t Type) String() string {

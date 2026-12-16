@@ -724,6 +724,13 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	}
 }
 
+func (b *Builder) makeALU() emu.ALU {
+	if b.cdna4 {
+		return cdna3.NewCDNA4ALU(nil)
+	}
+	return cdna3.NewALU(nil)
+}
+
 func (b *Builder) buildSAs() {
 	// The conventional vector path includes the address and return timing in
 	// its calibrated L1 delay. TA/TD model those stages explicitly.
@@ -748,12 +755,7 @@ func (b *Builder) buildSAs() {
 		WithLog2PageSize(b.log2PageSize).
 		WithL1TLBAddressMapper(b.l1TLBAddressMapper).
 		// Share the CDNA pipeline and select the device ISA.
-		WithALUBuilder(func() emu.ALU {
-			if b.cdna4 {
-				return cdna3.NewCDNA4ALU(nil)
-			}
-			return cdna3.NewALU(nil)
-		}).
+		WithALUBuilder(b.makeALU).
 		// Decode with CDNA3 semantics so FLAT/GLOBAL SADDR addressing is
 		// resolved correctly (the default disassembler decodes as GCN3, which
 		// mis-handles SADDR=0 -> wrong address / "page not found").

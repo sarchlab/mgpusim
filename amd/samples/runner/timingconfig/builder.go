@@ -370,6 +370,13 @@ func (b *Builder) buildPort(
 	return port
 }
 
+func (b *Builder) cdnaBuilder() mi300x.Builder {
+	if b.gpuType == "mi355x" {
+		return mi300x.MakeMI355XBuilder()
+	}
+	return mi300x.MakeBuilder()
+}
+
 func (b *Builder) createGPUBuilder(
 	mmuComponent *mmu.Comp, index int,
 ) gpubuilder.GPUBuilder {
@@ -388,11 +395,7 @@ func (b *Builder) createGPUBuilder(
 
 	switch kind {
 	case "mi300x", "mi355x":
-		gpu := mi300x.MakeBuilder()
-		if kind == "mi355x" {
-			gpu = mi300x.MakeMI355XBuilder()
-		}
-		gpu = gpu.WithSampler(b.sampler).WithMonitor(b.monitor).
+		gpu := b.cdnaBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithProfilerPass(b.mi300xProfilerPass).

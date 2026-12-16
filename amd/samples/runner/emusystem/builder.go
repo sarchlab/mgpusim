@@ -110,7 +110,9 @@ func (b Builder) Build() *gpuruntime.Runtime {
 		gpu := gpuBuilder.Build(fmt.Sprintf("GPU[%d]", i+1))
 		ports = append(ports, gpu.CommandProcessorPort)
 		spec.GPUs = append(spec.GPUs, gpu.CommandProcessorPort.AsRemote())
-		runtimeSpec.Devices = append(runtimeSpec.Devices, gpuruntime.DeviceProperties{DRAMSize: b.memoryBytes, CUCount: cuCount})
+		runtimeSpec.Devices = append(runtimeSpec.Devices, gpuruntime.DeviceProperties{
+			DRAMSize: b.memoryBytes, CUCount: cuCount,
+		})
 	}
 	runtime := gpuruntime.NewRuntime(b.simulation, "Runtime", runtimeSpec, pageTable, storage)
 	comp := driver.MakeBuilder().WithSimulation(b.simulation).WithSpec(spec).

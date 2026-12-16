@@ -13,8 +13,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
-// Exercise every timed symbol without an LLVM or container dependency.
-func TestTimedGFX950(t *testing.T) {
+func timedSymbols(t *testing.T) map[string]map[string]bool {
+	t.Helper()
 	raw, err := os.ReadFile("kernels.tsv")
 	if err != nil {
 		t.Fatal(err)
@@ -35,10 +35,16 @@ func TestTimedGFX950(t *testing.T) {
 		}
 		wanted[r[9]][r[10]] = true
 	}
+	return wanted
+}
+
+// Exercise every timed symbol without an LLVM or container dependency.
+func TestTimedGFX950(t *testing.T) {
+	wanted := timedSymbols(t)
 	d := insts.NewDisassembler()
 	d.IsCDNA4 = true
 	count, symbols := 0, 0
-	err = filepath.WalkDir("../../../amd/benchmarks", func(path string, entry os.DirEntry, err error) error {
+	err := filepath.WalkDir("../../../amd/benchmarks", func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.Name() != "kernels_gfx950.hsaco" {
 			return err
 		}
