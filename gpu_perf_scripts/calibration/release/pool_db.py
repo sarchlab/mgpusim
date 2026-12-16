@@ -108,12 +108,12 @@ def heartbeat(db, key, task):
     """, (key, task.token)).rowcount == 1
 
 
-def abandon(db, key, task):
+def abandon(db, key, task, *, unstarted=False):
     # A setup error stopped this worker. Release only its own claim.
     db.execute("""
-        UPDATE mi300x.task SET token=NULL, lease=NULL
+        UPDATE mi300x.task SET token=NULL, lease=NULL, attempts=attempts-%s
         WHERE run_key=%s AND token=%s AND outcome IS NULL
-    """, (key, task.token))
+    """, (int(unstarted), key, task.token))
 
 
 def defer(db, key, task, *, lab_only=False):
@@ -157,12 +157,14 @@ def finish(db, key, task, points, outcome, seconds):
 
 def summary(db, key, final=False):
     expire(db, key)
-    counts = dict(db.execute("""
+    rows = db.execute("""
         SELECT coalesce(outcome, CASE WHEN lease IS NOT NULL THEN 'running' WHEN attempts>=%s THEN 'exhausted'
                                       WHEN cause IS NOT NULL THEN 'pending_skip'
-                                      ELSE 'queued' END),count(*)
+                                      ELSE 'queued' END), count(*),
+               bool_or(ready_at IS NOT NULL)
         FROM mi300x.task WHERE run_key=%s GROUP BY 1
-    """, (MAX_ATTEMPTS, key)))
+    """, (MAX_ATTEMPTS, key)).fetchall()
+    counts = {kind: n for kind, n, _ in rows}
     active = db.execute("""
         SELECT count(*) FROM mi300x.task t JOIN mi300x.pool p USING(run_key)
         WHERE run_key=%s AND outcome IS NULL AND ready_at IS NOT NULL
@@ -170,7 +172,10 @@ def summary(db, key, final=False):
           AND deadline>now()+interval '1 second' * CASE WHEN needs_full THEN %s ELSE %s END
     """, (key, MAX_ATTEMPTS, FULL+GUARD, MIN_START+GUARD)).fetchone()[0]
     if final:
-        if any(k in counts for k in ("queued", "pending_skip", "running")):
+        # Use the same snapshot for leases and ready tasks. Successors of an
+        # exhausted claim can stay queued indefinitely with no ready_at.
+        if "running" in counts or any(ready and kind in ("queued", "pending_skip")
+                                      for kind, _, ready in rows):
             counts["state"] = "running"
             return counts, active
         state = "failed" if "exhausted" in counts else "completed"

@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import signal
-import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -63,17 +62,17 @@ def capacity(args, jobs):
     return os.getloadavg()[0] < len(os.sched_getaffinity(0))
 
 
-def execute(key, task, row, definition, root, deadline, slot):
+def execute(key, task, row, definition, root, deadline, slot, stop):
     try:
         pool_worker.process(key, task, row, definition, root, deadline, lab=True, slot=slot)
     except InterruptedError as error:
         print(f"Lab worker lost lease: {error}", flush=True)
     except (subprocess.SubprocessError, OSError) as error:
+        # Stop before releasing the token so this host cannot retry a broken setup.
+        stop.set()
         print(f"Lab worker setup or execution failure for {row['sample']}: {error}", flush=True)
         report_db.transaction(lambda db: pool_db.abandon(db, key, task))
-        # Only this slot uses the cache. Discard partial downloads.
-        shutil.rmtree(root)
-        root.mkdir()
+        raise
 
 
 def run(args, jobs, stop):
@@ -97,12 +96,17 @@ def run(args, jobs, stop):
             # Stagger starts to let RSS and load measurements catch up.
             if len(active) < len(slots) and capacity(args, jobs):
                 task = pool_db.claim(args.run_key, budget, lab=True)
+                if task and stop.is_set():
+                    # A sibling failed or a drain was requested during claim().
+                    report_db.transaction(lambda db: pool_db.abandon(db, args.run_key, task,
+                                                                      unstarted=True))
+                    break
                 if task:
                     root = next(r for r in slots if r not in active)
                     row = series[task.series]
                     active[root] = executor.submit(
                         execute, args.run_key, task, row, definitions[row["benchmark"]],
-                        root, time.monotonic()+budget+pool_db.GUARD, slots[root])
+                        root, time.monotonic()+budget+pool_db.GUARD, slots[root], stop)
                 elif not active and drained(args.run_key):
                     return
             stop.wait(args.poll_seconds)
@@ -112,7 +116,7 @@ def run(args, jobs, stop):
 
 def drained(key):
     counts, _ = report_db.transaction(lambda db: pool_db.summary(db, key, final=True))
-    if "running" in counts:
+    if counts["state"] == "running":
         return False
     if "exhausted" in counts:
         raise RuntimeError(f"Unfinished pool with exhausted attempts: {counts}")

@@ -211,7 +211,7 @@ class QueueTest(unittest.TestCase):
             report_db.transaction(lambda db: queue.summary(db, self.key))
         self.assertIsNone(self.claim())
         counts, active = report_db.transaction(lambda db: queue.summary(db, self.key, True))
-        self.assertEqual(counts, {"exhausted": 1, "queued": 1, "state": "running"})
+        self.assertEqual(counts, {"exhausted": 1, "queued": 1, "state": "failed"})
         self.assertEqual(active, 0)
 
     def test_timeout_dominance_and_incomparable(self):
@@ -365,3 +365,58 @@ class QueueTest(unittest.TestCase):
             for call in run.call_args_list:
                 self.assertTrue(86390 < call.args[3] <= 86400)
         self.assertTrue(lab_worker.drained(self.key))
+
+    def test_lab_setup_failure_stops_before_retry(self):
+        self.seed(example())
+        args = unittest.mock.Mock(max_concurrency=2, timeout_hours=24, poll_seconds=0.01,
+                                  run_key=self.key)
+        with patch("workflow.read_reference", return_value={"series": list(self.selected.values())}), \
+                patch("lab_worker.capacity", return_value=True), \
+                patch("pool_worker.prepare", side_effect=FileNotFoundError("missing go")) as prepare:
+            with self.assertRaises(FileNotFoundError):
+                lab_worker.run(args, None, Event())
+            prepare.assert_called_once()
+        self.assertEqual(self.admin.execute("""
+            SELECT attempts, lease, outcome FROM mi300x.task WHERE run_key=%s ORDER BY position
+        """, (self.key,)).fetchall(), [(1, None, None), (0, None, None)])
+        self.assertEqual(self.claim().position, 0)
+
+    def test_exhausted_with_lab_work_stays_open(self):
+        self.seed(example(), example(2))
+        broken = self.claim()
+        self.admin.execute("UPDATE mi300x.task SET attempts=%s,lease=now() WHERE token=%s",
+                           (queue.MAX_ATTEMPTS, broken.token))
+        hosted = self.claim()
+        report_db.transaction(lambda db: queue.defer(db, self.key, hosted, lab_only=True))
+        self.assertFalse(lab_worker.drained(self.key))
+        lab = queue.claim(self.key, 86400, lab=True)
+        self.assertFalse(lab_worker.drained(self.key))
+        self.assertTrue(self.finish(lab))
+        self.assertTrue(self.finish(self.claim()))
+        with self.assertRaises(RuntimeError):
+            lab_worker.drained(self.key)
+        self.assertTrue(self.admin.execute("SELECT closed FROM mi300x.pool WHERE run_key=%s",
+                                          (self.key,)).fetchone()[0])
+
+    def test_drain_during_claim_refunds_unstarted_slot(self):
+        self.seed(example())
+        args = unittest.mock.Mock(max_concurrency=1, timeout_hours=24, poll_seconds=0.01,
+                                  run_key=self.key)
+        stop = Event()
+
+        # Set the drain signal after the database granted ownership.
+        claim = queue.claim
+
+        def race(*args, **kwargs):
+            task = claim(*args, **kwargs)
+            stop.set()
+            return task
+
+        with patch("workflow.read_reference", return_value={"series": list(self.selected.values())}), \
+                patch("lab_worker.capacity", return_value=True), \
+                patch("pool_db.claim", side_effect=race), patch("pool_worker.process") as execute:
+            lab_worker.run(args, None, stop)
+            execute.assert_not_called()
+        self.assertEqual(self.admin.execute("""
+            SELECT attempts, lease FROM mi300x.task WHERE run_key=%s AND position=0
+        """, (self.key,)).fetchone(), (0, None))

@@ -84,13 +84,18 @@ simulation. Its report upload uses `unsupported` with ↷ and a reason
 identifying the timeout source. Pending skip uploads, unmeasured queued
 cases and exhausted claims are counted separately in the Actions summary.
 
-The last hosted job summarizes the pool. Only expired leases can be
-reassigned. If configurations remain queued or leased, the pool stays
+The last hosted job summarizes the pool. The gate only reclaims expired
+leases. A hosted setup error explicitly releases its own claim and consumes
+one attempt. If every pending series has a live lease or needs lab time,
+the next matrix may be empty. A lab worker can pick up expired work later.
+If any configurations are ready or leased, the pool stays
 open beyond the GitHub deadline. Lab workers can continue to claim and
 upload without a GitHub runner. An idle report can appear finished after
 24 hours without writes and resume when new results arrive. The last
-summary on a drained queue closes it. Exhausted attempts need attention,
-and hosted success alone does not guarantee all measurements arrived.
+summary on a drained queue closes it. If only exhausted tasks and blocked
+successors remain, the summary closes the pool as failed. Hosted CI fails
+on exhaustion but may succeed while lab work is pending. Check the summary
+for outstanding counts.
 
 ### Linux lab worker
 
@@ -130,6 +135,9 @@ host available memory exceeds the reserve, aggregate usage is below the
 soft limit and one-minute load is below the CPU affinity count. Each new
 configuration has its own wall clock including preparation. SIGTERM or
 SIGINT to the controller stops new admissions and drains active slots.
+A lab setup or infrastructure error consumes one attempt, stops admissions
+before releasing that claim, drains other slots and exits nonzero. Correct
+the host issue before restarting. Lease loss alone stops only that case.
 Keep the session open or use a persistent service. Tune concurrency and
 memory budgets per machine, allowing space for the OS and other users.
 
