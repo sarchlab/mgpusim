@@ -160,6 +160,12 @@ class PoolTest(unittest.TestCase):
                 (kw["cwd"]/"env").write_text("FIXTURE=ready\n")
 
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=fake) as run:
+            pool_worker.prepare(Path(tmp), task, "aiter_rope", {"case": 5000001},
+                                time.monotonic()+60, lab=True)
+            self.assertEqual([call.kwargs["start_new_session"] for call in run.call_args_list],
+                             [True, True])
+
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=fake) as run:
             for sample in ["rocblas", "tier4", "aiter_rope", "hipblaslt_gemm",
                            "tinystories_inference", "smollm2_inference"]:
                 run.reset_mock()

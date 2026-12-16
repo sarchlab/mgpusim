@@ -41,7 +41,8 @@ def prepare(root, task, sample, case, deadline, slot=None, *, lab=False):
         if tier5 or not entries.exists():
             helper = Path(__file__).resolve().with_name("pool_fixture.sh")
             subprocess.run(prefix + ["bash", helper, name, str(task.series), str(case["case"]-FIRST_CASE)],
-                           cwd=folder, env=env, check=True, timeout=max(1, deadline-time.monotonic()))
+                           cwd=folder, env=env, check=True, start_new_session=lab,
+                           timeout=max(1, deadline-time.monotonic()))
         env.update(line.split("=", 1) for line in entries.read_text().splitlines())
     return binary, env
 

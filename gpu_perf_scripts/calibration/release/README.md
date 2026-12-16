@@ -123,10 +123,16 @@ systemd-run --user --scope --unit=mgpusim-lab --property=Delegate=yes \
 
 All values shown are defaults except concurrency (default 1) and the run
 key (required via flag or `RUN_KEY`). Each slot has its own build and
-fixture cache. All slots share one cgroup v2 budget covering builds,
+fixture cache. Set `TMPDIR` to a writable disk-backed scratch directory
+with space for all slots, especially for Tier 5 weights. A tmpfs-backed
+`/tmp` may charge these files against the memory budget.
+
+All slots share one cgroup v2 budget covering builds,
 fixture commands and simulations. The controller and its heartbeat threads
 live in a separate sibling cgroup. A slot OOM during simulation records a
-failure without pruning. A scope without delegated memory control fails
+failure without pruning. An OOM during a build or fixture setup counts as
+an infrastructure error, consumes an attempt and drains that host.
+A scope without delegated memory control fails
 before claiming. Only on unsupported hosts, explicitly passing
 `--allow-unprotected` bypasses cgroup setup and removes this hard limit.
 
