@@ -19,7 +19,7 @@ func TestLDSBankPhases(t *testing.T) {
 		for i := range bases {
 			bases[i] = uint32(i) * tc.stride
 		}
-		rounds, replays := ldsBankRounds(b32, full, &bases)
+		rounds, replays := bankRounds(b32, full, &bases, 32)
 		if replays != tc.replays || rounds != tc.replays+2 {
 			t.Fatalf("stride %d: got %d rounds, %d replays", tc.stride, rounds, replays)
 		}
@@ -41,7 +41,7 @@ func TestLDSBankPhases(t *testing.T) {
 		{"paired b64", insts.CDNA3LDSAccess{Bytes: 8, Count: 2, Offsets: [2]uint32{8, 16}}, 1 | 1<<20, 4, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if rounds, replays := ldsBankRounds(tc.access, tc.exec, &bases); rounds != tc.rounds || replays != tc.replays {
+			if rounds, replays := bankRounds(tc.access, tc.exec, &bases, 32); rounds != tc.rounds || replays != tc.replays {
 				t.Fatalf("got (%d,%d), want (%d,%d)", rounds, replays, tc.rounds, tc.replays)
 			}
 		})
@@ -220,5 +220,20 @@ func TestLDSCompareAndStoreReturnsAfterContention(t *testing.T) {
 	f.runUntilCycle(due)
 	if w.ReadOperand(cas.Dst, 0) != 7 || w.ReadOperand(cas.Dst, 1) != 9 || w.execution().OutstandingScalarMemAccess != 0 {
 		t.Fatal("lost old values or wait count")
+	}
+}
+
+func TestCDNA4BankPhases(t *testing.T) {
+	var bases [64]uint32
+	for i := range bases {
+		bases[i] = 4 * uint32(i)
+	}
+	access := insts.CDNA3LDSAccess{Bytes: 4, Count: 1}
+	if phases, replays := bankRounds(access, ^uint64(0), &bases, 64); phases != 1 || replays != 0 {
+		t.Fatalf("read %d/%d", phases, replays)
+	}
+	access.Write = true
+	if phases, replays := bankRounds(access, ^uint64(0), &bases, 64); phases != 2 || replays != 0 {
+		t.Fatalf("write %d/%d", phases, replays)
 	}
 }

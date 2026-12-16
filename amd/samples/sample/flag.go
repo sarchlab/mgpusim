@@ -19,9 +19,9 @@ var maxInstCount = flag.Uint64("max-inst", 0,
 var parallelFlag = flag.Bool("parallel", false,
 	"Run the simulation in parallel.")
 var isaDebug = flag.Bool("debug-isa", false, "Generate the ISA debugging file.")
-var archFlag = flag.String("arch", "gcn3", "GPU architecture: gcn3 or cdna3.")
+var archFlag = flag.String("arch", "gcn3", "GPU architecture: gcn3, cdna3 or cdna4.")
 var gpuTypeFlag = flag.String("gpu", "r9nano",
-	`GPU model for timing simulation: r9nano, mi300x, or waferscale.
+	`GPU model for timing simulation: r9nano, mi300x, mi355x, or waferscale.
 waferscale is a mesh of R9 Nano-based tiles with the host in the centre (see
 -wafer-mesh); -gpus picks the tiles a benchmark runs on.`)
 var mi300xL2DirIssueWindow = flag.Int("mi300x-l2-dir-issue-window", 0,
@@ -263,6 +263,8 @@ func parseGPURange(item string) (first, last int, err error) {
 
 func parseArchFlag() arch.Type {
 	switch strings.ToLower(*archFlag) {
+	case "cdna4", "gfx950":
+		return arch.CDNA4
 	case "cdna3", "gfx942":
 		return arch.CDNA3
 	default:

@@ -277,6 +277,9 @@ func (p *InstPrinter) vop3aString(i *Inst) string {
 	s += ", " + p.vop3aInputOperandString(i.Src2,
 		i.Src2Neg,
 		i.Src2Abs)
+	if i.Opcode == 563 {
+		s += fmt.Sprintf(", 0x%02x", i.TruthTable)
+	}
 
 	return s
 }

@@ -191,7 +191,7 @@ def reports(tmp, reference):
         pair = mnemonic, decoded[data]
         usage[pair] += count
         benchmarks[pair].update(owners[mnemonic, data])
-    isa = [["gfx950_mnemonic", "cdna3_decode", "static_instructions", "benchmarks"]]
+    isa = [["gfx950_mnemonic", "cdna4_decode", "static_instructions", "benchmarks"]]
     for pair, count in sorted(usage.items()):
         isa.append([*pair, count, ",".join(sorted(benchmarks[pair]))])
     return {"kernels.tsv": tsv(rows), "isa.tsv": tsv(isa)}

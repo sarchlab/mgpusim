@@ -116,7 +116,7 @@ func (u *ScalarUnit) runExecStage() bool {
 
 		operation := u.cu.wave(u.state().Stages.Exec).emulation()
 		inst := operation.Inst()
-		if inst.FormatType == insts.SOP1 && inst.Opcode == 28 && u.alu.ArchName() == "CDNA3" {
+		if inst.FormatType == insts.SOP1 && inst.Opcode == 28 && isCDNAALU(u.alu.ArchName()) {
 			// The CDNA3 ALU expects the next PC for S_GETPC_B64, as in
 			// functional execution. Timing retires the current PC later.
 			pc := operation.PC()

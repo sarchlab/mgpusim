@@ -55,6 +55,7 @@ type Inst struct {
 
 	Abs                 int
 	Omod                int
+	TruthTable          uint8 // V_BITOP3 ternary logic function
 	Neg                 int
 	OpSel               int // VOP3P: bits 11-14 for packed instructions
 	OpSelHi             int // VOP3P: bits 59-60 for packed instructions
