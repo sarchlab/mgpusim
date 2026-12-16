@@ -1,12 +1,10 @@
 // Package stencil implements the Parboil 7-point 3D Jacobi stencil benchmark,
 // ported from sarchlab/gpu_benchmarks (tier2/parboil_stencil) for the MGPUSim
-// MI300X (CDNA3 / gfx942) model.
+// MI300X and MI355X models.
 //
 // A 7-point stencil is applied over an N*N*N grid using two ping-pong buffers.
 // Each kernel launch performs one time-step; the benchmark runs a small fixed
-// number of time-steps. The kernel binary is compiled for gfx942 only (see
-// native/), so the benchmark must be run with `-arch cdna3` (the MI300X
-// configuration).
+// number of time-steps.
 //
 // Stencil:
 //
@@ -23,8 +21,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -36,7 +34,7 @@ const (
 	c1 float32 = c0 / 6.0
 )
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) kernel.
+// KernelArgs defines the kernel arguments for the CDNA kernel.
 type KernelArgs struct {
 	In     gpuruntime.Ptr // offset 0
 	Out    gpuruntime.Ptr // offset 8
@@ -61,6 +59,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new stencil benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -74,8 +75,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "stencil3d")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("stencil3d", "_Z9stencil3dPKfPfiiiff")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -93,11 +94,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the parboil stencil benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

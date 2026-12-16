@@ -1,12 +1,11 @@
 // Package codefetchlatency implements the code_fetch_latency microbenchmark,
 // ported from sarchlab/gpu_benchmarks (tier1/code_fetch_latency) for the
-// MGPUSim MI300X (CDNA3 / gfx942) model.
+// MGPUSim MI300X and MI355X models.
 //
 // One kernel is launched once. Each work-item runs a straight-line body of
 // BodyOps dependent fused multiply-adds, Loops times, and stores the result.
 // There is one kernel per body size, so the launch brings in only the code of
-// the size under test. The kernel binary is compiled for gfx942 only (see
-// native/), so the benchmark must be run with `-arch cdna3`.
+// the size under test.
 package codefetchlatency
 
 import (
@@ -17,8 +16,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -31,7 +30,7 @@ const (
 	maxChain         = 1 << 20
 )
 
-// maxThreadsPerBlock is the largest gfx942 work-group.
+// maxThreadsPerBlock is the largest supported work-group.
 const maxThreadsPerBlock = 1024
 
 // BodySizes lists every body size the benchmark defines: one kernel,
@@ -60,6 +59,9 @@ type Benchmark struct {
 
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
+
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
 
 // NewBenchmark returns a new code_fetch_latency benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
@@ -111,8 +113,9 @@ func (b *Benchmark) loadProgram() error {
 		return err
 	}
 
-	hsaco := insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, KernelName(b.bodyOps()))
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	name := KernelName(b.bodyOps())
+	hsaco := program.Load(name, fmt.Sprintf("_Z%d%sPfffi", len(name), name))
 	if hsaco == nil {
 		return fmt.Errorf("failed to load %s kernel binary", KernelName(b.bodyOps()))
 	}
@@ -132,11 +135,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() error {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the code_fetch_latency benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	if err := b.loadProgram(); err != nil {
 		return err
 	}

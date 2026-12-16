@@ -1,7 +1,8 @@
 package benchmarks
 
 // GFX942LaunchDimensions is the leading part of the AMDGPU code object
-// implicit kernel arguments. Put it at the first hidden argument offset
+// implicit kernel arguments shared by the gfx942 and gfx950 HIP images.
+// Put it at the first hidden argument offset
 // reported in the code object note, after the explicit arguments.
 type GFX942LaunchDimensions struct {
 	BlockCount [3]uint32

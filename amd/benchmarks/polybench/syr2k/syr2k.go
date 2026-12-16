@@ -1,15 +1,12 @@
 // Package syr2k implements the PolyBench SYR2K benchmark, ported from
-// sarchlab/gpu_benchmarks (tier2/polybench_syr2k) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// sarchlab/gpu_benchmarks (tier2/polybench_syr2k) for the MGPUSim MI300X and MI355X models.
 //
 // It computes the symmetric rank-2k update
 //
 //	C = alpha*A*B^T + alpha*B*A^T + beta*C
 //
 // where A and B are NxM matrices and C is an NxN matrix, using a
-// shared-memory tiled kernel (TILE_SIZE = 16). The kernel binary is
-// compiled for gfx942 only (see native/), so the benchmark must be run
-// with `-arch cdna3` (the MI300X configuration).
+// shared-memory tiled kernel (TILE_SIZE = 16).
 package syr2k
 
 import (
@@ -19,8 +16,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -32,7 +29,7 @@ const (
 	beta  float32 = 1.2
 )
 
-// KernelArgs defines the kernel arguments for the gfx942 (CDNA3) kernel.
+// KernelArgs defines the kernel arguments for the CDNA kernel.
 //
 // The layout below is verified against the compiled kernel's AMDGPU
 // metadata (kernarg_segment_size = 40): three 8-byte global_buffer
@@ -63,6 +60,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new SYR2K benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -76,8 +76,8 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsaco = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "syr2k_kernel")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsaco = program.Load("syr2k_kernel", "_Z12syr2k_kernelPKfS0_Pfiiff")
 	if b.hsaco == nil {
 		log.Panic("Failed to load kernel binary")
 	}
@@ -95,11 +95,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the polybench syr2k benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

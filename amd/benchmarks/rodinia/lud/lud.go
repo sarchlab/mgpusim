@@ -1,6 +1,6 @@
 // Package lud implements the Rodinia LUD (LU decomposition) benchmark,
 // ported from sarchlab/gpu_benchmarks (tier2/rodinia_lud) for the MGPUSim
-// MI300X (CDNA3 / gfx942) model.
+// MI300X and MI355X models.
 //
 // It performs a blocked LU factorization (no pivoting) of a dense NxN matrix
 // using three shared-memory kernels (BSIZE = 16):
@@ -10,8 +10,7 @@
 //	lud_internal   — Schur-complement update for interior blocks
 //
 // The host iterates the three-kernel sequence over each diagonal block, in the
-// same order as the original Rodinia driver. The kernel binary is compiled for
-// gfx942 only (see native/), so the benchmark must be run with `-arch cdna3`.
+// same order as the original Rodinia driver.
 package lud
 
 import (
@@ -21,8 +20,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -84,6 +83,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new LUD benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -97,12 +99,10 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.hsacoDiagonal = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "lud_diagonal")
-	b.hsacoPerimeter = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "lud_perimeter")
-	b.hsacoInternal = insts.LoadKernelCodeObjectFromBytes(
-		cdna3HSACOBytes, "lud_internal")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.hsacoDiagonal = program.Load("lud_diagonal", "_Z12lud_diagonalPfii")
+	b.hsacoPerimeter = program.Load("lud_perimeter", "_Z13lud_perimeterPfii")
+	b.hsacoInternal = program.Load("lud_internal", "_Z12lud_internalPfii")
 	if b.hsacoDiagonal == nil ||
 		b.hsacoPerimeter == nil ||
 		b.hsacoInternal == nil {
@@ -122,11 +122,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the rodinia lud benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

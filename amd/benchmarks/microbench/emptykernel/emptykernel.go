@@ -1,12 +1,10 @@
 // Package emptykernel implements the empty_kernel launch-overhead microbenchmark,
-// ported from sarchlab/gpu_benchmarks (tier1/empty_kernel) for the MGPUSim MI300X
-// (CDNA3 / gfx942) model.
+// ported from sarchlab/gpu_benchmarks (tier1/empty_kernel) for the MGPUSim MI300X and MI355X models.
 //
 // The kernel does no application work. Calibration compares the simulator's
 // command-processor dispatch interval with the GPU-side profiler duration for
 // the corresponding launch. The hardware benchmark also reports a separate
-// host launch-and-synchronize time. The kernel binary is compiled for gfx942
-// only (see native/), so the benchmark must be run with `-arch cdna3`.
+// host launch-and-synchronize time.
 package emptykernel
 
 import (
@@ -17,6 +15,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -33,6 +32,9 @@ type Benchmark struct {
 
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
+
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
 
 //go:embed kernels_sequence_gfx942.hsaco
 var cdna3SequenceHSACOBytes []byte
@@ -57,8 +59,12 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 
 func (b *Benchmark) loadProgram() {
 	if b.LaunchSequence == "" {
-		b.kernels[0] = loadKernel(cdna3HSACOBytes, "empty_kernel")
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.kernels[0] = program.Load("empty_kernel", "_Z12empty_kernelv")
 		return
+	}
+	if b.Arch != arch.CDNA3 {
+		panic("empty kernel launch sequences require CDNA3")
 	}
 	b.kernels[0] = loadKernel(cdna3SequenceHSACOBytes, "_Z12empty_kernelv")
 	b.kernels[1] = loadKernel(cdna3SequenceHSACOBytes, "empty_kernel_b")
@@ -84,11 +90,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) setup() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the empty_kernel benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

@@ -13,7 +13,7 @@ var numCol = flag.Int("col", 64, "The number of columns in the input matrix.")
 var numIter = flag.Int("iter", 1, "The number of iterations to run.")
 
 var matrixSize = flag.Int("n", 0, "Square grid size including both boundaries.")
-var blockSize = flag.Int("block-size", 16, "Work-group edge length for the CDNA3 square stencil.")
+var blockSize = flag.Int("block-size", 16, "Work-group edge length for the CDNA square stencil.")
 
 func main() {
 	flag.Parse()

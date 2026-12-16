@@ -9,8 +9,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -46,6 +46,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := &Benchmark{State: &State{}, rt: rt}
 	b.Checkpoint = benchmarks.NewCheckpoint(b.State, b.bind)
@@ -62,7 +65,8 @@ func (b *Benchmark) loadProgram() {
 		panic(err)
 	}
 	count := binary.LittleEndian.AppendUint32(nil, uint32(len(b.Neighbors)))
-	b.kernel = insts.LoadGFX942KernelWithReadOnlyData(cdna3HSACOBytes,
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.kernel = insts.LoadCDNAKernelWithReadOnlyData(program.Data,
 		"_ZL37cuda_cutoff_potential_lattice6overlapiiP15HIP_vector_typeIfLj4EEfffPfi",
 		insts.ReadOnlyConstant{Name: "NbrListLen", Data: count}, insts.ReadOnlyConstant{Name: "NbrList", Data: offsets})
 }
@@ -73,9 +77,6 @@ func (b *Benchmark) SetUnifiedMemory()    { b.UseUnifiedMemory = true }
 func ceil32(x float32) int { return int(math.Ceil(float64(x))) }
 
 func (b *Benchmark) configure() int {
-	if b.Arch != arch.CDNA3 {
-		panic("CutCP requires CDNA3")
-	}
 	if b.NumAtoms <= 0 {
 		b.NumAtoms = 64
 	}

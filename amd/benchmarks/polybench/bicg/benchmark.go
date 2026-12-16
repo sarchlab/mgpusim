@@ -9,8 +9,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/bitops"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -118,26 +118,17 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func (b *Benchmark) loadProgram() {
-	var hsacoBytes []byte
-	nameRows, nameCols := "bicgKernel1", "bicgKernel2"
-	if b.Arch == arch.CDNA3 {
-		hsacoBytes = cdna3HSACOBytes
-		nameRows, nameCols = "bicg_kernel2", "bicg_kernel1"
+	if b.Arch.IsCDNA() {
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.kernel1 = program.Load("bicg_kernel2", "_Z12bicg_kernel2PKfS0_Pfii")
+		b.kernel2 = program.Load("bicg_kernel1", "_Z12bicg_kernel1PKfS0_Pfii")
 	} else {
-		hsacoBytes = gcn3HSACOBytes
-	}
-
-	b.kernel1 = insts.LoadKernelCodeObjectFromBytes(
-		hsacoBytes, nameRows)
-	if b.kernel1 == nil {
-		log.Panic("Failed to load kernel binary")
-	}
-
-	b.kernel2 = insts.LoadKernelCodeObjectFromBytes(
-		hsacoBytes, nameCols)
-	if b.kernel2 == nil {
-		log.Panic("Failed to load kernel binary")
+		b.kernel1 = insts.LoadKernelCodeObjectFromBytes(gcn3HSACOBytes, "bicgKernel1")
+		b.kernel2 = insts.LoadKernelCodeObjectFromBytes(gcn3HSACOBytes, "bicgKernel2")
 	}
 }
 
@@ -160,7 +151,7 @@ func (b *Benchmark) initMem() {
 	b.SOutput = make([]float32, b.NY)
 	b.QOutput = make([]float32, b.NX)
 
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		rand := benchmarks.NewGlibcRand(42)
 		for _, input := range [][]float32{b.A, b.P, b.R} {
 			for i := range input {
@@ -206,7 +197,7 @@ func (b *Benchmark) initMem() {
 }
 
 func (b *Benchmark) launchKernel1(localSize [3]uint16, globalSize [3]uint32, globalSizeX uint32) {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		kernel1Arg := CDNA3Kernel1Args{
 			A:                   b.DA,
 			P:                   b.DP,
@@ -243,7 +234,7 @@ func (b *Benchmark) launchKernel1(localSize [3]uint16, globalSize [3]uint32, glo
 }
 
 func (b *Benchmark) launchKernel2(localSize [3]uint16, globalSize [3]uint32, globalSizeX uint32) {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		kernel2Arg := CDNA3Kernel2Args{
 			A:                   b.DA,
 			R:                   b.DR,
@@ -302,7 +293,7 @@ func (b *Benchmark) exec() {
 		grid := [3]uint32{globalX, 1, 1}
 		b.launchKernel2(localSize, grid, globalX)
 	}
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		launchColumns()
 		launchRows()
 	} else {
@@ -340,8 +331,8 @@ func (b *Benchmark) verify() error {
 func (b *Benchmark) cpuBicg() {
 	b.CpuS = make([]float32, b.NY)
 	b.CpuQ = make([]float32, b.NX)
-	// Both gfx942 kernels accumulate with v_fmac_f32.
-	fused := b.Arch == arch.CDNA3
+	// Both CDNA kernels accumulate with v_fmac_f32.
+	fused := b.Arch.IsCDNA()
 
 	for i := 0; i < b.NX; i++ {
 		for j := 0; j < b.NY; j++ {

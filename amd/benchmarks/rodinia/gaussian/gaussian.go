@@ -1,17 +1,12 @@
 // Package gaussian implements the Rodinia Gaussian elimination benchmark,
 // ported from sarchlab/gpu_benchmarks (tier2/rodinia_gaussian) for the
-// MGPUSim MI300X (CDNA3 / gfx942) model.
+// MGPUSim MI300X and MI355X models.
 //
 // It solves a dense NxN linear system Ax=b. GPU forward elimination is done
 // with two kernels (fan1 computes pivot multipliers, fan2 updates the
 // submatrix and rhs), iterated over pivot columns t = 0..N-2. CPU
 // back-substitution then solves the resulting upper-triangular system, and
 // Verify() checks the relative residual ||A*x - b|| / ||b||.
-//
-// The kernel binary is compiled for gfx942 only (see native/), so the
-// benchmark must be run with `-arch cdna3` (the MI300X configuration). The
-// kernels use constant block dimensions, so no hidden ABI arguments are
-// emitted (kernarg_segment_size = 24 for fan1, 32 for fan2).
 package gaussian
 
 import (
@@ -21,8 +16,8 @@ import (
 	"log"
 	"math"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -32,13 +27,7 @@ const (
 	block2D = 16
 )
 
-// Fan1KernelArgs defines the kernel arguments for fan1 (gfx942 / CDNA3).
-//
-// Verified against the compiled kernel's AMDGPU metadata
-// (kernarg_segment_size = 24): two 8-byte global_buffer pointers followed by
-// two 4-byte by_value scalars, packed with no padding (mgpusim serializes
-// args with binary.Write, which does not insert alignment padding). The
-// kernel uses a constant block dimension, so no hidden ABI args are emitted.
+// Fan1KernelArgs packs the explicit arguments followed by the CDNA launch dimensions.
 type Fan1KernelArgs struct {
 	M      gpuruntime.Ptr // offset 0
 	A      gpuruntime.Ptr // offset 8
@@ -47,11 +36,7 @@ type Fan1KernelArgs struct {
 	Launch benchmarks.GFX942LaunchDimensions
 }
 
-// Fan2KernelArgs defines the kernel arguments for fan2 (gfx942 / CDNA3).
-//
-// Verified against the compiled kernel's AMDGPU metadata
-// (kernarg_segment_size = 32): three 8-byte global_buffer pointers followed
-// by two 4-byte by_value scalars, packed with no padding. No hidden ABI args.
+// Fan2KernelArgs packs the explicit arguments followed by the CDNA launch dimensions.
 type Fan2KernelArgs struct {
 	M      gpuruntime.Ptr // offset 0
 	A      gpuruntime.Ptr // offset 8
@@ -74,6 +59,9 @@ type Benchmark struct {
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 // NewBenchmark returns a new Gaussian elimination benchmark.
 func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 	b := new(Benchmark)
@@ -87,12 +75,13 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 }
 
 func (b *Benchmark) loadProgram() {
-	b.fan1Kernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "fan1")
+	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+	b.fan1Kernel = program.Load("fan1", "_Z4fan1PfPKfii")
 	if b.fan1Kernel == nil {
 		log.Panic("Failed to load kernel binary fan1")
 	}
 
-	b.fan2Kernel = insts.LoadKernelCodeObjectFromBytes(cdna3HSACOBytes, "fan2")
+	b.fan2Kernel = program.Load("fan2", "_Z4fan2PKfPfS1_ii")
 	if b.fan2Kernel == nil {
 		log.Panic("Failed to load kernel binary fan2")
 	}
@@ -110,11 +99,6 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) submit() {
-	if b.Arch != arch.CDNA3 {
-		log.Panic("the rodinia gaussian benchmark ships only a gfx942 " +
-			"kernel; run with -arch cdna3 -gpu mi300x")
-	}
-
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

@@ -6,12 +6,11 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"fmt"
-	"log"
 	"math"
 	"math/rand"
 
-	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -103,22 +102,17 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
+
 func (b *Benchmark) loadProgram() {
-	var hsacoBytes []byte
-	if b.Arch == arch.CDNA3 {
-		hsacoBytes = cdna3HSACOBytes
+	if b.Arch.IsCDNA() {
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.kernel1 = program.Load("nw_kernel1", "_Z10nw_kernel1PKiPiiiii")
+		b.kernel2 = program.Load("nw_kernel2", "_Z10nw_kernel2PKiPiiiiii")
 	} else {
-		hsacoBytes = gcn3HSACOBytes
-	}
-
-	b.kernel1 = insts.LoadKernelCodeObjectFromBytes(hsacoBytes, "nw_kernel1")
-	if b.kernel1 == nil {
-		log.Panic("Failed to load kernel binary nw_kernel1")
-	}
-
-	b.kernel2 = insts.LoadKernelCodeObjectFromBytes(hsacoBytes, "nw_kernel2")
-	if b.kernel2 == nil {
-		log.Panic("Failed to load kernel binary nw_kernel2")
+		b.kernel1 = insts.LoadKernelCodeObjectFromBytes(gcn3HSACOBytes, "nw_kernel1")
+		b.kernel2 = insts.LoadKernelCodeObjectFromBytes(gcn3HSACOBytes, "nw_kernel2")
 	}
 }
 
@@ -196,7 +190,7 @@ func (b *Benchmark) initNativeData() {
 }
 
 func (b *Benchmark) initData() {
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		b.initNativeData()
 		return
 	}
@@ -249,7 +243,7 @@ func (b *Benchmark) allocate(byteSize uint64) gpuruntime.Ptr {
 
 func (b *Benchmark) exec() {
 	b.copyInputDataToGPU()
-	if b.Arch == arch.CDNA3 {
+	if b.Arch.IsCDNA() {
 		b.runNativeNW()
 	} else {
 		b.runKernel1()

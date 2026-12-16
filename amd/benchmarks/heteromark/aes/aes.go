@@ -11,6 +11,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/cdnakernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -143,26 +144,27 @@ var gcn3HSACOBytes []byte
 //go:embed kernels_gfx942.hsaco
 var cdna3HSACOBytes []byte
 
-func (b *Benchmark) loadProgram() {
-	var hsacoBytes []byte
-	if b.Arch == arch.CDNA3 {
-		hsacoBytes = cdna3HSACOBytes
-	} else {
-		hsacoBytes = gcn3HSACOBytes
-	}
+//go:embed kernels_gfx950.hsaco
+var cdna4HSACOBytes []byte
 
+func (b *Benchmark) loadProgram() {
 	if b.usesNativeAES() {
-		b.hsaco = insts.LoadGFX942KernelWithReadOnlyData(hsacoBytes, "aes256_encrypt_kernel")
-	} else {
-		b.hsaco = insts.LoadKernelCodeObjectFromBytes(hsacoBytes, "Encrypt")
+		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
+		b.hsaco = program.LoadReadOnly("aes256_encrypt_kernel", "_Z21aes256_encrypt_kernelPhPKhi")
+		return
 	}
-	if b.hsaco == nil {
-		log.Panic("Failed to load kernel binary")
+	if b.Arch == arch.CDNA4 {
+		panic("CDNA4 AES requires a single GPU")
 	}
+	image := gcn3HSACOBytes
+	if b.Arch == arch.CDNA3 {
+		image = cdna3HSACOBytes
+	}
+	b.hsaco = insts.LoadKernelCodeObjectFromBytes(image, "Encrypt")
 }
 
 func (b *Benchmark) usesNativeAES() bool {
-	return b.Arch == arch.CDNA3 && len(b.Gpus) == 1
+	return b.Arch.IsCDNA() && len(b.Gpus) == 1
 }
 
 func expandKey(key []byte) []byte {
