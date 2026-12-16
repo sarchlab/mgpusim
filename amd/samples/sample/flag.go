@@ -70,9 +70,10 @@ var flushKernelDispatches = flag.Bool("flush-kernel-dispatches", false,
 	"With -report-kernel-dispatches, commit each finished dispatch to SQLite before continuing.")
 var reportWorkgroupPlacement = flag.Bool("report-workgroup-placement", false,
 	"Record work-group coordinates and the receiving timing CU in SQLite.")
-var reportAll = flag.Bool("report-all", false, "Report all metrics to .csv file.")
+var reportAll = flag.Bool("report-all", false, "Report all metrics to the SQLite output file.")
 var filenameFlag = flag.String("metric-file-name", "metrics",
-	"Modify the name of the output csv file.")
+	`Base name of the SQLite output file; .sqlite3 is appended. When the flag is
+not given, the file is named akita_sim_<id>.sqlite3.`)
 var magicMemoryCopy = flag.Bool("magic-memory-copy", false,
 	`Copy data between the CPU and the global memory directly, in no time and
 around the GPUs. With -timing the caches are not flushed for it, so it does not

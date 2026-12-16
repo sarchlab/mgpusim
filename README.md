@@ -3,7 +3,6 @@
 ![GitHub Discussions](https://img.shields.io/github/discussions/sarchlab/mgpusim)
 [![MGPUSim Test](https://github.com/sarchlab/mgpusim/actions/workflows/mgpusim_test.yml/badge.svg)](https://github.com/sarchlab/mgpusim/actions/workflows/mgpusim_test.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sarchlab/mgpusim/v5.svg)](https://pkg.go.dev/github.com/sarchlab/mgpusim/v5)
-[![Go Report Card](https://goreportcard.com/badge/github.com/sarchlab/mgpusim/v5)](https://goreportcard.com/report/github.com/sarchlab/mgpusim/v5)
 
 MGPUSim is a GPU simulator built on the [Akita](https://github.com/sarchlab/akita)
 framework. It runs real GPU kernel binaries as fast functional emulation or as
@@ -11,18 +10,17 @@ cycle-accurate timing simulation, on one GPU or on several. This README covers
 MGPUSim v5, the Go module `github.com/sarchlab/mgpusim/v5`.
 
 > [!WARNING]
-> **The R9 Nano model (`-gpu=r9nano`, GCN3) is deprecated.** The samples now
-> run CDNA3 on the MI300X by default. The R9 Nano still works when you select
-> it, and its timing runs print a deprecation warning. Scripts that relied on
-> the old defaults can add `-gpu=r9nano`, which also selects GCN3.
+> **The R9 Nano model is deprecated.** Samples now run CDNA3 on the MI300X by
+> default. To keep using the R9 Nano, add `-gpu=r9nano`.
+> Its timing runs print a deprecation warning.
 
 ## Devices
 
-| Device | Flags | ISA | Status |
+| Device | CLI selection | ISA | Status |
 | --- | --- | --- | --- |
-| AMD Instinct MI300X | `-arch=cdna3 -gpu=mi300x` | CDNA3 (gfx942) | **Default and recommended.** Compared with hardware on every stable release. |
-| AMD Instinct MI355X | `-arch=cdna4 -gpu=mi355x` | CDNA4 (gfx950) | **Initial.** Limited scope, see below. |
-| AMD Radeon R9 Nano | `-arch=gcn3 -gpu=r9nano` | GCN3 (gfx803) | **Deprecated.** Kept for compatibility. |
+| AMD Instinct MI300X | `-gpu=mi300x` | CDNA3 (gfx942) | **Default and recommended.** Compared with hardware on every stable release. |
+| AMD Instinct MI355X | `-gpu=mi355x` | CDNA4 (gfx950) | **Initial.** Limited scope, see below. |
+| AMD Radeon R9 Nano | `-gpu=r9nano` | GCN3 (gfx803) | **Deprecated.** Kept for compatibility. |
 | Wafer-scale GPU | `-gpu=waferscale` | GCN3 | Research mesh of R9 Nano based tiles. See its [README](amd/samples/runner/timingconfig/waferscale/README.md). |
 | NVIDIA H100 and A100 | separate [`nvidia`](nvidia/README.md) command | SASS traces | **Experimental.** Not validated against hardware. |
 
@@ -31,7 +29,8 @@ selects a compatible binary where one is available. `-gpu` picks the timing
 platform. With neither flag a sample runs CDNA3 on the MI300X, in emulation
 too. One flag is enough because the other follows it. `-gpu=mi355x` infers
 `cdna4`, `-gpu=r9nano` and `-gpu=waferscale` infer `gcn3`, and `-arch=gcn3`
-infers `r9nano`. `-arch` also accepts `gfx942` and `gfx950`. An explicit pair
+infers `r9nano`. `-arch` takes `cdna3`, `cdna4` or `gcn3` and also accepts
+`gfx942` and `gfx950`. An explicit pair
 is always used exactly as given, so commands that pass both flags behave as
 they did before. The two flags are not checked against each other. Some legacy
 samples embed one fixed kernel image and ignore `-arch`. Run them on the device
