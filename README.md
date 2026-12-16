@@ -1,158 +1,100 @@
 # MGPUSim
 
-![GitHub Discussions](https://img.shields.io/github/discussions/sarchlab/mgpusim)
 [![MGPUSim Test](https://github.com/sarchlab/mgpusim/actions/workflows/mgpusim_test.yml/badge.svg)](https://github.com/sarchlab/mgpusim/actions/workflows/mgpusim_test.yml)
+[![MI300X v5.7.2 partial P50 error 9.53%](https://img.shields.io/badge/MI300X%20v5.7.2%20partial%20P50%20error-9.53%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![P90 error 31.3%](https://img.shields.io/badge/P90%20error-31.3%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![Spearman 0.9949](https://img.shields.io/badge/Spearman-0.9949-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sarchlab/mgpusim/v5.svg)](https://pkg.go.dev/github.com/sarchlab/mgpusim/v5)
 
-MGPUSim is a GPU simulator built on the [Akita](https://github.com/sarchlab/akita)
-framework. It runs real GPU kernel binaries as fast functional emulation or as
-cycle-accurate timing simulation, on one GPU or on several. This README covers
-MGPUSim v5, the Go module `github.com/sarchlab/mgpusim/v5`.
+_Snapshot of 16 Dec 2026 22:34 UTC with 1,088 paired Full benchmarks program configurations on MI300X, from a [run still in progress](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)._
 
-> [!WARNING]
-> **The R9 Nano model is deprecated.** Samples now run CDNA3 on the MI300X by
-> default. To keep using the R9 Nano, add `-gpu=r9nano`.
-> Its timing runs print a deprecation warning.
+MGPUSim is a GPU simulator for computer architecture research, written in Go
+on the [Akita](https://github.com/sarchlab/akita) framework. It runs unmodified
+AMD GPU kernel binaries as fast functional emulation or as cycle-level timing
+simulation, and its timing is compared with real hardware.
 
-## Devices
+## What can you do with MGPUSim?
 
-| Device | CLI selection | ISA | Status |
-| --- | --- | --- | --- |
-| AMD Instinct MI300X | `-gpu=mi300x` | CDNA3 (gfx942) | **Default and recommended.** Compared with hardware on every stable release. |
-| AMD Instinct MI355X | `-gpu=mi355x` | CDNA4 (gfx950) | **Initial.** Limited scope, see below. |
-| AMD Radeon R9 Nano | `-gpu=r9nano` | GCN3 (gfx803) | **Deprecated.** Kept for compatibility. |
-| Wafer-scale GPU | `-gpu=waferscale` | GCN3 | Research mesh of R9 Nano based tiles. See its [README](amd/samples/runner/timingconfig/waferscale/README.md). |
-| NVIDIA H100 and A100 | separate [`nvidia`](nvidia/README.md) command | SASS traces | **Experimental.** Not validated against hardware. |
+- Evaluate a new cache, TLB, memory or scheduling design on real GPU workloads.
+- Study multi-GPU systems, including shared memory and page migration.
+- Characterize workloads with per-kernel times and cache and TLB statistics.
 
-`-arch` selects the ISA. For a benchmark with several kernel images it also
-selects a compatible binary where one is available. `-gpu` picks the timing
-platform. With neither flag a sample runs CDNA3 on the MI300X, in emulation
-too. One flag is enough because the other follows it. `-gpu=mi355x` infers
-`cdna4`, `-gpu=r9nano` and `-gpu=waferscale` infer `gcn3`, and `-arch=gcn3`
-infers `r9nano`. `-arch` takes `cdna3`, `cdna4` or `gcn3` and also accepts
-`gfx942` and `gfx950`. An explicit pair
-is always used exactly as given, so commands that pass both flags behave as
-they did before. The two flags are not checked against each other. Some legacy
-samples embed one fixed kernel image and ignore `-arch`. Run them on the device
-that matches their kernel, which can mean adding `-gpu=r9nano`.
-
-MI355X support is a first CDNA4 port, so treat its timing results as
-preliminary. It targets the 10 Tier 1 and 34 Tier 2 benchmarks that have gfx950
-kernels. Scheduling, instruction latencies, cache and TLB behavior and most
-other timing parameters come from the MI300X model as starting assumptions for
-calibration. The model uses a fixed 1,875 MHz clock, while the hardware
-reference ran with dynamic clocks. See the [MI355X timing model](docs/mi355x.md).
-Most multi-GPU acceptance cases still target the R9 Nano.
+<p align="center">
+  <img src="docs/overview.svg" alt="AMD kernel binaries run through functional emulation or timing simulation. Program results can be verified on the CPU. Timing metrics are checked against MI300X and MI355X hardware." width="900">
+</p>
 
 ## Quick start
 
-Install the Go version named in [go.mod](go.mod), currently 1.27 or newer. No
-GPU is needed because the sample embeds its kernels. From the repository root,
-run FIR on the MI300X timing model.
+Install Go 1.27 or newer, then run the FIR sample on the MI300X timing model.
+No GPU is needed.
 
 ```sh
-go run ./amd/samples/fir -timing -verify -length=1024 -disable-rtm -metric-file-name=fir
+git clone https://github.com/sarchlab/mgpusim.git
+cd mgpusim
+go run ./amd/samples/fir -timing -verify -disable-rtm -metric-file-name=fir
 ```
 
-`-timing` selects timing simulation, and without it the sample runs functional
-emulation. `-verify` compares the GPU output with a CPU reference.
-`-disable-rtm` skips the AkitaRTM monitoring portal. `-metric-file-name=fir`
-writes `fir.sqlite3` instead of `akita_sim_<id>.sqlite3`.
-
-The run logs a line ending in `Passed!` and writes its metrics to SQLite, not
-CSV. Read the simulated kernel time in seconds with the `sqlite3` tool.
+The log ends with a line that says `Passed!` when the GPU output matches the
+CPU reference. Read the simulated kernel time from `fir.sqlite3`.
 
 ```sh
-sqlite3 fir.sqlite3 "SELECT Location, Value FROM mgpusim_metrics WHERE What = 'kernel_time'"
+sqlite3 -header -column fir.sqlite3 "
+  SELECT Location, round(Value * 1e6, 3) AS time_us
+  FROM mgpusim_metrics
+  WHERE What = 'kernel_time';"
 ```
 
-The `Driver` row is the kernel busy time across all GPUs. Each
-`CommandProcessor` row is the kernel busy time of one GPU. Functional emulation
-reports no timing metrics.
-Every sample in [amd/samples](amd/samples) shares these flags. Run one with
-`-h` to list them. The most useful ones are `-gpus=1,2` for several GPUs,
-`-unified-gpus=1-4` to present several GPUs as one, `-use-unified-memory` for
-memory whose pages [migrate between GPUs](docs/page-migration.md), `-parallel`
-for the parallel engine and `-report-all` for instruction, cache, TLB, RDMA and
-DRAM statistics.
+The `Driver` row is the kernel busy time across all GPUs, and the
+`GPU[1].CommandProcessor` row is the kernel busy time of that GPU.
 
-## Benchmarks and calibration
+## Devices
 
-Workloads live in [amd/benchmarks](amd/benchmarks). The calibration suite
-groups them into five tiers that follow
-[GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks).
+`-gpu` selects the device and infers its ISA, so one flag is enough.
 
-| Tier | Workloads | Kernel targets |
+| Device | Flag | ISA | Status |
+| --- | --- | --- | --- |
+| AMD Instinct MI300X | `-gpu=mi300x` | CDNA3 | Default. Calibrated against hardware. |
+| AMD Instinct MI355X | `-gpu=mi355x` | CDNA4 | Initial. Times are preliminary. |
+| AMD Radeon R9 Nano | `-gpu=r9nano` | GCN3 | Deprecated. |
+| Wafer-scale GPU | `-gpu=waferscale` | GCN3 | Research model. |
+| NVIDIA H100 and A100 | [`nvidia`](nvidia/README.md) command | SASS traces | Experimental. |
+
+The MI355X model inherits most timing parameters from the MI300X model. Some
+older samples embed one fixed kernel image and can need `-gpu=r9nano`.
+
+## Workloads
+
+| Tier | Workloads | Kernels |
 | --- | --- | --- |
-| 1 | Microbenchmarks for dispatch, arithmetic throughput, memory and LDS | CDNA3, and 10 of them on CDNA4 |
-| 2 | Applications from HeteroMark, PolyBench, Rodinia, SHOC, Parboil, ALTIS and Tango | CDNA3, and 34 of them on CDNA4 |
-| 3 | ROCm library kernels such as [hipBLASLt](amd/benchmarks/hipblaslt/README.md), [rocBLAS](amd/benchmarks/rocblas/README.md), [MIOpen](amd/benchmarks/miopen/README.md) and [AITER](amd/benchmarks/aiter/README.md) | CDNA3 |
-| 4 | [GPU DSL kernels](amd/benchmarks/tier4/README.md) from Triton, FlyDSL and TLX | CDNA3 |
-| 5 | [TinyStories and SmolLM2 inference](amd/benchmarks/tier5/README.md) | CDNA3 |
+| 1 | Microbenchmarks | CDNA3, part on CDNA4 |
+| 2 | HeteroMark, PolyBench, Rodinia, SHOC, Parboil, ALTIS and Tango | CDNA3, part on CDNA4 |
+| 3 | ROCm library kernels | CDNA3 |
+| 4 | [GPU DSL kernels](amd/benchmarks/tier4/README.md) | CDNA3 |
+| 5 | [Small language model inference](amd/benchmarks/tier5/README.md) | CDNA3 |
 
-Tiers 3 to 5 run pinned gfx942 objects that you download first. GCN3 kernels
-exist for the original OpenCL workloads, mainly AMD APP SDK, HeteroMark and
-SHOC. Compare devices on like-for-like configurations, with the same benchmark
-and arguments, and note that the kernel a benchmark runs can differ by target.
-[MI300X benchmark parity](docs/mi300x-v1.1-benchmark-parity.md) lists sample
-arguments for recorded hardware cases.
+Tiers 3 to 5 need device objects that you download first. A benchmark can run
+a different kernel on each device, so compare devices on the same benchmark
+and arguments.
 
-Every stable release runs the
-[AMD Release Calibration workflow](.github/workflows/mi300x_release_calibration.yml).
-It simulates the MI300X and MI355X reference configurations and pairs each
-kernel dispatch with the median hardware measurement. Results appear in the
-[calibration report](https://sarchlab-calibration-report.netlify.app/) under
-the run key `mgpusim-<device>-<tag>`. Micro benchmarks holds Tier 1. Full
-benchmarks holds Tiers 2 to 5 and is the headline group. See
-[Release calibration](gpu_perf_scripts/calibration/release/README.md) and the
-[MI355X reference](gpu_perf_scripts/calibration/mi355x/README.md).
+## Documentation
 
-## Writing your own experiment
-
-The old `samples/experiment` template no longer exists. An experiment is a
-small `main` package in your own Go module. Copy a sample such as
-[amd/samples/fir/fir.go](amd/samples/fir/fir.go), pick the benchmark and
-problem size, and run `go mod tidy`. Every sample follows the same steps.
-`sample.ParseConfig()` reads the shared flags, `config.Build()` creates the
-platform, and `runner.New` runs the benchmarks you add to it.
-
-To change the hardware, build the platform with `timingconfig.MakeBuilder()`
-and pass the runtime it returns to `runner.New`. To change a device model or a
-component, work in a fork and point your module at it with a `replace`
-directive. See [Runtime and benchmark steps](docs/runtime-and-benchmark-steps.md).
-More documentation is on the [Akita website](https://akitasim.dev/docs/mgpusim/intro).
-Please raise an issue if you need documentation on a specific aspect.
-
-To build against a modified Akita, clone it next to this repository and run
-`go mod edit -replace github.com/sarchlab/akita/v5=../akita`. Do not commit
-that directive. Components must follow the
-[Akita v5 architecture rules](https://github.com/sarchlab/akita/blob/main/doc/architecture.md).
-
-## Checkpoints
-
-A checkpoint must restore exactly when the same executable loads it on the same
-platform. Across executables or configuration changes, restoration is best
-effort. A checkpoint that loads is used, and otherwise loading reports an
-error. Checkpoints have no version or configuration-hash gates. Save only
-between host rounds, which `Runner.SaveCheckpoint` enforces. AMD dispatch
-snapshots retain code object metadata and the dispatch packet but no executable
-bytes, which stay owned by the runtime and storage resources. See
-[Akita v5 migration and checkpoints](docs/akita-v5-rc2.md) and
-[NVIDIA checkpoint ownership](nvidia/README.md#topology-configuration-and-checkpoints).
-
-## Contributing
-
-- If you find a bug, such as inaccurate modeling or a wrong emulation result,
-  or need a new feature, please raise an issue.
-- If you want to add a feature or fix a bug, create a pull request.
-- There is no style requirement beyond the default Go style. Before you mark a
-  pull request ready, run `gofmt`, `go build ./...`,
-  `ginkgo -r --skip-package=mccl,amd/tests/pagemigration` and
-  `golangci-lint run ./... --timeout=10m`.
+- [Writing experiments](docs/writing-experiments.md)
+- [Runtime and benchmark steps](docs/runtime-and-benchmark-steps.md)
+- [Page migration](docs/page-migration.md)
+- [MI355X timing model](docs/mi355x.md)
+- [MI300X benchmark parity](docs/mi300x-v1.1-benchmark-parity.md)
+- [Building gfx942 kernels](docs/gfx942-kernel-build.md)
+- [Release calibration](gpu_perf_scripts/calibration/release/README.md)
+- [Publications](docs/publications.md)
+- [Discussions](https://github.com/sarchlab/mgpusim/discussions)
 
 ## Citation
 
-If you use MGPUSim in your research, please cite our ISCA '19 paper.
+If you use MGPUSim in your research, please cite the ISCA 2019 paper,
+[doi:10.1145/3307650.3322230](https://doi.org/10.1145/3307650.3322230).
+
+<details>
+<summary>BibTeX</summary>
 
 ```bibtex
 @inproceedings{sun19mgpusim,
@@ -173,15 +115,7 @@ If you use MGPUSim in your research, please cite our ISCA '19 paper.
 }
 ```
 
-Papers that use MGPUSim
-
-* Dynamic GMMU Bypass for Address Translation in Multi-GPU Systems
-* Valkyrie: Leveraging Inter-TLB Locality to Enhance GPU Performance
-* MGPU-TSM: A Multi-GPU System with Truly Shared Memory
-* Griffin: Hardware-Software Support for Efficient Page Migration in Multi-GPU Systems
-* HALCONE: A Hardware-Level Timestamp-based Cache Coherence Scheme for Multi-GPU systems
-* Priority-Based PCIe Scheduling for Multi-Tenant Multi-GPU Systems
-* Exploiting Adaptive Data Compression to Improve Performance and Energy-efficiency of Compute Workloads in Multi-GPU Systems
+</details>
 
 ## License
 

@@ -1,0 +1,151 @@
+% MGPUSim overview figure, the editable source of docs/overview.svg.
+%
+% Build (from the docs directory):
+%   pdflatex overview.tex
+%   pdftocairo -svg overview.pdf overview.svg
+%
+% The file also works with \input{overview} inside a document that has
+% already loaded tikz with the arrows.meta library and, for the intended
+% look, \usepackage[sfdefault]{roboto}. The figure is then resized to
+% \linewidth.
+%
+% Canvas: 960 x 310 units, one unit is 0.5pt, y grows downwards.
+% Keep the picture free of blank lines and end lines outside it with %.
+\ifdefined\tikzpicture\else
+\documentclass[border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage[sfdefault]{roboto}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\def\OverviewStandalone{}
+\begin{document}%
+\fi
+\begingroup
+\ifcsname roboto\endcsname\roboto\else\sffamily\fi
+\definecolor{ovInk}{HTML}{023047}%
+\definecolor{ovTeal}{HTML}{219EBC}%
+\definecolor{ovOrange}{HTML}{FB8500}%
+\definecolor{ovPale}{HTML}{EDF7FB}%
+% A file icon, 34 x 44 units, with its upper left corner at (#1,#2).
+\def\OverviewFile#1#2{%
+  \begin{scope}[shift={(#1,#2)}]%
+    \draw[ovIcon, fill=white] (0,0) -- (24,0) -- (34,10) -- (34,44) -- (0,44) -- cycle;%
+    \draw[ovIcon] (24,0) -- (24,10) -- (34,10);%
+    \draw[ovIcon] (7,20) -- (27,20) (7,27) -- (27,27) (7,34) -- (20,34);%
+  \end{scope}}%
+% An instruction box, 70 x 36 units, with its upper left corner at (#1,#2).
+\def\OverviewInst#1#2{%
+  \begin{scope}[shift={(#1,#2)}]%
+    \draw[ovTile] (0,0) rectangle (70,36);%
+    \draw[ovIcon] (10,13) -- (60,13) (10,23) -- (42,23);%
+  \end{scope}}%
+\setbox0\hbox{%
+\begin{tikzpicture}[
+    x=0.5pt, y=-0.5pt,
+    ovPanel/.style={draw=ovTeal, line width=0.6pt, rounded corners=2pt, fill=ovPale},
+    ovHead/.style={fill=ovInk, rounded corners=2pt},
+    ovHeadText/.style={text=white, font=\fontsize{11}{13}\selectfont\bfseries, inner sep=0pt},
+    ovLabel/.style={text=ovInk, font=\fontsize{9}{11}\selectfont, inner sep=0pt},
+    ovTile/.style={draw=ovTeal, line width=0.6pt, rounded corners=1pt, fill=white},
+    ovIcon/.style={draw=ovInk, line width=0.6pt, line join=round, line cap=round},
+    ovLink/.style={draw=ovInk, line width=0.6pt, -{Triangle[length=3pt, width=3pt]}},
+    ovFlow/.style={draw=ovOrange, line width=1.2pt, line join=round,
+      -{Triangle[length=5pt, width=5pt]}},
+  ]
+  \useasboundingbox (0,0) rectangle (960,310);
+  \fill[white] (0,0) rectangle (960,310);
+  %
+  % Heading bars.
+  \fill[ovHead] (8,8) rectangle (178,36);
+  \fill[ovHead] (210,8) rectangle (520,36);
+  \fill[ovHead] (552,8) rectangle (742,36);
+  \fill[ovHead] (774,8) rectangle (952,36);
+  \node[ovHeadText] at (93,22) {Workload};
+  \node[ovHeadText] at (365,22) {MGPUSim};
+  \node[ovHeadText] at (647,22) {Results};
+  \node[ovHeadText] at (863,22) {Validation};
+  %
+  % Panels.
+  \draw[ovPanel] (8,48) rectangle (178,302);
+  \draw[ovPanel] (210,48) rectangle (520,168);
+  \draw[ovPanel] (210,180) rectangle (520,302);
+  \draw[ovPanel] (552,48) rectangle (742,168);
+  \draw[ovPanel] (552,180) rectangle (742,302);
+  \draw[ovPanel] (774,48) rectangle (952,168);
+  \draw[ovPanel] (774,180) rectangle (952,302);
+  %
+  % Column 1: workload.
+  \OverviewFile{24}{90}
+  \node[ovLabel, anchor=west, align=left] at (70,112) {AMD kernel\\binary};
+  \OverviewFile{24}{216}
+  \node[ovLabel, anchor=west, align=left] at (70,238) {Go host\\program};
+  %
+  % Column 2, upper row: functional emulation.
+  \node[ovLabel] at (365,72) {Functional emulation};
+  \OverviewInst{240}{100}
+  \OverviewInst{330}{100}
+  \OverviewInst{420}{100}
+  \draw[ovLink] (310,118) -- (330,118);
+  \draw[ovLink] (400,118) -- (420,118);
+  %
+  % Column 2, lower row: timing simulation.
+  \node[ovLabel] at (365,192) {Timing simulation};
+  \draw[ovTile] (240,206) rectangle (310,228);
+  \draw[ovTile] (330,206) rectangle (400,228);
+  \draw[ovTile] (420,206) rectangle (490,228);
+  \node[ovLabel] at (275,217) {CU};
+  \node[ovLabel] at (365,217) {CU};
+  \node[ovLabel] at (455,217) {CU};
+  \draw[ovIcon] (275,228) -- (275,238) (365,228) -- (365,238) (455,228) -- (455,238);
+  \draw[ovTile] (240,238) rectangle (490,260);
+  \node[ovLabel] at (365,249) {Cache};
+  \draw[ovIcon] (365,260) -- (365,268);
+  \draw[ovTile] (240,268) rectangle (490,290);
+  \node[ovLabel] at (365,279) {Memory};
+  %
+  % Column 3, upper row: program output.
+  \node[ovLabel] at (647,72) {Program output};
+  \OverviewFile{630}{98}
+  %
+  % Column 3, lower row: kernel time and cache statistics.
+  \node[ovLabel] at (647,196) {Kernel time};
+  \fill[ovInk] (601,210) rectangle (641,215);
+  \fill[ovTeal] (633,218) rectangle (689,223);
+  \draw[ovIcon] (597,228) -- (697,228);
+  \node[ovLabel] at (647,248) {Cache statistics};
+  \fill[ovTeal] (623,277) rectangle (635,290);
+  \fill[ovInk] (641,266) rectangle (653,290);
+  \fill[ovTeal] (659,271) rectangle (671,290);
+  \draw[ovIcon] (615,290) -- (679,290);
+  %
+  % Column 4, upper row: CPU reference.
+  \node[ovLabel] at (863,72) {CPU reference};
+  \draw[draw=ovTeal, line width=1pt, fill=white] (863,120) circle [radius=20];
+  \draw[draw=ovInk, line width=1.4pt, line cap=round, line join=round]
+    (853,121) -- (860,128) -- (874,112);
+  %
+  % Column 4, lower row: hardware timing.
+  \node[ovLabel] at (863,198) {Hardware timing};
+  \fill[ovInk] (823,217) rectangle (895,226);
+  \draw[draw=ovTeal, line width=0.6pt, fill=white] (823,233) rectangle (903,242);
+  \draw[ovIcon] (823,212) -- (823,247);
+  \node[ovLabel] at (863,274) {MI300X \textperiodcentered{} MI355X};
+  %
+  % Flow across the gutters.
+  \draw[ovFlow] (178,175) -- (194,175) -- (194,108) -- (210,108);
+  \draw[ovFlow] (194,175) -- (194,241) -- (210,241);
+  \draw[ovFlow] (520,108) -- (552,108);
+  \draw[ovFlow] (520,241) -- (552,241);
+  \draw[ovFlow] (742,108) -- (774,108);
+  \draw[ovFlow] (742,241) -- (774,241);
+\end{tikzpicture}%
+}%
+\ifdefined\OverviewStandalone
+\box0
+\else
+\resizebox{\linewidth}{!}{\box0}%
+\fi
+\endgroup
+\ifdefined\OverviewStandalone
+\end{document}
+\fi
