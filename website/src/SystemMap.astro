@@ -32,7 +32,7 @@ const units = [
   <svg viewBox="0 0 560 490" role="group" aria-label="System map. Select components to explore them.">
     <defs>
       {['#023047', '#FB8500'].map((color,i) =>
-        <marker id={i ? 'payload' : 'command'} markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto">
+        <marker id={i ? 'payload' : 'command'} markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" viewBox="0 0 5 5" refX="5" refY="2.5" orient="auto">
           <path fill={color} d="M0 0 5 2.5 0 5Z"/>
         </marker>
       )}
@@ -49,22 +49,25 @@ const units = [
     <text class="subsystem" x="55" y="208">Host CPU subsystem</text>
     <g class="links">
       <path data-route="0" d="M280 57V87"/>
-      <path class="queue" data-route="0" d="M280 129V218"/>
-      <path data-route="0" d="M280 260V283"/>
+      <path data-route="0" d="M280 129V218"/>
+      <path class="plain" data-route="0" d="M280 259V284"/>
       <path data-route="1" d="M100 260V300H191"/>
       <path data-route="2" d="M369 300H460V260"/>
-      <path data-route="012" d="M236 316V330H134V346"/>
-      <path d="M324 316V330H426V346"/>
+      <path class="plain" data-route="01" d="M236 316V330H134V347"/>
+      <path d="M324 316V330H426V347"/>
       <path class="peer" d="M251 443H309"/>
     </g>
     <g class="links detail">
-      <path data-route="2" d="M134 346V330H236V316"/>
+      <path class="plain" data-route="2" d="M134 347V330H236V316"/>
+      <!-- Center the direction marker on the long horizontal leg. -->
+      <path data-route="01" d="M192 330H180"/>
+      <path data-route="2" d="M178 330H190"/>
       <path data-route="3" d="M251 432Q280 419 309 432"/>
       <path class="data" data-route="3" d="M309 454Q280 467 251 454"/>
     </g>
     <text class="queue-label" x="291" y="169">Command queue</text>
     {host.map(([label, href, route, x, y],i) =>
-      <a href={href} class:list={{target:route==='2'}} data-route={route} transform={`translate(${x} ${y})`}>
+      <a href={href} data-route={route} transform={`translate(${x} ${y})`}>
         <rect width="140" height="40" rx="5"/>
         {i<2 && <path class="icon" transform="translate(9 11) scale(.9)" d={i===0?symbols.code:symbols.layers}/>}
         <text x={i<2?82:70} y="25">{label}</text>
@@ -84,7 +87,7 @@ const units = [
           <path class="icon" d="M208 25l9-9m-8 0h8v8"/>
         </a>
         {units.map(([label,href,route],i)=>
-          <a href={href} class:list={{actor:i===0, target:gpu ? i===2 : i===0 || i===2}} data-route={gpu ? i>=2?'3':'' : route}
+          <a href={href} data-route={gpu ? i>=2?'3':'' : route}
             transform={`translate(${12+((i%2)^gpu)*108} ${42+Math.floor(i/2)*38})`}>
             <rect width="100" height="32" rx="3"/>
             <text x="50" y="21">{label}</text>
@@ -97,7 +100,7 @@ const units = [
     </a>
   </svg>
   <figcaption aria-live="polite">
-    <div class="legend"><span>Control request</span><span>Data transfer</span></div>
+    <div class="legend"><span class="key">On path</span><span>Control</span><span>Data</span></div>
     {routes.map(([,description],i)=><p hidden={i!==0}>{description}</p>)}
   </figcaption>
 </figure>
@@ -130,10 +133,10 @@ const units = [
   .index { fill:#00748a; font-variant-numeric:tabular-nums }
   .icon { fill:none; stroke:#00748a; stroke-linejoin:round; stroke-linecap:round; stroke-width:1.7 }
   .links { fill:none; stroke:#a8b3b9; stroke-width:1.3 }
-  .queue, .links .on { stroke:#023047; stroke-width:1.8; marker-end:url(#command) }
-  .links .data.on, [data-view="1"] .links .on { stroke:#fb8500; stroke-width:2.8; marker-end:url(#payload) }
-  .detail path:not(.on), [data-view="3"] .peer,
-  [data-view="2"] [data-route="012"]:is(path) { display:none }
+  .links .on { stroke:#023047; stroke-width:1.8; --tip:url(#command) }
+  .links .data.on, [data-view="1"] .links .on { stroke:#fb8500; stroke-width:2.8; --tip:url(#payload) }
+  .links .on:not(.plain) { marker-end:var(--tip) }
+  .detail path:not(.on), [data-view="3"] .peer { display:none }
   .queue-label { text-anchor:start }
   a rect { fill:white; stroke:#a4c4d1; stroke-width:1 }
   .case { fill:#eff7fa; stroke:#bad8e3 }
@@ -141,10 +144,6 @@ const units = [
   a.on rect { fill:#023047; stroke:#023047 }
   a.on text { fill:white; font-weight:600 }
   a.on .icon { stroke:#8ecae6 }
-  a.target.on rect { fill:#ffb703; stroke:#ffb703 }
-  a.target.on text { fill:#023047; font-weight:700 }
-  [data-view="3"] a.actor.target.on rect { fill:#023047; stroke:#023047 }
-  [data-view="3"] a.actor.target.on text { fill:white }
   .fabric text, .queue-label { font-size:12px; fill:#476673 }
   .fabric.on text { fill:#023047 }
   a:is(:hover,:focus-visible) text { text-decoration:underline }
@@ -153,7 +152,8 @@ const units = [
   .legend { display:flex; justify-content:center; gap:22px; font-size:14px; font-weight:500; padding-bottom:12px }
   .legend span { display:flex; align-items:center }
   .legend span::before { content:''; width:32px; height:10px; margin-right:6px; background:#023047; clip-path:polygon(0 42%,70% 42%,70% 0,100% 50%,70% 100%,70% 58%,0 58%) }
-  .legend span+span::before { background:#fb8500; clip-path:polygon(0 34%,70% 34%,70% 0,100% 50%,70% 100%,70% 66%,0 66%) }
+  .legend span.key::before { width:14px; height:12px; border-radius:2px; clip-path:none }
+  .legend span:last-child::before { background:#fb8500; clip-path:polygon(0 34%,70% 34%,70% 0,100% 50%,70% 100%,70% 66%,0 66%) }
   figcaption p { grid-area:2 / 1; border-top:1px solid #ccd6dc; padding-top:12px; margin:0; font-size:16px; line-height:1.45; color:#023047 }
   figcaption p[hidden] { display:block; visibility:hidden }
   @container (max-width:520px) {
@@ -165,7 +165,7 @@ const units = [
     .fabric text { font-size:16px }
     figcaption { padding:0 10px 12px }
     figcaption p { font-size:15px }
-    .legend { gap:12px; font-size:13px }
+    .legend { flex-wrap:wrap; gap:5px 12px; font-size:13px }
     .legend span::before { width:23px }
   }
 </style>
