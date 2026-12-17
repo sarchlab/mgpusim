@@ -5,9 +5,17 @@ description: Read kernel time from SQLite and compare two FIR inputs using the s
 
 The [first simulation](../getting-started/) wrote `fir.sqlite3`. How long did the filter take **on the simulated GPU**?
 
+## Browse the database
+
+For a spreadsheet view, install [DB Browser for SQLite](https://sqlitebrowser.org/dl/). Once the simulation finishes:
+
+1. Choose **Open Database** and select `fir.sqlite3`.
+2. Open **Browse Data** and choose the `mgpusim_metrics` table.
+3. Filter the `What` column by `kernel_time`. Read `Location`, `Value` and `Unit` together.
+
 ## Read the timing results
 
-Run this command from the directory containing the database. Read-only mode prevents SQLite from creating an empty database if you mistype the path.
+For a terminal view, run this command from the directory containing the database. Read-only mode prevents SQLite from creating an empty database if you mistype the path.
 
 ```sh
 sqlite3 -readonly -header -column fir.sqlite3 "
@@ -28,16 +36,13 @@ For this single launch, the driver starts tracking work before the command proce
 
 ## Double the input
 
-Keep the same binary, GPU, tap count and workgroup size. Double the input to 8,192 samples and write a separate database. If you used the homepage shortcut, first build the executable with `go build -o fir-sim ./amd/samples/fir`.
+Use the same checkout and device. Change only the input length and the output file name:
 
 ```sh
-./fir-sim -gpu=mi300x -arch=cdna3 \
-  -timing -verify -disable-rtm \
-  -length=8192 -taps=16 -block-size=256 \
-  -metric-file-name=fir8192
+go run ./amd/samples/fir -timing -verify -metric-file-name=fir8192 -length=8192
 ```
 
-Check for `Passed!` again. Compare the same command processor in both runs:
+Check for `Passed!` again. Open `fir8192.sqlite3` in DB Browser and compare the `GPU[1].CommandProcessor` row in both files. Alternatively, use the terminal:
 
 ```sh
 for db in fir.sqlite3 fir8192.sqlite3; do

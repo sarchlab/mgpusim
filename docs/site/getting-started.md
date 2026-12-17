@@ -1,42 +1,37 @@
 ---
 title: Run your first GPU simulation
-description: Run an embedded FIR kernel on the MI300X model and check its output against a CPU reference.
+description: Run an embedded FIR kernel and verify its output against a CPU reference.
 ---
 
-Simulate a finite impulse response (FIR) filter on one MI300X. The filter computes each output sample from a weighted window of input samples. The benchmark checks the GPU result against the same calculation on the CPU.
-
-Start in the repository root after [installation](../installation/). If you already ran the homepage command and have `fir.sqlite3`, you can [read the results](../results/) now.
-
-## Build the sample
-
-```sh
-go build -o fir-sim ./amd/samples/fir
-```
-
-This builds a host executable with a precompiled GPU kernel. Keep it for the next page so you can change inputs without rebuilding.
+From the repository root after [installation](../installation/), run a finite impulse response (FIR) filter. Go builds the host program and runs it with the bundled GPU kernel.
 
 ## Run and verify
 
-The command creates `fir.sqlite3` in your current directory. **An existing file with that name will be replaced.** Choose another base name if you want to keep it.
-
 ```sh
-./fir-sim -gpu=mi300x -arch=cdna3 \
-  -timing -verify -disable-rtm \
-  -length=4096 -taps=16 -block-size=256 \
-  -metric-file-name=fir
+go run ./amd/samples/fir -timing -verify -metric-file-name=fir
 ```
 
-Look for **`Passed!`** in the log. This means the computed outputs passed the benchmark's CPU check. To assess timing accuracy, [compare against hardware measurements](../validation/).
+Look for **`Passed!`** in the log. The result file is **`fir.sqlite3`** in your current directory. Repeating the command replaces that file.
+
+- `-timing` runs the timing model. Omit it for functional emulation.
+- `-verify` checks the computed output against a CPU reference. [Timing accuracy](../validation/) requires hardware measurements.
+- `-metric-file-name=fir` gives the database a predictable name.
 
 ## What did you run?
 
-- **Device** — `-gpu=mi300x` selects the hardware model. `-arch=cdna3` selects the matching instruction set.
-- **Workload** — 4,096 samples, 16 filter taps and 256 threads per workgroup give 16 workgroups. [See their placement](../instinct/).
-- **Execution** — `-timing` models execution time. Omit it for a functional check. Keep `-verify` to check the output in either mode.
-- **Monitoring** — `-disable-rtm` turns off live monitoring. For a longer run, [inspect intermediate state with AkitaRTM](../observability/).
+FIR defaults to 4,096 samples, 16 taps and 256 threads per workgroup. That gives 16 workgroups.
 
-## If the run fails
+The GPU depends on your checkout. To reproduce the [MI300X placement example](../instinct/) on a version that defaults to R9 Nano, append `-gpu=mi300x -arch=cdna3`. Keep the same device for both runs on the next page.
 
-Run `./fir-sim -help` to check the flags supported by your checkout. If Go cannot find the module, return to the directory containing MGPUSim's `go.mod`. If verification fails, check the same input in functional mode before interpreting timing results.
+## Run again without rebuilding
+
+If you plan to run several experiments, build once and reuse the executable:
+
+```sh
+go build ./amd/samples/fir
+./fir -timing -verify -metric-file-name=fir
+```
+
+Use `./fir -help` for available flags. To inspect a longer simulation while it runs, see [live monitoring with AkitaRTM](../observability/).
 
 [Next: Understand simulation results →](../results/)

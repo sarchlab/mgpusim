@@ -7,14 +7,13 @@ With **AkitaRTM**, check intermediate results early in a long run so you can cat
 
 ## Live monitoring with AkitaRTM
 
-From the MGPUSim repository root, run the FIR sample without the quick start's `-disable-rtm` flag.
+The live monitor starts by default. Increase the input size to give yourself time to open it.
 
 ```sh
-go run ./amd/samples/fir -gpu=mi300x -arch=cdna3 \
-  -timing -verify -length=65536 -akitartm-port=8080
+go run ./amd/samples/fir -timing -length=65536
 ```
 
-Open the URL printed after **Monitoring simulation with** while the process is alive. You can omit the port flag and use the port assigned at startup. The monitor closes when the simulation terminates. Use a larger input if the program finishes before you can inspect it.
+Open the URL printed after **Monitoring simulation with** while the process is alive. To request a fixed port, add `-akitartm-port=8080`. The monitor closes when the simulation terminates. Use a larger input if the program finishes before you can inspect it.
 
 Check how far simulated time has advanced. Pause the simulation to inspect a component, look at its buffers and compare occupancy with capacity. Resume to see whether queued requests drain. A full buffer in one snapshot alone does not establish a bottleneck.
 

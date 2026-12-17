@@ -18,10 +18,7 @@ const examples = [
 ];
 const command = `git clone https://github.com/sarchlab/mgpusim.git
 cd mgpusim
-go run ./amd/samples/fir \\
-  -gpu=mi300x -arch=cdna3 \\
-  -timing -verify -disable-rtm \\
-  -metric-file-name=fir`;
+go run ./amd/samples/fir -timing -verify -metric-file-name=fir`;
 ---
 <!doctype html>
 <html lang="en">
@@ -99,7 +96,7 @@ go run ./amd/samples/fir \\
     </div></section>
     <section class="wrap split section start">
       <div><div class="kicker">Quick start</div><h2>Simulate an FIR filter</h2>
-      <p>Go 1.27+ · No GPU required<br/>MI300X model · CPU verification</p>
+      <p>Go 1.27+ · No GPU required<br/>Timing model · CPU verification</p>
       <a href={base+'results/'}>Inspect the timing results →</a></div>
       <div class="terminal"><div><span>Terminal</span><button id="copy" aria-live="polite">Copy</button></div><pre><code>{command}</code></pre></div>
     </section>

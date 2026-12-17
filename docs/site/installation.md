@@ -9,7 +9,7 @@ You will build a simulator, verify a filter, compare two input sizes and then ch
 
 ## Install the tools
 
-Use **Go 1.27 or later**, Git and a C compiler. Install the SQLite command line tool to inspect results. The final [workgroup experiment](../workgroup-scheduling/) also uses Python 3.
+Use **Go 1.27 or later**, Git and a C compiler. For results, choose [DB Browser for SQLite](https://sqlitebrowser.org/dl/) or the `sqlite3` command line tool. The final [workgroup experiment](../workgroup-scheduling/) also uses Python 3.
 
 ### macOS
 
@@ -49,7 +49,7 @@ sqlite3 --version
 python3 --version
 ```
 
-Check that Go reports at least 1.27 and that `CGO_ENABLED` prints `1`. If it prints `0`, check that the C compiler is on your path and run `export CGO_ENABLED=1` in the same shell.
+Skip the `sqlite3` check if you chose DB Browser. Check that Go reports at least 1.27 and that `CGO_ENABLED` prints `1`. If it prints `0`, check that the C compiler is on your path and run `export CGO_ENABLED=1` in the same shell.
 
 ## Get the source
 

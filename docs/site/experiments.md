@@ -8,10 +8,10 @@ description: Change workgroup size while holding the FIR input fixed.
 From the repository root, build FIR once and vary only the workgroup size. The input length and number of filter taps stay constant.
 
 ```sh
-go build -o fir-sim ./amd/samples/fir
+go build ./amd/samples/fir
 for n in 64 256; do
-  ./fir-sim -timing -verify -disable-rtm -gpu=mi300x -arch=cdna3 \
-    -length=4096 -taps=16 -block-size="$n" -metric-file-name="fir-$n"
+  ./fir -timing -verify -gpu=mi300x -arch=cdna3 \
+    -block-size="$n" -metric-file-name="fir-$n"
   sqlite3 -header -column "fir-$n.sqlite3" "
     SELECT $n AS threads, round(Value * 1e6, 3) AS time_us
     FROM mgpusim_metrics
