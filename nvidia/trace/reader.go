@@ -269,9 +269,20 @@ func mustSscanf(text, format string, args ...any) {
 //
 //	PC mask dest_num [reg_dests] opcode src_num [reg_srcs] mem_width
 //	[address_compress] [mem_addresses] immediate
+//
+// GMMA instructions have one more field, is_gmma_commit_group, before
+// mem_width. TMA instructions have other memory fields (see
+// parseTMATransfer).
 func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 	inst := &InstructionTrace{InstIndexInWarp: InstIndexInWarp}
 	elems := strings.Fields(text)
+
+	defer func() { // say which line could not be parsed
+		if r := recover(); r != nil {
+			panic(fmt.Sprintf("%v; instruction %d of the warp, %d fields: %.600s",
+				r, InstIndexInWarp, len(elems), text))
+		}
+	}()
 
 	inst.PC = mustParseHex(elems[0])
 	inst.Mask = mustParseHex(elems[1])
@@ -289,9 +300,57 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 			Register{Name: elems[5+inst.DestNum+i]})
 	}
 
-	updateInstMemoryPart(inst, elems[5+inst.DestNum+inst.SrcNum:])
+	rest := elems[5+inst.DestNum+inst.SrcNum:]
+
+	if IsTMAOpcode(string(inst.OpCode)) {
+		inst.TMA = parseTMATransfer(rest)
+		return inst
+	}
+
+	if hasCommitGroupFlag(string(inst.OpCode)) {
+		rest = rest[1:]
+	}
+
+	updateInstMemoryPart(inst, rest)
+
+	if IsSharedMemOpcode(string(inst.OpCode)) && inst.MemWidth != 0 {
+		addrs := sharedAccessAddresses(inst, rest)
+		if strings.HasPrefix(string(inst.OpCode), "ATOMS") {
+			inst.SharedWavefronts = SharedAtomicWavefronts(addrs)
+		} else {
+			inst.SharedWavefronts = SharedWavefronts(addrs, inst.MemWidth)
+		}
+	}
 
 	return inst
+}
+
+// sharedAccessAddresses returns the address of every active thread of a
+// memory instruction, in lane order, from its address field.
+func sharedAccessAddresses(inst *InstructionTrace, elems []string) []uint64 {
+	active := max(bits.OnesCount64(inst.Mask), 1)
+	addrs := make([]uint64, 0, active)
+
+	switch inst.AddressCompress {
+	case 0:
+		for _, a := range elems[2:min(2+active, len(elems))] {
+			addrs = append(addrs, mustParseHex(a))
+		}
+	case 1:
+		for i := range active {
+			addrs = append(addrs, uint64(int64(inst.MemAddress)+int64(i)*int64(inst.MemAddressSuffix1)))
+		}
+	case 2:
+		a := inst.MemAddress
+		addrs = append(addrs, a)
+
+		for _, d := range inst.MemAddressSuffix2 {
+			a = uint64(int64(a) + int64(d))
+			addrs = append(addrs, a)
+		}
+	}
+
+	return addrs
 }
 
 // updateInstMemoryPart parses "mem_width [address_compress] [addresses]
@@ -314,6 +373,9 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 		switch inst.AddressCompress {
 		case 0:
 			next = 2 + max(active, 1)
+			if IsGlobalMemOpcode(string(inst.OpCode)) {
+				deltasFromAddresses(inst, elems[2:min(next, len(elems))])
+			}
 		case 1:
 			inst.MemAddressSuffix1 = mustAtoi(elems[3])
 			next = 4
@@ -335,6 +397,28 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 			inst.Immediate = uint64(imm)
 		}
 	}
+}
+
+// deltasFromAddresses keeps the lane addresses of a global access's
+// uncompressed address list (compress 0) as compress 2, base address and deltas, so that
+// LaneAddresses can rebuild them; the trace line itself is not kept. A list
+// whose deltas do not fit 32 bits keeps compress 0 and only its first address.
+func deltasFromAddresses(inst *InstructionTrace, addrs []string) {
+	deltas := make([]int32, 0, max(len(addrs)-1, 0))
+	prev := inst.MemAddress
+
+	for _, a := range addrs[1:] {
+		v := mustParseHex(a)
+		d := int64(v - prev)
+		if d != int64(int32(d)) {
+			return
+		}
+		deltas = append(deltas, int32(d))
+		prev = v
+	}
+
+	inst.AddressCompress = 2
+	inst.MemAddressSuffix2 = deltas
 }
 
 func mustParseHex(s string) uint64 {

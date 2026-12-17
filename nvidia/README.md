@@ -309,6 +309,10 @@ Flags:
 Opcodes the pipeline table does not know are mapped to the most similar known
 opcode, or to a one-cycle default, and reported once on stderr.
 
+TMA copies (`UTMALDG`, `UBLKCP`, ...) are read from the trace but not modeled:
+they take one cycle and send no memory request, so kernels that use them
+simulate too fast.
+
 ## Development
 
 ```bash

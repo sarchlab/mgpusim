@@ -28,6 +28,13 @@ type Options struct {
 	// OutputFile is the name of that database. An empty name lets Akita
 	// choose one. It is only used with VisTracing.
 	OutputFile string
+	// OpcodeMixFile, if not empty, receives the dynamic instruction mix of
+	// the trace (warp instructions per opcode, and the pipeline template
+	// each opcode uses) as JSON before the simulation starts.
+	OpcodeMixFile string
+	// KernelTimesFile, if not empty, receives the start, end and cycles of
+	// every kernel launch as JSON after the simulation (see KernelTime).
+	KernelTimesFile string
 }
 
 // Result summarizes a simulation run.
@@ -139,6 +146,12 @@ func newSimulation(opts Options) (*simulation.Simulation, error) {
 func Run(opts Options) (result Result, err error) {
 	bm := benchmark.Load(opts.TraceDir)
 
+	if opts.OpcodeMixFile != "" {
+		if err := writeOpcodeMix(bm, opts.OpcodeMixFile); err != nil {
+			return Result{}, err
+		}
+	}
+
 	sim, err := newSimulation(opts)
 	if err != nil {
 		return Result{}, err
@@ -174,6 +187,13 @@ func Run(opts Options) (result Result, err error) {
 	}
 
 	result.Time = p.Driver.FinishTime()
+
+	if opts.KernelTimesFile != "" {
+		times := KernelTimes(bm, p.Driver.Launches(), opts.Device.Freq)
+		if err := writeKernelTimes(times, opts.KernelTimesFile); err != nil {
+			return result, err
+		}
+	}
 
 	for _, g := range p.Devices {
 		for _, s := range g.SMList {

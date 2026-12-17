@@ -1,6 +1,8 @@
 package smsp
 
 import (
+	"strings"
+
 	"github.com/sarchlab/mgpusim/v5/nvidia/trace"
 )
 
@@ -22,6 +24,21 @@ type PipelineInstance struct {
 	Done                  bool
 	SrcRegsReleased       bool
 	DstRegsReleased       bool
+	// SharedMem marks a shared-memory access of SharedWavefronts bank
+	// cycles; SharedLoad and SharedStore say whether it reads and writes.
+	SharedMem        bool
+	SharedLoad       bool
+	SharedStore      bool
+	SharedWavefronts int
+	// MemReqs is the address and byte size of each request of a global
+	// access, one per cache line it touches; MemReqsSent of them have been
+	// sent and MemReqsPending have not been answered yet.
+	MemReqs        []MemReq
+	MemReqsSent    int
+	MemReqsPending int
+	// Barrier marks a BAR.SYNC: after it issues, the warp waits until every
+	// warp of its thread block has reached the barrier.
+	Barrier bool
 }
 
 func NewPipelineInstance(inst *trace.InstructionTrace, warp *SMSPWarpUnit) *PipelineInstance {
@@ -42,10 +59,30 @@ func NewPipelineInstance(inst *trace.InstructionTrace, warp *SMSPWarpUnit) *Pipe
 		DstRegs:           dstRegs,
 		PC:                0,
 		Done:              false,
+		Barrier:           IsBarrierOpcode(inst.OpCode.String()),
+	}
+	for _, st := range tpl.Stages {
+		if st.Name == sharedMemStageName {
+			op := strings.ToUpper(inst.OpCode.String())
+			p.SharedMem = true
+			p.SharedLoad = IsSharedLoadOpcode(op)
+			p.SharedStore = IsSharedStoreOpcode(op)
+			p.SharedWavefronts = max(inst.SharedWavefronts, 1)
+		}
 	}
 	p.advanceToNextActiveStage()
 	p.OperandReadStageIndex = p.PC
 	return p
+}
+
+// SetSharedMemLatency makes the shared-memory stage end latency cycles after
+// issue (the issue cycle included).
+func (p *PipelineInstance) SetSharedMemLatency(latency int) {
+	for i := range p.Stages {
+		if p.Stages[i].Def.Name == sharedMemStageName {
+			p.Stages[i].Left = max(latency-1, 1)
+		}
+	}
 }
 
 func (p *PipelineInstance) advanceToNextActiveStage() {
@@ -114,6 +151,12 @@ func (p *PipelineInstance) MarkMemoryResponseReady() {
 	}
 	stage.Left = 0
 	p.advanceToNextActiveStage()
+}
+
+// MemReq is one cache-line request of a global access.
+type MemReq struct {
+	Address  uint64
+	ByteSize uint64
 }
 
 // Memory instructions are progressed by explicit request/response handling.

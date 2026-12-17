@@ -47,6 +47,19 @@ type State struct {
 	UnfinishedKernelsCount         uint64
 	LaunchOverheadLatencyRemaining uint64
 	FinishTime                     timing.VTimeInPicoSec
+	// Launches holds, in dispatch order (the order of RunKernel calls), when
+	// each kernel was sent to a device and when that device reported it done.
+	Launches []Launch
+	// DeviceLaunches maps a busy device to its kernel's index in Launches.
+	DeviceLaunches map[string]int
+}
+
+// Launch is the simulated lifetime of one kernel launch: Start is when the
+// driver sent it to a device (after the launch overhead) and End is when the
+// device reported it finished. End is zero while the kernel runs.
+type Launch struct {
+	Start timing.VTimeInPicoSec
+	End   timing.VTimeInPicoSec
 }
 
 type Resources struct{ Traces *trace.Store }
@@ -137,6 +150,12 @@ func (d *Driver) RunKernel(kernel *trace.KernelTrace) {
 	d.State.UnfinishedKernelsCount++
 }
 
+// Launches returns the start and end time of every dispatched kernel, in
+// dispatch order.
+func (d *Driver) Launches() []Launch {
+	return append([]Launch(nil), d.State.Launches...)
+}
+
 // FinishTime returns the time when the last kernel finished.
 func (d *Driver) FinishTime() timing.VTimeInPicoSec {
 	return d.State.FinishTime
@@ -181,6 +200,10 @@ func (d *Driver) processDeviceMsg(msg message.DeviceToDriverMsg) {
 	}
 	d.Resources.Traces.Release(id)
 	delete(d.State.DeviceKernels, msg.DeviceID)
+	if i, ok := d.State.DeviceLaunches[msg.DeviceID]; ok {
+		d.State.Launches[i].End = d.CurrentTime()
+		delete(d.State.DeviceLaunches, msg.DeviceID)
+	}
 	d.State.FreeDevices = append(d.State.FreeDevices, msg.DeviceID)
 
 	d.State.UnfinishedKernelsCount--
@@ -220,6 +243,8 @@ func (d *Driver) dispatchKernelsToDevices() bool {
 	)
 
 	d.State.DeviceKernels[d.State.FreeDevices[0]] = d.State.UndispatchedKernels[0]
+	d.State.DeviceLaunches[d.State.FreeDevices[0]] = len(d.State.Launches)
+	d.State.Launches = append(d.State.Launches, Launch{Start: d.CurrentTime()})
 	d.State.UndispatchedKernels = d.State.UndispatchedKernels[1:]
 	d.State.FreeDevices = d.State.FreeDevices[1:]
 	d.State.LaunchOverheadLatencyRemaining = d.Spec.LaunchOverheadLatency
@@ -247,6 +272,7 @@ func (s *State) Initialize(c *Comp) {
 	}
 
 	s.DeviceKernels = make(map[string]uint64)
+	s.DeviceLaunches = make(map[string]int)
 	s.LaunchOverheadLatencyRemaining = c.Spec.LaunchOverheadLatency
 	for _, peer := range c.Spec.Devices {
 		s.FreeDevices = append(s.FreeDevices, peer.Name)
