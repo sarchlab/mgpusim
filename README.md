@@ -32,8 +32,9 @@ go run ./amd/samples/fir -timing -verify -metric-file-name=fir
 ```
 
 The log ends with a line that says `Passed!` when the GPU output matches the
-CPU reference. Open `fir.sqlite3` in [DB Browser for SQLite](https://sqlitebrowser.org/dl/).
-Under **Browse Data**, select `mgpusim_metrics` and filter `What` by `kernel_time`.
+CPU reference. Open `fir.sqlite3` in [SQLite Viewer for VS Code](https://marketplace.visualstudio.com/items?itemName=qwtel.sqlite-viewer)
+or [DB Browser for SQLite](https://sqlitebrowser.org/dl/).
+Select `mgpusim_metrics` and filter `What` by `kernel_time`.
 Or query the same table from the terminal:
 
 ```sh
