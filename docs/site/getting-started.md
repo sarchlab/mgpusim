@@ -35,3 +35,7 @@ Repeat with `-length=8192` and `-metric-file-name=fir8192`. Compare the same com
 ## See activity during and after a run
 
 The quick start disables the live monitor. [Enable AkitaRTM or record a trace for Daisen](../observability/) to inspect component state and compare events on a timeline.
+
+## Try an architecture change
+
+[Schedule workgroups across two GPUs](../workgroup-scheduling/) and compare remote requests and kernel time.

@@ -26,3 +26,5 @@ Both configurations should pass verification. A workgroup of 64 threads holds on
 Start with [the FIR host](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/fir/fir.go). Its setup builds a platform and creates a runner. The benchmark owns its inputs, dispatches and checks. Change the benchmark for a new workload, or the platform builder for a new hardware design.
 
 Read [Runtime and benchmark steps](https://github.com/sarchlab/mgpusim/blob/main/docs/runtime-and-benchmark-steps.md) before adding commands or changing the lifetime of host buffers. For new CDNA3 kernels use the [gfx942 build guide](https://github.com/sarchlab/mgpusim/blob/main/docs/gfx942-kernel-build.md).
+
+Next, [change how a Unified GPU schedules workgroups](../workgroup-scheduling/) and measure cross-GPU traffic.

@@ -15,6 +15,19 @@ permissions:
   contents: read
 
 jobs:
+  workgroup-tutorial:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: python3 docs/site/examples/workgroups.py
+
   build:
     runs-on: ubuntu-latest
     defaults:
