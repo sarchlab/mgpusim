@@ -8,8 +8,8 @@ const routes = [
   ['Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data.'],
 ];
 const host = [
-  ['Benchmark', '../workloads/', '0', 210, 42],
-  ['Runtime', '#follow-a-dispatch', '0', 210, 102],
+  ['Benchmark', '../workloads/', '0', 210, 16],
+  ['Runtime', '#follow-a-dispatch', '0', 210, 88],
   ['Host memory', '#host-copies', '1', 20, 219],
   ['Driver', '#follow-a-dispatch', '0', 210, 219],
   ['IOMMU', '#translation', '2', 400, 219],
@@ -31,15 +31,16 @@ const units = [
         </marker>
       )}
     </defs>
-    <rect class="software" x="6" y="8" width="548" height="144" rx="4"/>
-    <rect class="timing" x="6" y="187" width="548" height="295" rx="4"/>
-    <text class="heading" x="20" y="33">Simulation software</text>
-    <text class="mode" x="540" y="33">Untimed</text>
-    <text class="heading" x="20" y="210">Timing model</text>
-    <text class="mode" x="540" y="210">Akita events</text>
+    <path class="divider" d="M12 72H273 M287 72H548 M12 144H273 M287 144H548"/>
+    <text class="heading" x="20" y="42">User code</text>
+    <text class="heading" x="20" y="114">MGPUSim code</text>
+    <text class="mode" x="540" y="114">Untimed</text>
+    <text class="heading" x="20" y="169">Timing model</text>
+    <rect class="case" x="9" y="182" width="542" height="89" rx="3"/>
+    <text class="subsystem" x="20" y="206">Host CPU subsystem</text>
     <g class="links">
-      <path data-route="0" d="M280 83V101"/>
-      <path class="queue" data-route="0" d="M280 143V218"/>
+      <path data-route="0" d="M280 57V87"/>
+      <path class="queue" data-route="0" d="M280 129V218"/>
       <path data-route="0" d="M280 260V283"/>
       <path data-route="1" d="M90 260V283"/>
       <path data-route="2" d="M470 283V260"/>
@@ -52,7 +53,7 @@ const units = [
       <path data-route="3" d="M251 432Q280 419 309 432"/>
       <path class="data" data-route="3" d="M309 454Q280 467 251 454"/>
     </g>
-    <text class="queue-label" x="291" y="174">Command queue</text>
+    <text class="queue-label" x="291" y="169">Command queue</text>
     {host.map(([label, href, route, x, y]) =>
       <a href={href} class:list={{actor:route==='0', target:route==='2'}} data-route={route} transform={`translate(${x} ${y})`}>
         <rect width="140" height="40" rx="3"/>
@@ -111,8 +112,8 @@ const units = [
   button:focus-visible { outline:2px solid #219ebc }
   svg { width:100%; display:block }
   text { fill:#023047; font-size:14px; font-weight:550; text-anchor:middle }
-  .software { fill:#f3f6f7; stroke:#ccd6dc }
-  .timing { fill:white; stroke:#219ebc }
+  .divider { fill:none; stroke:#a8b3b9; stroke-width:1.2 }
+  .subsystem { font-size:16px; font-weight:750; text-anchor:start }
   .heading { font-size:17px; font-weight:750; text-anchor:start }
   .mode { font-size:13px; text-anchor:end }
   .links { fill:none; stroke:#a8b3b9; stroke-width:1.3 }
@@ -147,7 +148,7 @@ const units = [
     text { font-size:19px; transform:translateY(1px) }
     .heading { font-size:21px }
     .mode { font-size:17px }
-    .device text { font-size:21px }
+    .device text,.subsystem { font-size:20px }
     .fabric text { font-size:16px }
     figcaption { padding:0 10px 12px }
     figcaption p { font-size:15px }

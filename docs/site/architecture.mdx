@@ -5,14 +5,15 @@ description: Follow a kernel from the host program to the compute units.
 
 import SystemMap from '../../website/src/SystemMap.astro';
 
-**Where does simulated time begin?** The benchmark submits work through the runtime. The driver reads the command queue on simulated ticks.
+**Where does simulated time begin?** Your benchmark submits work through the MGPUSim runtime. The driver reads the command queue on simulated ticks.
 
 <SystemMap />
 
 ## Where to make a change
 
-- **Simulation software** — Change the [host program](../experiments/#write-a-host-program) for a new workload or the [runtime](https://github.com/sarchlab/mgpusim/tree/main/amd/runtime) for allocation and queue policies. Runtime calls do not advance simulated time.
-- **Timing model** — Change the [driver](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/driver.go) for command handling or the [platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) for host memory, interconnects and GPU models. The driver models command processing without simulating CPU instructions.
+- **User code** — Write a [benchmark](../experiments/#write-a-host-program) to prepare inputs, launch kernels and verify results.
+- **MGPUSim code** — Change the [runtime](https://github.com/sarchlab/mgpusim/tree/main/amd/runtime) for allocation and queue policies. Runtime calls do not advance simulated time.
+- **Timing model** — Change the [driver](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/driver.go) for command handling or the [platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) for host memory, interconnects and GPU models. The host CPU subsystem groups the driver, host memory and IOMMU. It models command processing without simulating CPU instructions.
 
 The diagram shows two GPUs in timing mode. Select a path above or click a component. For output checks alone, functional emulation uses a simpler platform.
 
