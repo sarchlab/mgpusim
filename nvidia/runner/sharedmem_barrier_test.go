@@ -25,7 +25,7 @@ const traceHeader = `-kernel name = _Z4testv
 -accelsim tracer version = 5
 -enable lineinfo = 0
 
-#traces format = [line_num] PC mask dest_num [reg_dests] opcode src_num [reg_srcs] mem_width [adrrescompress?] [mem_addresses] immediate
+#traces format = see extractInst in nvidia/trace/reader.go
 
 #BEGIN_TB
 

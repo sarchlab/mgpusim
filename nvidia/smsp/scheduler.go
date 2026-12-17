@@ -104,72 +104,72 @@ func (s *SMSPSWarpScheduler) issueWarps(resourcePool *ResourcePool, store *trace
 	totalWarps := len(s.WarpUnits)
 	checked := 0
 
-	for len(issued) < SMSPSchedulerIssueSpeed && checked < totalWarps {
-		idx := (startIndex + checked) % totalWarps
-		wu := &s.WarpUnits[idx]
-
-		if wu.UnfinishedInstsCount == 0 || !wu.HasMoreToIssue() || wu.AtBarrier {
-			checked++
-			continue
+	for ; len(issued) < SMSPSchedulerIssueSpeed && checked < totalWarps; checked++ {
+		wu := &s.WarpUnits[(startIndex+checked)%totalWarps]
+		if pipe := wu.tryIssue(resourcePool, store); pipe != nil {
+			issued = append(issued, &IssueDecision{WarpUnit: wu, Pipeline: pipe})
 		}
-
-		inst := wu.NextInstruction(store)
-		pipe := NewPipelineInstance(inst, wu)
-		stage := pipe.CurrentStage()
-		if stage == nil {
-			checked++
-			continue
-		}
-
-		if wu.Scoreboard.HasConflict(pipe.SrcRegs, pipe.DstRegs) {
-			checked++
-			continue
-		}
-
-		if pipe.SharedLoad && wu.PendingSharedStores > 0 {
-			checked++
-			continue
-		}
-
-		if resourcePool.Busy(stage.Def.Unit) || !resourcePool.Reserve(stage.Def.Unit) {
-			checked++
-			continue
-		}
-		resourcePool.Occupy(stage.Def.Unit, IssueInterval(inst.OpCode.String()))
-
-		if pipe.SharedStore {
-			wu.PendingSharedStores++
-		}
-
-		if pipe.Barrier {
-			wu.AtBarrier = true
-		}
-
-		wu.Scoreboard.MarkIssued(pipe.SrcRegs, pipe.DstRegs)
-		wu.InFlightPipelines = append(wu.InFlightPipelines, *pipe)
-		pipe = &wu.InFlightPipelines[len(wu.InFlightPipelines)-1]
-		wu.NextIssueInstIndex++
-		wu.updateStatus()
-
-		issued = append(issued, &IssueDecision{
-			WarpUnit: wu,
-			Pipeline: pipe,
-		})
-		checked++
 	}
 
-	if totalWarps == 0 {
-		return issued
+	if totalWarps > 0 {
+		s.NextIssueIndex = nextIssueIndex(startIndex+checked, totalWarps)
 	}
 
-	if SMSPSchedulerIssuepolicy == "ROUND_ROBIN" {
-		s.NextIssueIndex = (startIndex + checked) % totalWarps
-	} else if SMSPSchedulerIssuepolicy == "FCFS" {
-		s.NextIssueIndex = 0
-	} else {
+	return issued
+}
+
+// tryIssue issues the next instruction of the warp and returns its pipeline,
+// or nil if the warp has to wait.
+func (wu *SMSPWarpUnit) tryIssue(resourcePool *ResourcePool, store *trace.Store) *PipelineInstance {
+	if wu.UnfinishedInstsCount == 0 || !wu.HasMoreToIssue() || wu.AtBarrier {
+		return nil
+	}
+
+	inst := wu.NextInstruction(store)
+	pipe := NewPipelineInstance(inst, wu)
+
+	stage := pipe.CurrentStage()
+	if stage == nil || wu.Scoreboard.HasConflict(pipe.SrcRegs, pipe.DstRegs) {
+		return nil
+	}
+
+	if pipe.SharedLoad && wu.PendingSharedStores > 0 {
+		return nil
+	}
+
+	if resourcePool.Busy(stage.Def.Unit) || !resourcePool.Reserve(stage.Def.Unit) {
+		return nil
+	}
+
+	resourcePool.Occupy(stage.Def.Unit, IssueInterval(inst.OpCode.String()))
+
+	if pipe.SharedStore {
+		wu.PendingSharedStores++
+	}
+
+	if pipe.Barrier {
+		wu.AtBarrier = true
+	}
+
+	wu.Scoreboard.MarkIssued(pipe.SrcRegs, pipe.DstRegs)
+	wu.InFlightPipelines = append(wu.InFlightPipelines, *pipe)
+	wu.NextIssueInstIndex++
+	wu.updateStatus()
+
+	return &wu.InFlightPipelines[len(wu.InFlightPipelines)-1]
+}
+
+// nextIssueIndex returns the warp that the next cycle looks at first; end is
+// the index after the last warp checked in this cycle.
+func nextIssueIndex(end, totalWarps int) int {
+	switch SMSPSchedulerIssuepolicy {
+	case "ROUND_ROBIN":
+		return end % totalWarps
+	case "FCFS":
+		return 0
+	default:
 		panic("unsupported issue policy")
 	}
-	return issued
 }
 
 func (s *SMSPSWarpScheduler) insertWarp(ref trace.WarpRef, store *trace.Store) bool {

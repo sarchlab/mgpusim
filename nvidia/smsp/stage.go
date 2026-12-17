@@ -304,68 +304,63 @@ func IsBarrierOpcode(op string) bool {
 	return strings.HasPrefix(op, "BAR.SYNC") || strings.HasPrefix(op, "BAR.RED")
 }
 
+// aluFamilies lists the arithmetic, conversion and other register-only
+// instruction families with their execution unit and latency. The first entry
+// with a matching mnemonic applies.
+var aluFamilies = []struct {
+	unit     ExecUnitKind
+	cycles   int
+	prefixes []string
+}{
+	{UnitSpecial, 1, []string{"REDG", "ATOMG", "RED.", "ATOM."}}, // atomics: not modeled yet
+	{UnitSpecial, 7, []string{"BAR.SYNC", "BAR.RED"}},            // see IsBarrierOpcode
+	{UnitFP32, 3, []string{"HFMA2", "HADD2", "HMUL2", "HMNMX2"}},
+	{UnitFP32, 1, []string{"FSETP", "FMNMX", "FSEL", "FCHK"}},
+	{UnitFP32, 3, []string{"FADD", "FFMA", "FMUL"}},
+	{UnitFP64, 1, []string{"DSETP"}},
+	{UnitFP64, 7, []string{"DADD", "DFMA", "DMUL"}},
+	{UnitSpecial, 1, []string{"ISETP", "UISETP", "PLOP3", "P2R", "R2P", "VOTE", "LDC", "ULDC",
+		"S2R", "S2UR", "CS2R", "SHF", "USHF"}},
+	{UnitSpecial, 2, []string{"POPC", "FLO", "UFLO", "BREV"}},
+	{UnitSpecial, 4, []string{"F2I", "I2F", "F2F", "I2FP", "F2FP"}},
+	{UnitSpecial, 11, []string{"MUFU"}},
+	{UnitInt, 1, []string{"IADD3", "UIADD3", "VIADD", "IABS", "LOP3", "ULOP3", "VIMNMX", "PRMT", "UPRMT"}},
+	{UnitInt, 2, []string{"IMAD", "UIMAD", "LEA", "ULEA", "VIADDMNMX"}},
+	{UnitSpecial, 1, []string{"BSSY"}},
+	{UnitSpecial, 7, []string{"BSYNC"}},
+}
+
+func hasAnyPrefix(s string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
+}
+
 // familyPipelineStages gives an opcode that is not in PipelineTable the
 // template of its instruction family, chosen by its leading mnemonic. This
 // keeps variants such as STL, HFMA2 or FSETP.GT.AND in the right execution
 // unit, which a spelling-similarity match does not (STL used to match SEL,
 // HFMA2 used to match DFMA).
 func familyPipelineStages(uc string) (InstructionPipelineTemplate, bool) {
-	has := func(prefixes ...string) bool {
-		for _, p := range prefixes {
-			if strings.HasPrefix(uc, p) {
-				return true
-			}
-		}
-
-		return false
-	}
-
 	switch {
-	case has("SHFL"):
+	case hasAnyPrefix(uc, "SHFL"):
 		return alu(uc, UnitShuffle, ShuffleLatency), true
 	case trace.IsSharedMemOpcode(uc):
 		return smem(uc), true
-	case has("LDL", "STL"):
+	case hasAnyPrefix(uc, "LDL", "STL"):
 		return localMem(uc), true
-	case has("LDG"):
+	case hasAnyPrefix(uc, "LDG"):
 		return memRead(uc), true
-	case has("STG"):
+	case hasAnyPrefix(uc, "STG"):
 		return memWrite(uc), true
-	case has("REDG", "ATOMG", "RED.", "ATOM."): // atomics: not modeled yet
-		return alu(uc, UnitSpecial, 1), true
-	case IsBarrierOpcode(uc):
-		return alu(uc, UnitSpecial, 7), true
-	case has("HFMA2", "HADD2", "HMUL2", "HMNMX2"):
-		return alu(uc, UnitFP32, 3), true
-	case has("FSETP", "FMNMX", "FSEL", "FCHK"):
-		return alu(uc, UnitFP32, 1), true
-	case has("FADD", "FFMA", "FMUL"):
-		return alu(uc, UnitFP32, 3), true
-	case has("DSETP"):
-		return alu(uc, UnitFP64, 1), true
-	case has("DADD", "DFMA", "DMUL"):
-		return alu(uc, UnitFP64, 7), true
-	case has("ISETP", "UISETP", "PLOP3", "P2R", "R2P", "VOTE", "LDC", "ULDC",
-		"S2R", "S2UR", "CS2R", "SHF", "USHF"):
-		return alu(uc, UnitSpecial, 1), true
-	case has("POPC", "FLO", "UFLO", "BREV"):
-		return alu(uc, UnitSpecial, 2), true
-	case has("F2I", "I2F", "F2F", "I2FP", "F2FP"):
-		return alu(uc, UnitSpecial, 4), true
-	case has("MUFU"):
-		return alu(uc, UnitSpecial, 11), true
-	case has("IADD3", "UIADD3", "VIADD", "IABS", "LOP3", "ULOP3", "VIMNMX", "PRMT", "UPRMT"):
-		return alu(uc, UnitInt, 1), true
-	case has("IMAD", "UIMAD", "LEA", "ULEA", "VIADDMNMX"):
-		return alu(uc, UnitInt, 2), true
-	case has("BRA", "BREAK", "CALL", "RET", "BRX", "JMP"):
+	case hasAnyPrefix(uc, "BRA", "BREAK", "CALL", "RET", "BRX", "JMP"):
 		return branch(uc, 2), true
-	case has("BSSY"):
-		return alu(uc, UnitSpecial, 1), true
-	case has("BSYNC"):
-		return alu(uc, UnitSpecial, 7), true
-	case has("YIELD", "NOP", "WARPSYNC", "DEPBAR", "BMOV"):
+	case hasAnyPrefix(uc, "YIELD", "NOP", "WARPSYNC", "DEPBAR", "BMOV"):
 		return issueOnly(uc, UnitNone, 1), true
+	}
+
+	for _, f := range aluFamilies {
+		if hasAnyPrefix(uc, f.prefixes...) {
+			return alu(uc, f.unit, f.cycles), true
+		}
 	}
 
 	return InstructionPipelineTemplate{}, false
