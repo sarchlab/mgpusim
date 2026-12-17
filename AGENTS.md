@@ -1,12 +1,21 @@
-# Agent instructions
+# Development guidelines
 
-Follow [CLAUDE.md](CLAUDE.md) for build, test, lint and architecture guidance, and
-the [Akita v5 architecture rules](https://github.com/sarchlab/akita/blob/main/doc/architecture.md).
+## Architecture
 
-## Checkpoints
+- Follow the [Akita v5 architecture rules](https://github.com/sarchlab/akita/blob/main/doc/architecture.md).
+- Prefer simple, explicit implementations over unnecessary abstractions.
+- Keep hardware-specific parameters in platform configurations.
 
-A checkpoint must restore exactly when it is loaded by the same executable on
-the same platform. Across executables, for example after a code or configuration
-change, loading is best effort: if it loads, it is used; otherwise loading
-reports an error. Breaking checkpoint compatibility is never a concern when
-changing code, and checkpoints carry no version or configuration-hash checks.
+## Simulation
+
+- Support MI300X and MI355X as primary targets. R9 Nano is deprecated.
+- Justify timing model changes with hardware measurements or published evidence.
+- Avoid benchmark-specific tuning. Validate improvements against unrelated workloads.
+- Preserve checkpoint correctness within the same executable. Cross-version compatibility is best effort.
+
+## Validation
+
+- Run `go build ./...` and `golangci-lint run ./... --timeout=10m`.
+- Add regression tests for behavioral changes.
+- Run `go test ./internal/architecture` when changing components.
+- Follow [kernel build instructions](docs/gfx942-kernel-build.md) for gfx942 binaries.
