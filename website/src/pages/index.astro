@@ -12,9 +12,9 @@ const links = [
   ['Architecture', 'architecture/'], ['Tools', 'observability/'], ['Calibration', 'validation/'], ['Publications', 'publications/'],
 ];
 const examples = [
-  ['Kernel languages','HIP, Triton, TLX and FlyDSL','Compare compiled GPU kernels across 13 DSL operations, from reductions to attention.','GPU languages','languages'],
-  ['ROCm libraries','GEMM and deep learning','Study matrix instructions, cache traffic and scheduling in hipBLASLt, rocBLAS, MIOpen and AITER.','Library kernels','libraries'],
-  ['LLM inference','TinyStories and SmolLM2','Follow prefill and token generation through the same KV cache. Vary batch size, prompt length and precision.','Inference workloads','inference'],
+  ['Kernel languages','HIP, Triton, TLX and FlyDSL','13 DSL operations, from reductions to attention','GPU languages','languages'],
+  ['ROCm libraries','GEMM and deep learning','hipBLASLt, rocBLAS, MIOpen and AITER','Library kernels','libraries'],
+  ['LLM inference','TinyStories and SmolLM2','Prefill, decoding and KV cache reuse','Inference workloads','inference'],
 ];
 const command = `git clone https://github.com/sarchlab/mgpusim.git
 cd mgpusim
@@ -50,7 +50,7 @@ go run ./amd/samples/fir \\
           <div class="kicker">Open-source GPU simulator</div>
           <h1>MGPUSim</h1>
           <h2>Explore GPU architectures<br/>with real workloads.</h2>
-          <p>Simulate AMD kernels compiled from HIP, Triton, TLX and FlyDSL. Explore how GPU design affects LLM inference with cycle-level models built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
+          <p>From compiled HIP and DSL kernels to LLM inference.<br/>Cycle-level AMD GPU models built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
           <div class="buttons"><a class="button" href={base+'getting-started/'}>Get started <span aria-hidden="true">→</span></a>
           <a class="second" href={base+'devices/'}>Explore GPU models</a></div>
         </div>
@@ -80,11 +80,11 @@ go run ./amd/samples/fir \\
       <div class="split">
         <div>
           <h3>AkitaRTM</h3>
-          <p>Check progress and inspect intermediate state while the simulator runs. Pause to see which buffers are full, then resume to see how requests move.</p>
-          <a href={base+'observability/#live-monitoring-with-akitartm'}>Monitor a simulation →</a>
+          <p>Spot stalled simulations and full buffers</p>
+          <a href={base+'observability/#live-monitoring-with-akitartm'}>Inspect live state →</a>
           <h3>Daisen</h3>
-          <p>Open the saved trace, zoom into a kernel and follow its wavefronts. Compare bursts of vector memory activity with accesses to local data share.</p>
-          <a href={base+'observability/#trace-replay-with-daisen'}>Record and replay a trace →</a>
+          <p>Find memory bottlenecks in slow kernels</p>
+          <a href={base+'observability/#trace-replay-with-daisen'}>Replay a kernel trace →</a>
         </div>
         <Trace />
       </div>
@@ -94,12 +94,12 @@ go run ./amd/samples/fir \\
       <h2>How close is the model to hardware?</h2>
       <p>MI300X · v5.7.2 · Full benchmarks · Partial snapshot, December 17, 2026 at 01:20 UTC</p>
       <dl>{[['Paired configurations','1,108'],['Median error','9.61%'],['90th percentile error','31.1%'],['Spearman’s ρ','0.9951']].map(([label,value])=><div><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      <p>Each pair compares the sum of kernel times for one complete program configuration. The live report changes as more simulations finish.</p>
+      <p>Total kernel time per complete configuration</p>
       <div class="buttons"><a href={report}>Open calibration report ↗</a><a href={base+'validation/'}>How to read the results →</a></div>
     </div></section>
     <section class="wrap split section start">
-      <div><div class="kicker">Quick start</div><h2>Run your first simulation</h2>
-      <p>With Go 1.27 or later, run a filter on the MI300X model and verify the result against a CPU reference. The sample includes its kernel. No GPU required.</p>
+      <div><div class="kicker">Quick start</div><h2>Simulate an FIR filter</h2>
+      <p>Go 1.27+ · No GPU required<br/>MI300X model · CPU verification</p>
       <a href={base+'getting-started/'}>Inspect the timing results →</a></div>
       <div class="terminal"><div><span>Terminal</span><button id="copy" aria-live="polite">Copy</button></div><pre><code>{command}</code></pre></div>
     </section>
