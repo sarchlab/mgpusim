@@ -1,0 +1,51 @@
+---
+title: Inside an Instinct GPU
+description: Follow a workgroup from dispatch to a compute die and trace a local load through the modeled cache hierarchy.
+---
+
+import DeviceMap from '../../website/src/DeviceMap.astro';
+
+**Which workgroups share an L2 cache?** Try workgroups 0, 1 and 8 on one GPU. Switch the model to see which resources change.
+
+<DeviceMap />
+
+This example applies the simulator's dispatch rule to a single 16-workgroup grid. It illustrates placement, not measured timing or the physical layout of a chip.
+
+## Workgroup placement
+
+The command processor assigns successive workgroups to successive compute dies (XCDs). For this grid, divide the workgroup ID by eight and take the remainder.
+
+- Workgroups **0 and 8** share XCD 0 and its L2.
+- Workgroup **1** uses XCD 1 and a different L2.
+
+Each XCD selects a compute unit (CU) for its own work. Two workgroups on the same XCD can run on different CUs. If a workgroup has to wait for resources, other XCDs can keep dispatching.
+
+The [Unified GPU tutorial](../workgroup-scheduling/) changes which **GPU** receives a workgroup. The [per-die dispatcher](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cp/internal/dispatching/perdie.go) operates **within** that GPU.
+
+## Inside a shader array
+
+The model groups CUs in pairs. Each pair shares instruction and scalar caches. Each CU has its own 32 KiB vector L1 cache. The MI300X preset groups 19 pairs per XCD. The MI355X preset uses 16.
+
+To change the model, start with the [device builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go).
+
+| Change | What it affects |
+| --- | --- |
+| `WithNumShaderArray` | Total shader arrays across the GPU. Keep the count divisible by eight. |
+| `WithL2CacheSize` | L2 capacity **per XCD**. Check the slice and set mapping when changing capacity. |
+
+## Shared memory path
+
+Follow an ordinary cacheable load to local GPU memory, assuming the address translation is ready.
+
+1. The CU combines lane requests and checks its vector L1.
+2. An L1 miss goes to the issuing XCD's **4 MiB L2**, split into 16 slices. The GPU has 32 MiB of L2 in total, but a single CU cannot use all 32 MiB for this load.
+3. An L2 miss reaches the **256 MiB MALL**, the memory-side cache shared across XCDs.
+4. On a MALL miss, the request reaches HBM. The model distributes the backing channels across four I/O dies with two stacks each.
+
+A page on another GPU follows the [peer access path](../architecture/#interconnect). For local accesses, see [vector request formation](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) and [L2 address mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md).
+
+## Model assumptions
+
+These counts describe the default MGPUSim presets. MI355X reuses MI300X timing parameters where measurements are unavailable. Check the [MI355X model notes](https://github.com/sarchlab/mgpusim/blob/main/docs/mi355x.md) before interpreting a cross-device comparison.
+
+[Choose a GPU and kernel target](../devices/) · [Return to the system map](../architecture/)

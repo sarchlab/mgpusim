@@ -13,7 +13,7 @@ export default defineConfig({
     customCss: ['./src/styles/docs.css'],
     sidebar: [
       { label: 'Start here', items: ['getting-started', 'workloads', 'devices'] },
-      { label: 'Research', items: ['architecture', 'experiments', 'workgroup-scheduling', 'observability', 'validation', 'publications'] },
+      { label: 'Research', items: ['architecture', 'instinct', 'experiments', 'workgroup-scheduling', 'observability', 'validation', 'publications'] },
     ],
   })],
 });

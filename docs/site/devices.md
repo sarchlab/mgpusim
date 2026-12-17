@@ -13,6 +13,8 @@ For AMD timing simulation specify a platform, an instruction set and a compatibl
 
 The MI300X model is the starting point for the examples. Some legacy programs embed a single GCN3 binary. Passing a different architecture flag cannot recompile it.
 
+[Explore the MI300X and MI355X timing models](../instinct/) and see which workgroups share an L2 cache.
+
 ## MI355X
 
 The initial CDNA4 model targets a subset of Tier 1 and Tier 2. Many timing assumptions come from MI300X. Read the [model notes](https://github.com/sarchlab/mgpusim/blob/main/docs/mi355x.md) before interpreting results.
