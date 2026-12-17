@@ -28,14 +28,16 @@ No GPU is needed.
 ```sh
 git clone https://github.com/sarchlab/mgpusim.git
 cd mgpusim
-go run ./amd/samples/fir -timing -verify -disable-rtm -metric-file-name=fir
+go run ./amd/samples/fir -timing -verify -metric-file-name=fir
 ```
 
 The log ends with a line that says `Passed!` when the GPU output matches the
-CPU reference. Read the simulated kernel time from `fir.sqlite3`.
+CPU reference. Open `fir.sqlite3` in [DB Browser for SQLite](https://sqlitebrowser.org/dl/).
+Under **Browse Data**, select `mgpusim_metrics` and filter `What` by `kernel_time`.
+Or query the same table from the terminal:
 
 ```sh
-sqlite3 -header -column fir.sqlite3 "
+sqlite3 -readonly -header -column fir.sqlite3 "
   SELECT Location, round(Value * 1e6, 3) AS time_us
   FROM mgpusim_metrics
   WHERE What = 'kernel_time';"
