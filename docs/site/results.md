@@ -7,7 +7,11 @@ The [first simulation](../getting-started/) wrote `fir.sqlite3`. How long did th
 
 ## Browse the database
 
-For a spreadsheet view, install [DB Browser for SQLite](https://sqlitebrowser.org/dl/). Once the simulation finishes:
+**VS Code** — Install [SQLite Viewer](https://marketplace.visualstudio.com/items?itemName=qwtel.sqlite-viewer) (`qwtel.sqlite-viewer`). After the run finishes, open `fir.sqlite3`, select `mgpusim_metrics` and filter `What` by `kernel_time`. If VS Code opens a text editor, use **Reopen Editor With… → SQLite Viewer**.
+
+The free viewer is read-only and loads files smaller than 200 MB. For larger traces or SQL queries, use DB Browser or the SQLite CLI.
+
+**Desktop** — Install [DB Browser for SQLite](https://sqlitebrowser.org/dl/). Once the simulation finishes:
 
 1. Choose **Open Database** and select `fir.sqlite3`.
 2. Open **Browse Data** and choose the `mgpusim_metrics` table.
@@ -42,7 +46,7 @@ Use the same checkout and device. Change only the input length and the output fi
 go run ./amd/samples/fir -timing -verify -metric-file-name=fir8192 -length=8192
 ```
 
-Check for `Passed!` again. Open `fir8192.sqlite3` in DB Browser and compare the `GPU[1].CommandProcessor` row in both files. Alternatively, use the terminal:
+Check for `Passed!` again. Open `fir8192.sqlite3` in your viewer and compare the `GPU[1].CommandProcessor` row in both files. Alternatively, use the terminal:
 
 ```sh
 for db in fir.sqlite3 fir8192.sqlite3; do
