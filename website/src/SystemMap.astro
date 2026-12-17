@@ -1,0 +1,122 @@
+---
+const routes = [
+  ['Kernel launch', 'The runtime queues a launch. The driver sends it to GPU 1, where the command processor dispatches workgroups to compute units.'],
+  ['Host copy', 'For a large upload, the GPU data mover reads host memory over PCIe and writes local device memory. The driver sends a descriptor.'],
+  ['Translation', 'A GPU translation miss can trigger a local page walk. If the GPU needs a host mapping, it can consult the IOMMU over PCIe.'],
+  ['Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data.'],
+];
+const host = [
+  ['Go host', '../workloads/', '0'], ['Runtime', '#follow-a-dispatch','0'], ['Driver', '#follow-a-dispatch','0'],
+  ['Host memory', '#host-copies','1'], ['Host fabric', '#interconnect','012'], ['IOMMU','#translation','2'],
+];
+const units = [
+  ['Compute', '#follow-a-dispatch', '03'], ['MMU', '#translation', '2'],
+  ['Memory', '#host-copies', '1'], ['RDMA', '../workgroup-scheduling/', '3'],
+];
+---
+<figure class="system not-content" aria-label="Two-GPU timing system">
+  <div class="choices" role="group" aria-label="Highlight a path">
+    {routes.map(([name],i)=><button type="button" aria-pressed={i===0}>{name}</button>)}
+  </div>
+  <svg viewBox="0 0 560 366" role="group" aria-label="System map. Select components to explore them.">
+    <defs>
+      <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
+        <circle cx="2" cy="2" r=".8" fill="#8ecae6" opacity=".16"/>
+      </pattern>
+      <marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse">
+        <path fill="#ffb703" d="M0 0 6 3 0 6Z"/>
+      </marker>
+    </defs>
+    <rect width="560" height="366" fill="url(#dots)"/>
+    <g class="links">
+      <path data-route="0" d="M160 40H209"/>
+      <path data-route="0" d="M350 40H399"/>
+      <path data-route="0" d="M470 60C470 87 280 64 280 92"/>
+      <path data-route="1" d="M160 112H209"/>
+      <path data-route="2" d="M350 112H399"/>
+      <path data-route="012" d="M280 132V158"/>
+      <path data-route="012" d="M280 190V196Q280 208 266 208H144Q128 208 128 222"/>
+      <path d="M280 190V196Q280 208 294 208H416Q432 208 432 222"/>
+      <path data-route="3" d="M251 318H309"/>
+    </g>
+    {host.map(([label, href, route], i) =>
+      <a href={href} data-route={route} transform={`translate(${20+i%3*190} ${i<3?20:92})`}>
+        <rect width="140" height="40" rx="7"/>
+        <text x="70" y="25">{label}</text>
+      </a>
+    )}
+    <a href="#interconnect" data-route="012" transform="translate(179 158)">
+      <rect width="202" height="32" rx="16"/>
+      <text x="101" y="21">PCIe</text>
+    </a>
+    {[0,1].map(gpu=>
+      <g transform={`translate(${gpu?310:18} 222)`}>
+        <rect class="case" width="232" height="128" rx="11"/>
+        <a class="device" href="../devices/">
+          <rect width="232" height="40" rx="10"/>
+          <text x="116" y="26">GPU {gpu+1} ↗</text>
+        </a>
+        {units.map(([label,href,route],i)=>
+          <a href={href} data-route={gpu ? i>=2?'3':'' : route}
+            transform={`translate(${12+((i%2)^gpu)*108} ${42+Math.floor(i/2)*38})`}>
+            <rect width="100" height="32" rx="5"/>
+            <text x="50" y="21">{label}</text>
+          </a>
+        )}
+      </g>
+    )}
+    <a class="fabric" href="#interconnect" data-route="3">
+      <text x="280" y="270">Infinity</text><text x="280" y="289">Fabric</text>
+    </a>
+  </svg>
+  <figcaption aria-live="polite">
+    {routes.map(([,description],i)=><p hidden={i!==0}>{description}</p>)}
+  </figcaption>
+</figure>
+<script>
+  for (const map of document.querySelectorAll('.system')) {
+    const buttons = map.querySelectorAll('button');
+    function select(index: number) {
+      buttons.forEach((button,i) => button.setAttribute('aria-pressed', String(i===index)));
+      map.querySelectorAll('p').forEach((p,i) => { p.hidden = i!==index; });
+      map.classList.toggle("translation", index===2);
+      map.classList.toggle("translation", index===2);
+      map.querySelectorAll('[data-route]').forEach(el =>
+        el.classList.toggle('on', el.getAttribute('data-route')!.includes(String(index))));
+    }
+    buttons.forEach((button,i) => button.addEventListener('click', () => select(i)));
+    select(0);
+  }
+</script>
+<style>
+  .system { margin:1.4rem 0; border-radius:14px; background:#023047; color:white; overflow:hidden; container-type:inline-size }
+  .choices { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; padding:12px; background:#002638 }
+  button { font:inherit; font-size:14px; cursor:pointer; border:none; background:transparent; color:#c9eaf4; font-weight:600; border-radius:7px; padding:9px 2px }
+  button:hover { background:#114960 }
+  button[aria-pressed=true] { background:#ffb703; color:#022d40 }
+  button:focus-visible { outline:2px solid white }
+  svg { width:100%; display:block }
+  text { fill:#dcf5fc; font:600 13px var(--sl-font); text-anchor:middle }
+  .links { fill:none; stroke:#6597aa; stroke-width:1.6 }
+  .links .on { stroke:#ffb703; stroke-width:2; marker-end:url(#tip) }
+  .translation .links [data-route="012"].on, .translation .links [data-route="012"].on, .links [data-route="2"].on, .links [data-route="3"].on { marker-start:url(#tip) }
+  a rect { fill:#0c425a; stroke:#48839a }
+  .case { fill:#093a51; stroke:#528fa4 }
+  .device rect { fill:transparent; stroke:none }
+  .device text { font-size:16px; fill:white }
+  a.on rect { fill:#10576b; stroke:#ffb703; stroke-width:1.5 }
+  .fabric text { font-size:12px; fill:#8ecae6 }
+  .fabric.on text { fill:#ffb703 }
+  a:is(:hover,:focus-visible) text { fill:#fff; text-decoration:underline }
+  a:is(:hover,:focus-visible) rect { stroke:#fff; stroke-width:2 }
+  figcaption { padding:14px 20px; background:#002638; border-top:1px solid #2a5465 }
+  figcaption p { min-height:4.65em; margin:0; font-size:15px; line-height:1.55; color:#e1f3fb }
+  @container (max-width:520px) {
+    .choices { grid-template-columns:1fr 1fr; padding:8px }
+    text { font-size:18px; transform:translateY(1px) }
+    .device text { font-size:20px }
+    .fabric text { font-size:16px }
+    figcaption { padding:14px }
+    figcaption p { min-height:7.75em }
+  }
+</style>
