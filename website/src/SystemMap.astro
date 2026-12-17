@@ -2,15 +2,18 @@
 import '@fontsource-variable/roboto';
 
 const routes = [
-  ['Kernel launch', 'The host queues a launch through the runtime. On a simulated tick, the driver takes the command and sends it to GPU 1 for dispatch.'],
+  ['Kernel launch', 'The benchmark queues a launch through the runtime. On a simulated tick, the driver takes the command and sends it to GPU 1 for dispatch.'],
   ['Host copy', 'For a large upload, the GPU data mover reads host memory over PCIe and writes local device memory. The driver sends a descriptor.'],
   ['Translation', 'A GPU translation miss can trigger a local page walk. If the GPU needs a host mapping, it can consult the IOMMU over PCIe.'],
   ['Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data.'],
 ];
 const host = [
-  ['Go host', '../workloads/', '0'], ['Runtime', '#follow-a-dispatch','0'], ['Command queue', '#follow-a-dispatch','0'],
-  ['Host memory', '#host-copies','1'], ['Driver', '#follow-a-dispatch','0'], ['IOMMU','#translation','2'],
-];
+  ['Benchmark', '../workloads/', '0', 210, 42],
+  ['Runtime', '#follow-a-dispatch', '0', 210, 102],
+  ['Host memory', '#host-copies', '1', 20, 219],
+  ['Driver', '#follow-a-dispatch', '0', 210, 219],
+  ['IOMMU', '#translation', '2', 400, 219],
+] as const;
 const units = [
   ['Compute', '#follow-a-dispatch', '03'], ['MMU', '#translation', '2'],
   ['Memory', '#host-copies', '1'], ['RDMA', '../workgroup-scheduling/', '3'],
@@ -28,49 +31,37 @@ const units = [
         </marker>
       )}
     </defs>
-    <rect class="software" x="6" y="8" width="548" height="90" rx="4"/>
-    <rect class="timing" x="6" y="120" width="548" height="362" rx="4"/>
+    <rect class="software" x="6" y="8" width="548" height="144" rx="4"/>
+    <rect class="timing" x="6" y="187" width="548" height="295" rx="4"/>
     <text class="heading" x="20" y="33">Simulation software</text>
     <text class="mode" x="540" y="33">Untimed</text>
-    <text class="heading" x="20" y="147">Timing model</text>
-    <text class="mode" x="540" y="147">Akita events</text>
+    <text class="heading" x="20" y="210">Timing model</text>
+    <text class="mode" x="540" y="210">Akita events</text>
     <g class="links">
-      <path data-route="0" d="M160 66H209"/>
-      <path data-route="0" d="M350 66H399"/>
-      <path data-route="0" d="M470 87C470 118 280 96 280 161"/>
-      <path data-route="0" d="M280 203V228"/>
-      <path data-route="1" d="M90 203V228"/>
-      <path data-route="2" d="M470 228V203"/>
-      <path data-route="012" d="M280 260V283"/>
+      <path data-route="0" d="M280 83V101"/>
+      <path class="queue" data-route="0" d="M280 143V218"/>
+      <path data-route="0" d="M280 260V283"/>
+      <path data-route="1" d="M90 260V283"/>
+      <path data-route="2" d="M470 283V260"/>
       <path data-route="012" d="M280 316C280 338 134 323 134 346"/>
       <path d="M280 316C280 338 426 323 426 346"/>
       <path class="peer" d="M251 443H309"/>
     </g>
     <g class="links detail">
       <path data-route="2" d="M134 346C134 323 280 338 280 316"/>
-      <path data-route="2" d="M280 283V260"/>
       <path data-route="3" d="M251 432Q280 419 309 432"/>
       <path class="data" data-route="3" d="M309 454Q280 467 251 454"/>
     </g>
-    <g class="notes">
-      <text data-route="0" x="351" y="146">Dequeue</text>
-      <text data-route="0" x="100" y="305">Dispatch</text>
-      <text data-route="1" x="100" y="305">Copy data</text>
-      <text data-route="2" x="100" y="305">Look up page</text>
-    </g>
-    {host.map(([label, href, route], i) =>
-      <a href={href} class:list={{actor:i<3 || i===4, target:i===5}} data-route={route} transform={`translate(${20+i%3*190} ${i<3?46:162})`}>
+    <text class="queue-label" x="291" y="174">Command queue</text>
+    {host.map(([label, href, route, x, y]) =>
+      <a href={href} class:list={{actor:route==='0', target:route==='2'}} data-route={route} transform={`translate(${x} ${y})`}>
         <rect width="140" height="40" rx="3"/>
         <text x="70" y="25">{label}</text>
       </a>
     )}
-    <a href="#interconnect" data-route="012" transform="translate(20 229)">
-      <rect width="520" height="30" rx="3"/>
-      <text x="260" y="20">Host fabric</text>
-    </a>
-    <a href="#interconnect" data-route="012" transform="translate(179 284)">
-      <rect width="202" height="32" rx="3"/>
-      <text x="101" y="21">PCIe</text>
+    <a href="#interconnect" data-route="012" transform="translate(20 284)">
+      <rect width="520" height="32" rx="3"/>
+      <text x="260" y="21">PCIe</text>
     </a>
     {[0,1].map(gpu=>
       <g transform={`translate(${gpu?310:18} 347)`}>
@@ -125,11 +116,11 @@ const units = [
   .heading { font-size:17px; font-weight:750; text-anchor:start }
   .mode { font-size:13px; text-anchor:end }
   .links { fill:none; stroke:#a8b3b9; stroke-width:1.3 }
-  .links .on { stroke:#023047; stroke-width:1.8; marker-end:url(#command) }
+  .queue, .links .on { stroke:#023047; stroke-width:1.8; marker-end:url(#command) }
   .links .data.on, [data-view="1"] .links .on { stroke:#fb8500; stroke-width:2.8; marker-end:url(#payload) }
-  .detail path:not(.on), .notes text:not(.on), [data-view="3"] .peer,
+  .detail path:not(.on), [data-view="3"] .peer,
   [data-view="2"] [data-route="012"]:is(path) { display:none }
-  .notes text { font-size:12px }
+  .queue-label { text-anchor:start }
   a rect { fill:white; stroke:#219ebc; stroke-width:1.2 }
   .actor rect { fill:#023047; stroke:#023047 }
   .actor text { fill:white }
@@ -157,8 +148,7 @@ const units = [
     .heading { font-size:21px }
     .mode { font-size:17px }
     .device text { font-size:21px }
-    .software ~ a.actor text { font-size:16px }
-    .fabric text,.notes text { font-size:16px }
+    .fabric text { font-size:16px }
     figcaption { padding:0 10px 12px }
     figcaption p { font-size:15px }
     .legend { gap:12px; font-size:13px }

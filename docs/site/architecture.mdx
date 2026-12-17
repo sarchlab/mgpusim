@@ -5,7 +5,7 @@ description: Follow a kernel from the host program to the compute units.
 
 import SystemMap from '../../website/src/SystemMap.astro';
 
-**Where does simulated time begin?** The Go host and runtime prepare work. The driver takes commands from the queue on simulated ticks.
+**Where does simulated time begin?** The benchmark submits work through the runtime. The driver reads the command queue on simulated ticks.
 
 <SystemMap />
 
