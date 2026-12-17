@@ -6,15 +6,19 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/sarchlab/mgpusim/v5.svg)](https://pkg.go.dev/github.com/sarchlab/mgpusim/v5)
 
 MGPUSim is a GPU simulator for computer architecture research, written in Go
-on the [Akita](https://github.com/sarchlab/akita) framework. It supports execution-driven simulation of
-AMD GPU binaries and trace-driven simulation of NVIDIA SASS instructions.
-Workloads range from instruction microbenchmarks to LLM inference.
+on the [Akita](https://github.com/sarchlab/akita) framework.
+
+- **AMD · Execution-driven.** A Go host launches GPU kernel binaries compiled from HIP programs.
+- **NVIDIA · Trace-driven.** MGPUSim replays SASS instruction traces collected from CUDA programs with the Accel-Sim NVBit tracer.
+
+Both paths support Triton kernels and LLM inference workloads. The AMD
+samples cover both prompt prefill and token-by-token decoding.
 
 ## What can you do with MGPUSim?
 
 - **Explore GPU designs.** Change a scheduler, cache or TLB and measure its effect on kernel time.
-- **Study multi-GPU systems.** Vary workgroup placement and page migration to measure traffic between AMD GPUs.
-- **Run real workloads.** Experiment with compiled HIP and GPU DSL kernels, or replay traces of CUDA applications.
+- **Study multi-GPU systems.** Compare thread placement and memory management policies. Measure the cost of remote access and page migration.
+- **Run real workloads.** Study how GPU libraries, fused Triton kernels and language models use the hardware.
 - **Diagnose bottlenecks.** Check long runs early with [AkitaRTM](https://github.com/sarchlab/akita/tree/main/monitoring) and follow individual requests in [Daisen](https://github.com/sarchlab/akita/tree/main/daisen).
 
 ## Quick start
@@ -49,8 +53,8 @@ sqlite3 -readonly -header -column fir.sqlite3 "
 go run ./nvidia -trace-dir nvidia/trace/testdata/vectoradd
 ```
 
-The H100 model reports simulated time and cycles for two recorded thread blocks
-of Vector Add. This excerpt demonstrates replay. To study a complete workload,
+The [bundled Vector Add trace](nvidia/trace/testdata/vectoradd/) contains two thread blocks.
+The H100 model reports simulated time and cycles for this excerpt. To study a complete workload,
 [collect a trace](docs/nvidia.md#workflow) on an NVIDIA GPU.
 
 ## Devices
@@ -68,19 +72,25 @@ The [wafer-scale model](amd/samples/runner/timingconfig/waferscale/) is availabl
 
 ## Workloads
 
-| Tier | Focus | Examples |
-| --- | --- | --- |
-| 1 | Microbenchmarks | Instruction latency, memory bandwidth, atomics |
-| 2 | Applications | PolyBench, Rodinia, SHOC |
-| 3 | Library kernels | hipBLASLt, MIOpen, cuBLAS |
-| 4 | [GPU DSLs](amd/benchmarks/tier4/) | Triton, TLX, FlyDSL |
-| 5 | [LLM inference](amd/benchmarks/tier5/) | TinyStories, SmolLM2, Llama, Qwen |
+The five tiers group workloads by purpose. In [AMD samples](amd/samples/),
+look up a program by name. On NVIDIA, use the same replay command for every tier
+and point `-trace-dir` at the workload’s trace.
 
-Coverage varies by device. AMD samples use a Go host and compatible code objects.
-NVIDIA runs need a recorded trace. See [GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks)
-for workload sources and hardware measurements.
+| Tier | Focus | AMD sample | NVIDIA workload source |
+| --- | --- | --- | --- |
+| 1 | Microbenchmarks | [Strided read](amd/samples/strided_read/) | [Memory and instruction tests](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier1) |
+| 2 | Applications | [ATAX](amd/samples/atax/) | [PolyBench and Rodinia](nvidia/benchmarks/) |
+| 3 | Library kernels | [hipBLASLt GEMM](amd/samples/hipblaslt_gemm/) | [cuBLAS, cuDNN and CUTLASS](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier3) |
+| 4 | GPU DSLs | [Triton, TLX and FlyDSL](amd/samples/tier4/) | [Triton](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier4) |
+| 5 | LLM inference | [TinyStories](amd/samples/tinystories_inference/) and [SmolLM2](amd/samples/smollm2_inference/) | [Small prefill models](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier5) |
+
+See the [AMD kernel catalog](amd/benchmarks/tier4/) and [inference guide](amd/benchmarks/tier5/)
+for required downloads. The [NVIDIA calibration workloads](https://github.com/sarchlab/gpu_benchmarks/pull/261)
+use miniature models for prefill only.
 
 ## Accuracy and validation
+
+**AMD MI300X** · [Release calibration report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim)
 
 [![MI300X v5.7.2 partial P50 error 9.53%](https://img.shields.io/badge/MI300X%20v5.7.2%20partial%20P50%20error-9.53%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
 [![P90 error 31.3%](https://img.shields.io/badge/P90%20error-31.3%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
@@ -89,8 +99,12 @@ for workload sources and hardware measurements.
 *[MI300X snapshot](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2) · 1,088 paired program configurations · Full benchmarks · Dec 16, 2026*
 <!-- Snapshot taken on 2026-12-16 at 22:34 UTC while the v5.7.2 calibration run was still in progress. -->
 
-These figures cover MI300X only. See the [calibration report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim)
-for run details and the [H100 calibration](https://github.com/sarchlab/mgpusim/pull/501) for NVIDIA results.
+**NVIDIA H100 PCIe** · [H100 calibration results](https://github.com/sarchlab/gpu_benchmarks/pull/261)
+
+Across 85 benchmarks and 922 configurations, the median symmetric error was
+19.9% and the mean was 60.2% using raw Nsight Systems timings with equal weight
+per benchmark. The workload sets and aggregation differ from the MI300X report.
+See [H100 modeling limits](docs/nvidia.md#timing-accuracy) before interpreting inference results.
 
 ## Documentation
 
