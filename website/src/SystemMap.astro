@@ -1,4 +1,6 @@
 ---
+import '@fontsource-variable/roboto';
+
 const routes = [
   ['Kernel launch', 'The runtime queues a launch. The driver sends it to GPU 1, where the command processor dispatches workgroups to compute units.'],
   ['Host copy', 'For a large upload, the GPU data mover reads host memory over PCIe and writes local device memory. The driver sends a descriptor.'],
@@ -20,56 +22,67 @@ const units = [
   </div>
   <svg viewBox="0 0 560 366" role="group" aria-label="System map. Select components to explore them.">
     <defs>
-      <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
-        <circle cx="2" cy="2" r=".8" fill="#8ecae6" opacity=".16"/>
-      </pattern>
-      <marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto-start-reverse">
-        <path fill="#ffb703" d="M0 0 6 3 0 6Z"/>
-      </marker>
+      {['#023047', '#FB8500'].map((color,i) =>
+        <marker id={i ? 'payload' : 'command'} markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto">
+          <path fill={color} d="M0 0 5 2.5 0 5Z"/>
+        </marker>
+      )}
     </defs>
-    <rect width="560" height="366" fill="url(#dots)"/>
     <g class="links">
       <path data-route="0" d="M160 40H209"/>
       <path data-route="0" d="M350 40H399"/>
-      <path data-route="0" d="M470 60C470 87 280 64 280 92"/>
+      <path data-route="0" d="M470 61C470 84 280 68 280 91"/>
       <path data-route="1" d="M160 112H209"/>
       <path data-route="2" d="M350 112H399"/>
-      <path data-route="012" d="M280 132V158"/>
-      <path data-route="012" d="M280 190V196Q280 208 266 208H144Q128 208 128 222"/>
-      <path d="M280 190V196Q280 208 294 208H416Q432 208 432 222"/>
-      <path data-route="3" d="M251 318H309"/>
+      <path data-route="012" d="M280 133V157"/>
+      <path data-route="012" d="M280 191C280 213 134 198 134 221"/>
+      <path d="M280 191C280 213 426 198 426 221"/>
+      <path class="peer" d="M251 318H309"/>
+    </g>
+    <g class="links detail">
+      <path data-route="2" d="M134 221C134 198 280 213 280 191"/>
+      <path data-route="2" d="M280 157V133"/>
+      <path data-route="3" d="M251 307Q280 294 309 307"/>
+      <path class="data" data-route="3" d="M309 329Q280 342 251 329"/>
+    </g>
+    <g class="notes">
+      <text data-route="0" x="195" y="81">Submit launch</text>
+      <text data-route="0" x="100" y="179">Dispatch</text>
+      <text data-route="1" x="100" y="179">Copy data</text>
+      <text data-route="2" x="100" y="179">Look up page</text>
     </g>
     {host.map(([label, href, route], i) =>
-      <a href={href} data-route={route} transform={`translate(${20+i%3*190} ${i<3?20:92})`}>
-        <rect width="140" height="40" rx="7"/>
+      <a href={href} class:list={{actor:i<3, target:i===5}} data-route={route} transform={`translate(${20+i%3*190} ${i<3?20:92})`}>
+        <rect width="140" height="40" rx="3"/>
         <text x="70" y="25">{label}</text>
       </a>
     )}
     <a href="#interconnect" data-route="012" transform="translate(179 158)">
-      <rect width="202" height="32" rx="16"/>
+      <rect width="202" height="32" rx="3"/>
       <text x="101" y="21">PCIe</text>
     </a>
     {[0,1].map(gpu=>
       <g transform={`translate(${gpu?310:18} 222)`}>
-        <rect class="case" width="232" height="128" rx="11"/>
+        <rect class="case" width="232" height="128" rx="3"/>
         <a class="device" href="../devices/">
-          <rect width="232" height="40" rx="10"/>
+          <rect width="232" height="40" rx="3"/>
           <text x="116" y="26">GPU {gpu+1} ↗</text>
         </a>
         {units.map(([label,href,route],i)=>
-          <a href={href} data-route={gpu ? i>=2?'3':'' : route}
+          <a href={href} class:list={{actor:i===0, target:gpu ? i===2 : i===0 || i===2}} data-route={gpu ? i>=2?'3':'' : route}
             transform={`translate(${12+((i%2)^gpu)*108} ${42+Math.floor(i/2)*38})`}>
-            <rect width="100" height="32" rx="5"/>
+            <rect width="100" height="32" rx="3"/>
             <text x="50" y="21">{label}</text>
           </a>
         )}
       </g>
     )}
     <a class="fabric" href="#interconnect" data-route="3">
-      <text x="280" y="270">Infinity</text><text x="280" y="289">Fabric</text>
+      <text x="280" y="265">Infinity</text><text x="280" y="284">Fabric</text>
     </a>
   </svg>
   <figcaption aria-live="polite">
+    <div class="legend"><span>Control request</span><span>Data transfer</span></div>
     {routes.map(([,description],i)=><p hidden={i!==0}>{description}</p>)}
   </figcaption>
 </figure>
@@ -79,8 +92,7 @@ const units = [
     function select(index: number) {
       buttons.forEach((button,i) => button.setAttribute('aria-pressed', String(i===index)));
       map.querySelectorAll('p').forEach((p,i) => { p.hidden = i!==index; });
-      map.classList.toggle("translation", index===2);
-      map.classList.toggle("translation", index===2);
+      map.setAttribute('data-view', String(index));
       map.querySelectorAll('[data-route]').forEach(el =>
         el.classList.toggle('on', el.getAttribute('data-route')!.includes(String(index))));
     }
@@ -89,34 +101,49 @@ const units = [
   }
 </script>
 <style>
-  .system { margin:1.4rem 0; border-radius:14px; background:#023047; color:white; overflow:hidden; container-type:inline-size }
-  .choices { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; padding:12px; background:#002638 }
-  button { font:inherit; font-size:14px; cursor:pointer; border:none; background:transparent; color:#c9eaf4; font-weight:600; border-radius:7px; padding:9px 2px }
-  button:hover { background:#114960 }
-  button[aria-pressed=true] { background:#ffb703; color:#022d40 }
-  button:focus-visible { outline:2px solid white }
+  .system { margin:1.4rem 0; border:1px solid #ccd6dc; border-radius:6px; background:white; color:#023047; overflow:hidden; container-type:inline-size; font-family:'Roboto Variable',sans-serif }
+  .choices { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; padding:7px; background:#f3f6f7 }
+  button { font:inherit; font-size:15px; cursor:pointer; border:none; background:transparent; color:#023047; font-weight:600; border-radius:4px; padding:9px 2px }
+  button:hover { background:#8ecae666 }
+  button[aria-pressed=true] { background:#023047; color:white }
+  button:focus-visible { outline:2px solid #219ebc }
   svg { width:100%; display:block }
-  text { fill:#dcf5fc; font:600 13px var(--sl-font); text-anchor:middle }
-  .links { fill:none; stroke:#6597aa; stroke-width:1.6 }
-  .links .on { stroke:#ffb703; stroke-width:2; marker-end:url(#tip) }
-  .translation .links [data-route="012"].on, .translation .links [data-route="012"].on, .links [data-route="2"].on, .links [data-route="3"].on { marker-start:url(#tip) }
-  a rect { fill:#0c425a; stroke:#48839a }
-  .case { fill:#093a51; stroke:#528fa4 }
+  text { fill:#023047; font-size:14px; font-weight:550; text-anchor:middle }
+  .links { fill:none; stroke:#a8b3b9; stroke-width:1.3 }
+  .links .on { stroke:#023047; stroke-width:1.8; marker-end:url(#command) }
+  .links .data.on, [data-view="1"] .links .on { stroke:#fb8500; stroke-width:2.8; marker-end:url(#payload) }
+  .detail path:not(.on), .notes text:not(.on), [data-view="3"] .peer,
+  [data-view="2"] [data-route="012"]:is(path) { display:none }
+  .notes text { font-size:12px }
+  a rect { fill:white; stroke:#219ebc; stroke-width:1.2 }
+  .actor rect { fill:#023047; stroke:#023047 }
+  .actor text { fill:white }
+  .case { fill:#8ecae62e; stroke:#219ebc }
   .device rect { fill:transparent; stroke:none }
-  .device text { font-size:16px; fill:white }
-  a.on rect { fill:#10576b; stroke:#ffb703; stroke-width:1.5 }
-  .fabric text { font-size:12px; fill:#8ecae6 }
-  .fabric.on text { fill:#ffb703 }
-  a:is(:hover,:focus-visible) text { fill:#fff; text-decoration:underline }
-  a:is(:hover,:focus-visible) rect { stroke:#fff; stroke-width:2 }
-  figcaption { padding:14px 20px; background:#002638; border-top:1px solid #2a5465 }
-  figcaption p { min-height:4.65em; margin:0; font-size:15px; line-height:1.55; color:#e1f3fb }
+  .device text { font-size:16px; font-weight:750 }
+  a.on rect { fill:#8ecae6; stroke:#023047; stroke-width:1.6 }
+  a.target.on rect { fill:#ffb703 }
+  [data-view="3"] a.actor.target.on rect { fill:#8ecae6 }
+  a.on text { fill:#023047; font-weight:700 }
+  .fabric text { font-size:12px }
+  a:is(:hover,:focus-visible) text { text-decoration:underline }
+  a:is(:hover,:focus-visible) rect { stroke:#023047; stroke-width:2 }
+  figcaption { padding:0 20px 14px }
+  .legend { display:flex; justify-content:center; gap:22px; font-size:14px; font-weight:500; padding-bottom:12px }
+  .legend span { display:flex; align-items:center }
+  .legend span::before { content:''; width:32px; height:10px; margin-right:6px; background:#023047; clip-path:polygon(0 42%,70% 42%,70% 0,100% 50%,70% 100%,70% 58%,0 58%) }
+  .legend span+span::before { background:#fb8500; clip-path:polygon(0 34%,70% 34%,70% 0,100% 50%,70% 100%,70% 66%,0 66%) }
+  figcaption { display:grid }
+  figcaption p { grid-area:2 / 1; border-top:1px solid #ccd6dc; padding-top:12px; margin:0; font-size:16px; line-height:1.45; color:#023047 }
+  figcaption p[hidden] { display:block; visibility:hidden }
   @container (max-width:520px) {
-    .choices { grid-template-columns:1fr 1fr; padding:8px }
-    text { font-size:18px; transform:translateY(1px) }
-    .device text { font-size:20px }
-    .fabric text { font-size:16px }
-    figcaption { padding:14px }
-    figcaption p { min-height:7.75em }
+    .choices { grid-template-columns:1fr 1fr }
+    text { font-size:19px; transform:translateY(1px) }
+    .device text { font-size:21px }
+    .fabric text,.notes text { font-size:16px }
+    figcaption { padding:0 10px 12px }
+    figcaption p { font-size:15px }
+    .legend { gap:12px; font-size:13px }
+    .legend span::before { width:23px }
   }
 </style>
