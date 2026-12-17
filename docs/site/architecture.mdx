@@ -30,7 +30,7 @@ For a large host-to-device copy, the driver sends addresses and a byte count to 
 
 ## Translation
 
-A GPU looks up a virtual address in its translation caches. On a miss, the local MMU can walk page tables in device memory. The host IOMMU handles host-side translation requests. A local hit needs no PCIe transfer.
+A GPU looks up a virtual address in its translation caches. On a miss, the local MMU can walk page tables in device memory. If the GPU has no mapping, its MMU forwards the request to the IOMMU. The IOMMU walks its own page table in host memory. A local hit needs no PCIe transfer. Horizontal links show logical messages within the host subsystem.
 
 ## Interconnect
 
@@ -40,7 +40,7 @@ A Unified GPU presents multiple devices as one logical target. Memory still belo
 
 ## Page migration
 
-A peer read returns data to the requester and leaves the page in place. Migration changes which GPU owns the page. The map highlights the copy phase. GPU 1 receives the copy command, requests the page through RDMA and receives its contents from GPU 2.
+A peer read returns data to the requester and leaves the page in place. Migration changes which GPU owns the page. Select **Page migration** to follow a fault on GPU 1 for a page owned by GPU 2. The IOMMU consults the driver about the remote mapping. In this example, the driver chooses migration, holds affected accesses and tells GPU 1 to copy the page. After the copy, it updates the mappings, invalidates stale translations and releases the hold.
 
 Only allocations made with `AllocateUnifiedMemory` can migrate. The default policy uses faults. To trigger migration with access counters instead, configure the timing platform before building it.
 

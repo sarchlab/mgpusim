@@ -2,11 +2,19 @@
 import '@fontsource-variable/roboto';
 
 const routes = [
-  ['Kernel launch', 'The runtime queues the benchmark’s launch. The driver picks it up on a simulated tick and sends it to GPU 1.'],
-  ['Host copy', 'For a large upload, the driver sends a descriptor. The GPU data mover reads host memory over PCIe and writes device memory.'],
-  ['Translation', 'A GPU translation miss can trigger a local page walk. If the GPU needs a host mapping, it can consult the IOMMU over PCIe.'],
-  ['Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data. The page stays on GPU 2.'],
-  ['Page migration', 'GPU 1 copies a page from GPU 2 on the driver’s request. The driver then remaps the page to GPU 1.'],
+  ['launch', 'Kernel launch', 'The runtime queues the benchmark’s launch. The driver picks it up on a simulated tick and sends it to GPU 1.'],
+  ['upload', 'Host copy', 'For a large upload, the driver sends a descriptor. The GPU data mover reads host memory over PCIe and writes device memory.'],
+  ['translate', 'Translation', 'When the GPU MMU lacks a mapping, it asks the IOMMU over PCIe. The IOMMU can read page table entries from host memory.'],
+  ['peer', 'Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data. The page stays on GPU 2.'],
+  ['migration', 'Page migration', 'GPU 1 faults on a page owned by GPU 2. Follow the steps to see how the driver moves the page and changes its mapping.'],
+];
+const stages = [
+  ['migration', 'All steps', routes[4][2]],
+  ['fault', 'Fault', 'GPU 1 cannot resolve a page locally. Its MMU forwards the fault to the host IOMMU over PCIe.'],
+  ['walk', 'Walk', 'The IOMMU walks its page table in host memory. The entry identifies GPU 2 as the owner.'],
+  ['decide', 'Decide', 'The IOMMU asks the driver about the remote mapping. The driver checks residency and chooses to migrate this page.'],
+  ['copy', 'Copy', 'The driver sends a copy command to GPU 1. Its RDMA engine requests the page from GPU 2 and receives the data over Infinity Fabric.'],
+  ['remap', 'Remap', 'The driver updates mappings, invalidates stale translations and releases the waiting work. GPU 1 now owns the page.'],
 ];
 const symbols = {
   code: 'M6 5 1 10l5 5m8-10 5 5-5 5M12 2 8 18',
@@ -15,20 +23,25 @@ const symbols = {
   gpu: 'M1 3h18v12H1zM5 15v2h9v-2M5 7h2v4H5zm4 0h2v4H9zm4 0h2v4h-2z',
 };
 const host = [
-  ['Benchmark', '../workloads/', '0', 210, 16],
-  ['Runtime', '#follow-a-dispatch', '0', 210, 88],
-  ['Host memory', '#host-copies', '1', 30, 219],
-  ['Driver', '#follow-a-dispatch', '04', 210, 219],
-  ['IOMMU', '#translation', '2', 390, 219],
+  ['Benchmark', '../workloads/', 'launch', 210, 16],
+  ['Runtime', '#follow-a-dispatch', 'launch', 210, 88],
+  ['Host memory', '#host-copies', 'upload translate walk remap', 30, 219],
+  ['IOMMU', '#translation', 'translate fault walk decide remap', 210, 219],
+  ['Driver', '#follow-a-dispatch', 'launch decide copy remap', 390, 219],
 ] as const;
 const units = [
-  ['Compute', '#follow-a-dispatch', '03'], ['MMU', '#translation', '2'],
-  ['Memory', '#host-copies', '14'], ['RDMA', '../workgroup-scheduling/', '34'],
+  ['Compute', '#follow-a-dispatch', 'launch peer', ''],
+  ['MMU', '#translation', 'translate fault remap', 'remap'],
+  ['Memory', '#host-copies', 'upload copy', 'peer copy'],
+  ['RDMA', '../workgroup-scheduling/', 'peer copy', 'peer copy'],
 ];
 ---
 <figure class="system not-content" aria-label="Two-GPU timing system">
   <div class="choices" role="group" aria-label="Highlight a path">
-    {routes.map(([name],i)=><button type="button" aria-pressed={i===0}>{name}</button>)}
+    {routes.map(([id,name],i)=><button data-id={id} type="button" aria-pressed={i===0}>{name}</button>)}
+  </div>
+  <div hidden class="stages" role="group" aria-label="Page migration steps">
+    {stages.map(([id,name],i)=><button data-id={id} type="button" aria-pressed={i===0}>{name}</button>)}
   </div>
   <svg viewBox="0 0 560 490" role="group" aria-label="System map. Select components to explore them.">
     <defs>
@@ -49,23 +62,29 @@ const units = [
     <path class="icon" transform="translate(31 194) scale(.85)" d={symbols.chip}/>
     <text class="subsystem" x="55" y="208">Host CPU subsystem</text>
     <g class="links">
-      <path data-route="0" d="M280 57V87"/>
-      <path data-route="0" d="M280 129V218"/>
-      <path class="plain" data-route="04" d="M280 259V284"/>
-      <path data-route="1" d="M100 260V300H191"/>
-      <path data-route="2" d="M369 300H460V260"/>
-      <path class="plain" data-route="014" d="M236 316V330H134V347"/>
-      <path d="M324 316V330H426V347"/>
-      <path data-route="34" d="M251 432H309"/>
-      <path class="data" data-route="34" d="M309 454H251"/>
+      <path data-route="launch" d="M280 57V87"/>
+      <path data-route="launch" d="M280 129V176H460V218"/>
+      <!-- Page walk request and response, then fault and mapping control. -->
+      <path data-route="translate walk remap" d="M209 230H171"/>
+      <path class="data" data-route="translate walk" d="M171 248H209"/>
+      <path data-route="decide" d="M351 230H389"/>
+      <path data-route="remap" d="M389 248H351"/>
+      <path data-route="upload" class="data" d="M100 260V300H191"/>
+      <path data-route="translate fault" d="M280 283V260"/>
+      <path data-route="launch copy remap" d="M460 260V300H369"/>
+      <path class="plain" data-route="launch translate fault copy remap" d="M236 316V330H134V347"/>
+      <path class="plain" data-route="remap" d="M324 316V330H426V347"/>
+      <path data-route="peer copy" d="M251 432H309"/>
+      <path class="data" data-route="peer copy" d="M309 454H251"/>
     </g>
     <g class="links detail">
-      <path class="plain" data-route="2" d="M134 347V330H236V316"/>
-      <!-- Center the direction marker on the long horizontal leg. -->
-      <path data-route="014" d="M192 330H180"/>
-      <path data-route="2" d="M178 330H190"/>
+      <path class="plain data" data-route="upload" d="M236 316V330H134V347"/>
+      <path class="data" data-route="upload" d="M174 330H162"/>
+      <path data-route="launch copy remap" d="M174 330H162"/>
+      <path data-route="translate fault" d="M196 330H208"/>
+      <path data-route="remap" d="M368 330H380"/>
     </g>
-    <text class="queue-label" x="291" y="169">Command queue</text>
+    <text class="queue-label" x="300" y="168">Command queue</text>
     {host.map(([label, href, route, x, y],i) =>
       <a href={href} data-route={route} transform={`translate(${x} ${y})`}>
         <rect width="140" height="40" rx="5"/>
@@ -73,7 +92,7 @@ const units = [
         <text x={i<2?82:70} y="25">{label}</text>
       </a>
     )}
-    <a href="#interconnect" data-route="0124" class="bus" transform="translate(192 284)">
+    <a href="#interconnect" data-route="launch upload translate fault copy remap" class="bus" transform="translate(192 284)">
       <rect width="176" height="32" rx="6"/>
       <text x="88" y="21">PCIe</text>
     </a>
@@ -86,8 +105,8 @@ const units = [
           <text x="37" y="26">GPU {gpu+1}</text>
           <path class="icon" d="M208 25l9-9m-8 0h8v8"/>
         </a>
-        {units.map(([label,href,route],i)=>
-          <a href={href} data-route={gpu ? i>=2?'34':'' : route}
+        {units.map(([label,href,left,right],i)=>
+          <a href={href} data-route={gpu ? right : left}
             transform={`translate(${12+((i%2)^gpu)*108} ${42+Math.floor(i/2)*38})`}>
             <rect width="100" height="32" rx="3"/>
             <text x="50" y="21">{label}</text>
@@ -95,27 +114,41 @@ const units = [
         )}
       </g>
     )}
-    <a class="fabric" href="#interconnect" data-route="34">
+    <a class="fabric" href="#interconnect" data-route="peer copy">
       <text x="280" y="390">Infinity</text><text x="280" y="409">Fabric</text>
     </a>
   </svg>
   <figcaption aria-live="polite">
     <div class="legend"><span class="key">On path</span><span>Control</span><span>Data</span></div>
-    {routes.map(([,description],i)=><p hidden={i!==0}>{description}{i===4 && <a href="#page-migration"> Migration settings ↓</a>}</p>)}
+    {routes.slice(0,-1).concat(stages).map(([id,,description],i)=>
+      <p data-caption={id} hidden={i!==0}>{description}</p>)}
+    <a hidden href="#page-migration">Migration settings ↓</a>
   </figcaption>
 </figure>
 <script>
   for (const map of document.querySelectorAll('.system')) {
+    const stages = map.querySelector<HTMLElement>('.stages')!;
+    const settings = map.querySelector<HTMLAnchorElement>('figcaption a')!;
     const buttons = map.querySelectorAll('button');
-    function select(index: number) {
-      buttons.forEach((button,i) => button.setAttribute('aria-pressed', String(i===index)));
-      map.querySelectorAll('p').forEach((p,i) => { p.hidden = i!==index; });
-      map.setAttribute('data-view', String(index));
-      map.querySelectorAll('[data-route]').forEach(el =>
-        el.classList.toggle('on', el.getAttribute('data-route')!.includes(String(index))));
+    const stageIds = new Set(Array.from(stages.querySelectorAll('button'), b => b.dataset.id));
+    function select(id: string) {
+      const migration = stageIds.has(id);
+      stages.hidden = settings.hidden = !migration;
+      buttons.forEach(button => {
+        const selected = migration && !stages.contains(button) ? 'migration' : id;
+        button.setAttribute('aria-pressed', String(button.dataset.id === selected));
+      });
+      map.querySelectorAll('p').forEach(p => { p.hidden = p.dataset.caption !== id; });
+      map.querySelectorAll('[data-route]').forEach(el => {
+        const paths = el.getAttribute('data-route')!.split(' ');
+        const active = id === 'migration'
+          ? paths.some(path => stageIds.has(path))
+          : paths.includes(id);
+        el.classList.toggle('on', active);
+      });
     }
-    buttons.forEach((button,i) => button.addEventListener('click', () => select(i)));
-    select(0);
+    buttons.forEach(button => button.addEventListener('click', () => select(button.dataset.id!)));
+    select('launch');
   }
 </script>
 <style>
@@ -124,6 +157,10 @@ const units = [
   button { font:inherit; font-size:15px; cursor:pointer; border:none; background:transparent; color:#023047; font-weight:600; border-radius:7px; padding:10px 2px }
   button:hover { background:#8ecae666 }
   button[aria-pressed=true] { background:#023047; color:white }
+  .stages:not([hidden]) { display:grid; grid-template-columns:repeat(6,1fr); padding:6px 12px 0; gap:3px }
+  .stages button { background:white; font-size:14px; color:#476673; border-radius:0; border-bottom:3px solid transparent }
+  .stages button:hover { background:#eff7fa }
+  .stages button[aria-pressed=true] { color:#023047; border-color:#219ebc }
   button:focus-visible { outline:2px solid #219ebc }
   svg { width:100%; display:block }
   text { fill:#023047; font-size:14px; font-weight:550; text-anchor:middle }
@@ -134,7 +171,7 @@ const units = [
   .icon { fill:none; stroke:#00748a; stroke-linejoin:round; stroke-linecap:round; stroke-width:1.7 }
   .links { fill:none; stroke:#c3cfd5; stroke-width:3 }
   .links .on { stroke:#ffb703; --tip:url(#command) }
-  .links .data.on, [data-view="1"] .links .on { stroke:#fb8500; --tip:url(#payload) }
+  .links .data.on { stroke:#fb8500; --tip:url(#payload) }
   .links .on:not(.plain) { marker-end:var(--tip) }
   .detail path:not(.on) { display:none }
   .queue-label { text-anchor:start }
@@ -159,8 +196,9 @@ const units = [
   figcaption p[hidden] { display:block; visibility:hidden }
   @container (max-width:610px) {
     .choices { grid-template-columns:repeat(6,1fr) }
-    button { grid-column:span 2; font-size:14px }
-    button:nth-last-child(-n+2) { grid-column:span 3 }
+    .stages:not([hidden]) { grid-template-columns:repeat(3,1fr) }
+    .choices button { grid-column:span 2; font-size:14px }
+    .choices button:nth-last-child(-n+2) { grid-column:span 3 }
   }
   @container (max-width:330px) {
     .choices { grid-template-columns:1.2fr 1fr .8fr 1fr 1fr 1fr }
