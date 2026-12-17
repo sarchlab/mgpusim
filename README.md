@@ -72,21 +72,32 @@ The [wafer-scale model](amd/samples/runner/timingconfig/waferscale/) is availabl
 
 ## Workloads
 
-The five tiers group workloads by purpose. In [AMD samples](amd/samples/),
-look up a program by name. On NVIDIA, use the same replay command for every tier
-and point `-trace-dir` at the workload’s trace.
+Choose a workload from the [AMD samples](amd/samples/) or replay a trace from
+[GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks). Coverage varies by device.
 
-| Tier | Focus | AMD sample | NVIDIA workload source |
-| --- | --- | --- | --- |
-| 1 | Microbenchmarks | [Strided read](amd/samples/strided_read/) | [Memory and instruction tests](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier1) |
-| 2 | Applications | [ATAX](amd/samples/atax/) | [PolyBench and Rodinia](nvidia/benchmarks/) |
-| 3 | Library kernels | [hipBLASLt GEMM](amd/samples/hipblaslt_gemm/) | [cuBLAS, cuDNN and CUTLASS](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier3) |
-| 4 | GPU DSLs | [Triton, TLX and FlyDSL](amd/samples/tier4/) | [Triton](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier4) |
-| 5 | LLM inference | [TinyStories](amd/samples/tinystories_inference/) and [SmolLM2](amd/samples/smollm2_inference/) | [Small prefill models](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier5) |
-
-See the [AMD kernel catalog](amd/benchmarks/tier4/) and [inference guide](amd/benchmarks/tier5/)
-for required downloads. The [NVIDIA calibration workloads](https://github.com/sarchlab/gpu_benchmarks/pull/261)
-use miniature models for prefill only.
+- **Tier 1 · [Microbenchmarks](amd/benchmarks/microbench/)** — Measure instruction latency, memory bandwidth, cache and TLB behavior, and atomic contention.
+- **Tier 2 · [Application suites](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2)** — Explore how GPU designs affect application kernels.
+  - [AMD APP SDK](amd/benchmarks/amdappsdk/) — Bitonic sort, matrix transpose and N-body simulation.
+  - [HeteroMark](amd/benchmarks/heteromark/) — AES encryption and FIR filtering.
+  - [PolyBench](amd/benchmarks/polybench/) — ATAX, BiCG and 3D convolution.
+  - [Rodinia](amd/benchmarks/rodinia/) — HotSpot, LavaMD and Pathfinder.
+  - [SHOC](amd/benchmarks/shoc/) — FFT, sparse matrix-vector multiplication and 2D stencils.
+  - [Parboil](amd/benchmarks/parboil/) — Lattice Boltzmann, SGEMM and stencils.
+  - [ALTIS](amd/benchmarks/altis/) — Computational fluid dynamics and ray tracing.
+  - [NAS Parallel Benchmarks](amd/benchmarks/npb/) — Embarrassingly parallel random number generation.
+  - [Tango](amd/benchmarks/tango/) — Binomial options and Black-Scholes pricing.
+  - [CUDA Samples](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/cuda_scan_large) — Parallel scan, separable convolution and transpose.
+  - [Chai](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/chai_hsto) — Histogram and edge detection.
+  - [Lonestar](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/lonestar_sssp) — Shortest paths and Barnes-Hut simulation.
+  - [Graph workloads](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/graph_pr) — PageRank, connected components and triangle counting.
+- **Tier 3 · [GPU libraries](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier3)** — Linear algebra, FFTs and neural network kernels from ROCm and CUDA libraries, including hipBLASLt, MIOpen, AITER, cuBLAS, cuDNN and CUTLASS.
+- **Tier 4 · [GPU programming languages](amd/benchmarks/tier4/)**
+  - **Triton** — Matrix multiplication, attention and softmax on AMD and NVIDIA.
+  - **TLX** — Matrix multiplication with and without pipelining on AMD.
+  - **FlyDSL** — FP8 matrix multiplication, softmax and RMSNorm on AMD.
+- **Tier 5 · LLM inference**
+  - [Native HIP](amd/benchmarks/tier5/) — Prefill and token-by-token decoding for TinyStories and SmolLM2 on AMD.
+  - [Hugging Face Transformers](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier5) — NVIDIA prefill traces from miniature Llama, Ministral, Qwen, GLM, gpt-oss and DeepSeek models.
 
 ## Accuracy and validation
 
