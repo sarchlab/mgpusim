@@ -7,25 +7,28 @@ import WorkgroupMap from '../../website/src/WorkgroupMap.astro';
 
 **Can a scheduler reduce traffic between GPUs without moving any data?**
 Run Vector Add on two MI300X models presented as [one logical GPU](../architecture/#interconnect).
-You will change which GPU executes each workgroup and check that both versions produce the same output.
+Use this worksheet to compare two scheduling policies. Keep each version in its own Git worktree, commit before running and save the commit ID with the result. Both worktrees share one repository and its history.
 
 ## 1. Predict the traffic
 
 Each workgroup (WG) reads two input pages and writes one output page. All three pages for a given WG live on the same GPU. Even IDs use pages on GPU 1 and odd IDs use pages on GPU 2.
 
-Select **WG 1**, then switch between the two policies. Watch which row changes.
+Before switching policies, predict which IDs need remote memory. Select **WG 1** and compare its execution GPU with its page owner.
 
 <WorkgroupMap />
 
 The figure counts workgroups that need remote memory. The simulator counts individual RDMA requests. One remote workgroup can generate many requests.
 
-## 2. Prepare both runs
+## 2. Create the baseline worktree
 
-Start in a clean checkout after [installation](../installation/). The next edits change shared Go code, so use a separate branch and run only this example until you switch back.
+From the repository root after [installation](../installation/), create a working directory next to your checkout. Start from a commit that contains the code you want to test. Uncommitted changes in your original directory stay there.
 
 ```sh
-git switch -c experiment/workgroup-placement
+git worktree add -b experiment/contiguous ../wg-contiguous HEAD
+cd ../wg-contiguous
 ```
+
+Make the next three edits in **wg-contiguous**. You will commit them together so the second policy inherits exactly the same setup.
 
 ### Match one workgroup to one page
 
@@ -66,18 +69,41 @@ end := totalWG * uint64(i+1) / uint64(len(cmd.GPUs))
 
 The first GPU now receives slots 0–3, the second 4–7. Keep this split in both runs. This is a controlled baseline, not the stock scheduler.
 
-## 3. Run the contiguous baseline
+## 3. Commit and run the baseline
 
 ```sh
+git add amd/samples/sample/setup.go amd/driver/driver.go \
+  amd/benchmarks/amdappsdk/vectoradd/vectoradd.go
+git diff --cached --stat
+git commit -m "Set up eight workgroups on two GPUs"
+git status --short
+```
+
+**Checkpoint:** the commit should contain three files. Resolve any remaining source changes before running. The following commands save the full commit ID and the database in the same directory.
+
+```sh
+git rev-parse HEAD > contiguous.commit
 go run ./amd/samples/vectoradd -gpu=mi300x -arch=cdna3 \
   -timing -verify -unified-gpus=1,2 -width=1024 -height=8 \
   -magic-memory-copy -report-rdma-transaction-count \
   -metric-file-name=contiguous
 ```
 
-Check for **`Passed!`** before continuing. Keep `contiguous.sqlite3`. The magic copy option excludes host copy timing. Leave unified memory migration off so the pages stay put.
+Check for **`Passed!`** before continuing. Keep `contiguous.sqlite3` and `contiguous.commit` together. The magic copy option excludes host copy timing. Use the default device allocations so the pages stay put.
 
-## 4. Change the mapping in Go
+## 4. Create the second worktree
+
+Still in **wg-contiguous**, branch from the baseline commit:
+
+```sh
+git worktree add -b experiment/interleaved ../wg-interleaved HEAD
+git worktree list
+cd ../wg-interleaved
+```
+
+Your original checkout is unchanged. The two new directories now contain identical Go code. Leave **wg-contiguous** untouched.
+
+### Change only the mapping
 
 Open `amd/kernels/gridbuilder.go`. In `NextWG`, insert this block **immediately before** `b.spawnWorkItems(wg)`, after the loop that selects a slot.
 
@@ -103,22 +129,42 @@ if b.selection.MultiMemberUnifiedGPU {
 
 For example, GPU 2 starts at slot 4. Its local slot is zero, so it runs WG 1 next to WG 1's pages. Leave the grid cursor unchanged. The guard limits this teaching example to the expected grid and partition sizes.
 
-Run again with a new output name. Go rebuilds the changed code.
+### Commit and check the difference
 
 ```sh
+gofmt -w amd/kernels/gridbuilder.go
+git add amd/kernels/gridbuilder.go
+git commit -m "Interleave workgroup IDs across the two GPUs"
+git diff experiment/contiguous HEAD
+git status --short
+```
+
+**Checkpoint:** the diff should show only the mapping change in `gridbuilder.go`. Check that the working tree is clean. Run with the same flags and a different database name.
+
+```sh
+git rev-parse HEAD > interleaved.commit
 go run ./amd/samples/vectoradd -gpu=mi300x -arch=cdna3 \
   -timing -verify -unified-gpus=1,2 -width=1024 -height=8 \
   -magic-memory-copy -report-rdma-transaction-count \
   -metric-file-name=interleaved
 ```
 
-## 5. Compare results
+## 5. Record and compare results
 
-Check that the second run also printed **`Passed!`**. In your [SQLite viewer](../results/), open each database and inspect `mgpusim_metrics`. Or run:
+Check that the second run also printed **`Passed!`**. In your [SQLite viewer](../results/), open each database and inspect `mgpusim_metrics`. The files are in separate worktrees. From **wg-interleaved**, compare the exact commits recorded at run time:
+
+```sh
+git diff --stat "$(cat ../wg-contiguous/contiguous.commit)" \
+  "$(cat interleaved.commit)"
+```
+
+You can also read both databases from this directory:
 
 ```sh
 for run in contiguous interleaved; do
-  sqlite3 -readonly -header -column "$run.sqlite3" "
+  base="../wg-$run/$run"
+  cat "$base.commit"
+  sqlite3 -readonly -header -column "$base.sqlite3" "
     SELECT '$run' AS policy,
       sum(CASE WHEN What='outgoing_trans_count'
                THEN Value END) AS requests,
@@ -130,6 +176,31 @@ done
 
 Sum outgoing requests across both RDMA engines. Adding incoming requests would count the same traffic twice. The Driver records time for the whole launch, including overlap between the two GPUs.
 
+### Your worksheet
+
+Copy this block to your lab notes. Record both IDs even if you plan to keep the branches. A branch can move after an experiment.
+
+```text
+Prediction: Which WGs will access remote pages?
+
+Contiguous
+  Commit:
+  CPU check:
+  Outgoing requests:
+  Driver time (µs):
+
+Interleaved
+  Commit:
+  CPU check:
+  Outgoing requests:
+  Driver time (µs):
+
+Time reduction (%) = 100 × (1 − interleaved / contiguous)
+What stayed fixed? Why did traffic change?
+```
+
+### Check your interpretation
+
 | Policy | RDMA requests | Kernel time |
 | --- | ---: | ---: |
 | Contiguous | 384 | 7.383 µs |
@@ -137,6 +208,15 @@ Sum outgoing requests across both RDMA engines. Adding incoming requests would c
 
 In this example, simulated time fell by **45%**. The policy worked because page ownership alternated at exactly the workgroup boundary. A different layout can reverse the result.
 
-**Try the opposite.** Change the assignment to `wg.IDX = 2*slot + (1-member)`. Predict the traffic, then rerun with `-metric-file-name=reversed` to keep your earlier results.
+## 6. Reproduce a run
 
-When finished, review `git diff`, commit your experiment on its branch and use `git switch -` to return to your previous branch. Switching with uncommitted edits can carry them into the next experiment.
+Keep both commits reachable in Git and archive the two databases and their `.commit` files with your notes. If the branches move, use the recorded ID to check out the exact source in another directory. For example, from **wg-interleaved**:
+
+```sh
+git worktree add --detach ../wg-replay "$(cat interleaved.commit)"
+cd ../wg-replay
+```
+
+Repeat the interleaved run from step 4 here. The new database stays in **wg-replay**. Compare it with the original before changing anything else. Use the same Go toolchain and dependencies when reproducing the run.
+
+**Optional challenge:** on a new branch, change the assignment to `wg.IDX = 2*slot + (1-member)`. Predict the traffic, commit the change and use a new result name.
