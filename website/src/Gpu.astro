@@ -1,0 +1,51 @@
+---
+const tiles = Array.from({length: 8}, (_,i)=> [i%4, Math.floor(i/4)]);
+const dots = Array.from({length: 30}, (_,i)=> i);
+---
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 460" fill="none" role="img" aria-label="Conceptual GPU with eight compute dies and stacked memory">
+  <defs>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="16" height="16">
+      <circle cx="1" cy="1" r="1" fill="#6192ab" opacity=".44"/>
+    </pattern>
+    <radialGradient id="fade"><stop offset=".45" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="field"><ellipse cx="310" cy="230" rx="320" ry="234" fill="url(#fade)"/></mask>
+    <linearGradient id="substrate" x2="1" y2="1"><stop stop-color="#11647c"/><stop offset=".55" stop-color="#0a354c"/><stop offset="1" stop-color="#11526c"/></linearGradient>
+    <linearGradient id="die" x2=".7" y2="1"><stop stop-color="#55ddee"/><stop offset="1" stop-color="#219ebc"/></linearGradient>
+    <g id="board">
+      <rect width="350" height="300" rx="12" fill="url(#substrate)" stroke="#5ed0ea" stroke-width="1.5"/>
+      <rect x="6" y="6" width="338" height="288" rx="9" stroke="#6cdcf3" opacity=".65"/>
+      {dots.map(i=><path d={`M${30+i*10} 12v6m0 264v6`} stroke="#9bdeeb" stroke-width="4" opacity=".6"/>)}
+      {[16,334].map(x=>dots.slice(0,26).map(i=><rect x={x-2} y={24+i*10} width="4" height="4" fill="#83c5d6"/>))}
+    </g>
+    <g id="tile">
+      <rect width="64" height="60" rx="3" fill="url(#die)" stroke="#b2f6ff"/>
+      {dots.slice(0,16).map(i=><rect x={4+i%4*14.4} y={4+Math.floor(i/4)*13.4} width="12.6" height="11.6" fill="#0a4965"/>)}
+      {dots.slice(0,16).map(i=><path d={`M${6+i%4*14.4} ${7+Math.floor(i/4)*13.4}h8m-8 2.5h8m-8 2.5h8`} stroke="#50bfd6" stroke-width="1.2"/>)}
+    </g>
+    <g id="memory">
+      <rect width="63" height="37" rx="3" fill="#12445c" stroke="#91d4e1"/>
+      {dots.slice(0,8).map(i=><rect x={4+i%4*14} y={4+Math.floor(i/4)*15} width="12" height="13" fill="#48889c"/>)}
+      <path d="M4 19h55" stroke="#99e4ed"/>
+    </g>
+  </defs>
+  <rect width="620" height="460" fill="url(#grid)" mask="url(#field)"/>
+  <g transform="translate(289 45) matrix(.86 .49 -.86 .49 0 0)">
+    <g stroke="#48a7c1" opacity=".48">
+      {[0,1,2,3,4,5].map(i=><path d={`M${65+i*38} 40v-50l25 -25v-42M${75+i*38} 264v70l-25 25v28M40 ${45+i*42}h-47l-20 20h-37M320 ${60+i*38}h48l20 -20h44`}/>)}
+    </g>
+    {[29,23,17].map(i=><use href="#board" x={i} y={i} opacity=".65"/>)}
+    <use href="#board"/>
+    <rect x="30" y="72" width="290" height="156" rx="6" stroke="#219ebc" fill="#062537"/>
+    {tiles.map(([x,y])=><g>
+      {[8,4,0].map(h=><use href="#memory" x={38+70*x-h} y={29+204*y-h}/>)}
+      <g transform={`translate(${38+70*x} ${81+76*y})`}>
+        {dots.slice(0,7).map(i=><path d={y?`M${6+i*8} 60v11l-4 4v8`:`M${6+i*8} 0v-12l4 -4v-6`} stroke={x===2?"#ffb703":"#57c7dc"} stroke-width="1.5"/>)}
+      </g>
+    </g>)}
+    {tiles.map(([x,y])=><g transform={`translate(${38+70*x} ${81+76*y})`}>
+      <rect width="64" height="60" fill="#072536" stroke="#5bb3c6"/>
+      <use href="#tile" x="-6" y="-6"/>
+      {x===2&&y===0&&<g stroke="#ffbf39" stroke-width="2.5"><rect x="-6" y="-6" width="64" height="60" rx="3"/><path d="M-3 25h57M25 -3v55"/></g>}
+    </g>)}
+  </g>
+</svg>

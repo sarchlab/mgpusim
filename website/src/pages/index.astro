@@ -1,0 +1,112 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource/ibm-plex-mono/400.css';
+import '../styles/home.css';
+import Gpu from '../Gpu.astro';
+const base = import.meta.env.BASE_URL;
+const repo = 'https://github.com/sarchlab/mgpusim';
+const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
+const links = [
+  ['Documentation', 'getting-started/'], ['Workloads', 'workloads/'],
+  ['Architecture', 'architecture/'], ['Calibration', 'validation/'], ['Publications', 'publications/'],
+];
+const examples = [
+  ['Kernel languages','HIP, Triton, TLX and FlyDSL','Compare compiled GPU kernels across 13 DSL operations, from reductions to attention.','GPU languages','languages'],
+  ['ROCm libraries','GEMM and deep learning','Study matrix instructions, cache traffic and scheduling in hipBLASLt, rocBLAS, MIOpen and AITER.','Library kernels','libraries'],
+  ['LLM inference','TinyStories and SmolLM2','Follow prefill and token generation through the same KV cache. Vary batch size, prompt length and precision.','Inference workloads','inference'],
+];
+const command = `git clone https://github.com/sarchlab/mgpusim.git
+cd mgpusim
+go run ./amd/samples/fir -gpu=mi300x -arch=cdna3 \\
+  -timing -verify -disable-rtm \\
+  -metric-file-name=fir`;
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MGPUSim · GPU architecture simulation</title>
+  <meta name="description" content="Study GPU architecture with compiled AMD kernels, from HIP and Triton to LLM inference. Compare simulation against real hardware." />
+  <link rel="icon" href={base+'mgpusim.png'} />
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href={base}><img src={base+'mgpusim.png'} width="47" height="24" alt="" />MGPUSim</a>
+      <button id="toggle" aria-expanded="false" aria-controls="links">Menu</button>
+      <div id="links">{links.map(([label,url])=><a href={base+url}>{label}</a>)}
+        <a class="github" href={repo}>GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero">
+      <div class="wrap split">
+        <div>
+          <div class="kicker">Open-source GPU simulator</div>
+          <h1>MGPUSim</h1>
+          <h2>Explore GPU architectures<br/>with real workloads.</h2>
+          <p>Simulate AMD kernels compiled from HIP, Triton, TLX and FlyDSL. Explore how GPU design affects LLM inference with cycle-level models built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
+          <div class="buttons"><a class="button" href={base+'getting-started/'}>Get started <span aria-hidden="true">→</span></a>
+          <a class="second" href={base+'devices/'}>Explore GPU models</a></div>
+        </div>
+        <div class="diagram"><Gpu /></div>
+      </div>
+    </section>
+    <section class="wrap section" id="software">
+      <div class="kicker">Software support</div>
+      <h2>From GPU kernels to language models</h2>
+      <div class="examples">
+        {examples.map(([tag,title,detail,link,hash],i)=>
+          <article>
+            <div class="eyeline">
+              <svg viewBox="0 0 40 36" width="40" height="36" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                {i===0 ? <path d="m12 9-9 9 9 9M28 9l9 9-9 9M24 3l-8 30"/> :
+                i===1 ? Array.from({length:9},(_,j)=><rect x={5+j%3*11} y={3+Math.floor(j/3)*11} width="8" height="8" fill={[2,4,6].includes(j)?'currentColor':'none'}/>) :
+                <><path d="M8 9 20 6 33 17 20 30 8 25 20 6M8 9l12 21M8 25l25-8L8 9"/>{[[8,9],[8,25],[20,6],[20,30],[33,17]].map(([cx,cy])=><circle cx={cx} cy={cy} r="3.5" fill="white"/>)}</>}
+              </svg>{tag}
+            </div>
+            <h3>{title}</h3><p>{detail}</p><a href={base+'workloads/#'+hash}>{link} →</a>
+          </article>)}
+      </div>
+    </section>
+    <section class="validation"><div class="wrap section">
+      <div class="kicker">Hardware validation</div>
+      <h2>How close is the model to hardware?</h2>
+      <p>MI300X · v5.7.2 · Full benchmarks · Partial snapshot, December 17, 2026 at 01:20 UTC</p>
+      <dl>{[['Paired configurations','1,108'],['Median error','9.61%'],['90th percentile error','31.1%'],['Spearman’s ρ','0.9951']].map(([label,value])=><div><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      <p>Each pair compares the sum of kernel times for one complete program configuration. The live report changes as more simulations finish.</p>
+      <div class="buttons"><a href={report}>Open calibration report ↗</a><a href={base+'validation/'}>How to read the results →</a></div>
+    </div></section>
+    <section class="wrap split section start">
+      <div><div class="kicker">Quick start</div><h2>Run your first simulation</h2>
+      <p>With Go 1.27 or later, run a filter on the MI300X model and verify the result against a CPU reference. The sample includes its kernel. No GPU required.</p>
+      <a href={base+'getting-started/'}>Inspect the timing results →</a></div>
+      <div class="terminal"><div><span>Terminal</span><button id="copy" aria-live="polite">Copy</button></div><pre><code>{command}</code></pre></div>
+    </section>
+    <section class="wrap paper"><div class="kicker">ISCA 2019</div><h2><a href="https://doi.org/10.1145/3307650.3322230">MGPUSim: Enabling Multi-GPU Performance Modeling and Optimization ↗</a></h2>
+      <a href={base+'publications/'}>Publications and citation →</a></section>
+  </main>
+  <footer><div class="wrap"><strong>MGPUSim</strong><a href="https://huscarl.studio/">HUSCARL Lab</a><a href="https://github.com/sarchlab/akita">Project Akita</a><a href={repo+'/blob/main/LICENSE'}>MIT License</a><a href={repo}>GitHub ↗</a></div></footer>
+  <script>
+    const toggle = document.querySelector('#toggle')!;
+    toggle.addEventListener('click', () => toggle.setAttribute('aria-expanded',String(toggle.getAttribute('aria-expanded') !== 'true')));
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+        toggle.setAttribute('aria-expanded','false');
+        (toggle as HTMLElement).focus();
+      }
+    });
+    const copy = document.querySelector('#copy')!;
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(document.querySelector('pre code')!.textContent || '');
+        copy.textContent = 'Copied';
+      } catch { copy.textContent = 'Select text to copy'; }
+      setTimeout(() => copy.textContent = 'Copy', 2500);
+    });
+  </script>
+</body>
+</html>
