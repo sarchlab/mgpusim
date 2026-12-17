@@ -2,17 +2,23 @@
 import '@fontsource-variable/roboto';
 
 const routes = [
-  ['Kernel launch', 'The benchmark queues a launch through the runtime. On a simulated tick, the driver takes the command and sends it to GPU 1 for dispatch.'],
-  ['Host copy', 'For a large upload, the GPU data mover reads host memory over PCIe and writes local device memory. The driver sends a descriptor.'],
+  ['Kernel launch', 'The runtime queues the benchmark’s launch. The driver picks it up on a simulated tick and sends it to GPU 1.'],
+  ['Host copy', 'For a large upload, the driver sends a descriptor. The GPU data mover reads host memory over PCIe and writes device memory.'],
   ['Translation', 'A GPU translation miss can trigger a local page walk. If the GPU needs a host mapping, it can consult the IOMMU over PCIe.'],
   ['Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data.'],
 ];
+const symbols = {
+  code: 'M6 5 1 10l5 5m8-10 5 5-5 5M12 2 8 18',
+  layers: 'M1 6 10 2l9 4-9 4zM1 10l9 4 9-4M1 14l9 4 9-4',
+  chip: 'M4 4h12v12H4zM8 8h4v4H8zM7 1v3m6-3v3M7 16v3m6-3v3M1 7h3m-3 6h3m12-6h3m-3 6h3',
+  gpu: 'M1 3h18v12H1zM5 15v2h9v-2M5 7h2v4H5zm4 0h2v4H9zm4 0h2v4h-2z',
+};
 const host = [
   ['Benchmark', '../workloads/', '0', 210, 16],
   ['Runtime', '#follow-a-dispatch', '0', 210, 88],
-  ['Host memory', '#host-copies', '1', 20, 219],
+  ['Host memory', '#host-copies', '1', 30, 219],
   ['Driver', '#follow-a-dispatch', '0', 210, 219],
-  ['IOMMU', '#translation', '2', 400, 219],
+  ['IOMMU', '#translation', '2', 390, 219],
 ] as const;
 const units = [
   ['Compute', '#follow-a-dispatch', '03'], ['MMU', '#translation', '2'],
@@ -31,45 +37,51 @@ const units = [
         </marker>
       )}
     </defs>
-    <path class="divider" d="M12 72H273 M287 72H548 M12 144H273 M287 144H548"/>
-    <text class="heading" x="20" y="42">User code</text>
-    <text class="heading" x="20" y="114">MGPUSim code</text>
-    <text class="mode" x="540" y="114">Untimed</text>
-    <text class="heading" x="20" y="169">Timing model</text>
-    <rect class="case" x="9" y="182" width="542" height="89" rx="3"/>
-    <text class="subsystem" x="20" y="206">Host CPU subsystem</text>
+    <path class="divider" d="M18 72H272 M288 72H542 M18 144H272 M288 144H542"/>
+    {['User code', 'MGPUSim code', 'Timing model'].map((label,i) =>
+      <g transform={`translate(18 ${[36,108,169][i]})`}>
+        <text class="index" y="5">0{i+1}</text>
+        <text class="heading" x="26" y="5">{label}</text>
+      </g>
+    )}
+    <rect class="case" x="18" y="184" width="524" height="87" rx="7"/>
+    <path class="icon" transform="translate(31 194) scale(.85)" d={symbols.chip}/>
+    <text class="subsystem" x="55" y="208">Host CPU subsystem</text>
     <g class="links">
       <path data-route="0" d="M280 57V87"/>
       <path class="queue" data-route="0" d="M280 129V218"/>
       <path data-route="0" d="M280 260V283"/>
-      <path data-route="1" d="M90 260V283"/>
-      <path data-route="2" d="M470 283V260"/>
-      <path data-route="012" d="M280 316C280 338 134 323 134 346"/>
-      <path d="M280 316C280 338 426 323 426 346"/>
+      <path data-route="1" d="M100 260C100 288 158 300 191 300"/>
+      <path data-route="2" d="M369 300C402 300 460 288 460 260"/>
+      <path data-route="012" d="M252 316C228 334 134 314 134 346"/>
+      <path d="M308 316C332 334 426 314 426 346"/>
       <path class="peer" d="M251 443H309"/>
     </g>
     <g class="links detail">
-      <path data-route="2" d="M134 346C134 323 280 338 280 316"/>
+      <path data-route="2" d="M134 346C134 314 228 334 252 316"/>
       <path data-route="3" d="M251 432Q280 419 309 432"/>
       <path class="data" data-route="3" d="M309 454Q280 467 251 454"/>
     </g>
     <text class="queue-label" x="291" y="169">Command queue</text>
-    {host.map(([label, href, route, x, y]) =>
-      <a href={href} class:list={{actor:route==='0', target:route==='2'}} data-route={route} transform={`translate(${x} ${y})`}>
-        <rect width="140" height="40" rx="3"/>
-        <text x="70" y="25">{label}</text>
+    {host.map(([label, href, route, x, y],i) =>
+      <a href={href} class:list={{target:route==='2'}} data-route={route} transform={`translate(${x} ${y})`}>
+        <rect width="140" height="40" rx="5"/>
+        {i<2 && <path class="icon" transform="translate(9 11) scale(.9)" d={i===0?symbols.code:symbols.layers}/>}
+        <text x={i<2?82:70} y="25">{label}</text>
       </a>
     )}
-    <a href="#interconnect" data-route="012" transform="translate(20 284)">
-      <rect width="520" height="32" rx="3"/>
-      <text x="260" y="21">PCIe</text>
+    <a href="#interconnect" data-route="012" class="bus" transform="translate(192 284)">
+      <rect width="176" height="32" rx="6"/>
+      <text x="88" y="21">PCIe</text>
     </a>
     {[0,1].map(gpu=>
       <g transform={`translate(${gpu?310:18} 347)`}>
-        <rect class="case" width="232" height="128" rx="3"/>
+        <rect class="case" width="232" height="128" rx="7"/>
         <a class="device" href="../devices/">
           <rect width="232" height="40" rx="3"/>
-          <text x="116" y="26">GPU {gpu+1} ↗</text>
+          <path class="icon" transform="translate(13 12) scale(.85)" d={symbols.gpu}/>
+          <text x="37" y="26">GPU {gpu+1}</text>
+          <path class="icon" d="M208 25l9-9m-8 0h8v8"/>
         </a>
         {units.map(([label,href,route],i)=>
           <a href={href} class:list={{actor:i===0, target:gpu ? i===2 : i===0 || i===2}} data-route={gpu ? i>=2?'3':'' : route}
@@ -104,50 +116,51 @@ const units = [
   }
 </script>
 <style>
-  .system { margin:1.4rem 0; border:1px solid #ccd6dc; border-radius:6px; background:white; color:#023047; overflow:hidden; container-type:inline-size; font-family:'Roboto Variable',sans-serif }
-  .choices { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; padding:7px; background:#f3f6f7 }
-  button { font:inherit; font-size:15px; cursor:pointer; border:none; background:transparent; color:#023047; font-weight:600; border-radius:4px; padding:9px 2px }
+  .system { margin:1.4rem 0; border:1px solid #d7e3e8; border-radius:12px; background:white; color:#023047; overflow:hidden; container-type:inline-size; font-family:'Roboto Variable',sans-serif }
+  .choices { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; padding:6px; background:#f2f6f8; border-bottom:1px solid #d7e3e8 }
+  button { font:inherit; font-size:15px; cursor:pointer; border:none; background:transparent; color:#023047; font-weight:600; border-radius:7px; padding:10px 2px }
   button:hover { background:#8ecae666 }
   button[aria-pressed=true] { background:#023047; color:white }
   button:focus-visible { outline:2px solid #219ebc }
   svg { width:100%; display:block }
   text { fill:#023047; font-size:14px; font-weight:550; text-anchor:middle }
-  .divider { fill:none; stroke:#a8b3b9; stroke-width:1.2 }
-  .subsystem { font-size:16px; font-weight:750; text-anchor:start }
-  .heading { font-size:17px; font-weight:750; text-anchor:start }
-  .mode { font-size:13px; text-anchor:end }
+  .divider { fill:none; stroke:#d7e3e8; stroke-width:1 }
+  .subsystem,.device text { font-size:15px; font-weight:700; text-anchor:start }
+  .index,.heading { text-anchor:start; font-size:14px; font-weight:650 }
+  .index { fill:#00748a; font-variant-numeric:tabular-nums }
+  .icon { fill:none; stroke:#00748a; stroke-linejoin:round; stroke-linecap:round; stroke-width:1.7 }
   .links { fill:none; stroke:#a8b3b9; stroke-width:1.3 }
   .queue, .links .on { stroke:#023047; stroke-width:1.8; marker-end:url(#command) }
   .links .data.on, [data-view="1"] .links .on { stroke:#fb8500; stroke-width:2.8; marker-end:url(#payload) }
   .detail path:not(.on), [data-view="3"] .peer,
   [data-view="2"] [data-route="012"]:is(path) { display:none }
   .queue-label { text-anchor:start }
-  a rect { fill:white; stroke:#219ebc; stroke-width:1.2 }
-  .actor rect { fill:#023047; stroke:#023047 }
-  .actor text { fill:white }
-  .case { fill:#8ecae62e; stroke:#219ebc }
+  a rect { fill:white; stroke:#a4c4d1; stroke-width:1 }
+  .case { fill:#eff7fa; stroke:#bad8e3 }
   .device rect { fill:transparent; stroke:none }
-  .device text { font-size:16px; font-weight:750 }
-  a.on rect { fill:#8ecae6; stroke:#023047; stroke-width:1.6 }
-  a.target.on rect { fill:#ffb703 }
-  [data-view="3"] a.actor.target.on rect { fill:#8ecae6 }
-  a.on text { fill:#023047; font-weight:700 }
-  .fabric text { font-size:12px }
+  a.on rect { fill:#023047; stroke:#023047 }
+  a.on text { fill:white; font-weight:600 }
+  a.on .icon { stroke:#8ecae6 }
+  a.target.on rect { fill:#ffb703; stroke:#ffb703 }
+  a.target.on text { fill:#023047; font-weight:700 }
+  [data-view="3"] a.actor.target.on rect { fill:#023047; stroke:#023047 }
+  [data-view="3"] a.actor.target.on text { fill:white }
+  .fabric text, .queue-label { font-size:12px; fill:#476673 }
+  .fabric.on text { fill:#023047 }
   a:is(:hover,:focus-visible) text { text-decoration:underline }
   a:is(:hover,:focus-visible) rect { stroke:#023047; stroke-width:2 }
-  figcaption { padding:0 20px 14px }
+  figcaption { padding:0 20px 14px; display:grid }
   .legend { display:flex; justify-content:center; gap:22px; font-size:14px; font-weight:500; padding-bottom:12px }
   .legend span { display:flex; align-items:center }
   .legend span::before { content:''; width:32px; height:10px; margin-right:6px; background:#023047; clip-path:polygon(0 42%,70% 42%,70% 0,100% 50%,70% 100%,70% 58%,0 58%) }
   .legend span+span::before { background:#fb8500; clip-path:polygon(0 34%,70% 34%,70% 0,100% 50%,70% 100%,70% 66%,0 66%) }
-  figcaption { display:grid }
   figcaption p { grid-area:2 / 1; border-top:1px solid #ccd6dc; padding-top:12px; margin:0; font-size:16px; line-height:1.45; color:#023047 }
   figcaption p[hidden] { display:block; visibility:hidden }
   @container (max-width:520px) {
     .choices { grid-template-columns:1fr 1fr }
     text { font-size:19px; transform:translateY(1px) }
-    .heading { font-size:21px }
-    .mode { font-size:17px }
+    .index,.heading { font-size:18px }
+    .queue-label { font-size:17px }
     .device text,.subsystem { font-size:20px }
     .fabric text { font-size:16px }
     figcaption { padding:0 10px 12px }
