@@ -3,7 +3,7 @@ title: Monitor and replay a simulation
 description: Inspect a running model with AkitaRTM and analyze its saved trace in Daisen.
 ---
 
-Use **AkitaRTM** to inspect intermediate state while the simulation runs. Use **Daisen** to revisit a time interval after execution. The same run can support both.
+With **AkitaRTM**, check intermediate results early in a long run so you can catch problems before spending days on a simulation. In **Daisen**, follow a stalled request across simulated hardware components to see what blocked it and when it resumed.
 
 ## Live monitoring with AkitaRTM
 
