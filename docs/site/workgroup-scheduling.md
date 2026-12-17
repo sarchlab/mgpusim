@@ -1,14 +1,14 @@
 ---
-title: Schedule workgroups across GPUs
+title: Your first architecture experiment
 description: Reduce remote memory requests by changing how a Unified GPU assigns Vector Add workgroups.
 ---
 
-Can you reduce cross-GPU traffic without changing the kernel or moving data?
+**Schedule workgroups across two GPUs.** Can you reduce cross-GPU traffic without changing the kernel or moving data?
 Try assigning even workgroups to one GPU and odd workgroups to the other.
 
 ## Run the experiment
 
-From the MGPUSim repository root, with the [quick start prerequisites](../getting-started/) and Python 3, run:
+From the MGPUSim repository root, with the [installation prerequisites](../installation/) including Python 3, run:
 
 ```sh
 python3 docs/site/examples/workgroups.py

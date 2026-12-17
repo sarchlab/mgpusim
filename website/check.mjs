@@ -20,7 +20,14 @@ for (const file of pages) {
     }
   }
 }
-assert.ok(html('index.html').includes('/mgpusim/getting-started/'));
+for (const [page, next] of [
+  ['index.html', 'installation'], ['index.html', 'results'],
+  ['installation/index.html', 'getting-started'],
+  ['getting-started/index.html', 'results'],
+  ['results/index.html', 'workgroup-scheduling'],
+]) {
+  assert.ok(html(page).includes('/mgpusim/' + next + '/'), page + ' missing ' + next);
+}
 assert.ok(html('calibration/index.html').includes('sarchlab-calibration-report.netlify.app'));
 assert.ok(html('404.html').includes('/mgpusim/calibration/run/'));
 assert.ok(existsSync('dist/pagefind/pagefind.js'));

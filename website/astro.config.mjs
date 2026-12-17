@@ -12,8 +12,12 @@ export default defineConfig({
     social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/sarchlab/mgpusim' }],
     customCss: ['./src/styles/docs.css'],
     sidebar: [
-      { label: 'Start here', items: ['getting-started', 'workloads', 'devices'] },
-      { label: 'Research', items: ['architecture', 'instinct', 'experiments', 'workgroup-scheduling', 'observability', 'validation', 'publications'] },
+      { label: 'Getting Started', items: [
+        'installation', 'getting-started', 'results',
+        { slug: 'workgroup-scheduling', label: 'Your first architecture experiment' },
+      ] },
+      { label: 'Workloads and devices', items: ['workloads', 'devices'] },
+      { label: 'Research', items: ['architecture', 'instinct', 'experiments', 'observability', 'validation', 'publications'] },
     ],
   })],
 });

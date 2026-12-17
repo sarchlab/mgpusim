@@ -8,7 +8,7 @@ const base = import.meta.env.BASE_URL;
 const repo = 'https://github.com/sarchlab/mgpusim';
 const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
 const links = [
-  ['Documentation', 'getting-started/'], ['Workloads', 'workloads/'],
+  ['Documentation', 'installation/'], ['Workloads', 'workloads/'],
   ['Architecture', 'architecture/'], ['Tools', 'observability/'], ['Calibration', 'validation/'], ['Publications', 'publications/'],
 ];
 const examples = [
@@ -51,7 +51,7 @@ go run ./amd/samples/fir \\
           <h1>MGPUSim</h1>
           <h2>Explore GPU architectures<br/>with real workloads.</h2>
           <p>From compiled HIP and DSL kernels to LLM inference.<br/>Cycle-level AMD GPU models built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
-          <div class="buttons"><a class="button" href={base+'getting-started/'}>Get started <span aria-hidden="true">→</span></a>
+          <div class="buttons"><a class="button" href={base+'installation/'}>Get started <span aria-hidden="true">→</span></a>
           <a class="second" href={base+'devices/'}>Explore GPU models</a></div>
         </div>
         <div class="diagram"><Gpu /></div>
@@ -100,7 +100,7 @@ go run ./amd/samples/fir \\
     <section class="wrap split section start">
       <div><div class="kicker">Quick start</div><h2>Simulate an FIR filter</h2>
       <p>Go 1.27+ · No GPU required<br/>MI300X model · CPU verification</p>
-      <a href={base+'getting-started/'}>Inspect the timing results →</a></div>
+      <a href={base+'results/'}>Inspect the timing results →</a></div>
       <div class="terminal"><div><span>Terminal</span><button id="copy" aria-live="polite">Copy</button></div><pre><code>{command}</code></pre></div>
     </section>
     <section class="papers"><div class="wrap section">
