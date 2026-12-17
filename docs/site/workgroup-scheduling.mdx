@@ -1,0 +1,142 @@
+---
+title: Your first architecture experiment
+description: Change the workgroup mapping in Go and measure remote requests and kernel time on two simulated MI300X GPUs.
+---
+
+import WorkgroupMap from '../../website/src/WorkgroupMap.astro';
+
+**Can a scheduler reduce traffic between GPUs without moving any data?**
+Run Vector Add on two MI300X models presented as [one logical GPU](../architecture/#interconnect).
+You will change which GPU executes each workgroup and check that both versions produce the same output.
+
+## 1. Predict the traffic
+
+Each workgroup (WG) reads two input pages and writes one output page. All three pages for a given WG live on the same GPU. Even IDs use pages on GPU 1 and odd IDs use pages on GPU 2.
+
+Select **WG 1**, then switch between the two policies. Watch which row changes.
+
+<WorkgroupMap />
+
+The figure counts workgroups that need remote memory. The simulator counts individual RDMA requests. One remote workgroup can generate many requests.
+
+## 2. Prepare both runs
+
+Start in a clean checkout after [installation](../installation/). The next edits change shared Go code, so use a separate branch and run only this example until you switch back.
+
+```sh
+git switch -c experiment/workgroup-placement
+```
+
+### Match one workgroup to one page
+
+Open `amd/samples/sample/setup.go`. In `buildTimingPlatform`, insert these lines **after** the builder chain ending in `WithMI300XProfilerPass(r.MI300XProfilerPass)`:
+
+```go
+pages := timingconfig.DefaultPageTableSpec()
+pages.Log2PageSize = 12
+b = b.WithPageTable(pages)
+```
+
+This selects 4 KiB pages instead of the MI300X model's default 2 MiB. A page holds 1,024 four-byte floats.
+
+Open `amd/benchmarks/amdappsdk/vectoradd/vectoradd.go`. In `exec`, replace the comment about 64 threads and the line `wgSizeX := uint16(64)` with:
+
+```go
+wgSizeX := uint16(1024)
+```
+
+In the same function, replace the literal `[3]uint16{64, 1, 1},` in the call to `EnqueueLaunchKernel` with this argument, including the comma:
+
+```go
+[3]uint16{wgSizeX, wgSizeY, wgSizeZ},
+```
+
+Both the kernel arguments and the launch packet now use the same workgroup size. With 8,192 elements, each array spans eight pages. The allocator alternates pages between GPUs, so all three arrays start on the same GPU.
+
+### Give each GPU four workgroups
+
+Open `amd/driver/driver.go` and find `func (m *executionMW) launch`. The default partition rounds work up in units of GPU capacity. With only eight workgroups, GPU 1 gets all eight.
+
+1. Delete the block starting at `totalCU := 0` through the closing brace of the loop that adds up the CU counts. Keep `first := uint64(0)`.
+2. Inside `if len(cmd.GPUs) > 1`, replace the entire `end := min(...)` line with:
+
+```go
+end := totalWG * uint64(i+1) / uint64(len(cmd.GPUs))
+```
+
+The first GPU now receives slots 0–3, the second 4–7. Keep this split in both runs. This is a controlled baseline, not the stock scheduler.
+
+## 3. Run the contiguous baseline
+
+```sh
+go run ./amd/samples/vectoradd -gpu=mi300x -arch=cdna3 \
+  -timing -verify -unified-gpus=1,2 -width=1024 -height=8 \
+  -magic-memory-copy -report-rdma-transaction-count \
+  -metric-file-name=contiguous
+```
+
+Check for **`Passed!`** before continuing. Keep `contiguous.sqlite3`. The magic copy option excludes host copy timing. Leave unified memory migration off so the pages stay put.
+
+## 4. Change the mapping in Go
+
+Open `amd/kernels/gridbuilder.go`. In `NextWG`, insert this block **immediately before** `b.spawnWorkItems(wg)`, after the loop that selects a slot.
+
+```go
+if b.selection.MultiMemberUnifiedGPU {
+    first := int(b.selection.First)
+    if x != 8 || y != 1 || b.packet.GridSizeZ != 1 ||
+        (first != 0 && first != 4) || b.selection.End != b.selection.First+4 {
+        panic("expected two partitions of four workgroups")
+    }
+    slot := wg.IDX - first
+    member := first / 4
+    wg.IDX = 2*slot + member
+}
+```
+
+**The policy is the last assignment.** Each GPU keeps four slots. Only the workgroup IDs assigned to them change.
+
+| GPU | First slot | Member | New IDs |
+| --- | ---: | ---: | --- |
+| 1 | 0 | 0 | 0, 2, 4, 6 |
+| 2 | 4 | 1 | 1, 3, 5, 7 |
+
+For example, GPU 2 starts at slot 4. Its local slot is zero, so it runs WG 1 next to WG 1's pages. Leave the grid cursor unchanged. The guard limits this teaching example to the expected grid and partition sizes.
+
+Run again with a new output name. Go rebuilds the changed code.
+
+```sh
+go run ./amd/samples/vectoradd -gpu=mi300x -arch=cdna3 \
+  -timing -verify -unified-gpus=1,2 -width=1024 -height=8 \
+  -magic-memory-copy -report-rdma-transaction-count \
+  -metric-file-name=interleaved
+```
+
+## 5. Compare results
+
+Check that the second run also printed **`Passed!`**. In your [SQLite viewer](../results/), open each database and inspect `mgpusim_metrics`. Or run:
+
+```sh
+for run in contiguous interleaved; do
+  sqlite3 -readonly -header -column "$run.sqlite3" "
+    SELECT '$run' AS policy,
+      sum(CASE WHEN What='outgoing_trans_count'
+               THEN Value END) AS requests,
+      round(max(CASE WHEN What='kernel_time' AND Location='Driver'
+                     THEN Value END) * 1e6, 3) AS time_us
+    FROM mgpusim_metrics;"
+done
+```
+
+Sum outgoing requests across both RDMA engines. Adding incoming requests would count the same traffic twice. The Driver records time for the whole launch, including overlap between the two GPUs.
+
+| Policy | RDMA requests | Kernel time |
+| --- | ---: | ---: |
+| Contiguous | 384 | 7.383 µs |
+| Interleaved | 0 | 4.034 µs |
+
+In this example, simulated time fell by **45%**. The policy worked because page ownership alternated at exactly the workgroup boundary. A different layout can reverse the result.
+
+**Try the opposite.** Change the assignment to `wg.IDX = 2*slot + (1-member)`. Predict the traffic, then rerun with `-metric-file-name=reversed` to keep your earlier results.
+
+When finished, review `git diff`, commit your experiment on its branch and use `git switch -` to return to your previous branch. Switching with uncommitted edits can carry them into the next experiment.

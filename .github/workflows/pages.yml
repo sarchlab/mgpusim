@@ -26,7 +26,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: python3 docs/site/examples/workgroups.py
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node website/test-workgroups.mjs
 
   build:
     runs-on: ubuntu-latest
