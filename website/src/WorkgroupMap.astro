@@ -19,7 +19,7 @@ const groups = Array.from({length:8}, (_,i)=>i);
     ))}
   </div>
   <div class="key"><span>Execution GPU</span><span>Page owner</span></div>
-  <figcaption aria-live="polite">WG 1 runs on GPU 1. Its two input pages and output page are on GPU 2, so both reads and the write use RDMA.</figcaption>
+  <figcaption aria-live="polite">WG 1 handles indices 1024–2047 on GPU 1. Page 1 of each array is on GPU 2. Both reads and the write use RDMA.</figcaption>
 </figure>
 <script>
   const plot = document.querySelector('.workgroups')!;
@@ -42,9 +42,11 @@ const groups = Array.from({length:8}, (_,i)=>i);
       button.querySelector('.run')!.textContent = 'GPU ' + gpu;
       button.querySelector('.path')!.textContent = local ? 'Local' : 'RDMA';
       if (selected === id) {
-        plot.querySelector('figcaption')!.textContent = local
-          ? `WG ${id} runs on GPU ${gpu}, which owns all three pages. Both reads and the write stay local.`
-          : `WG ${id} runs on GPU ${gpu}. It reads both inputs from GPU ${owner} and writes the result back to GPU ${owner} over RDMA.`;
+        const start = id * 1024;
+        const access = local ? 'stay local' : 'use RDMA';
+        plot.querySelector('figcaption')!.textContent =
+          `WG ${id} handles indices ${start}–${start + 1023} on GPU ${gpu}. ` +
+          `Page ${id} of each array is on GPU ${owner}. Both reads and the write ${access}.`;
       }
     });
     plot.querySelector('strong')!.textContent = `${remote} of 8 WGs use RDMA`;

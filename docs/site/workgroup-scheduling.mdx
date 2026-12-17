@@ -5,21 +5,41 @@ description: Change the workgroup mapping in Go and measure remote requests and 
 
 import WorkgroupMap from '../../website/src/WorkgroupMap.astro';
 
-**Can a scheduler reduce traffic between GPUs without moving any data?**
-Run Vector Add on two MI300X models presented as [one logical GPU](../architecture/#interconnect).
-Use this worksheet to compare two scheduling policies. Keep each version in its own Git worktree, commit before running and save the commit ID with the result. Both worktrees share one repository and its history.
+**Why would a kernel that reads consecutive elements need another GPU?** In this experiment, you will change where workgroups run while keeping the kernel and the data in place.
 
-## 1. Predict the traffic
+## 1. Read the Vector Add kernel
 
-Each workgroup (WG) reads two input pages and writes one output page. All three pages for a given WG live on the same GPU. Even IDs use pages on GPU 1 and odd IDs use pages on GPU 2.
+The [Go benchmark](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/amdappsdk/vectoradd/vectoradd.go) allocates three arrays on two MI300X models presented as [one logical GPU](../architecture/#interconnect). It launches the [Vector Add kernel](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/amdappsdk/vectoradd/native/vectoradd.cpp#L46-L60) as a one-dimensional grid. Each thread handles one index. In this grid the kernel reduces to:
 
-Before switching policies, predict which IDs need remote memory. Select **WG 1** and compare its execution GPU with its page owner.
+```cpp
+int i = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
+if (i < width * height) {
+    a[i] = b[i] + c[i];
+}
+```
+
+The kernel sees consecutive **virtual addresses**. The [allocator](https://github.com/sarchlab/mgpusim/blob/main/amd/runtime/internal/device.go) decides which physical GPU owns each page. The scheduler independently decides which GPU runs each workgroup (WG).
+
+### Follow indices 1,023 and 1,024
+
+In the setup below, 1,024 threads × 4 bytes per float = **one 4 KiB page per array per workgroup**. Each array spans eight pages. The allocator alternates between GPUs, so all three arrays start on GPU 1.
+
+- The last thread of WG 0 handles **index 1,023**. It reads the last float of page 0 in both inputs and writes the last float of page 0 in the output. All three pages are on GPU 1.
+- The first thread of WG 1 handles **index 1,024**. Its three addresses fall on page 1 of their respective arrays, all on GPU 2.
+
+The contiguous baseline assigns WGs 0–3 to GPU 1. So even though the two indices are adjacent, WG 0 accesses local memory and WG 1 reads and writes over RDMA. The data stayed in place.
+
+### Predict the traffic
+
+Select **WG 1** and switch to **Interleaved**. Which GPU changes, the one running the code or the one holding the pages?
 
 <WorkgroupMap />
 
-The figure counts workgroups that need remote memory. The simulator counts individual RDMA requests. One remote workgroup can generate many requests.
+The diagram counts workgroups with remote accesses. The simulator counts individual RDMA requests. One remote workgroup can generate many requests.
 
 ## 2. Create the baseline worktree
+
+Keep each policy in its own Git worktree and save each commit ID with its measurements. Both worktrees share one repository.
 
 From the repository root after [installation](../installation/), create a working directory next to your checkout. Start from a commit that contains the code you want to test. Uncommitted changes in your original directory stay there.
 
@@ -40,7 +60,7 @@ pages.Log2PageSize = 12
 b = b.WithPageTable(pages)
 ```
 
-This selects 4 KiB pages instead of the MI300X model's default 2 MiB. A page holds 1,024 four-byte floats.
+This selects 4 KiB pages instead of the MI300X model's default 2 MiB.
 
 Open `amd/benchmarks/amdappsdk/vectoradd/vectoradd.go`. In `exec`, replace the comment about 64 threads and the line `wgSizeX := uint16(64)` with:
 
@@ -54,7 +74,7 @@ In the same function, replace the literal `[3]uint16{64, 1, 1},` in the call to 
 [3]uint16{wgSizeX, wgSizeY, wgSizeZ},
 ```
 
-Both the kernel arguments and the launch packet now use the same workgroup size. With 8,192 elements, each array spans eight pages. The allocator alternates pages between GPUs, so all three arrays start on the same GPU.
+Both the kernel arguments and the launch packet now use the same workgroup size. With 8,192 elements, this creates the eight workgroups shown above.
 
 ### Give each GPU four workgroups
 
