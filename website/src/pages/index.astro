@@ -17,7 +17,8 @@ const examples = [
 ];
 const command = `git clone https://github.com/sarchlab/mgpusim.git
 cd mgpusim
-go run ./amd/samples/fir -gpu=mi300x -arch=cdna3 \\
+go run ./amd/samples/fir \\
+  -gpu=mi300x -arch=cdna3 \\
   -timing -verify -disable-rtm \\
   -metric-file-name=fir`;
 ---
