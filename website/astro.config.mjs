@@ -8,13 +8,12 @@ export default defineConfig({
   integrations: [starlight({
     title: 'MGPUSim',
     disable404Route: true,
-    logo: { src: './public/mgpusim.png', alt: '' },
     favicon: '/mgpusim.png',
     social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/sarchlab/mgpusim' }],
     customCss: ['./src/styles/docs.css'],
     sidebar: [
       { label: 'Start here', items: ['getting-started', 'workloads', 'devices'] },
-      { label: 'Research', items: ['architecture', 'experiments', 'validation', 'publications'] },
+      { label: 'Research', items: ['architecture', 'experiments', 'observability', 'validation', 'publications'] },
     ],
   })],
 });

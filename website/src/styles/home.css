@@ -1,5 +1,6 @@
+@import './brand.css';
 * { box-sizing: border-box }
-:root { --ink:#052e42; --blue:#07697e; --night:#032639; --mono:'IBM Plex Mono',monospace; --line:#d8e6ec }
+:root { --ink:#023047; --blue:#07697e; --night:#023047; --mono:'IBM Plex Mono',monospace; --line:#d8e6ec }
 body { margin:0; color:var(--ink); font:16px/1.6 'Inter Variable',sans-serif; letter-spacing:-.012em }
 a { color:var(--blue); font-weight:620; text-decoration:none }
 a:hover { text-decoration:underline; text-underline-offset:4px }
@@ -20,7 +21,7 @@ nav a { color:var(--ink); font-weight:540 }
 .split { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:4% }
 .hero .wrap { padding:clamp(62px,6vw,104px) 0 }
 .kicker,.eyeline { font:400 13px/1.45 var(--mono); letter-spacing:.09em; text-transform:uppercase; color:var(--blue) }
-.kicker::before { content:""; display:inline-block; width:23px; height:3px; margin:0 11px 4px 0; background:#fb9700 }
+.kicker::before { content:""; display:inline-block; width:23px; height:3px; margin:0 11px 4px 0; background:#fb8500 }
 .hero .kicker,.hero p a { color:#85dbeb }
 h1,h2,h3,p,dl,dd,pre { margin:0 }
 h1 { font-size:clamp(62px,7vw,100px); line-height:1.1; letter-spacing:-.072em; margin:16px 0 17px; font-weight:740 }
@@ -29,7 +30,7 @@ h2 { font-size:clamp(30px,3vw,43px); line-height:1.16; letter-spacing:-.045em; f
 p { color:#455e6c; margin-top:16px; max-width:68ch }
 .hero p { color:#c0d6e0; font-size:17px; max-width:49ch; margin-top:20px }
 .buttons { gap:28px; flex-wrap:wrap; margin-top:30px; font-size:15px }
-.button { background:#ffbc28; color:var(--night); padding:12px 22px; border-radius:7px; font-weight:680 }
+.button { background:#ffb703; color:var(--night); padding:12px 22px; border-radius:7px; font-weight:680 }
 .button span { margin-left:13px }
 .button:hover { background:#ffd16a }
 .second { color:white; padding-bottom:2px; border-bottom:1px solid #6b9aac }
@@ -55,14 +56,28 @@ dd { font-size:clamp(31px,4vw,52px); letter-spacing:-.05em; line-height:1.25; fo
 .terminal button { padding:2px 12px }
 pre { padding:22px; overflow:auto; color:#a6e7f3; font:inherit }
 pre code { font:inherit }
-.paper { padding:54px 0; border-top:1px solid var(--line) }
-.paper h2 { max-width:45ch; font-size:clamp(24px,2vw,32px); margin-bottom:16px }
-.paper h2 a { color:var(--ink) }
+.tools { border-top:1px solid var(--line) }
+.tools .split { grid-template-columns: .9fr 1.1fr; margin-top:38px; gap:7% }
+.tools h3 { margin:0 0 8px; font-size:26px }
+.tools p { margin:0 0 12px }
+.tools h3:not(:first-child) { margin-top:30px }
+.papers { background:#f4f8fa }
+.papers ul { padding:0; margin:38px 0 30px; list-style:none }
+.papers li { display:grid; grid-template-columns: minmax(140px,18%) 1fr; padding:28px 0; border-top:1px solid #cbdfe7 }
+.papers li:last-child { border-bottom:1px solid #cbdfe7 }
+.papers li span { color:var(--blue); font:15px/1.9 var(--mono) }
+.papers li a { display:block; max-width:65ch; color:var(--ink); font-size:clamp(19px,1.6vw,24px); line-height:1.32; letter-spacing:-.025em }
+.papers li p { margin-top:9px; font-size:15px; max-width:none }
+@media(max-width:900px) {
+  .tools .split,.papers li { grid-template-columns:1fr }
+  .tools .split { gap:32px }
+  .papers li { gap:8px }
+}
 footer { background:var(--night); color:white; font-size:14px }
 footer div { padding:28px 0; flex-wrap:wrap; gap:16px 26px }
 footer a { color:#c0d6e0 }
 footer strong { margin-right:auto }
-@media(max-width:970px) {
+@media(max-width:1060px) {
   nav { min-height:66px; flex-wrap:wrap }
   #toggle { display:block }
   #links { width:100%; flex-direction:column; align-items:flex-start; padding:12px 0 24px }

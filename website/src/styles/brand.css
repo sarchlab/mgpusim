@@ -1,0 +1,9 @@
+/* Use the original transparent silhouette at both header sizes. */
+.brand::before, .site-title::before {
+  content: '';
+  width: 2.1em;
+  aspect-ratio: 1792 / 892;
+  background: #219EBC;
+  mask: url('/mgpusim.png') center / contain no-repeat;
+}
+[data-theme='dark'] .site-title::before { background: #8ECAE6 }

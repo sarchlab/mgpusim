@@ -3,12 +3,13 @@ import '@fontsource-variable/inter';
 import '@fontsource/ibm-plex-mono/400.css';
 import '../styles/home.css';
 import Gpu from '../Gpu.astro';
+import Trace from "../Trace.astro";
 const base = import.meta.env.BASE_URL;
 const repo = 'https://github.com/sarchlab/mgpusim';
 const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
 const links = [
   ['Documentation', 'getting-started/'], ['Workloads', 'workloads/'],
-  ['Architecture', 'architecture/'], ['Calibration', 'validation/'], ['Publications', 'publications/'],
+  ['Architecture', 'architecture/'], ['Tools', 'observability/'], ['Calibration', 'validation/'], ['Publications', 'publications/'],
 ];
 const examples = [
   ['Kernel languages','HIP, Triton, TLX and FlyDSL','Compare compiled GPU kernels across 13 DSL operations, from reductions to attention.','GPU languages','languages'],
@@ -35,7 +36,7 @@ go run ./amd/samples/fir \\
   <a class="skip" href="#main">Skip to content</a>
   <header>
     <nav class="wrap" aria-label="Main">
-      <a class="brand" href={base}><img src={base+'mgpusim.png'} width="47" height="24" alt="" />MGPUSim</a>
+      <a class="brand" href={base}>MGPUSim</a>
       <button id="toggle" aria-expanded="false" aria-controls="links">Menu</button>
       <div id="links">{links.map(([label,url])=><a href={base+url}>{label}</a>)}
         <a class="github" href={repo}>GitHub <span aria-hidden="true">↗</span></a>
@@ -73,6 +74,21 @@ go run ./amd/samples/fir \\
           </article>)}
       </div>
     </section>
+    <section class="wrap section tools" id="tools">
+      <div class="kicker">Simulation tools</div>
+      <h2>Watch a run live. Replay it in detail.</h2>
+      <div class="split">
+        <div>
+          <h3>AkitaRTM</h3>
+          <p>Check progress and inspect intermediate state while the simulator runs. Pause to see which buffers are full, then resume to see how requests move.</p>
+          <a href={base+'observability/#live-monitoring-with-akitartm'}>Monitor a simulation →</a>
+          <h3>Daisen</h3>
+          <p>Open the saved trace, zoom into a kernel and follow its wavefronts. Compare bursts of vector memory activity with accesses to local data share.</p>
+          <a href={base+'observability/#trace-replay-with-daisen'}>Record and replay a trace →</a>
+        </div>
+        <Trace />
+      </div>
+    </section>
     <section class="validation"><div class="wrap section">
       <div class="kicker">Hardware validation</div>
       <h2>How close is the model to hardware?</h2>
@@ -87,8 +103,20 @@ go run ./amd/samples/fir \\
       <a href={base+'getting-started/'}>Inspect the timing results →</a></div>
       <div class="terminal"><div><span>Terminal</span><button id="copy" aria-live="polite">Copy</button></div><pre><code>{command}</code></pre></div>
     </section>
-    <section class="wrap paper"><div class="kicker">ISCA 2019</div><h2><a href="https://doi.org/10.1145/3307650.3322230">MGPUSim: Enabling Multi-GPU Performance Modeling and Optimization ↗</a></h2>
-      <a href={base+'publications/'}>Publications and citation →</a></section>
+    <section class="papers"><div class="wrap section">
+      <div class="kicker">Publications</div>
+      <h2>Research behind the simulator</h2>
+      <ul>
+        {[
+          ['MICRO 2024', 'Looking into the Black Box: Monitoring Computer Architecture Simulations in Real-Time with AkitaRTM', 'Ali Mosallaei, Katherine Isaacs and Yifan Sun', '10.1109/MICRO61859.2024.00063'],
+          ['EuroVis 2021', 'Daisen: A Framework for Visualizing Detailed GPU Execution', 'Yifan Sun, Yixuan Zhang, Ali Mosallaei, Michael D. Shah, Cody Dunne and David Kaeli', '10.1111/cgf.14303'],
+          ['ISCA 2019', 'MGPUSim: Enabling Multi-GPU Performance Modeling and Optimization', 'Yifan Sun et al.', '10.1145/3307650.3322230']
+        ].map(([venue,title,authors,doi])=>
+          <li><span>{venue}</span><div><a href={'https://doi.org/'+doi}>{title} ↗</a><p>{authors}</p></div></li>
+        )}
+      </ul>
+      <a href={base+'publications/'}>More research and citation details →</a>
+    </div></section>
   </main>
   <footer><div class="wrap"><strong>MGPUSim</strong><a href="https://huscarl.studio/">HUSCARL Lab</a><a href="https://github.com/sarchlab/akita">Project Akita</a><a href={repo+'/blob/main/LICENSE'}>MIT License</a><a href={repo}>GitHub ↗</a></div></footer>
   <script>

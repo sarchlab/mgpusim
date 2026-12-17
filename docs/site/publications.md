@@ -9,6 +9,13 @@ Yifan Sun et al. [MGPUSim: Enabling Multi-GPU Performance Modeling and Optimizat
 
 [Copy the BibTeX entry from the repository](https://github.com/sarchlab/mgpusim#citation)
 
+## Simulation tools
+
+- [Looking into the Black Box: Monitoring Computer Architecture Simulations in Real-Time with AkitaRTM](https://doi.org/10.1109/MICRO61859.2024.00063) · MICRO 2024
+- [Daisen: A Framework for Visualizing Detailed GPU Execution](https://doi.org/10.1111/cgf.14303) · EuroVis 2021
+
+[Try live monitoring and trace replay](../observability/)
+
 ## Selected research
 
 ### Address translation

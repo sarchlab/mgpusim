@@ -31,3 +31,7 @@ The driver measures kernel busy time across GPUs. Each command processor measure
 Repeat with `-length=8192` and `-metric-file-name=fir8192`. Compare the same command processor row across the two databases. For a faster check of the output alone, omit `-timing`.
 
 [See how the sample works](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/fir/fir.go)
+
+## See activity during and after a run
+
+The quick start disables the live monitor. [Enable AkitaRTM or record a trace for Daisen](../observability/) to inspect component state and compare events on a timeline.
