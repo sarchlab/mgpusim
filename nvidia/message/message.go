@@ -27,16 +27,21 @@ type SMToDeviceMsg struct {
 	SMID              string
 }
 
-// SMToSMSPMsg dispatches warps to an SM sub-partition.
+// SMToSMSPMsg dispatches warps to an SM sub-partition, or, with
+// ReleaseBarrier, tells it that every warp of Block has reached the barrier.
 type SMToSMSPMsg struct {
-	WarpList []trace.WarpRef
+	WarpList       []trace.WarpRef
+	ReleaseBarrier bool
+	Block          trace.BlockRef
 }
 
-// SMSPToSMMsg reports that an SM sub-partition has finished a warp.
+// SMSPToSMMsg reports that an SM sub-partition has finished a warp, or, with
+// BarrierArrive, that the warp has reached a BAR.SYNC.
 type SMSPToSMMsg struct {
-	WarpFinished bool
-	Warp         trace.WarpRef
-	SMSPID       string
+	WarpFinished  bool
+	BarrierArrive bool
+	Warp          trace.WarpRef
+	SMSPID        string
 }
 
 // Protocol registers the values carried by each controller boundary.

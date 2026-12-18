@@ -53,6 +53,7 @@ func (c *Config) Build() (*simulation.Simulation, *gpuruntime.Runtime, func() er
 	a := assembly{Config: *c}
 	a.initSimulation()
 	if c.Timing {
+		c.warnDeprecatedTarget()
 		a.buildTimingPlatform()
 	} else {
 		a.buildEmuPlatform()
