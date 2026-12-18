@@ -1,0 +1,98 @@
+---
+title: Device configuration
+description: Find the setting that controls your experiment and compare two configurations of one GPU.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**Which GPU should change?** Edit a device preset to change one GPU’s defaults. Edit the [shared CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go) to change how both GPUs are assembled.
+
+## Find the setting
+
+The [platform builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/builder.go) uses `cdnaFactory()` to select a constructor.
+
+- `-gpu=mi300x` calls [`mi300x.MakeBuilder()`](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go).
+- `-gpu=mi355x` calls [`mi355x.MakeBuilder()`](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go).
+
+<GuideDiagram title="Which part of the experiment changes?" left="Start here" right="Check before you run"
+  paths={[
+  "CLI → Benchmark → Grid size",
+  "-gpu → Device preset → CDNA builder",
+  "Platform → Page table spec → Address translation",
+  "Device preset → XCD → L2 slices"
+]}
+  items={[
+  ['Workload', '-length', 'The FIR sample sets the number of input samples on the benchmark.', 'A longer input changes both the memory footprint and the number of workgroups.'],
+  ['Device', '-gpu', 'The preset sets the CU count and memory range for both the runtime and the GPU.', 'Use gfx942 for MI300X and gfx950 for MI355X. Changing devices can change the generated instructions.'],
+  ['Page size', 'WithPageTable', 'The platform builder applies one page size to the allocator, translators, TLBs and walkers.', 'The size is a power of two. A log₂ value of 12 selects 4 KiB pages.'],
+  ['L2 capacity', 'WithL2CacheSize', 'Set the L2 capacity per compute die.', 'Eight dies at 4 MiB each give 32 MiB in total. A single die still sees its own 4 MiB.'],
+]} />
+
+## Change L2 latency on MI355X only
+
+Both presets start at **88 L2 cycles** per bank access. Run the [FIR filter](../../getting-started/amd/) from the repository root to record a baseline.
+
+```sh wrap
+go run ./amd/samples/fir \
+  -gpu=mi355x -timing -verify \
+  -metric-file-name=fir-88
+```
+
+For the control, use `-gpu=mi300x` and save the result as `mi300x-before`.
+
+In [`mi355x/builder.go`](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go), change one field in `MakeBuilder()`.
+
+```diff
+- L2BankLatency: 88,
++ L2BankLatency: 96,
+```
+
+Repeat the MI355X run with `-metric-file-name=fir-96`. Go rebuilds FIR automatically. Check for `Passed!`, then inspect the L2 slices in the new database.
+
+```sh wrap
+sqlite3 -readonly fir-96.sqlite3 <<'SQL'
+SELECT json_extract(Spec, '$.bank_latency'), count(*)
+FROM [akita$component_spec]
+WHERE Type = 'writeback.Spec'
+GROUP BY 1;
+SQL
+```
+
+The result `96|128` means all 128 slices use 96 L2 cycles. Repeat the MI300X control as `mi300x-after`. Its slices should still report `88|128`.
+
+Compare your [simulated kernel times](../../experiments/results/#read-the-timing-results) with these FIR results using [`71230fce`](https://github.com/sarchlab/mgpusim/commit/71230fcead64128555ad2b31360124eafd40a231) as the baseline.
+
+| GPU | L2 cycles | FIR before | FIR after |
+| --- | ---: | ---: | ---: |
+| MI355X | 88 → 96 | 4.355 µs | 4.401 µs |
+| MI300X | 88 → 88 | 5.007 µs | 5.007 µs |
+
+The MI355X bank latency rose by 9.1%, while FIR took only 1.1% longer. A kernel can overlap memory accesses with other work.
+
+## Compare two L2 policies
+
+The directory issue window controls how many entries are visible when the cache selects work. An entry at the front can be blocked while a later one could proceed. A window of one enforces first-in, first-out order.
+
+From the repository root, build FIR once. Run the platform default (`0`) and FIFO (`1`) with the same MI300X kernel.
+
+```sh wrap
+go build ./amd/samples/fir
+for window in 0 1; do
+  ./fir -timing -verify -gpu=mi300x -length=65536 \
+    -mi300x-l2-dir-issue-window="$window" -metric-file-name="fir-window-$window"
+  sqlite3 -readonly -header -column "fir-window-$window.sqlite3" "
+    SELECT $window AS setting, round(Value * 1e6, 3) AS time_us
+    FROM mgpusim_metrics
+    WHERE What = 'kernel_time' AND Location = 'GPU[1].CommandProcessor';"
+done
+```
+
+Check that both runs pass verification. If timing is unchanged, look for a blocked directory entry with other requests behind it in a [trace](../../experiments/daisen/). A lightly loaded cache may never exercise the difference.
+
+### Follow the setting into Go
+
+1. The [sample flags](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/sample/flag.go) parse the window. [Platform setup](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/sample/setup.go) passes it to `WithMI300XL2DirIssueWindow`.
+2. The platform calls `WithL2DirIssueWindow` on the selected builder.
+3. In [`cdna/builder.go`](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go), `buildL2Caches` sets `DirIssueWindow` on every slice. The default window is 31 entries.
+
+For a platform-wide change, see how the [workgroup tutorial](../../experiments/workgroup-scheduling/) uses `WithPageTable` to select 4 KiB pages.

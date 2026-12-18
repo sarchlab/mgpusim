@@ -1,0 +1,58 @@
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+
+const base = 'https://sarchlab.github.io/mgpusim/';
+const html = path => readFileSync(join('dist', path), 'utf8');
+const pages = readdirSync('dist', { recursive: true }).filter(p => p.endsWith('.html'));
+for (const file of pages) {
+  const page = html(file);
+  for (const [, ref] of page.matchAll(/(?:href|src)="([^"]+)"/g)) {
+    const url = new URL(ref, new URL(file, base));
+    if (url.origin === 'https://github.com') {
+      const source = url.pathname.match(/^\/sarchlab\/mgpusim\/(?:blob|tree)\/main\/(.+)$/);
+      if (source) {
+        assert.ok(existsSync(join('..', decodeURIComponent(source[1]))), file + ' missing source: ' + ref);
+      }
+    }
+    if (url.origin !== new URL(base).origin) continue;
+    assert.ok(url.href.startsWith(base), file + ' outside project base: ' + ref);
+    const local = decodeURIComponent(url.pathname.slice('/mgpusim/'.length));
+    const target = local.endsWith('/') || !local ? local + 'index.html' : local;
+    assert.ok(existsSync(join('dist', target)), file + ' missing resource: ' + ref);
+    if (url.hash && target.endsWith('.html')) {
+      const fragment = decodeURIComponent(url.hash.slice(1));
+      assert.ok(html(target).includes('id="' + fragment + '"'), file + ' missing anchor: ' + ref);
+    }
+  }
+}
+// All guides must appear in the generated navigation. Redirect pages do not count.
+const nav = html('getting-started/installation/index.html');
+for (const file of readdirSync('../docs/site', { recursive: true })) {
+  if (!/\.mdx?$/.test(file)) continue;
+  const slug = file.replace(/\.mdx?$/, '');
+  assert.ok(nav.includes('href="/mgpusim/' + slug + '/"'), 'Missing navigation entry for ' + slug);
+  assert.ok(html(slug + '/index.html').includes('data-pagefind-body'), 'Missing searchable article ' + slug);
+}
+for (const slug of [
+  'getting-started/installation',
+  'getting-started/amd', 'getting-started/nvidia', 'architecture',
+  'amd/overview', 'nvidia/overview', 'experiments/results',
+  'experiments/workgroup-scheduling', 'validation/methodology',
+]) {
+  assert.ok(html('index.html').includes('href="/mgpusim/' + slug + '/"'), 'Homepage missing ' + slug);
+}
+for (const [legacy, target] of [
+  ['getting-started', 'getting-started/installation'],
+  ['getting-started/introduction', 'getting-started/installation'],
+  ['installation', 'getting-started/installation'],
+  ['workgroup-scheduling', 'experiments/workgroup-scheduling'],
+  ['runtime-and-driver', 'amd/runtime'],
+  ['validation', 'validation/methodology'],
+]) {
+  assert.ok(html(legacy + '/index.html').includes('/mgpusim/' + target + '/'), 'Missing redirect for ' + legacy);
+}
+assert.ok(html('calibration/index.html').includes('sarchlab-calibration-report.netlify.app'));
+assert.ok(html('404.html').includes('/mgpusim/calibration/run/'));
+assert.ok(existsSync('dist/pagefind/pagefind.js'));
+console.log('Checked project paths and anchors in ' + pages.length + ' HTML files.');

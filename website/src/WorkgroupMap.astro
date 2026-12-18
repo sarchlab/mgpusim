@@ -1,0 +1,90 @@
+---
+import '@fontsource-variable/roboto';
+const groups = Array.from({length:8}, (_,i)=>i);
+---
+<figure class="workgroups not-content" aria-label="Compare scheduling policies">
+  <div class="policies" role="group" aria-label="Scheduling policy">
+    <button type="button" aria-pressed="true">Contiguous</button>
+    <button type="button" aria-pressed="false">Interleaved</button>
+  </div>
+  <div class="summary"><strong>4 of 8 WGs use RDMA</strong><span>4 WGs per GPU</span></div>
+  <div class="diagram">
+    {groups.map(id => (
+      <button class="group" type="button" aria-pressed={id===1} data-remote={(id%2 !== Math.floor(id/4)).toString()}>
+        <b>WG {id}</b>
+        <span class="run">GPU {1+Math.floor(id/4)}</span>
+        <span class="path">{id%2 !== Math.floor(id/4) ? 'RDMA' : 'Local'}</span>
+        <span class="page">GPU {1+id%2}</span>
+      </button>
+    ))}
+  </div>
+  <div class="key"><span>Execution GPU</span><span>Page owner</span></div>
+  <figcaption aria-live="polite">WG 1 handles indices 1024–2047 on GPU 1. Page 1 of each array is on GPU 2. Both reads and the write use RDMA.</figcaption>
+</figure>
+<script>
+  const plot = document.querySelector('.workgroups')!;
+  const policies = plot.querySelectorAll('.policies button');
+  const groups = plot.querySelectorAll<HTMLButtonElement>('.group');
+  let selected = 1;
+  let interleaved = false;
+
+  function update() {
+    let remote = 0;
+    policies.forEach((button,i) => button.setAttribute('aria-pressed', String(i === Number(interleaved))));
+    groups.forEach((button,id) => {
+      const owner = 1 + id % 2;
+      const gpu = interleaved ? owner : 1 + Math.floor(id / 4);
+      const local = gpu === owner;
+      if (!local) remote++;
+      button.dataset.remote = String(!local);
+      button.setAttribute('aria-pressed', String(selected === id));
+      button.setAttribute('aria-label', `WG ${id}, runs on GPU ${gpu}, pages on GPU ${owner}, ${local ? 'local' : 'remote'}`);
+      button.querySelector('.run')!.textContent = 'GPU ' + gpu;
+      button.querySelector('.path')!.textContent = local ? 'Local' : 'RDMA';
+      if (selected === id) {
+        const start = id * 1024;
+        const access = local ? 'stay local' : 'use RDMA';
+        plot.querySelector('figcaption')!.textContent =
+          `WG ${id} handles indices ${start}–${start + 1023} on GPU ${gpu}. ` +
+          `Page ${id} of each array is on GPU ${owner}. Both reads and the write ${access}.`;
+      }
+    });
+    plot.querySelector('strong')!.textContent = `${remote} of 8 WGs use RDMA`;
+  }
+  groups.forEach((button,id) => button.addEventListener('click', () => { selected = id; update(); }));
+  policies.forEach((button,i) => button.addEventListener('click', () => { interleaved = i === 1; update(); }));
+  update();
+</script>
+<style>
+  .workgroups { background:white; color:#023047; border:1px solid #d7e3e8; border-radius:12px; overflow:hidden; margin:1.5rem 0; container-type:inline-size; font:16px/1.4 'Roboto Variable',sans-serif }
+  button { font:inherit; cursor:pointer; color:inherit; border:0; background:none; border-radius:6px }
+  button:focus-visible { outline:2px solid #00748a; outline-offset:1px }
+  .policies { display:flex; gap:6px; padding:6px; background:#f2f6f8 }
+  .policies button { flex:1; padding:10px 2px; font-weight:650 }
+  button:hover { background:#eff7fa }
+  .policies button[aria-pressed=true],.run { background:#023047; color:white }
+  .summary,.key { display:flex; align-items:center; padding:16px; justify-content:space-between }
+  .summary span,.key { color:#476673; font-size:14px }
+  .diagram { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; padding:0 10px }
+  .group { display:grid; padding:7px 4px; font-size:14px; gap:0; border:2px solid transparent }
+  .group[aria-pressed=true] { border-color:#219ebc; background:#eff7fa }
+  .group b { margin-bottom:8px }
+  .run,.page { font-weight:600; border-radius:4px; padding:6px 0 }
+  .page { border:1px solid #219ebc; background:white }
+  .path { font-size:12px; display:grid; justify-items:center; color:#476673; line-height:1.8 }
+  .path::before,.path::after { content:''; height:14px; width:3px; background:#a4c4d1 }
+  [data-remote=true] .path { font-weight:750; color:#994000 }
+  [data-remote=true] .path::before,[data-remote=true] .path::after { background:#fb8500 }
+  .key { justify-content:center; gap:22px }
+  .key span::before { content:''; display:inline-block; margin-right:6px; width:13px; height:10px; border-radius:2px; background:#023047; border:1px solid #023047; vertical-align:middle }
+  .key span+span::before { background:white; border-color:#219ebc }
+  figcaption { padding:14px 16px; border-top:1px solid #d7e3e8 }
+  @container (max-width:570px) {
+    .diagram { grid-template-columns:repeat(4,1fr); gap:4px; padding:0 5px }
+    .summary { padding:12px 8px; font-size:14px }
+    .summary span,.key { font-size:12px }
+    .path::before,.path::after { height:7px }
+    .group { font-size:13px }
+    figcaption { font-size:15px }
+  }
+</style>

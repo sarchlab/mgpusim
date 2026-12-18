@@ -1,0 +1,107 @@
+---
+import '@fontsource-variable/roboto';
+const models = [
+  { name: 'MI300X', arch: 'CDNA 3', arrays: 19 },
+  { name: 'MI355X', arch: 'CDNA 4', arrays: 16 },
+];
+---
+<figure class="placement not-content" aria-label="Workgroup placement on a single GPU">
+  <div class="controls" role="group" aria-label="GPU model">
+    {models.map(({name,arch,arrays}, i) =>
+      <button type="button" aria-pressed={i===0} data-arrays={arrays}>{name} <span>{arch}</span></button>)}
+  </div>
+  <div class="body">
+    <label>Workgroup <output for="wg">0</output>
+      <input id="wg" type="range" min="0" max="15" value="0" step="1"/>
+    </label>
+    <div class="dispatch"><b>Command processor</b><span>16 workgroups</span></div>
+    <div class="dies">
+      {Array.from({length:8},(_,i)=>
+        <div class:list={['die',{active:i===0}]}>
+          <b>XCD {i}</b>
+          <span class="cu">38 CUs</span>
+          <span class="cache">4 MiB L2</span>
+        </div>)}
+    </div>
+    <a href="#shared-memory-path" class="mall">Shared MALL · 256 MiB</a>
+    <div class="stacks">
+      {Array.from({length:4},(_,i)=>
+        <div class="iod">
+          <b>I/O die {i}</b>
+          <span>HBM</span><span>HBM</span>
+        </div>)}
+    </div>
+  </div>
+  <figcaption aria-live="polite">
+    <strong>Workgroup 0 → XCD 0</strong>
+    <span>19 shader arrays × 2 CUs × 8 XCDs = 304 CUs</span>
+  </figcaption>
+</figure>
+<script>
+  const figure = document.querySelector('.placement')!;
+  const buttons = figure.querySelectorAll('button');
+  const input = figure.querySelector('input')!;
+  function updatePlacement() {
+    const arrays = Number(figure.querySelector('button[aria-pressed="true"]')!.getAttribute('data-arrays'));
+    const id = input.valueAsNumber;
+    const dies = figure.querySelectorAll('.die');
+    const selected = id % dies.length;
+    figure.querySelector('output')!.value = String(id);
+    dies.forEach((die,i) => {
+      die.classList.toggle('active', i === selected);
+      die.querySelector('.cu')!.textContent = `${arrays*2} CUs`;
+    });
+    figure.querySelector('figcaption strong')!.textContent = `Workgroup ${id} → XCD ${selected}`;
+    figure.querySelector('figcaption span')!.textContent = `${arrays} shader arrays × 2 CUs × ${dies.length} XCDs = ${arrays*2*dies.length} CUs`;
+  }
+  buttons.forEach(button => button.addEventListener('click', () => {
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+    updatePlacement();
+  }));
+  input.addEventListener('input',updatePlacement);
+  updatePlacement();
+</script>
+<style>
+  .placement { margin:1.4rem 0; border:1px solid #d7e3e8; border-radius:12px; background:white; color:#023047; overflow:hidden; container-type:inline-size; font:16px/1.35 'Roboto Variable', sans-serif }
+  .controls { display:flex; gap:4px; padding:6px; background:#f2f6f8 }
+  button { flex:1; font:inherit; font-weight:650; color:inherit; background:none; border:none; border-radius:7px; padding:10px 0; cursor:pointer }
+  button span { font-size:14px; font-weight:400; margin-left:6px }
+  button:hover { background:#8ecae655 }
+  button[aria-pressed=true], .active { color:white; background:#023047 }
+  .body { padding:0 16px 16px; text-align:center }
+  label,.dispatch,figcaption { display:flex; align-items:center; gap:10px }
+  label { padding:14px 0; font-weight:600 }
+  output { font-variant-numeric:tabular-nums; min-width:2em; background:#e4f3fa; border-radius:4px }
+  input { min-width:0; flex:1; accent-color:#00748a; cursor:pointer }
+  .dispatch,.mall { background:#eff7fa; border:1px solid #8ecae6; border-radius:6px; padding:9px 12px }
+  .dispatch,figcaption { justify-content:space-between }
+  .dispatch span,figcaption span { color:#476673; font-size:14px }
+  .dies,.stacks { display:grid; gap:6px; grid-template-columns:repeat(8,1fr) }
+  .dies { margin:16px 0 }
+  .die,.iod { position:relative; border:1px solid #a4c4d1; border-radius:6px; padding:8px 0; font-size:14px }
+  .die::before,.die::after,.iod::before { content:''; position:absolute; left:calc(50% - 1.5px); bottom:100%; height:17px; width:3px; background:#c3cfd5 }
+  .die::after { top:100% }
+  .active::before { background:#ffb703 }
+  .active::after { background:#fb8500 }
+  .die span { display:block; margin-top:5px }
+  .die .cache { border-top:1px solid #a4c4d1; padding-top:6px; font-size:13px }
+  .mall { display:block; color:#023047; font-weight:650; text-decoration:none }
+  .mall:hover { text-decoration:underline }
+  .stacks { margin-top:16px; grid-template-columns:repeat(4,1fr) }
+  .iod { display:grid; grid-template-columns:1fr 1fr; gap:5px; padding:7px }
+  .iod b { grid-column:span 2 }
+  .iod span { background:#e4f3fa; padding:4px 0; border-radius:3px; font-size:13px }
+  figcaption { padding:14px 16px; border-top:1px solid #d7e3e8; flex-wrap:wrap }
+  @container (max-width:600px) {
+    .body { padding:0 9px 12px }
+    .dies { grid-template-columns:repeat(4,1fr); margin:10px 0 }
+    .die::before,.die::after { display:none }
+    .active { box-shadow:inset 0 3px #ffb703 }
+    .dispatch { padding:8px; font-size:14px }
+    .dispatch span { font-size:12px }
+    .iod { padding:6px 2px; gap:3px; font-size:12px }
+    .iod span { font-size:11px }
+    button span { display:block; margin:0 }
+    figcaption { gap:4px }
+  }
+</style>

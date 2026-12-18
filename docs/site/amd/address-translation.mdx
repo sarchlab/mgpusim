@@ -1,0 +1,48 @@
+---
+title: Address translation
+description: Separate translation requests, TLB misses and page walks in an MI300X vector load.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**How can one page need two translation requests?** The vector address translator groups requests within 4 KiB regions. The default MI300X system page is much larger, 2 MiB. Two lines can cross a grouping boundary and still use the same page table entry.
+
+## Try two addresses
+
+The first line starts at virtual address `0x0000`. Choose the second line below. These are illustrative offsets from a 2 MiB aligned base. Assume the same process and batch, with four banks and 128-byte lines.
+
+<GuideDiagram title="Second line offset" left="Bank selection" right="Vector L1 TLB requests"
+  paths={[
+  "Lines 0 and 1 → 1 round → 1 lookup",
+  "Lines 0 and 4 → 2 rounds → 2 lookups",
+  "Lines 0 and 33 → 1 round → 2 lookups",
+  "Lines 0 and 16,385 → 1 round → 2 lookups"
+]}
+  items={[
+  ['128 B', 'Banks 0 and 1.', 'Both lines enter one round in the first 4 KiB region.', 'One request. Both lines use its translation with different offsets.'],
+  ['512 B', 'Banks 0 and 0.', 'The lines use the same bank, so they enter different rounds.', 'Two requests for the same page. Sharing ends at the round boundary.'],
+  ['4 KiB + 128 B', 'Banks 0 and 1.', 'One round covers two 4 KiB regions.', 'Two requests for the same 2 MiB page. They may hit or join a pending translation.'],
+  ['2 MiB + 128 B', 'Banks 0 and 1.', 'The second line starts in the next system page.', 'Two requests for different pages. Either translation could already be cached.'],
+]} />
+
+The [translator](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/vectorat/comp.go) assigns each line to a bank using its virtual line number modulo four. It takes one line per bank per round. Sharing requires the same round, process and region. A translation returns the system page mapping, so each line keeps its own offset.
+
+## Follow a miss
+
+1. The [vector L1 TLB](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/vectortlb/pipeline.go) checks for a cached translation or a pending miss for that page. A second request can join the pending miss.
+2. A new miss goes to the L2 TLB. With detailed translation enabled, a miss there can trigger a GPU page table walk. If the GPU lacks the mapping, its MMU can ask the host IOMMU.
+3. The translator combines the physical page base with the offset and forwards each [cache access](../memory-hierarchy/). The page may belong to [another GPU](../multi-gpu/).
+
+## Measure and change
+
+```sh
+go run ./amd/samples/fir -timing -report-tlb-hit-rate -metric-file-name=fir-tlb
+sqlite3 -readonly -header -column fir-tlb.sqlite3 "
+  SELECT Location, What, Value FROM mgpusim_metrics
+  WHERE Location LIKE '%L1VTLB%' AND Value > 0
+  ORDER BY Location, What;"
+```
+
+At one L1 vector TLB, `hit + miss + mshr-hit` gives `l1v_tlb_transactions`. The total already includes all three outcomes. To study page walks, inspect lower levels too.
+
+In the [shared CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go), `WithVectorTLB` gives each vector L1 TLB 32 entries and 24 slots for outstanding misses. A cyclic sweep from 32 to 33 distinct pages tests residency. Varying the number of independent waves at fixed footprint tests concurrency. Neither count directly measures the physical hardware’s capacity.
