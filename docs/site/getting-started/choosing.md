@@ -3,8 +3,6 @@ title: Choose a simulation model
 description: Decide which input you need and which parts of execution can change during a simulation.
 ---
 
-**Will your design change what the program does?** A faster cache might only change when a load completes. A different synchronization policy might also change which branch a thread takes. The distinction matters when you choose an input.
-
 ## Execute a binary on AMD
 
 A Go host allocates memory, prepares inputs and launches a compiled GPU kernel. The simulator computes register values and addresses as it executes. Change the input to a data-dependent kernel and it can follow a different path.
@@ -22,16 +20,14 @@ Replay estimates timing. To check numerical results, verify the original applica
 | Model | Command option | Scope |
 | --- | --- | --- |
 | AMD MI300X | `-gpu=mi300x` | Default AMD model, CDNA3 (gfx942) |
-| AMD MI355X | `-gpu=mi355x` | CDNA4 (gfx950), selected workloads |
+| AMD MI355X | `-gpu=mi355x` | CDNA4 (gfx950) |
 | NVIDIA H100 PCIe | `-device H100` | Default NVIDIA model, Hopper |
 | NVIDIA A100 | `-device A100` | Experimental, uncalibrated |
 | AMD R9 Nano | `-gpu=r9nano` | Deprecated, GCN3 (gfx803) |
 
-AMD samples infer the instruction set from the GPU. Use an explicit `-arch` override only if you intend to mix targets. A device flag cannot recompile a kernel or turn a recorded trace into one from a different GPU.
+AMD samples select the instruction set from the GPU. Use `-arch` only to override it. For NVIDIA, use a trace recorded on the GPU you want to study.
 
-## MI355X
-
-The [Instinct models](../../amd/instinct/) share a builder. MI355X changes the compute unit count, local data share and HBM configuration. Some timing assumptions still come from MI300X. Check the [validation scope](../../validation/amd/) before comparing results.
+[Compare the Instinct GPUs](../../amd/instinct/) · [Configure an NVIDIA GPU](../../nvidia/configuration/)
 
 ## Other platforms
 

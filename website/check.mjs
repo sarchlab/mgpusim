@@ -21,7 +21,7 @@ for (const file of pages) {
   }
 }
 // All guides must appear in the generated navigation. Redirect pages do not count.
-const nav = html('getting-started/introduction/index.html');
+const nav = html('getting-started/installation/index.html');
 for (const file of readdirSync('../docs/site', { recursive: true })) {
   if (!/\.mdx?$/.test(file)) continue;
   const slug = file.replace(/\.mdx?$/, '');
@@ -29,7 +29,7 @@ for (const file of readdirSync('../docs/site', { recursive: true })) {
   assert.ok(html(slug + '/index.html').includes('data-pagefind-body'), 'Missing searchable article ' + slug);
 }
 for (const slug of [
-  'getting-started/introduction', 'getting-started/installation',
+  'getting-started/installation',
   'getting-started/amd', 'getting-started/nvidia', 'architecture',
   'amd/overview', 'nvidia/overview', 'experiments/results',
   'experiments/workgroup-scheduling', 'validation/methodology',
@@ -37,6 +37,8 @@ for (const slug of [
   assert.ok(html('index.html').includes('href="/mgpusim/' + slug + '/"'), 'Homepage missing ' + slug);
 }
 for (const [legacy, target] of [
+  ['getting-started', 'getting-started/installation'],
+  ['getting-started/introduction', 'getting-started/installation'],
   ['installation', 'getting-started/installation'],
   ['workgroup-scheduling', 'experiments/workgroup-scheduling'],
   ['runtime-and-driver', 'amd/runtime'],

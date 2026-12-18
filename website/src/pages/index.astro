@@ -9,7 +9,7 @@ const base = import.meta.env.BASE_URL;
 const repo = 'https://github.com/sarchlab/mgpusim';
 const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
 const links = [
-  ['Docs', 'getting-started/introduction/'], ['Workloads', 'workloads/overview/'],
+  ['Docs', 'getting-started/installation/'], ['Workloads', 'workloads/overview/'],
   ['Architecture', 'architecture/'], ['Experiments', 'experiments/design/'],
   ['Validation', 'validation/methodology/'], ['Publications', 'publications/'],
 ];
@@ -56,7 +56,7 @@ const commands = [
           <h1>MGPUSim</h1>
           <h2>Explore GPU architectures<br/>with real workloads.</h2>
           <p>Cycle-level models for AMD and NVIDIA.<br/>Written in Go and built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
-          <div class="buttons"><a class="button" href="#quickstart">Get started <span aria-hidden="true">→</span></a>
+          <div class="buttons"><a class="button" href={base+'getting-started/installation/'}>Get started <span aria-hidden="true">→</span></a>
           <a class="second" href={base+'architecture/'}>Explore the architecture</a></div>
         </div>
         <div class="diagram"><Gpu /></div>
@@ -131,9 +131,9 @@ const commands = [
         </article>
         <article>
           <div class="eyeline">AMD · MI355X</div>
-          <h3>Preliminary timing</h3>
-          <p>Hardware measurements cover selected Tier 1 and 2 workloads. Some timing parameters come from MI300X.</p>
-          <a href={base+'validation/amd/#mi355x-coverage'}>Check reference coverage →</a>
+          <h3>Hardware timings</h3>
+          <p>Compare simulated kernel times with measurements from microbenchmarks and applications.</p>
+          <a href={base+'validation/amd/#mi355x-coverage'}>Explore the timing data →</a>
         </article>
         <article>
           <div class="eyeline">NVIDIA · H100 PCIe</div>

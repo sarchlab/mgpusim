@@ -59,8 +59,4 @@ pages.Log2PageSize = 12
 b = b.WithPageTable(pages)
 ```
 
-Keep the returned builder. These methods return updated values. Record the commit, flags, kernel target and database for each run.
-
-## Limits of a preset
-
-MI355X shares builder code with MI300X and inherits some timing parameters. Check the [model notes](https://github.com/sarchlab/mgpusim/blob/main/docs/mi355x.md) before interpreting a cross-device difference. For a one-parameter study, hold the GPU and kernel fixed and compare against the [calibration report](../../validation/amd/) separately.
+Keep the returned builder. These methods return updated values. For a one-parameter study, keep the GPU and kernel fixed. Record the commit, flags and results database for each run.

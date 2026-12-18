@@ -16,7 +16,7 @@ A timing match alone cannot identify the mechanism that produced it. For example
 
 ## Where can a prediction fail?
 
-**AMD.** MI355X inherits timing parameters from MI300X. Check the [device assumptions](../amd/#mi355x-coverage) when studying a change to the scheduler, caches or launch path. A successful run of one kernel only exercises the instructions used by that binary and input.
+**AMD.** Different inputs can exercise different instructions in the same binary. Test inputs that cover the code paths you want to study and compare their [hardware timings](../amd/).
 
 **NVIDIA.** Replay fixes the instruction stream and addresses. If a new policy could change branches or dynamic work assignments, the [original trace](../../nvidia/overview/) may no longer represent that execution. Instruction caches and contention among global atomics are outside the current model. Check [tensor and TMA approximations](../nvidia/#check-a-new-trace) for inference kernels.
 

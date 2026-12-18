@@ -23,6 +23,6 @@ For the main MI300X v1.2 reference, the hardware ran with a 1,680 MHz core clock
 
 ## MI355X coverage
 
-The [MI355X reference](https://github.com/sarchlab/mgpusim/tree/main/gpu_perf_scripts/calibration/mi355x) covers 1,017 Tier 1 and 2,039 Tier 2 configurations. These are measurements from hardware. They do not count completed simulations. Compare against raw median dispatch durations first. Hardware clocks varied, while the model uses a fixed 1,875 MHz. The clock-normalized estimate helps diagnose sensitivity.
+The [MI355X hardware measurements](https://github.com/sarchlab/mgpusim/tree/main/gpu_perf_scripts/calibration/mi355x) cover 1,017 microbenchmark configurations and 2,039 application configurations.
 
-Timing remains preliminary. The [MI355X model notes](https://github.com/sarchlab/mgpusim/blob/main/docs/mi355x.md) list inherited MI300X assumptions, including scheduling, cache timing and launch costs. Check those assumptions before interpreting a cross-device speedup.
+Compare each simulated kernel time with the median measured duration for the same configuration. To see how clock speed affects the comparison, use the timings normalized to the model’s 1,875 MHz clock.

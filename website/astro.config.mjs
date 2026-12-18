@@ -8,10 +8,13 @@ function section(label, dir, pages, collapsed = true) {
   };
 }
 
+const base = '/mgpusim';
+
 export default defineConfig({
   site: 'https://sarchlab.github.io',
-  base: '/mgpusim',
+  base,
   trailingSlash: 'always',
+  redirects: { '/getting-started/introduction/': base + '/getting-started/installation/' },
   integrations: [starlight({
     title: 'MGPUSim',
     disable404Route: true,
@@ -20,7 +23,7 @@ export default defineConfig({
     customCss: ['./src/styles/docs.css'],
     sidebar: [
       section('Getting started', 'getting-started', [
-        ['introduction', 'Introduction'], ['installation', 'Installation'],
+        ['installation', 'Install and run'],
         ['choosing', 'Choose a model'], ['amd', 'Run an AMD kernel'],
         ['nvidia', 'Replay an NVIDIA trace'],
       ], false),
