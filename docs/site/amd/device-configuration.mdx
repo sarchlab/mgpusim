@@ -1,0 +1,66 @@
+---
+title: Device configuration
+description: Find the setting that controls your experiment and compare two configurations of one GPU.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**Where should you change a hardware parameter?** Start with the smallest change that tests your hypothesis. For example, to study scheduling in the L2 directory, you can compare two runs of the same executable.
+
+## Find the setting
+
+Choose what you want to vary. Follow the setting from the sample to the timing model.
+
+<GuideDiagram title="Which part of the experiment changes?" left="Start here" right="Check before you run"
+  paths={[
+  "CLI → Benchmark → Grid size",
+  "CLI → Platform → Device preset",
+  "Platform → Page table spec → Address translation",
+  "Device builder → XCD → L2 slices"
+]}
+  items={[
+  ['Workload', '-length', 'The FIR sample sets the number of input samples on the benchmark.', 'A longer input changes both the memory footprint and the number of workgroups.'],
+  ['Device', '-gpu', 'The sample selects a platform preset. The benchmark must have a compatible kernel binary.', 'Use gfx942 for MI300X and gfx950 for MI355X. Changing devices can change the generated instructions.'],
+  ['Page size', 'WithPageTable', 'The platform builder applies one page size to the allocator, translators, TLBs and walkers.', 'The size is a power of two. A log₂ value of 12 selects 4 KiB pages.'],
+  ['L2 capacity', 'WithL2CacheSize', 'The device builder sets the capacity per compute die.', 'Eight dies at 4 MiB each give 32 MiB in total. A single die still sees its own 4 MiB.'],
+]} />
+
+## Compare two L2 policies
+
+The directory issue window controls how many entries are visible when the cache selects work. An entry at the front can be blocked while a later one could proceed. A window of one enforces first-in, first-out order.
+
+From the repository root, build FIR once. Run the platform default (`0`) and FIFO (`1`) with the same MI300X kernel.
+
+```sh
+go build ./amd/samples/fir
+for window in 0 1; do
+  ./fir -timing -verify -gpu=mi300x -length=65536 \
+    -mi300x-l2-dir-issue-window="$window" -metric-file-name="fir-window-$window"
+  sqlite3 -readonly -header -column "fir-window-$window.sqlite3" "
+    SELECT $window AS setting, round(Value * 1e6, 3) AS time_us
+    FROM mgpusim_metrics
+    WHERE What = 'kernel_time' AND Location = 'GPU[1].CommandProcessor';"
+done
+```
+
+Check that both runs pass verification. If timing is unchanged, look for a blocked directory entry with other requests behind it in a [trace](../../experiments/daisen/). A lightly loaded cache may never exercise the difference.
+
+## Follow the setting into Go
+
+1. The [sample flags](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/sample/flag.go) parse the window. [Platform setup](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/sample/setup.go) passes it to `WithMI300XL2DirIssueWindow`.
+2. The [platform builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/builder.go) selects the CDNA device builder and calls `WithL2DirIssueWindow`.
+3. The [device builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) sets `DirIssueWindow` on the L2 cache specification.
+
+For an experiment without a CLI flag, follow the same path. In `buildTimingPlatform`, after the builder chain and before `b.Build()`, the [workgroup tutorial](../../experiments/workgroup-scheduling/) changes page size like this:
+
+```go
+pages := timingconfig.DefaultPageTableSpec()
+pages.Log2PageSize = 12
+b = b.WithPageTable(pages)
+```
+
+Keep the returned builder. These methods return updated values. Record the commit, flags, kernel target and database for each run.
+
+## Limits of a preset
+
+MI355X shares builder code with MI300X and inherits some timing parameters. Check the [model notes](https://github.com/sarchlab/mgpusim/blob/main/docs/mi355x.md) before interpreting a cross-device difference. For a one-parameter study, hold the GPU and kernel fixed and compare against the [calibration report](../../validation/amd/) separately.

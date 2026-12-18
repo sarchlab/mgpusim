@@ -3,7 +3,7 @@ title: Inside an Instinct GPU
 description: Follow a workgroup from dispatch to a compute die and trace a local load through the modeled cache hierarchy.
 ---
 
-import DeviceMap from '../../website/src/DeviceMap.astro';
+import DeviceMap from '../../../website/src/DeviceMap.astro';
 
 **Which workgroups share an L2 cache?** Try workgroups 0, 1 and 8 on one GPU. Switch the model to see which resources change.
 
@@ -20,7 +20,7 @@ The command processor assigns successive workgroups to successive compute dies (
 
 Each XCD selects a compute unit (CU) for its own work. Two workgroups on the same XCD can run on different CUs. If a workgroup has to wait for resources, other XCDs can keep dispatching.
 
-The [Unified GPU tutorial](../workgroup-scheduling/) changes which **GPU** receives a workgroup. The [per-die dispatcher](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cp/internal/dispatching/perdie.go) operates **within** that GPU.
+The [Unified GPU tutorial](../../experiments/workgroup-scheduling/) changes which **GPU** receives a workgroup. The [per-die dispatcher](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cp/internal/dispatching/perdie.go) operates **within** that GPU.
 
 ## Inside a shader array
 
@@ -42,10 +42,10 @@ Follow an ordinary cacheable load to local GPU memory, assuming the address tran
 3. An L2 miss reaches the **256 MiB MALL**, the memory-side cache shared across XCDs.
 4. On a MALL miss, the request reaches HBM. The model distributes the backing channels across four I/O dies with two stacks each.
 
-A page on another GPU follows the [peer access path](../architecture/#interconnect). For local accesses, see [vector request formation](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) and [L2 address mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md).
+A page on another GPU follows the [peer access path](../overview/#interconnect). For local accesses, see [vector request formation](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) and [L2 address mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md).
 
 ## Model assumptions
 
 These counts describe the default MGPUSim presets. MI355X reuses MI300X timing parameters where measurements are unavailable. Check the [MI355X model notes](https://github.com/sarchlab/mgpusim/blob/main/docs/mi355x.md) before interpreting a cross-device comparison.
 
-[Choose a GPU and kernel target](../devices/) · [Return to the system map](../architecture/)
+[Choose a GPU and kernel target](../../getting-started/choosing/) · [Return to the system map](../overview/)

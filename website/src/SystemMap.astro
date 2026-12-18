@@ -23,17 +23,17 @@ const symbols = {
   gpu: 'M1 3h18v12H1zM5 15v2h9v-2M5 7h2v4H5zm4 0h2v4H9zm4 0h2v4h-2z',
 };
 const host = [
-  ['Benchmark', '../workloads/', 'launch', 210, 16],
-  ['Runtime', '#follow-a-dispatch', 'launch', 210, 88],
+  ['Benchmark', '../../workloads/overview/', 'launch', 210, 16],
+  ['Runtime', '../runtime/', 'launch', 210, 88],
   ['Host memory', '#host-copies', 'upload translate walk remap', 30, 219],
   ['IOMMU', '#translation', 'translate fault walk decide remap', 210, 219],
-  ['Driver', '#follow-a-dispatch', 'launch decide copy remap', 390, 219],
+  ['Driver', '../driver/', 'launch decide copy remap', 390, 219],
 ] as const;
 const units = [
-  ['Compute', '#follow-a-dispatch', 'launch peer', ''],
-  ['MMU', '#translation', 'translate fault remap', 'remap'],
-  ['Memory', '#host-copies', 'upload copy', 'peer copy'],
-  ['RDMA', '../workgroup-scheduling/', 'peer copy', 'peer copy'],
+  ['Compute', '../compute-unit/', 'launch peer', ''],
+  ['MMU', '../address-translation/', 'translate fault remap', 'remap'],
+  ['Memory', '../memory-hierarchy/', 'upload copy', 'peer copy'],
+  ['RDMA', '../../experiments/workgroup-scheduling/', 'peer copy', 'peer copy'],
 ];
 ---
 <figure class="system not-content" aria-label="Two-GPU timing system">

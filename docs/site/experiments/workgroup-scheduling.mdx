@@ -3,13 +3,13 @@ title: Your first architecture experiment
 description: Change the workgroup mapping in Go and measure remote requests and kernel time on two simulated MI300X GPUs.
 ---
 
-import WorkgroupMap from '../../website/src/WorkgroupMap.astro';
+import WorkgroupMap from '../../../website/src/WorkgroupMap.astro';
 
 **Why would a kernel that reads consecutive elements need another GPU?** In this experiment, you will change where workgroups run while keeping the kernel and the data in place.
 
 ## 1. Read the Vector Add kernel
 
-The [Go benchmark](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/amdappsdk/vectoradd/vectoradd.go) allocates three arrays on two MI300X models presented as [one logical GPU](../architecture/#interconnect). It launches the [Vector Add kernel](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/amdappsdk/vectoradd/native/vectoradd.cpp#L46-L60) as a one-dimensional grid. Each thread handles one index. In this grid the kernel reduces to:
+The [Go benchmark](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/amdappsdk/vectoradd/vectoradd.go) allocates three arrays on two MI300X models presented as [one logical GPU](../../amd/overview/#interconnect). It launches the [Vector Add kernel](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/amdappsdk/vectoradd/native/vectoradd.cpp#L46-L60) as a one-dimensional grid. Each thread handles one index. In this grid the kernel reduces to:
 
 ```cpp
 int i = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
@@ -41,7 +41,7 @@ The diagram counts workgroups with remote accesses. The simulator counts individ
 
 Keep each policy in its own Git worktree and save each commit ID with its measurements. Both worktrees share one repository.
 
-From the repository root after [installation](../installation/), create a working directory next to your checkout. Start from a commit that contains the code you want to test. Uncommitted changes in your original directory stay there.
+From the repository root after [installation](../../getting-started/installation/), create a working directory next to your checkout. Start from a commit that contains the code you want to test. Uncommitted changes in your original directory stay there.
 
 ```sh
 git worktree add -b experiment/contiguous ../wg-contiguous HEAD
@@ -103,7 +103,7 @@ git status --short
 
 ```sh
 git rev-parse HEAD > contiguous.commit
-go run ./amd/samples/vectoradd -gpu=mi300x -arch=cdna3 \
+go run ./amd/samples/vectoradd -gpu=mi300x \
   -timing -verify -unified-gpus=1,2 -width=1024 -height=8 \
   -magic-memory-copy -report-rdma-transaction-count \
   -metric-file-name=contiguous
@@ -163,7 +163,7 @@ git status --short
 
 ```sh
 git rev-parse HEAD > interleaved.commit
-go run ./amd/samples/vectoradd -gpu=mi300x -arch=cdna3 \
+go run ./amd/samples/vectoradd -gpu=mi300x \
   -timing -verify -unified-gpus=1,2 -width=1024 -height=8 \
   -magic-memory-copy -report-rdma-transaction-count \
   -metric-file-name=interleaved

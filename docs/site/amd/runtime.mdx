@@ -1,0 +1,95 @@
+---
+title: Runtime
+description: Use the AMD Go API to select devices, allocate memory, move data and prepare kernel launches.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+The **runtime** is the Go API your benchmark calls. It owns the simulated address spaces, allocations and command queues. The **[driver](../driver/)** takes commands from those queues and executes them on simulated ticks.
+
+This distinction matters whenever you change data after a call. The runtime saves a kernel’s argument values when you enqueue it. If an argument is a pointer, the runtime saves the address. The GPU reads the data at that address later.
+
+## Choose a context and queue
+
+The sample’s `config.Build()` returns a simulation, a runtime and a function that finishes reporting. Given that runtime as `rt`, set up a queue like this:
+
+```go
+ctx := rt.Init()
+rt.SelectGPU(ctx, 1)
+q := rt.CreateCommandQueue(ctx)
+```
+
+- **Context** identifies an address space and the current device selection. `Init()` creates a fresh process ID (PID). Use `InitWithExistingPID(ctx)` when another context should share the same address space.
+- **Queue** captures the selected GPU at creation. Commands on one queue execute in order. Separate queues can make progress concurrently.
+
+Suppose you now call `rt.SelectGPU(ctx, 2)` on a two-GPU platform. The next `AllocateMemory(ctx, …)` targets GPU 2. A launch on `q` still targets GPU 1. This is one way a kernel can access [remote memory](../multi-gpu/).
+
+## Allocate memory
+
+`AllocateMemory` returns a `runtime.Ptr`, a virtual address in the simulated process. The [allocator](https://github.com/sarchlab/mgpusim/blob/main/amd/runtime/internal/memoryallocator.go) assigns physical frames to new virtual pages and inserts the mappings into the page table. Physically separate pages can appear contiguous to the kernel.
+
+<GuideDiagram title="How does the runtime place this allocation?" left="API call" right="Physical storage"
+  paths={[
+    "16 KiB → Shared page → Selected GPU",
+    "3 MiB → Two private pages → Selected GPU",
+    "16 KiB → Private page → GPU 1 initially",
+    "16 KiB → CPU page → Host memory"
+  ]}
+  items={[
+    ['Small', 'AllocateMemory', 'Request 16 KiB on a default MI300X.', 'The allocator can pack multiple small objects from this address space into one 2 MiB page. Their starting offsets are multiples of 256 bytes.'],
+    ['Large', 'AllocateMemory', 'Request 3 MiB on the same device.', 'The allocation occupies two 2 MiB pages. The unused last MiB stays private and lies outside the requested range.'],
+    ['Unified', 'AllocateUnifiedMemory', 'Request 16 KiB eligible for migration.', 'The allocation gets a whole page on GPU 1. The migration policy can move it without moving another allocation.'],
+    ['Host', 'AllocateHostBuffer', 'Reserve 16 KiB in the queue’s address space.', 'The host buffer refers to simulated CPU memory. Use WriteHost and ReadHost to exchange values with Go.']
+  ]} />
+
+The [allocation rules](https://github.com/sarchlab/mgpusim/blob/main/amd/runtime/runtime.go#L185-L226) depend on page size and cache line size. The examples above use the MI300X defaults. An ordinary allocation smaller than one page can share it. Kernel code gets dedicated pages so instruction fetches can read ahead.
+
+**Place data before uploading it.** `Distribute` spreads pages over several devices. `Remap` assigns a page-aligned range to one device. Both can replace physical frames without copying their contents. `Distribute` leaves an allocation smaller than one page in place.
+
+## Move data between Go and the GPU
+
+For a nonempty `[]float32` called `input`, each element needs four bytes. This fragment belongs in a benchmark step that returns an error.
+
+```go
+n := len(input) * 4
+dst := rt.AllocateMemory(ctx, uint64(n))
+src := rt.AllocateHostBuffer(q, n)
+if err := rt.WriteHost(src, input); err != nil {
+    return err
+}
+rt.EnqueueMemCopyH2D(q, dst, src.Address, n)
+```
+
+There are two distinct copies here. `WriteHost` encodes the Go slice into simulated host memory immediately. You can now change the Go slice. The queued host-to-device transfer reads `src.Address` when it executes. Keep **that buffer** allocated and unchanged until the transfer completes.
+
+- **Host to device.** After `EnqueueMemCopyH2D`, a later kernel on the same queue can use the device buffer.
+- **Device to device.** `EnqueueMemCopyD2D` schedules a copy kernel before later commands on that queue.
+- **Device to host.** After `EnqueueMemCopyD2H` completes, call `ReadHost` to decode the result. Calling it early does not wait for the copy.
+
+Save buffer handles on the benchmark if you need them in a later step. `FreeMemory(ctx, ptr)` releases storage immediately. Wait until all queues using that storage have drained. For a host buffer, pass its `Context` and `Address`.
+
+## Prepare a kernel launch
+
+```go
+grid := [3]uint32{4096, 1, 1}
+group := [3]uint16{256, 1, 1}
+id := rt.EnqueueLaunchKernel(q, code, grid, group, &args)
+```
+
+Here `code` is a loaded AMD kernel code object and `args` matches its argument layout. The grid counts work-items. This launch creates 16 workgroups. The returned `id` identifies the queued command.
+
+Inside [prepareDispatch](https://github.com/sarchlab/mgpusim/blob/main/amd/runtime/kernel.go), the runtime prepares three things for each target GPU.
+
+1. **Executable code.** On the first launch it allocates device storage and queues a code upload. A later launch of the same code on the same queue, PID and GPU can reuse the device address.
+2. **Kernel arguments.** The runtime encodes the argument values in little-endian order. It zero-fills any remaining bytes in the declared argument segment, then stages an upload. Changing a scalar in the Go struct afterwards leaves the queued value intact.
+3. **Dispatch packet.** The packet records the grid and group dimensions, code address, argument address and group memory requirement. The runtime queues its upload before the launch.
+
+This explains why one launch call can produce several copy commands in a trace. The launch owns its argument and packet allocations. Completion releases them. Your input and output buffers remain yours to free.
+
+## Observe completion
+
+The [runner](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/runner.go#L57-L89) drains the simulation and checks all queues before calling the next benchmark step. The [FIR benchmark](https://github.com/sarchlab/mgpusim/blob/main/amd/benchmarks/heteromark/fir/fir.go#L327-L358) uses that boundary to separate upload, launch, readback and verification.
+
+For finer timing, place `EnqueueRecordEvent(q)` before and after a group of commands. After both markers have triggered, read their timestamps with `EventTime` and release them with `ReleaseEvent`. Markers around a first launch include the uploads scheduled by that call. For kernel time alone, use the [command processor metric](../../experiments/results/#read-the-timing-results).
+
+Runtime calls do not advance simulated time. Follow the [driver](../driver/) to see when a queued command starts and what holds it up.

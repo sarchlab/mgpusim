@@ -1,6 +1,13 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
+function section(label, dir, pages, collapsed = true) {
+  return {
+    label, collapsed,
+    items: pages.map(([page, label]) => ({ slug: dir + '/' + page, label })),
+  };
+}
+
 export default defineConfig({
   site: 'https://sarchlab.github.io',
   base: '/mgpusim',
@@ -12,12 +19,38 @@ export default defineConfig({
     social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/sarchlab/mgpusim' }],
     customCss: ['./src/styles/docs.css'],
     sidebar: [
-      { label: 'Getting Started', items: [
-        'installation', 'getting-started', 'results',
-        { slug: 'workgroup-scheduling', label: 'Your first architecture experiment' },
-      ] },
-      { label: 'Workloads and devices', items: ['workloads', 'devices'] },
-      { label: 'Research', items: ['architecture', 'instinct', 'experiments', 'observability', 'validation', 'publications'] },
+      section('Getting started', 'getting-started', [
+        ['introduction', 'Introduction'], ['installation', 'Installation'],
+        ['choosing', 'Choose a model'], ['amd', 'Run an AMD kernel'],
+        ['nvidia', 'Replay an NVIDIA trace'],
+      ], false),
+      section('Workloads', 'workloads', [
+        ['overview', 'Overview'], ['microbenchmarks', 'Microbenchmarks'],
+        ['suites', 'Application suites'], ['libraries', 'GPU libraries'],
+        ['languages', 'GPU languages'], ['inference', 'LLM inference'],
+      ]),
+      'architecture',
+      section('AMD architecture', 'amd', [
+        ['overview', 'System overview'], ['runtime', 'Runtime'], ['driver', 'Driver'],
+        ['instinct', 'Inside an Instinct GPU'], ['command-processor', 'Command processor'],
+        ['compute-unit', 'Compute unit'], ['memory-hierarchy', 'Memory hierarchy'],
+        ['address-translation', 'Address translation'], ['multi-gpu', 'Multi-GPU systems'],
+        ['device-configuration', 'Device configuration'],
+      ]),
+      section('NVIDIA architecture', 'nvidia', [
+        ['overview', 'System overview'], ['collection', 'Collect a trace'], ['traces', 'Trace format and replay'],
+        ['driver', 'Driver'], ['dispatch', 'Thread block dispatch'], ['sm', 'Streaming multiprocessor'],
+        ['smsp', 'SM sub-partition'], ['memory', 'Memory hierarchy'], ['configuration', 'Device configuration'],
+      ]),
+      section('Running experiments', 'experiments', [
+        ['workgroup-scheduling', 'First architecture experiment'], ['design', 'Design an experiment'],
+        ['results', 'Understand results'], ['monitoring', 'Monitor with AkitaRTM'], ['daisen', 'Trace analysis with Daisen'],
+      ]),
+      section('Validation', 'validation', [
+        ['methodology', 'Calibration methodology'], ['amd', 'AMD results'],
+        ['nvidia', 'NVIDIA results'], ['limitations', 'Modeling limits'],
+      ]),
+      {slug: 'publications', label: 'Publications'},
     ],
   })],
 });

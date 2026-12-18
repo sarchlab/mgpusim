@@ -1,0 +1,55 @@
+---
+title: Memory hierarchy
+description: Follow a local vector load and distinguish lane accesses, cache requests and HBM traffic.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**Do 64 lanes reading 64 floats cause 64 memory requests?** Suppose each lane reads one consecutive 4-byte float. Together the lanes use 256 bytes. If the first address is aligned to 128 bytes, the data spans two 128-byte cache lines. Moving the start by just one float makes it span three.
+
+Counting distinct lines tells you which data the wave needs. To predict traffic, you also need to know how the CU groups lanes and where the data already resides.
+
+## Follow one line
+
+Choose where an ordinary temporal read finds its data on MI300X. Assume a local page, a ready translation and no outstanding request for the line.
+
+<GuideDiagram title="First level that supplies the data" left="Request path" right="Who can reuse the data?"
+  paths={[
+  "CU → L1",
+  "CU → L1 → L2",
+  "CU → L1 → L2 → MALL",
+  "CU → L1 → L2 → MALL → HBM"
+]}
+  items={[
+  ['Vector L1', 'CU → L1.', 'The line is in this CU’s 32 KiB vector cache.', 'Another wave on this CU can hit the same line while it remains resident.'],
+  ['L2', 'L1 → L2.', 'The request reaches a slice of the issuing die’s 4 MiB L2.', 'A different CU on the same die can use this L2. A CU on another die has its own L2.'],
+  ['MALL', 'L2 → MALL.', 'The die misses, but the GPU’s 256 MiB memory-side cache supplies the line.', 'The compute dies share this level. A local L2 miss can be served without reading HBM.'],
+  ['HBM', 'MALL → HBM.', 'The request reaches a backing memory channel.', 'A later cacheable read can find the returned data closer to the CU. Placement and intervening accesses matter.'],
+]} />
+
+## From lanes to cache requests
+
+The [texture address unit](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cu/textureaddress.go) handles a wave in 16-lane slices. In our aligned example, the first slice needs bytes 0–63 and the second needs bytes 64–127. Both touch line 0. The slices form requests separately.
+
+The vector reorder buffer forwards batches to the [address translator](../address-translation/). The vector cache then checks physical addresses. If a fill for the same line is already in flight, another request can join it through a **miss status holding register (MSHR)**. That request waited for data even though it needed no new lower-level read.
+
+## Measure the difference
+
+Run the [FIR example](../../getting-started/amd/) with cache counters. Inspect requests at each location separately.
+
+```sh
+go run ./amd/samples/fir -timing -verify -report-cache-hit-rate -metric-file-name=fir-cache
+sqlite3 -readonly -header -column fir-cache.sqlite3 "
+  SELECT Location, What, Value
+  FROM mgpusim_metrics
+  WHERE What IN ('read-hit', 'read-miss', 'read-mshr-hit') AND Value > 0
+  ORDER BY Location, What;"
+```
+
+A hit finds resident data. A miss starts a fill. An MSHR hit joins a pending fill. Adding misses at L1 and L2 can count two stages of the same access.
+
+## Change the model
+
+For lane grouping, start with the [vector access rules](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md). For contention among cache slices, inspect the [L2 mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md). Change one at a time and compare both request counts and kernel time.
+
+This example covers single-dword temporal reads. Wide loads, stores and non-temporal instructions follow different grouping or allocation rules. A read bandwidth fit alone says little about write bandwidth.

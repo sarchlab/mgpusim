@@ -1,9 +1,9 @@
 ---
-title: System overview
+title: AMD system overview
 description: Follow a kernel from the host program to the compute units.
 ---
 
-import SystemMap from '../../website/src/SystemMap.astro';
+import SystemMap from '../../../website/src/SystemMap.astro';
 
 **Where does simulated time begin?** Your benchmark submits work through the MGPUSim runtime. The driver reads the command queue on simulated ticks.
 
@@ -11,17 +11,17 @@ import SystemMap from '../../website/src/SystemMap.astro';
 
 ## Where to make a change
 
-- **User code** — Write a [benchmark](../experiments/#write-a-host-program) to prepare inputs, launch kernels and verify results.
-- **MGPUSim code** — Change the [runtime](https://github.com/sarchlab/mgpusim/tree/main/amd/runtime) for allocation and queue policies. Runtime calls do not advance simulated time.
-- **Timing model** — Change the [driver](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/driver.go) for command handling or the [platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) for host memory, interconnects and GPU models. The host CPU subsystem groups the driver, host memory and IOMMU. It models command processing without simulating CPU instructions.
+- **User code** — Write a [benchmark](../../experiments/design/#write-a-host-program) to prepare inputs, launch kernels and verify results.
+- **MGPUSim code** — Change the [runtime](../runtime/) for allocation and queue policies. Runtime calls do not advance simulated time.
+- **Timing model** — Change the [driver](../driver/) for command handling or the [platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) for host memory, interconnects and GPU models. The host CPU subsystem groups the driver, host memory and IOMMU. It models command processing without simulating CPU instructions.
 
 The diagram shows two GPUs in timing mode. Select a path above or click a component. For output checks alone, functional emulation uses a simpler platform.
 
 ## Follow a dispatch
 
-1. A Go benchmark prepares data and loads the kernel code object. The [runtime](https://github.com/sarchlab/mgpusim/tree/main/amd/runtime) owns allocations, queues and host commands.
-2. The [driver](https://github.com/sarchlab/mgpusim/tree/main/amd/driver) processes commands and communicates with the simulated GPUs. The command processor dispatches workgroups to compute units.
-3. A [timing compute unit](https://github.com/sarchlab/mgpusim/tree/main/amd/timing/cu) schedules wavefronts and models pipelines. It reuses instruction semantics from the [emulator](https://github.com/sarchlab/mgpusim/tree/main/amd/emu). A separate emulation run is unnecessary.
+1. A Go benchmark prepares data and loads the kernel code object. The [runtime](../runtime/) owns allocations, queues and host commands.
+2. The [driver](../driver/) processes commands and communicates with the simulated GPUs. The [command processor](../command-processor/) dispatches workgroups to compute units.
+3. A [timing compute unit](../compute-unit/) schedules wavefronts and models pipelines. It reuses instruction semantics from the [emulator](https://github.com/sarchlab/mgpusim/tree/main/amd/emu). A separate emulation run is unnecessary.
 4. Once the work completes, a benchmark can read back the results and check them. The timing reporter records metrics in SQLite.
 
 ## Host copies
@@ -34,9 +34,9 @@ A GPU looks up a virtual address in its translation caches. On a miss, the local
 
 ## Interconnect
 
-The [MI300X and MI355X models](../devices/) share a [network implementation](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/network.go). The diagram groups the PCIe switches into one link. GPUs in the same fabric domain communicate over Infinity Fabric. Traffic between domains uses PCIe.
+The [MI300X and MI355X models](../../getting-started/choosing/) share a [network implementation](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/network.go). The diagram groups the PCIe switches into one link. GPUs in the same fabric domain communicate over Infinity Fabric. Traffic between domains uses PCIe.
 
-A Unified GPU presents multiple devices as one logical target. Memory still belongs to individual devices. [Try changing workgroup placement](../workgroup-scheduling/) to see how it affects peer requests.
+A Unified GPU presents multiple devices as one logical target. Memory still belongs to individual devices. [Try changing workgroup placement](../../experiments/workgroup-scheduling/) to see how it affects peer requests.
 
 ## Page migration
 

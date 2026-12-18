@@ -1,0 +1,62 @@
+---
+interface Props {
+  title: string;
+  left: string;
+  right: string;
+  items: [string, string, string, string][];
+  initial?: number;
+  start?: number;
+  paths: string[];
+}
+const { title, left, right, items, paths, initial = 0, start } = Astro.props;
+---
+<figure class="not-content guide">
+  <fieldset>
+    <legend>{title}</legend>
+    <div class="phases">
+      {items.map(([label], i) => (
+        <label><input type="radio" name={title} value={i} checked={i === initial} />
+          {start !== undefined && <span>{i + start}</span>}{label}
+        </label>
+      ))}
+    </div>
+    <div aria-live="polite">
+      {items.map(([,method,host,device], i) => (
+        <div class="phase" data-phase={i}>
+          <div class="route">{paths[i].split(' → ').map((node, j) => (
+            <span>{j > 0 && <b aria-hidden="true">→</b>}{node}</span>
+          ))}</div>
+          <div><strong>{left}</strong><p><code>{method}</code> {host}</p></div>
+          <div><strong>{right}</strong><p>{device}</p></div>
+        </div>
+      ))}
+    </div>
+  </fieldset>
+</figure>
+<style>
+  .guide { margin: 1.5rem 0; }
+  fieldset { min-width: 0; border: 1px solid var(--sl-color-gray-5); padding: 1rem; border-radius: .8rem; }
+  legend { font-size: .9rem; padding: 0 .4rem; }
+  .phases, .phase { display: grid; gap: .5rem; grid-template-columns: repeat(4,minmax(0,1fr)); }
+  label { position:relative; display:flex; gap:.45rem; align-items:center; justify-content:center; cursor:pointer; font-size:.88rem; text-align:center; border-radius:.4rem; background:var(--sl-color-gray-6); padding:.6rem .1rem; }
+  input { position:absolute; opacity:0; width:1px; height:1px; }
+  label:has(:focus-visible) { outline: 2px solid var(--sl-color-accent-high); outline-offset:2px; }
+  label:has(:checked) { background:#005b71; color:white; font-weight:600; }
+  label span { font-variant-numeric:tabular-nums; opacity:.85; }
+  .phase { display:none; grid-template-columns:repeat(2,minmax(0,1fr)); overflow-wrap:anywhere; gap:1rem; margin-top:1.25rem; }
+  fieldset:has([value="0"]:checked) [data-phase="0"],
+  fieldset:has([value="1"]:checked) [data-phase="1"],
+  fieldset:has([value="2"]:checked) [data-phase="2"],
+  fieldset:has([value="3"]:checked) [data-phase="3"] { display:grid; }
+  .route { grid-column: 1 / -1; display:flex; justify-content:center; flex-wrap:wrap; gap:.3rem .6rem; font-size:.93rem; font-weight:600; color:var(--sl-color-accent-high); }
+  .route b { margin-right:.6rem; color:var(--sl-color-gray-3); }
+  .phase div:not(.route) { border-inline-start:3px solid #219ebc; padding-inline-start:.8rem; }
+  .phase div:last-child { border-color:#e69c28; }
+  strong { color:var(--sl-color-white); }
+  p { margin:.3rem 0 0; font-size:.94rem; line-height:1.55; }
+  code { font-family:var(--sl-font-mono); font-size:.88em; color:var(--sl-color-accent-high); }
+  @media(max-width: 46rem) {
+    .phases { grid-template-columns:1fr 1fr; }
+    .phase { grid-template-columns:1fr; }
+  }
+</style>

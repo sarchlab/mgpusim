@@ -20,13 +20,29 @@ for (const file of pages) {
     }
   }
 }
-for (const [page, next] of [
-  ['index.html', 'installation'], ['index.html', 'results'],
-  ['installation/index.html', 'getting-started'],
-  ['getting-started/index.html', 'results'],
-  ['results/index.html', 'workgroup-scheduling'],
+// All guides must appear in the generated navigation. Redirect pages do not count.
+const nav = html('getting-started/introduction/index.html');
+for (const file of readdirSync('../docs/site', { recursive: true })) {
+  if (!/\.mdx?$/.test(file)) continue;
+  const slug = file.replace(/\.mdx?$/, '');
+  assert.ok(nav.includes('href="/mgpusim/' + slug + '/"'), 'Missing navigation entry for ' + slug);
+  assert.ok(html(slug + '/index.html').includes('data-pagefind-body'), 'Missing searchable article ' + slug);
+}
+for (const slug of [
+  'getting-started/introduction', 'getting-started/installation',
+  'getting-started/amd', 'getting-started/nvidia', 'architecture',
+  'amd/overview', 'nvidia/overview', 'experiments/results',
+  'experiments/workgroup-scheduling', 'validation/methodology',
 ]) {
-  assert.ok(html(page).includes('/mgpusim/' + next + '/'), page + ' missing ' + next);
+  assert.ok(html('index.html').includes('href="/mgpusim/' + slug + '/"'), 'Homepage missing ' + slug);
+}
+for (const [legacy, target] of [
+  ['installation', 'getting-started/installation'],
+  ['workgroup-scheduling', 'experiments/workgroup-scheduling'],
+  ['runtime-and-driver', 'amd/runtime'],
+  ['validation', 'validation/methodology'],
+]) {
+  assert.ok(html(legacy + '/index.html').includes('/mgpusim/' + target + '/'), 'Missing redirect for ' + legacy);
 }
 assert.ok(html('calibration/index.html').includes('sarchlab-calibration-report.netlify.app'));
 assert.ok(html('404.html').includes('/mgpusim/calibration/run/'));

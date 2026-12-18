@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const guide = readFileSync('docs/site/workgroup-scheduling.mdx', 'utf8');
+const guide = readFileSync('docs/site/experiments/workgroup-scheduling.mdx', 'utf8');
 const edits = [...guide.matchAll(/^```go\n([\s\S]*?)\n```/gm)].map(m => m[1]);
 assert.equal(edits.length, 5);
 const [pages, size, shape, split, mapping] = edits;

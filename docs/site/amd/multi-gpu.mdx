@@ -1,0 +1,46 @@
+---
+title: Multi-GPU systems
+description: Distinguish logical GPU selection, remote memory accesses and moving a page between GPUs.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**A workgroup runs on GPU 1 and reads a page on GPU 2. What should move?** You can schedule the work closer to the page, fetch data across the link or move an eligible page. Each choice changes a different part of the simulation.
+
+## Follow a remote read
+
+Start each case with the page on GPU 2. Assume a read that needs data beyond the issuing CU’s local caches.
+
+<GuideDiagram title="What happens to the page?" left="First access" right="Later accesses"
+  paths={[
+  "GPU 1 → Peer read on GPU 2 → Data to GPU 1",
+  "WG on GPU 2 → Local page on GPU 2",
+  "GPU 2 → Page copy → New owner GPU 1",
+  "GPU 2 → Remote page on GPU 1"
+]}
+  items={[
+  ['Peer read', 'GPU 1 → GPU 2.', 'RDMA forwards the demand request to the owner and returns the response.', 'GPU 2 still owns the page. Another miss can require another trip.'],
+  ['Place work', 'GPU 2 → local.', 'Assign the workgroup to GPU 2 before dispatch. Its input page is local.', 'Ownership stays fixed. Check the other inputs and output too. They may be remote.'],
+  ['Migrate', 'GPU 2 → GPU 1.', 'For an eligible unified allocation, the driver can arrange a page copy and update mappings.', 'GPU 1 now owns the page. GPU 2 may pay for remote access if it needs the data again.'],
+  ['Revisit', 'GPU 2 reads again.', 'After migration to GPU 1, alternating demand can make repeated copies expensive.', 'The migration policy can throttle movement or pin a frequently moving page.'],
+]} />
+
+## Two independent choices
+
+**Unified GPU** presents multiple devices as one launch target. The [driver](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/driver.go) partitions workgroups among physical GPUs. Each has its own [command processor](../command-processor/).
+
+**Unified memory** makes an allocation eligible for migration through `AllocateUnifiedMemory`. A Unified GPU can use ordinary device allocations. That is how the [scheduling experiment](../../experiments/workgroup-scheduling/) keeps pages fixed while it changes placement.
+
+## What crosses the link?
+
+For a demand read, the [RDMA engine](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/rdma/middleware.go) routes a request by physical owner. The [network](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/network.go) uses Infinity Fabric within a fabric domain and PCIe between domains.
+
+For migration, the driver holds affected accesses while the destination copies a system page. It updates mappings and invalidates stale translations before releasing the hold. With default MI300X pages, one migration copies 2 MiB even when a wave needs only a few bytes.
+
+## Change and measure
+
+First run the [two placement policies](../../experiments/workgroup-scheduling/) with migration out of the experiment. Enable `-report-rdma-transaction-count` and sum `outgoing_trans_count` across GPUs. Incoming counts describe the receiving side of the same traffic.
+
+Then keep placement fixed and try eligible pages with the [migration policies](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/pagemigration_policy.go). Compare transfer volume, migration events and driver kernel time. A lower demand request count can hide a costly page copy.
+
+The simulator’s [fault and counter policies](https://github.com/sarchlab/mgpusim/blob/main/docs/page-migration.md) model design alternatives inspired by UVM. Treat their thresholds as experimental parameters when studying an AMD device.
