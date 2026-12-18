@@ -99,6 +99,8 @@ Choose a workload from the [AMD samples](amd/samples/) or replay a trace from
   - [Native HIP](amd/benchmarks/tier5/) — Prefill and token-by-token decoding for TinyStories and SmolLM2 on AMD.
   - [Hugging Face Transformers](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier5) — NVIDIA prefill traces from miniature Llama, Ministral, Qwen, GLM, gpt-oss and DeepSeek models.
 
+We welcome [pull requests](https://github.com/sarchlab/mgpusim/compare) that add new workloads or improve existing ones across all five tiers.
+
 ## Accuracy and validation
 
 **AMD MI300X** · [Release calibration report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim)
