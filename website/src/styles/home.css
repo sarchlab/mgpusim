@@ -69,17 +69,9 @@ pre code { font:inherit }
 .tools h3 { margin:0 0 8px; font-size:26px }
 .tools p { margin:0 0 12px }
 .tools h3:not(:first-child) { margin-top:30px }
-.papers { background:#f4f8fa }
-.papers ul { padding:0; margin:38px 0 30px; list-style:none }
-.papers li { display:grid; grid-template-columns: minmax(140px,18%) 1fr; padding:28px 0; border-top:1px solid #cbdfe7 }
-.papers li:last-child { border-bottom:1px solid #cbdfe7 }
-.papers li span { color:var(--blue); font:15px/1.9 var(--mono) }
-.papers li a { display:block; max-width:65ch; color:var(--ink); font-size:clamp(19px,1.6vw,24px); line-height:1.32; letter-spacing:-.025em }
-.papers li p { margin-top:9px; font-size:15px; max-width:none }
 @media(max-width:900px) {
-  .tools .split,.papers li,.study { grid-template-columns:1fr }
+  .tools .split,.study { grid-template-columns:1fr }
   .tools .split,.study { gap:32px }
-  .papers li { gap:8px }
 }
 footer { background:var(--night); color:white; font-size:14px }
 footer div { padding:28px 0; flex-wrap:wrap; gap:16px 26px }

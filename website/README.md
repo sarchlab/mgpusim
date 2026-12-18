@@ -35,7 +35,7 @@ Update the calibration link, sample size, date and metrics together using
 [the program-level stats response](https://sarchlab-calibration-report.netlify.app/api/v1/runs/mgpusim-mi300x-v5.7.2/stats?level=program).
 Check the device, Full group, completion state and summary timestamp.
 Keep the MI300X snapshot in sync with [AMD validation](../docs/site/validation/amd.md).
-The MI355X count describes the hardware reference. The H100 study uses equal
+Keep MI355X reference counts in the AMD validation guide. The H100 study uses equal
 weight per benchmark. Do not combine these into one accuracy statistic.
 
 The former dashboard and its run paths link to the current report project.

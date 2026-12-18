@@ -131,8 +131,8 @@ const commands = [
         </article>
         <article>
           <div class="eyeline">AMD · MI355X</div>
-          <h3>3,056 configurations</h3>
-          <p>Hardware reference for Tier 1 and 2. Some model parameters still come from MI300X.</p>
+          <h3>Preliminary timing</h3>
+          <p>Hardware measurements cover selected Tier 1 and 2 workloads. Some timing parameters come from MI300X.</p>
           <a href={base+'validation/amd/#mi355x-coverage'}>Check reference coverage →</a>
         </article>
         <article>
@@ -153,20 +153,6 @@ const commands = [
       </div>
       <WorkgroupMap />
     </section>
-    <section class="papers"><div class="wrap section">
-      <div class="kicker">Publications</div>
-      <h2>Research behind the simulator</h2>
-      <ul>
-        {[
-          ['MICRO 2024', 'Looking into the Black Box: Monitoring Computer Architecture Simulations in Real-Time with AkitaRTM', 'Ali Mosallaei, Katherine Isaacs and Yifan Sun', '10.1109/MICRO61859.2024.00063'],
-          ['EuroVis 2021', 'Daisen: A Framework for Visualizing Detailed GPU Execution', 'Yifan Sun, Yixuan Zhang, Ali Mosallaei, Michael D. Shah, Cody Dunne and David Kaeli', '10.1111/cgf.14303'],
-          ['ISCA 2019', 'MGPUSim: Enabling Multi-GPU Performance Modeling and Optimization', 'Yifan Sun et al.', '10.1145/3307650.3322230']
-        ].map(([venue,title,authors,doi])=>
-          <li><span>{venue}</span><div><a href={'https://doi.org/'+doi}>{title} ↗</a><p>{authors}</p></div></li>
-        )}
-      </ul>
-      <a href={base+'publications/'}>More research and citation details →</a>
-    </div></section>
   </main>
   <footer><div class="wrap"><strong>MGPUSim</strong><a href="https://huscarl.studio/">HUSCARL Lab</a><a href="https://github.com/sarchlab/akita">Project Akita</a><a href={repo+'/blob/main/LICENSE'}>MIT License</a><a href={repo}>GitHub ↗</a></div></footer>
   <script>
