@@ -4,8 +4,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
@@ -19,11 +22,14 @@ var maxInstCount = flag.Uint64("max-inst", 0,
 var parallelFlag = flag.Bool("parallel", false,
 	"Run the simulation in parallel.")
 var isaDebug = flag.Bool("debug-isa", false, "Generate the ISA debugging file.")
-var archFlag = flag.String("arch", "gcn3", "GPU architecture: gcn3, cdna3 or cdna4.")
-var gpuTypeFlag = flag.String("gpu", "r9nano",
-	`GPU model for timing simulation: r9nano, mi300x, mi355x, or waferscale.
-waferscale is a mesh of R9 Nano-based tiles with the host in the centre (see
--wafer-mesh); -gpus picks the tiles a benchmark runs on.`)
+var archFlag = flag.String("arch", "",
+	`GPU architecture: cdna3 (gfx942), cdna4 (gfx950), or gcn3 (legacy). When
+unset, it follows -gpu, and is cdna3 when -gpu is unset too.`)
+var gpuTypeFlag = flag.String("gpu", "",
+	`GPU model for timing simulation: mi300x, mi355x, waferscale, or
+r9nano (deprecated). When unset, it follows -arch, and is mi300x when -arch is
+unset too. waferscale is a mesh of R9 Nano-based tiles with the host in the
+centre (see -wafer-mesh); -gpus picks the tiles a benchmark runs on.`)
 var mi300xL2DirIssueWindow = flag.Int("mi300x-l2-dir-issue-window", 0,
 	"MI300X L2 directory issue window in entries (0: platform default, 1: FIFO).")
 var mi300xProfilerPass = flag.Bool("mi300x-profiler-pass", false,
@@ -64,9 +70,10 @@ var flushKernelDispatches = flag.Bool("flush-kernel-dispatches", false,
 	"With -report-kernel-dispatches, commit each finished dispatch to SQLite before continuing.")
 var reportWorkgroupPlacement = flag.Bool("report-workgroup-placement", false,
 	"Record work-group coordinates and the receiving timing CU in SQLite.")
-var reportAll = flag.Bool("report-all", false, "Report all metrics to .csv file.")
+var reportAll = flag.Bool("report-all", false, "Report all metrics to the SQLite output file.")
 var filenameFlag = flag.String("metric-file-name", "metrics",
-	"Modify the name of the output csv file.")
+	`Base name of the SQLite output file; .sqlite3 is appended. When the flag is
+not given, the file is named akita_sim_<id>.sqlite3.`)
 var magicMemoryCopy = flag.Bool("magic-memory-copy", false,
 	`Copy data between the CPU and the global memory directly, in no time and
 around the GPUs. With -timing the caches are not flushed for it, so it does not
@@ -107,6 +114,101 @@ var visTraceEndTime = flag.Float64("trace-vis-end", -1,
 	"The end time of collecting visualization traces. A negative number"+
 		"means that the trace will be collected to the end of the simulation.")
 
+const (
+	gpuTypeR9Nano = "r9nano"
+	gpuTypeMI300X = "mi300x"
+	gpuTypeMI355X = "mi355x"
+)
+
+const r9NanoDeprecationWarning = "Warning: the R9 Nano timing model (-gpu=r9nano) is deprecated. " +
+	"Use -arch=cdna3 -gpu=mi300x for new work."
+
+// deprecationOutput receives the deprecation warnings. Tests replace it.
+var deprecationOutput io.Writer = os.Stderr
+
+var r9NanoWarningOnce = new(sync.Once)
+
+// resolveTarget pairs the architecture with the GPU model, both as written on
+// the command line, where an empty name is a flag left unset. An unset flag
+// follows the other one, and MI300X with CDNA3 is the target when both are
+// unset. Two set flags are taken as given.
+func resolveTarget(archName, gpuType string) (arch.Type, string) {
+	archName, gpuType = strings.ToLower(archName), strings.ToLower(gpuType)
+
+	switch {
+	case archName == "" && gpuType == "":
+		return arch.CDNA3, gpuTypeMI300X
+	case gpuType == "":
+		archType := parseArch(archName)
+		return archType, gpuTypeOf(archType)
+	case archName == "":
+		return archOf(gpuType), gpuType
+	default:
+		return parseArch(archName), gpuType
+	}
+}
+
+func parseArch(name string) arch.Type {
+	switch name {
+	case "cdna4", "gfx950":
+		return arch.CDNA4
+	case "cdna3", "gfx942":
+		return arch.CDNA3
+	default:
+		return arch.GCN3
+	}
+}
+
+// gpuTypeOf names the GPU model that runs an architecture.
+func gpuTypeOf(archType arch.Type) string {
+	switch archType {
+	case arch.CDNA4:
+		return gpuTypeMI355X
+	case arch.CDNA3:
+		return gpuTypeMI300X
+	default:
+		return gpuTypeR9Nano
+	}
+}
+
+// archOf names the architecture of a GPU model. The wafer-scale tiles are R9
+// Nano-based, so they run GCN3, as does any model the timing platform does
+// not know and builds as an R9 Nano.
+func archOf(gpuType string) arch.Type {
+	switch gpuType {
+	case gpuTypeMI355X:
+		return arch.CDNA4
+	case gpuTypeMI300X:
+		return arch.CDNA3
+	default:
+		return arch.GCN3
+	}
+}
+
+// usesR9NanoTiming tells whether the timing platform builds R9 Nano GPUs,
+// which it does for every model that is neither CDNA nor wafer-scale.
+func (r Config) usesR9NanoTiming() bool {
+	if !r.Timing {
+		return false
+	}
+	if _, wafer := waferscale.ParseGPUType(r.GPUType); wafer {
+		return false
+	}
+
+	return r.GPUType != gpuTypeMI300X && r.GPUType != gpuTypeMI355X
+}
+
+// warnDeprecatedTarget warns once per process about R9 Nano timing.
+func (r Config) warnDeprecatedTarget() {
+	if !r.usesR9NanoTiming() {
+		return
+	}
+
+	r9NanoWarningOnce.Do(func() {
+		_, _ = fmt.Fprintln(deprecationOutput, r9NanoDeprecationWarning)
+	})
+}
+
 // metricFileNameFlagIsSet tells whether the user explicitly passed
 // -metric-file-name on the command line.
 func metricFileNameFlagIsSet() bool {
@@ -145,8 +247,7 @@ func (r *Config) parseSimulationFlags() {
 		r.UseUnifiedMemory = true
 	}
 
-	r.ArchType = parseArchFlag()
-	r.GPUType = parseGPUTypeFlag()
+	r.ArchType, r.GPUType = resolveTarget(*archFlag, *gpuTypeFlag)
 	r.MI300XL2DirIssueWindow = *mi300xL2DirIssueWindow
 	r.MI300XProfilerPass = *mi300xProfilerPass
 
@@ -259,19 +360,4 @@ func parseGPURange(item string) (first, last int, err error) {
 	}
 
 	return first, last, nil
-}
-
-func parseArchFlag() arch.Type {
-	switch strings.ToLower(*archFlag) {
-	case "cdna4", "gfx950":
-		return arch.CDNA4
-	case "cdna3", "gfx942":
-		return arch.CDNA3
-	default:
-		return arch.GCN3
-	}
-}
-
-func parseGPUTypeFlag() string {
-	return strings.ToLower(*gpuTypeFlag)
 }
