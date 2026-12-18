@@ -34,7 +34,7 @@ A GPU looks up a virtual address in its translation caches. On a miss, the local
 
 ## Interconnect
 
-The [MI300X and MI355X models](../../getting-started/choosing/) share a [network implementation](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/network.go). The diagram groups the PCIe switches into one link. GPUs in the same fabric domain communicate over Infinity Fabric. Traffic between domains uses PCIe.
+The [MI300X and MI355X models](../../getting-started/choosing/) share a [network implementation](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/network.go). The diagram groups the PCIe switches into one link. GPUs in the same fabric domain communicate over Infinity Fabric. Traffic between domains uses PCIe.
 
 A Unified GPU presents multiple devices as one logical target. Memory still belongs to individual devices. [Try changing workgroup placement](../../experiments/workgroup-scheduling/) to see how it affects peer requests.
 

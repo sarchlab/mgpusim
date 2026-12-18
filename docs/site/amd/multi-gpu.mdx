@@ -33,7 +33,7 @@ Start each case with the page on GPU 2. Assume a read that needs data beyond the
 
 ## What crosses the link?
 
-For a demand read, the [RDMA engine](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/rdma/middleware.go) routes a request by physical owner. The [network](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/network.go) uses Infinity Fabric within a fabric domain and PCIe between domains.
+For a demand read, the [RDMA engine](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/rdma/middleware.go) routes a request by physical owner. The [network](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/network.go) uses Infinity Fabric within a fabric domain and PCIe between domains.
 
 For migration, the driver holds affected accesses while the destination copies a system page. It updates mappings and invalidates stale translations before releasing the hold. With default MI300X pages, one migration copies 2 MiB even when a wave needs only a few bytes.
 

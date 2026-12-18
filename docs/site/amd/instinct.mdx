@@ -24,14 +24,16 @@ The [Unified GPU tutorial](../../experiments/workgroup-scheduling/) changes whic
 
 ## Inside a shader array
 
-The model groups CUs in pairs. Each pair shares instruction and scalar caches. Each CU has its own 32 KiB vector L1 cache. The MI300X preset groups 19 pairs per XCD. The MI355X preset uses 16.
+The model groups CUs in pairs. Each pair shares instruction and scalar caches. Each CU has its own 32 KiB vector L1 cache. The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) groups 19 pairs per XCD (304 CUs total). The [MI355X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go) groups 16 pairs per XCD (256 CUs total).
 
-To change the model, start with the [device builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go).
+Each preset supplies its own defaults. Both use the [CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go) to assemble the GPU.
 
 | Change | What it affects |
 | --- | --- |
 | `WithNumShaderArray` | Total shader arrays across the GPU. Keep the count divisible by eight. |
 | `WithL2CacheSize` | L2 capacity **per XCD**. Check the slice and set mapping when changing capacity. |
+
+[Try changing L2 latency on MI355X alone](../device-configuration/#change-l2-latency-on-mi355x-only).
 
 ## Shared memory path
 

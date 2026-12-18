@@ -9,6 +9,12 @@ for (const file of pages) {
   const page = html(file);
   for (const [, ref] of page.matchAll(/(?:href|src)="([^"]+)"/g)) {
     const url = new URL(ref, new URL(file, base));
+    if (url.origin === 'https://github.com') {
+      const source = url.pathname.match(/^\/sarchlab\/mgpusim\/(?:blob|tree)\/main\/(.+)$/);
+      if (source) {
+        assert.ok(existsSync(join('..', decodeURIComponent(source[1]))), file + ' missing source: ' + ref);
+      }
+    }
     if (url.origin !== new URL(base).origin) continue;
     assert.ok(url.href.startsWith(base), file + ' outside project base: ' + ref);
     const local = decodeURIComponent(url.pathname.slice('/mgpusim/'.length));

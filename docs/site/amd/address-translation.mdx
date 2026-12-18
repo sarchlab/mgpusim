@@ -45,4 +45,4 @@ sqlite3 -readonly -header -column fir-tlb.sqlite3 "
 
 At one L1 vector TLB, `hit + miss + mshr-hit` gives `l1v_tlb_transactions`. The total already includes all three outcomes. To study page walks, inspect lower levels too.
 
-The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) has 32 resident vector TLB entries and 24 slots for outstanding misses. A cyclic sweep from 32 to 33 distinct pages tests residency. Varying the number of independent waves at fixed footprint tests concurrency. Neither count directly measures the physical hardware’s capacity.
+In the [shared CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go), `WithVectorTLB` gives each vector L1 TLB 32 entries and 24 slots for outstanding misses. A cyclic sweep from 32 to 33 distinct pages tests residency. Varying the number of independent waves at fixed footprint tests concurrency. Neither count directly measures the physical hardware’s capacity.
