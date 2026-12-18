@@ -23,7 +23,7 @@ The [H100 PCIe calibration](https://github.com/sarchlab/mgpusim/pull/501) compar
 The reported median symmetric error was 19.9% and the mean was 60.2%.
 Check the workload and instruction mix before using those numbers for a new experiment.
 
-- Tensor Core operations and TMA copies use a one-cycle approximation. TMA copies generate no memory traffic.
+- The H100 calibration treats `HMMA`, `HGMMA` and `DMMA` as one-cycle approximations. TMA copies take one cycle and generate no memory traffic.
 - Global atomic contention and instruction caches are outside the current model.
 - The A100 preset derives from the H100 configuration and has no separate hardware calibration.
 

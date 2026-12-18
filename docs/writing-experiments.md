@@ -139,9 +139,11 @@ model, work in a fork of MGPUSim and point your module at it.
 go mod edit -replace github.com/sarchlab/mgpusim/v5=../mgpusim
 ```
 
-To build MGPUSim against a modified Akita, clone Akita next to this repository
-and add the same kind of directive inside the MGPUSim checkout. Do not commit
-it.
+To use a local Akita checkout, run the next command in the module you build.
+For a standalone experiment, use the experiment's directory. For a bundled
+sample, use the MGPUSim repository root. Go ignores replacement directives in
+dependency modules. Adjust the relative path to point to your checkout and
+keep this change local.
 
 ```sh
 go mod edit -replace github.com/sarchlab/akita/v5=../akita
