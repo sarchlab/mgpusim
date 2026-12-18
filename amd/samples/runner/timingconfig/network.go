@@ -2,7 +2,7 @@ package timingconfig
 
 import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
-	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/cdna"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
 )
@@ -28,7 +28,7 @@ type interDeviceNetwork interface {
 
 var (
 	_ interDeviceNetwork = (*r9nano.Network)(nil)
-	_ interDeviceNetwork = (*mi300x.Network)(nil)
+	_ interDeviceNetwork = (*cdna.Network)(nil)
 	_ interDeviceNetwork = waferscale.Network{}
 )
 
@@ -37,8 +37,8 @@ func (b *Builder) createInterDeviceNetwork() interDeviceNetwork {
 		return waferscale.NewNetwork(b.simulation, b.waferMesh, b.switchLatency)
 	}
 
-	if b.gpuType == "mi300x" || b.gpuType == "mi355x" {
-		return mi300x.NewNetwork(b.simulation, b.numGPUs, b.switchLatency, b.rootComplexLatency)
+	if b.cdnaFactory() != nil {
+		return cdna.NewNetwork(b.simulation, b.numGPUs, b.switchLatency, b.rootComplexLatency)
 	}
 
 	return r9nano.NewNetwork(b.simulation, b.numGPUs, b.switchLatency, b.rootComplexLatency)

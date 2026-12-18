@@ -1,13 +1,33 @@
-package mi300x
+package mi300x_test
 
-import "testing"
+import (
+	"testing"
 
-func TestDefaultAndExplicitSystemPageSize(t *testing.T) {
-	b := MakeBuilder()
-	if b.log2PageSize != 21 {
-		t.Fatalf("default log2 page size = %d", b.log2PageSize)
+	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi355x"
+)
+
+func TestIndependentPresets(t *testing.T) {
+	a, b := mi300x.MakeBuilder(), mi355x.MakeBuilder()
+	beforeA, beforeB := a.Device(), b.Device()
+	if beforeA.Log2PageSize != 21 || beforeB.Log2PageSize != 21 {
+		t.Fatal("expected 2 MiB system pages")
 	}
-	if b.WithLog2PageSize(12).log2PageSize != 12 {
-		t.Fatal("caller could not select 4 KiB pages")
+	custom := a.WithLog2PageSize(12).WithFreq(timing.GHz).WithDramSize(2 * mem.GB).Device()
+	if custom.Log2PageSize != 12 || custom.Freq != timing.GHz || custom.DRAMSize != 2*mem.GB {
+		t.Fatalf("overrides not applied: %+v", custom)
+	}
+	if a.Device() != beforeA || b.Device() != beforeB ||
+		mi300x.MakeBuilder().Device() != beforeA || mi355x.MakeBuilder().Device() != beforeB {
+		t.Fatal("customizing a builder modified another device or preset")
+	}
+}
+
+func TestLegacyMI355XConstructor(t *testing.T) {
+	var legacy mi300x.Builder = mi300x.MakeMI355XBuilder()
+	if legacy.Device() != mi355x.MakeBuilder().Device() || mi300x.MI355XShaderArrays != mi355x.NumShaderArray {
+		t.Fatal("legacy and current MI355X presets differ")
 	}
 }
