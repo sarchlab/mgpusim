@@ -1,4 +1,4 @@
-package mi300x
+package cdna
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 )
 
 func TestChannelMapping(t *testing.T) {
-	b := MakeBuilder()
+	b := testBuilder()
 	m := b.channelRouting()
 	for i := range b.numMemoryBank {
 		m.Destinations = append(m.Destinations, messaging.RemotePort(fmt.Sprintf("bank-%d", i)))
@@ -37,7 +37,7 @@ func TestChannelMapping(t *testing.T) {
 }
 
 func TestChannelMappingFallback(t *testing.T) {
-	b := MakeBuilder()
+	b := testBuilder()
 	for _, custom := range []Builder{
 		b.WithChannelHash(false), b.WithNumMemoryBank(1), b.WithNumMemoryBank(64),
 		b.WithNumMemoryBank(96), b.WithLog2MemoryBankInterleavingSize(8),

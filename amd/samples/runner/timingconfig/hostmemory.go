@@ -47,7 +47,7 @@ func (b *Builder) hostMemorySpec() HostMemorySpec {
 	if b.hostMemory != nil {
 		return *b.hostMemory
 	}
-	if _, ok := waferscale.ParseGPUType(b.gpuType); ok || (b.gpuType == "mi300x" || b.gpuType == "mi355x") {
+	if _, ok := waferscale.ParseGPUType(b.gpuType); ok || b.cdnaFactory() != nil {
 		return MI300XHostMemorySpec()
 	}
 	return R9NanoHostMemorySpec()
