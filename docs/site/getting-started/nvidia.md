@@ -37,4 +37,4 @@ go run ./nvidia -trace-dir nvidia/trace/testdata/vectoradd -device A100
 
 Check that the warp count stays fixed. The device changes how the simulator times the same work. This exercise does not measure an A100 running a newly compiled program. The A100 preset is experimental.
 
-[Understand the results](../../experiments/results/#nvidia-replay-results) · [Collect a CUDA trace](../../nvidia/collection/) · [Explore the NVIDIA model](../../nvidia/overview/)
+[How to interpret results](../results/#nvidia--vector-add) · [Collect a CUDA trace](../../nvidia/collection/) · [Explore the NVIDIA model](../../nvidia/overview/)

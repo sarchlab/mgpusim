@@ -37,7 +37,7 @@ for (const file of readdirSync('../docs/site', { recursive: true })) {
 for (const slug of [
   'getting-started/installation',
   'getting-started/amd', 'getting-started/nvidia', 'architecture',
-  'amd/overview', 'nvidia/overview', 'experiments/results',
+  'amd/overview', 'nvidia/overview', 'getting-started/results',
   'experiments/workgroup-scheduling', 'validation/methodology',
 ]) {
   assert.ok(html('index.html').includes('href="/mgpusim/' + slug + '/"'), 'Homepage missing ' + slug);

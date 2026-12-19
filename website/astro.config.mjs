@@ -26,6 +26,7 @@ export default defineConfig({
         ['installation', 'Install and run'],
         ['choosing', 'Choose a model'], ['amd', 'Run an AMD kernel'],
         ['nvidia', 'Replay an NVIDIA trace'],
+        ['results', 'How to interpret results'],
       ], false),
       section('Workloads', 'workloads', [
         ['overview', 'Overview'], ['microbenchmarks', 'Microbenchmarks'],

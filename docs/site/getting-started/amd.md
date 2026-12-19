@@ -34,4 +34,4 @@ go build ./amd/samples/fir
 
 Use `./fir -help` for available flags. To inspect a longer simulation while it runs, see [live monitoring with AkitaRTM](../../experiments/monitoring/).
 
-[Next: Understand simulation results →](../../experiments/results/)
+[How to interpret results →](../results/#amd--fir-filter)
