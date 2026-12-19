@@ -1,0 +1,83 @@
+---
+import '@fontsource-variable/roboto';
+const steps = [
+  ['Launch', 'Replay skips the two host copies. The driver sends the kernel to the GPU after the modeled launch delay.'],
+  ['Place', 'Block 0 has eight warps. On an idle SM, the four sub-partitions each receive two warps.'],
+  ['Load', 'Warp 0 issues LDG.E. Its 32 lanes read one aligned line. Follow the highlighted path if every cache misses.'],
+  ['Add', 'FADD needs registers R4 and R3. The scheduler can issue a different warp while the scoreboard waits for both loads.'],
+];
+const components = [
+  ['SASS trace', 'traces', 12, 18, 134, '0'],
+  ['Driver', 'driver', 202, 18, 134, '0'],
+  ['GPU dispatch', 'dispatch', 392, 18, 134, '0 1'],
+  ['Shared L1 data cache', 'memory', 38, 252, 462, '2'],
+  ['Near L2', 'memory', 12, 351, 134, '2'],
+  ['Home L2', 'memory', 202, 351, 134, '2'],
+  ['DRAM', 'memory', 392, 351, 134, '2'],
+] as const;
+---
+<figure class="not-content nv" aria-label="Vector Add on one H100 streaming multiprocessor">
+  <div class="steps" role="group" aria-label="Follow a thread block">
+    {steps.map(([label,caption], i) => <button type="button" data-caption={caption} aria-pressed={i===0}>{label}</button>)}
+  </div>
+  <svg viewBox="0 0 538 402" role="group" aria-label="Highlighted path through the NVIDIA timing model. Each box links to its component guide.">
+    <rect class="outline" x="12" y="92" width="514" height="222" rx="8"/>
+    <a href="../sm/"><text x="32" y="124">Streaming multiprocessor</text></a>
+    <text class="detail" x="505" y="124" text-anchor="end">Block 0</text>
+    <g class="links">
+      <path data-step="0" d="M146 39H202 M336 39H392"/>
+      <path data-step="1" d="M459 60V76H269V142M93 153V142H445V153 M211 153V142 M327 153V142"/>
+      {[93,211,327,445].map((x,i) =>
+        <path data-step={i === 0 ? '2' : ''} d={`M${x} 224V252`}/>)}
+      <path data-step="2" d="M269 294V332H79V351 M146 372H202 M336 372H392"/>
+    </g>
+    {components.map(([label,href,x,y,w,step])=>
+      <a href={'../'+href+'/'} data-step={step} transform={`translate(${x} ${y})`}>
+        <rect width={w} height="42" rx="6"/>
+        <text x={w/2} y="27" text-anchor="middle">{label}</text>
+      </a>
+    )}
+    {[0,1,2,3].map(i=>
+      <a href="../smsp/" data-step={i===0 ? '1 2 3' : '1'} transform={`translate(${[93,211,327,445][i]} 153)`}>
+        <rect x="-52" width="104" height="71" rx="6"/>
+        <text text-anchor="middle" y="27">SMSP {i}</text>
+        <text class="detail" text-anchor="middle" y="52">W{i} · W{i+4}</text>
+      </a>
+    )}
+  </svg>
+  <figcaption aria-live="polite">{steps[0][1]}</figcaption>
+</figure>
+<script>
+  for (const map of document.querySelectorAll('.nv')) {
+    const choices = map.querySelectorAll('button');
+    const caption = map.querySelector('figcaption')!;
+    function select(index: number) {
+      choices.forEach((b,i) => b.setAttribute('aria-pressed', String(index===i)));
+      map.querySelectorAll('[data-step]').forEach(node => {
+        node.classList.toggle('active', node.getAttribute('data-step')!.split(' ').includes(String(index)));
+      });
+      caption.textContent = choices[index].dataset.caption!;
+    }
+    choices.forEach((button,i) => button.addEventListener('click', () => select(i)));
+    select(0);
+  }
+</script>
+<style>
+  .nv { margin:1.4rem 0; background:white; border:1px solid #c9dce3; border-radius:12px; overflow:hidden; color:#023047; font:16px/1.45 'Roboto Variable',sans-serif }
+  .steps { display:flex; gap:4px; padding:6px; background:#f2f6f8 }
+  button { flex:1; cursor:pointer; font:inherit; font-weight:650; border:0; border-radius:7px;width:0; padding:10px 0; background:none; color:inherit }
+  button:hover { background:#8ecae655 }
+  button[aria-pressed=true] { background:#023047; color:white }
+  svg { display:block; margin:auto; width:100%; max-width:590px; font-size:19px; font-weight:650 }
+  .detail { font-size:17px; font-weight:500 }
+  rect { fill:white; stroke:#84b4c4; stroke-width:1.5 }
+  .outline { fill:#f3f9fb; stroke:#b6d1da }
+  .links { fill:none; stroke:#afc7d2; stroke-width:3; stroke-linejoin:round }
+  path.active { stroke:#ec9200 }
+  text { fill:#023047 }
+  a.active rect { fill:#023047; stroke:#023047 }
+  a.active text { fill:white }
+  a:hover text, a:focus text { text-decoration:underline }
+  figcaption { padding:14px 18px; border-top:1px solid #d7e3e8; min-height:5em }
+  @media(max-width:480px){button {font-size:14px} figcaption {font-size:15px}}
+</style>

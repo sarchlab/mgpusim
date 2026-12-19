@@ -1,0 +1,19 @@
+@import './brand.css';
+@import '@fontsource-variable/inter';
+:root { --sl-font: 'Inter Variable', sans-serif; --sl-color-accent-high: #84deef; }
+:root[data-theme='light'] { --sl-color-accent-high: #005b71; --sl-color-accent: #00748a; }
+.site-title { color: #8ECAE6 }
+:root[data-theme="light"] .site-title { color: #023047 }
+
+/* Keep long flags and identifiers inside the reading column on phones. */
+.sl-markdown-content :is(p, li, td, th) { overflow-wrap: anywhere; }
+.sl-markdown-content :is(td, th) { vertical-align: top; }
+@media (max-width: 36rem) {
+  /* Give wrapped commands the full width by keeping Copy in the terminal header. */
+  .sl-markdown-content .expressive-code .is-terminal pre.wrap { --ec-codeFontSize: .8125rem; }
+  .sl-markdown-content .expressive-code .is-terminal pre.wrap .ec-line .code { padding-inline-end: 1rem; }
+  .sl-markdown-content .expressive-code .is-terminal:has(pre.wrap) .header { min-height: 3rem; }
+  .sl-markdown-content .expressive-code .is-terminal pre.wrap + .copy { top: .25rem; }
+  .sl-markdown-content table { font-size: .9rem; line-height:1.5; }
+  .sl-markdown-content :is(td, th) { padding-inline: .35rem; }
+}

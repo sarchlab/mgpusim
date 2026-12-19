@@ -1,0 +1,50 @@
+---
+title: Inside an Instinct GPU
+description: Explore the compute dies, shader arrays, compute units and memory paths of MI300X and MI355X.
+---
+
+import DeviceMap from '../../../website/src/DeviceMap.astro';
+
+Both GPUs have eight compute dies (XCDs). Each XCD has its own L2 cache. All eight share the memory-side cache (MALL).
+
+Select any XCD to see a shader array, then select a compute unit (CU) to see its execution units.
+
+<DeviceMap />
+
+Highlights show all copies of a component on a path. The GPU MMU and migration data mover are optional.
+
+- **Shader array** · Each CU has a private vector path. Both share instruction and scalar resources. A reorder buffer (ROB) tracks responses. The dashed lines show prefetch and store publication paths.
+- **Compute unit** · Four wave pools feed the scheduler. The texture address (TA) and texture data (TD) units handle vector memory requests and replies. [Explore instruction issue](../compute-unit/).
+
+## Paths through the GPU
+
+- **Instruction fetch** checks L1I before translation. The scalar and vector paths translate before checking their L1 caches. Each translator consults its own [L1 TLB](../address-translation/).
+- **Coherent atomics** use a shared service and dedicated address translators (ATs). The [atomic directory](https://github.com/sarchlab/mgpusim/tree/main/amd/timing/scalaratomic) tracks the lines it holds.
+- **Host transfers** through the [host mover](../overview/#host-copies) reach HBM directly. [Page migration](../multi-gpu/) uses the MALL on both GPUs.
+- **Kernel completion** uses the [release directory](https://github.com/sarchlab/mgpusim/tree/main/amd/timing/xcd) to coordinate writes across private L2 caches.
+
+## Inside a shader array
+
+The [shader array builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/shaderarray/builder.go) connects each pair of CUs to the instruction, scalar and vector paths. The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) groups 19 pairs per XCD (304 CUs total). The [MI355X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go) groups 16 pairs per XCD (256 CUs total).
+
+Each preset supplies its own defaults. Both use the [CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go) to assemble the GPU.
+
+| Change | What it affects |
+| --- | --- |
+| `WithNumShaderArray` | Total shader arrays across the GPU. Keep the count divisible by eight. |
+| `WithL2CacheSize` | L2 capacity **per XCD**. Check the slice and set mapping when changing capacity. |
+
+[Try changing L2 latency on MI355X alone](../device-configuration/#change-l2-latency-on-mi355x-only).
+
+## From a CU to HBM
+
+Follow an ordinary cacheable load to local GPU memory, assuming the address translation is ready.
+
+1. The CU combines lane requests and checks its vector L1.
+2. An L1 miss goes to the issuing XCD's **4 MiB L2**, split into 16 slices. The GPU has 32 MiB of L2 in total, but a single CU cannot use all 32 MiB for this load.
+3. An L2 miss reaches the **256 MiB MALL**.
+4. On a MALL miss, the request reaches HBM. The model distributes the backing channels across four I/O dies with two stacks each.
+
+A page on another GPU follows the [peer access path](../overview/#interconnect). For local accesses, see [vector request formation](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) and [L2 address mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md).
+
+[Choose a GPU and kernel target](../../getting-started/choosing/) · [Return to the system map](../overview/)

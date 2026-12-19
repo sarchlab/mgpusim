@@ -1,0 +1,42 @@
+---
+title: Compute unit
+description: See how a wave becomes eligible to issue and why independent work can hide a delay.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**Why can a wave wait even after its load returns?** A compute unit (CU) tracks outstanding requests, register dependencies and issue timing separately. Clearing one condition can leave another in effect.
+
+## Follow a vector load
+
+Imagine a wave that loads a value, waits for all vector memory operations with `s_waitcnt vmcnt(0)`, then uses the value. Set cycle 0 to the last load notification. The MI300X model sets an issue deadline 12 cycles after the notification. Select when the wait clears to see how much of that interval remains.
+
+<GuideDiagram title="Cycles since the read notification" left="Wait clears" right="Remaining delay from this rule"
+  paths={[
+  "Notice at 0 → Wait clears at 0 → Eligible at 12",
+  "Notice at 0 → Wait clears at 1 → Eligible at 12",
+  "Notice at 0 → Wait clears at 8 → Eligible at 12",
+  "Notice at 0 → Deadline at 12 → Wait clears at 16"
+]}
+  items={[
+  ['0 cycles', 'Cycle 0.', 'The wave was already waiting for the load.', '12 cycles. The earliest eligible cycle is 12.'],
+  ['1 cycle', 'Cycle 1.', 'One cycle has elapsed since the notification.', '11 cycles. The deadline stays at cycle 12.'],
+  ['8 cycles', 'Cycle 8.', 'Independent work has covered part of the interval.', '4 cycles. Other waves may issue while this wave waits.'],
+  ['16 cycles', 'Cycle 16.', 'The wave reached the wait after the deadline.', '0 cycles. The wave still needs an issue opportunity.'],
+]} />
+
+## How a wave gets selected
+
+1. The [scheduler](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cu/scheduler.go) fetches instruction bytes and decodes the next instruction for each ready wave.
+2. The [scoreboard](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cu/scoreboard.go) tracks register hazards. The CU also checks waits, execution resources and [issue deadlines](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cu/issuetiming.go).
+3. The [issue arbiter](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cu/issuearbiter.go) chooses among eligible waves. A vector load enters the [memory path](../memory-hierarchy/). Arithmetic instructions use their execution units.
+
+## Modeling assumptions
+
+The example isolates one rule. A deadline sets the earliest allowed issue time. It does not reserve an issue slot. Overlapping deadlines constrain the same cycle, so adding their durations would overestimate the stall. The [MI300X issue model](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-cu-issue.md) captures measured instruction spacing without specifying a circuit for each delay.
+
+## Change and measure
+
+For a scheduling experiment, change arbitration among eligible waves. For a latency experiment, change the device's `IssueTimingSpec` and keep arbitration fixed. The preset's `WithReadResumption(0, 0)` disables both the delay and the temporary priority boost, so it changes two things at once.
+
+Record a [short trace](../../experiments/daisen/) with one dependent load chain, then insert independent work before the wait. Compare the gap to the next instruction in the **same wave**. Use `-report-inst-count` to account for the extra instructions and `-report-cpi-stack` to see where cycles went.

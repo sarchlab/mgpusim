@@ -1,0 +1,186 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource/ibm-plex-mono/400.css';
+import '../styles/home.css';
+import WorkgroupMap from '../WorkgroupMap.astro';
+import Gpu from '../Gpu.astro';
+import Trace from "../Trace.astro";
+const base = import.meta.env.BASE_URL;
+const repo = 'https://github.com/sarchlab/mgpusim';
+const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
+const links = [
+  ['Docs', 'getting-started/installation/'], ['Workloads', 'getting-started/workloads/'],
+  ['Architecture', '#architecture'], ['Experiments', 'experiments/design/'],
+  ['Accuracy', 'getting-started/accuracy/'], ['Publications', 'publications/'],
+];
+const models = [
+  ['AMD', 'MI300X · MI355X', 'Execute a kernel binary', 'Run compiled HIP or DSL kernels with a Go host. Verify the output and measure execution time.', 'amd'],
+  ['NVIDIA', 'H100 · A100', 'Replay an instruction trace', 'Follow a CUDA workload through the GPU using SASS instructions and addresses recorded with NVBit.', 'nvidia'],
+];
+const examples = [
+  ['Kernel languages','HIP, CUDA and GPU DSLs','Triton on both platforms, plus TLX and FlyDSL on AMD','GPU languages','gpu-languages'],
+  ['GPU libraries','ROCm and CUDA libraries','Matrix operations, convolutions, FFTs and sparse kernels','Library kernels','gpu-libraries'],
+  ['LLM inference','Prefill and decoding','TinyStories and SmolLM2 on AMD, miniature prefill models on NVIDIA','Inference workloads','llm-inference'],
+];
+const commands = [
+  ['Get the source', 'git clone https://github.com/sarchlab/mgpusim.git\ncd mgpusim'],
+  ['AMD · FIR filter', 'go run ./amd/samples/fir -timing -verify -metric-file-name=fir'],
+  ['NVIDIA · Vector Add', 'go run ./nvidia -trace-dir nvidia/trace/testdata/vectoradd'],
+];
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MGPUSim · GPU architecture simulation</title>
+  <meta name="description" content="Study GPU architecture with AMD kernel binaries and NVIDIA instruction traces. Explore scheduling, memory systems and LLM inference with MGPUSim." />
+  <link rel="icon" href={base+'mgpusim.png'} />
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href={base}>MGPUSim</a>
+      <button id="toggle" aria-expanded="false" aria-controls="links">Menu</button>
+      <div id="links">{links.map(([label,url])=><a href={base+url}>{label}</a>)}
+        <a class="github" href={repo}>GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero">
+      <div class="wrap split">
+        <div>
+          <div class="kicker">Open-source GPU simulator</div>
+          <h1>MGPUSim</h1>
+          <h2>Explore GPU architectures<br/>with real workloads.</h2>
+          <p>Cycle-level models for AMD and NVIDIA.<br/>Written in Go and built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
+          <div class="buttons"><a class="button" href={base+'getting-started/installation/'}>Get started <span aria-hidden="true">→</span></a>
+          <a class="second" href={base+'#architecture'}>Explore the architecture</a></div>
+        </div>
+        <div class="diagram"><Gpu /></div>
+      </div>
+    </section>
+    <section class="wrap models" id="architecture" aria-label="Simulation models">
+      {models.map(([name,devices,title,detail,slug]) =>
+        <article>
+          <div class="model-name">{name}<span>{devices}</span></div>
+          <h2>{title}</h2>
+          <p>{detail}</p>
+          <div class="model-links">
+            <a href={base+'getting-started/'+slug+'/'}>First {name} run →</a>
+            <a href={base+slug+'/overview/'}>{name} architecture →</a>
+          </div>
+        </article>)}
+    </section>
+    <section class="wrap split section start" id="quickstart">
+      <div><div class="kicker">Quick start</div><h2>Run either example on your CPU</h2>
+        <p>Install Go 1.27+ and Git. Both inputs ship with MGPUSim.</p>
+        <a href={base+'getting-started/installation/'}>Installation guide →</a>
+        <a href={base+'getting-started/results/'}>Read the results →</a>
+      </div>
+      <div class="terminal">
+        {commands.map(([label, command]) =>
+          <section><div><span>{label}</span><button type="button" aria-label={'Copy ' + label} aria-live="polite">Copy</button></div>
+          <pre><code>{command}</code></pre></section>)}
+      </div>
+    </section>
+    <section class="wrap section" id="software">
+      <div class="kicker">Software support</div>
+      <h2>From GPU kernels to language models</h2>
+      <div class="examples">
+        {examples.map(([tag,title,detail,link,hash],i)=>
+          <article>
+            <div class="eyeline">
+              <svg viewBox="0 0 40 36" width="40" height="36" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                {i===0 ? <path d="m12 9-9 9 9 9M28 9l9 9-9 9M24 3l-8 30"/> :
+                i===1 ? Array.from({length:9},(_,j)=><rect x={5+j%3*11} y={3+Math.floor(j/3)*11} width="8" height="8" fill={[2,4,6].includes(j)?'currentColor':'none'}/>) :
+                <><path d="M8 9 20 6 33 17 20 30 8 25 20 6M8 9l12 21M8 25l25-8L8 9"/>{[[8,9],[8,25],[20,6],[20,30],[33,17]].map(([cx,cy])=><circle cx={cx} cy={cy} r="3.5" fill="white"/>)}</>}
+              </svg>{tag}
+            </div>
+            <h3>{title}</h3><p>{detail}</p><a href={base+'getting-started/workloads/#'+hash}>{link} →</a>
+          </article>)}
+      </div>
+    </section>
+    <section class="wrap section tools" id="tools">
+      <div class="kicker">Simulation tools</div>
+      <h2>Watch a run live. Replay it in detail.</h2>
+      <div class="split">
+        <div>
+          <h3>AkitaRTM</h3>
+          <p>Check an AMD run early and catch problems before they cost days of simulation.</p>
+          <a href={base+'experiments/monitoring/'}>Inspect live state →</a>
+          <h3>Daisen</h3>
+          <p>Follow simulated events on AMD or NVIDIA to find the cause of a stall.</p>
+          <a href={base+'experiments/daisen/'}>Inspect a simulation trace →</a>
+        </div>
+        <Trace />
+      </div>
+    </section>
+    <section class="validation"><div class="wrap section">
+      <div class="kicker">Hardware validation</div>
+      <h2>How close is the model to hardware?</h2>
+      <p>Each study uses a different workload set. Compare results within a study.</p>
+      <div class="examples">
+        <article>
+          <div class="eyeline">AMD · MI300X</div>
+          <h3>9.61% median error</h3>
+          <p>1,108 paired configurations · Full benchmarks<br/>v5.7.2 partial snapshot · Dec 17, 2026</p>
+          <a href={report}>Open the release report ↗</a>
+        </article>
+        <article>
+          <div class="eyeline">AMD · MI355X</div>
+          <h3>Hardware timings</h3>
+          <p>Compare simulated kernel times with measurements from microbenchmarks and applications.</p>
+          <a href={base+'getting-started/accuracy/#amd-mi355x'}>Explore the timing data →</a>
+        </article>
+        <article>
+          <div class="eyeline">NVIDIA · H100 PCIe</div>
+          <h3>19.9% median error</h3>
+          <p>922 configurations · 85 benchmarks<br/>Raw timings, equal weight per benchmark</p>
+          <a href="https://github.com/sarchlab/gpu_benchmarks/pull/261">Read the H100 study ↗</a>
+        </article>
+      </div>
+      <div class="buttons"><a href={base+'getting-started/accuracy/#check-your-workload'}>Check your workload →</a></div>
+    </div></section>
+    <section class="wrap split section study">
+      <div>
+      <div class="kicker">Hands-on experiment</div>
+      <h2>Can a scheduler reduce traffic between GPUs?</h2>
+      <p>Try interleaving the workgroups (WGs). Which ones still need remote memory? Then implement the change in Go and measure the difference.</p>
+      <a href={base+'experiments/workgroup-scheduling/'}>Try the architecture experiment →</a>
+      </div>
+      <WorkgroupMap />
+    </section>
+  </main>
+  <footer><div class="wrap"><strong>MGPUSim</strong><a href="https://huscarl.studio/">HUSCARL Lab</a><a href="https://github.com/sarchlab/akita">Project Akita</a><a href={repo+'/blob/main/LICENSE'}>MIT License</a><a href={repo}>GitHub ↗</a></div></footer>
+  <script>
+    const toggle = document.querySelector('#toggle')!;
+    toggle.addEventListener('click', () => toggle.setAttribute('aria-expanded',String(toggle.getAttribute('aria-expanded') !== 'true')));
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+        toggle.setAttribute('aria-expanded','false');
+        (toggle as HTMLElement).focus();
+      }
+    });
+    document.querySelectorAll<HTMLButtonElement>('.terminal button').forEach((button) => {
+      const code = button.closest('section')!.querySelector('code')!;
+      button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(code.textContent || '');
+          button.textContent = 'Copied';
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          button.textContent = 'Selected';
+        }
+        setTimeout(() => button.textContent = 'Copy', 2500);
+      });
+    });
+  </script>
+</body>
+</html>

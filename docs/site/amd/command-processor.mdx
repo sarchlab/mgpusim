@@ -1,0 +1,44 @@
+---
+title: Command processor
+description: Follow a kernel launch through workgroup placement, resource reservation and completion.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+**Who chooses the CU that runs a workgroup?** The [driver](../driver/) picks the physical GPU. On that GPU, the command processor (CP) accepts the launch and its dispatcher looks for compute units (CUs) with room for the work.
+
+## Follow workgroup 8
+
+The [FIR example](../../getting-started/amd/) launches 16 workgroups on one MI300X. Each group has 256 threads, or four 64-lane wavefronts. The dispatcher distributes this grid across [eight compute dies (XCDs)](../instinct/) in order. For this launch, the XCD index is `workgroup ID % 8`.
+
+Workgroups **0 and 8** share XCD 0’s L2 cache. Workgroup **1** uses XCD 1’s L2. Does workgroup 8 have to wait for workgroup 0 to finish?
+
+<GuideDiagram title="Workgroup 8 on MI300X" left="Dispatcher" right="What can delay it?" start={1}
+  paths={[
+  "Driver → CP → Dispatcher",
+  "WG 8 → XCD 0 → Candidate CU",
+  "CU reservation → MapWGReq → Four waves",
+  "WG completion → Release resources → Check grid"
+]}
+  items={[
+  ['Accept', 'LaunchKernelReq', 'The CP receives the launch packet and its grid dimensions.', 'Kernel admission and any required acquire work must finish before dispatch.'],
+  ['Place', 'XCD 0', 'Die 0 gets workgroups 0 and 8. They can occupy different CUs.', 'A busy dispatch link can hold up die 0 while other dies send work.'],
+  ['Reserve', 'MapWGReq', 'The dispatcher reserves space for all four waves on one CU and sends their locations.', 'A CU with spare wave slots can still lack registers or local data share space.'],
+  ['Retire', 'FreeResourcesForWG', 'The dispatcher releases the reservation when the group completes.', 'The kernel response must wait for the other groups and any completion work.'],
+]} />
+
+## Why dispatch can stall
+
+The [per-die policy](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cp/internal/dispatching/perdie.go) advances each die independently. The [dispatcher](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cp/internal/dispatching/dispatcher.go) checks that the outgoing port can send before it asks for a placement. Otherwise a blocked message could tie up CU resources.
+
+The [resource allocator](https://github.com/sarchlab/mgpusim/blob/main/amd/timing/cp/internal/resource/curesourceimpl.go) checks scalar registers, local data share (LDS), wave slots and vector registers. A failed attempt rolls back provisional reservations. Once a group lands on a CU, its waves compete for [instruction issue](../compute-unit/) there.
+
+## Modeling assumptions
+
+The dispatch interval accounts for both workgroups and waves per unit of time. The slower rate limits dispatch. The die assignment is a simulator policy. A matching kernel time alone cannot establish that a physical GPU chose the same CUs.
+
+## Change and measure
+
+For placement across GPUs, try the [Unified GPU tutorial](../../experiments/workgroup-scheduling/). To change placement within one GPU, start in `NextForDie`. Keep the resource checks in place. To change the rate, inspect `workGroupDispatchCycles` instead.
+
+Run FIR twice at the same length with `-block-size=64` and `-block-size=256`. Predict **64 groups of one wave** versus **16 groups of four waves**. In a [trace](../../experiments/daisen/), compare the time from launch to the first wave and the spread of wave start times. Both runs have 64 waves. A changed block size can also affect kernel execution, so inspect the last wave before attributing a time difference to dispatch.

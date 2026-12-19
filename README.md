@@ -105,12 +105,11 @@ We welcome [pull requests](https://github.com/sarchlab/mgpusim/compare) that add
 
 **AMD MI300X** · [Release calibration report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim)
 
-[![MI300X v5.7.2 partial P50 error 9.53%](https://img.shields.io/badge/MI300X%20v5.7.2%20partial%20P50%20error-9.53%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
-[![P90 error 31.3%](https://img.shields.io/badge/P90%20error-31.3%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
-[![Spearman 0.9949](https://img.shields.io/badge/Spearman-0.9949-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![MI300X v5.7.2 partial P50 error 9.61%](https://img.shields.io/badge/MI300X%20v5.7.2%20partial%20P50%20error-9.61%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![P90 error 31.1%](https://img.shields.io/badge/P90%20error-31.1%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![Spearman 0.9951](https://img.shields.io/badge/Spearman-0.9951-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
 
-*[MI300X snapshot](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2) · 1,088 paired program configurations · Full benchmarks · Dec 16, 2026*
-<!-- Snapshot taken on 2026-12-16 at 22:34 UTC while the v5.7.2 calibration run was still in progress. -->
+*[MI300X snapshot](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2) · 1,108 paired program configurations · Full benchmarks · Dec 17, 2026*
 
 **NVIDIA H100 PCIe** · [H100 calibration results](https://github.com/sarchlab/gpu_benchmarks/pull/261)
 
