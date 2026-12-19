@@ -48,7 +48,8 @@ export default defineConfig({
       ]),
       section('NVIDIA architecture', 'nvidia', [
         ['overview', 'System overview'], ['collection', 'Collect a trace'], ['traces', 'Trace format and replay'],
-        ['driver', 'Driver'], ['dispatch', 'Thread block dispatch'], ['sm', 'Streaming multiprocessor'],
+        ['driver', 'Driver'], ['gpu', 'Inside an NVIDIA GPU'],
+        ['dispatch', 'Thread block dispatch'], ['sm', 'Streaming multiprocessor'],
         ['smsp', 'SM sub-partition'], ['memory', 'Memory hierarchy'], ['configuration', 'Device configuration'],
       ]),
       section('Running experiments', 'experiments', [

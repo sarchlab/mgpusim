@@ -35,6 +35,15 @@ for (const part of ['Host mover', 'RDMA engine', 'Data mover', 'Atomic directory
   'Issue arbiter', 'Matrix core', 'LDS banks', 'Vector A ROB', 'Instruction ROB', 'Scalar ROB']) {
   assert.ok(instinct.includes(part), 'Missing Instinct component: ' + part);
 }
+const nvidia = html('nvidia/gpu/index.html');
+for (const [attribute, count] of [['data-level', 3], ['data-bank', 20], ['data-channel', 10], ['data-cell', 114]]) {
+  assert.equal(nvidia.split(' ' + attribute + '=').length - 1, count, attribute);
+}
+assert.equal(nvidia.split('data-open="2"').length - 1, 4, 'Expected four SMSPs per SM');
+for (const part of ['GPU controller', 'Home L2', 'SM controller', 'L1 data cache', 'Shared memory',
+  'Warp scheduler', 'Scoreboard', 'Tensor', 'Load / store', 'Pending replies']) {
+  assert.ok(nvidia.includes(part), 'Missing NVIDIA component: ' + part);
+}
 // All guides must appear in the generated navigation. Redirect pages do not count.
 const nav = html('getting-started/installation/index.html');
 for (const file of readdirSync('../docs/site', { recursive: true })) {

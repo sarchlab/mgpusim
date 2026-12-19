@@ -19,6 +19,8 @@ Each [SMSP](../smsp/) sends at most one line request per cycle. A busy port can 
 
 ## Follow an H100 cache miss
 
+[Select a near bank on the GPU map](../gpu/) to see its home banks and DRAM channel.
+
 1. The four sub-partitions of an SM share one [L1 data cache](https://github.com/sarchlab/mgpusim/blob/main/nvidia/sm/builder.go). The SMSP [hashes the line address](https://github.com/sarchlab/mgpusim/blob/main/nvidia/smsp/smspcontroller.go) before sending the request.
 2. An L1 miss goes to a nearby L2 bank in the SM's partition. Each of two partitions has ten near banks that hold copies of lines used by its SMs.
 3. A near miss goes to one of 20 home banks. A home miss reaches one of ten DRAM controllers. The [GPU builder](https://github.com/sarchlab/mgpusim/blob/main/nvidia/gpu/builder.go) separates travel delay from time spent occupying the L2 bank, so requests can overlap.
