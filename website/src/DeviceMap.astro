@@ -1,107 +1,242 @@
 ---
-import '@fontsource-variable/roboto';
 const models = [
-  { name: 'MI300X', arch: 'CDNA 3', arrays: 19 },
-  { name: 'MI355X', arch: 'CDNA 4', arrays: 16 },
-];
+  ['MI300X', 'CDNA 3', 19],
+  ['MI355X', 'CDNA 4', 16],
+] as const;
+const paths = [
+  ['All', '', 'Choose a path to highlight its components. Select an XCD to inspect it.'],
+  ['Dispatch', 'cp cu', 'The command processor sends a workgroup to one XCD. Its dispatcher selects a CU.'],
+  ['Fetch', 'cu i l2 bus mall hbm', 'Instruction demand miss → L1I translator → private L2 → MALL → HBM. Prefetches skip the reorder buffer.'],
+  ['Scalar load', 'cu s l2 bus mall hbm', 'Scalar buffer → address translation → shared L1S → private L2 → MALL → HBM on misses.'],
+  ['Vector load', 'cu v l2 bus mall hbm', 'One CU → its vector L1 → the XCD’s L2 → shared MALL → HBM on misses.'],
+  ['Store', 'cu v store l2', 'A store targeting L2 uses the array’s store link and one slice input. The vector cache can also publish directly to the MALL interface.'],
+  ['Translation', 'v tlb mmu l2', 'Vector L1 TLB miss → shared L2 TLB → GPU MMU in detailed mode. The walker reads page table entries through L2.'],
+  ['Atomic', 'cu atomic tlb bus mall', 'Coherent scalar unit → dedicated translators → MALL interface. The translators look up pages in the shared L2 TLB.'],
+  ['Host copy', 'cp host hbm', 'The command processor coordinates cache maintenance. The host mover transfers data directly between host memory and HBM.'],
+  ['Peer read', 'cu v rdma', 'A vector miss for a remote page goes to RDMA. The peer serves it through its own MALL interface.'],
+  ['Migration', 'cp rdma move mall', 'The destination’s data mover reads the source MALL through peer RDMA and writes the local MALL. Both ends bypass L2.'],
+] as const;
+const lanes = [
+  ['v', 'Vector', 'CU A', ['Reorder buffer', 'Translator', 'L1V · 32 KiB']],
+  ['i', 'Instruction', 'Shared', ['Reorder buffer', 'L1I · 64 KiB', 'Translator']],
+  ['s', 'Scalar', 'Shared', ['Reorder buffer', 'Translator', 'L1S · 16 KiB']],
+
+  ['v', 'Vector', 'CU B', ['Reorder buffer', 'Translator', 'L1V · 32 KiB']],
+] as const;
+const services = [
+  ['tlb','L2 TLB','All XCDs','address-translation'],
+  ['mmu','GPU MMU','Page walks¹','address-translation'],
+  ['atomic','Coherent scalar','Atomic directory · ATs','memory-hierarchy'],
+  ['host','Host mover','Host ↔ HBM','overview/#host-copies'],
+  ['rdma','RDMA','Peer access','multi-gpu'],
+  ['move','Data mover','Migration¹','multi-gpu'],
+] as const;
 ---
-<figure class="placement not-content" aria-label="Workgroup placement on a single GPU">
+<figure class="placement not-content" aria-label="Instinct GPU component map">
   <div class="controls" role="group" aria-label="GPU model">
-    {models.map(({name,arch,arrays}, i) =>
-      <button type="button" aria-pressed={i===0} data-arrays={arrays}>{name} <span>{arch}</span></button>)}
+    {models.map(([name,arch,arrays],i)=>
+      <button type="button" aria-pressed={i===0} data-arrays={arrays}>{name} <small>{arch}</small></button>)}
+    <strong class="total">304 CUs</strong>
   </div>
-  <div class="body">
+  <div class="routes" role="group" aria-label="Highlight a request path">
+    {paths.map(([title,keys,detail],i)=>
+      <button type="button" data-keys={keys} data-detail={detail} aria-pressed={i===0}>{title}</button>)}
+  </div>
+  <div class="guide" aria-live="polite">{paths[0][2]}</div>
+  <div class="map">
     <label>Workgroup <output for="wg">0</output>
       <input id="wg" type="range" min="0" max="15" value="0" step="1"/>
+      <strong class="target">XCD 0</strong>
     </label>
-    <div class="dispatch"><b>Command processor</b><span>16 workgroups</span></div>
-    <div class="dies">
+    <a class="bar" data-block="cp" href="../command-processor/">
+      <b>Command processor</b><span>8 dispatch ports</span>
+    </a>
+    <div class="dies" role="group" aria-label="Compute dies">
       {Array.from({length:8},(_,i)=>
-        <div class:list={['die',{active:i===0}]}>
-          <b>XCD {i}</b>
-          <span class="cu">38 CUs</span>
-          <span class="cache">4 MiB L2</span>
-        </div>)}
+        <button type="button" class="die" aria-pressed={i===0}>
+          XCD {i}<small>38 CUs</small>
+        </button>)}
     </div>
-    <a href="#shared-memory-path" class="mall">Shared MALL · 256 MiB</a>
-    <div class="stacks">
+    <section class="xcd">
+      <div class="heading"><b class="dieName">XCD 0</b><span class="arrays">19 shader arrays × 2 CUs</span></div>
+      <div class="pair">
+        <div class="caption">One shader array</div>
+        <div class="twins">
+          {['A','B'].map(id=>
+            <a class="engine" data-block="cu" href="../compute-unit/">
+              <b>CU {id}</b>
+              <span>Wave pools · scheduler · scoreboard</span>
+              <span>Fetch · decode · issue</span>
+              <div class="simds">{[0,1,2,3].map(n=><span>SIMD {n}</span>)}</div>
+              <span>VALU · matrix cores</span>
+              <span>SALU · branch · VGPRs · SGPRs</span>
+              <span>LDS · scalar memory</span>
+              <span>Vector memory · TA / TD</span>
+            </a>)}
+        </div>
+        <div class="lanes">
+          {lanes.map(([key,title,scope,stages])=>
+            <div class:list={["lane",key]} data-block={key}>
+              <a href={key==='i'?'../compute-unit/':'../memory-hierarchy/'}><b>{title}</b><small>{scope}</small></a>
+              {stages.map(stage=><span>{stage}</span>)}
+              <a class="translation" href="../address-translation/">L1{key.toUpperCase()} TLB</a>
+            </div>)}
+        </div>
+      </div>
+      <div class="stores" data-block="store"><b>Store link</b><span>per array</span><i></i><b>L2 store input</b><span>per slice</span></div>
+      <a class="bar l2" data-block="l2" href="../memory-hierarchy/">
+        <b>Private L2 · 4 MiB</b><div class="slices" aria-hidden="true">{Array.from({length:16},()=><i></i>)}</div><span>16 slices</span>
+      </a>
+    </section>
+    <div class="shared">
+      <div class="heading"><b>Device-wide services</b><span>Shared by 8 XCDs</span></div>
+      <div class="services">
+        {services.map(([key,title,detail,href])=>
+          <a data-block={key} href={'../'+href+(href.includes('#')?'':'/')}><b>{title}</b><small>{detail}</small></a>)}
+      </div>
+      <div class="directory" data-block="cp store">L2 release directory · tracks writes across XCDs</div>
+    </div>
+    <a class="bar bus" data-block="bus" href="../memory-hierarchy/"><b>MALL interfaces</b><span>128 line adapters</span></a>
+    <div class="caption io">4 I/O dies · 8 HBM stacks</div>
+    <div class="iods">
       {Array.from({length:4},(_,i)=>
         <div class="iod">
           <b>I/O die {i}</b>
-          <span>HBM</span><span>HBM</span>
+          <div data-block="mall">MALL<small>32 slices</small></div>
+          <div data-block="hbm">32 controllers<div class="stacks"><span>HBM</span><span>HBM</span></div></div>
         </div>)}
     </div>
+    <div class="foot">256 MiB shared MALL · 128 HBM channels</div>
   </div>
-  <figcaption aria-live="polite">
-    <strong>Workgroup 0 → XCD 0</strong>
-    <span>19 shader arrays × 2 CUs × 8 XCDs = 304 CUs</span>
-  </figcaption>
+  <figcaption>Highlights show which components can serve a request. ¹ GPU page walks and migration depend on the platform configuration.</figcaption>
 </figure>
 <script>
-  const figure = document.querySelector('.placement')!;
-  const buttons = figure.querySelectorAll('button');
-  const input = figure.querySelector('input')!;
-  function updatePlacement() {
-    const arrays = Number(figure.querySelector('button[aria-pressed="true"]')!.getAttribute('data-arrays'));
-    const id = input.valueAsNumber;
-    const dies = figure.querySelectorAll('.die');
-    const selected = id % dies.length;
-    figure.querySelector('output')!.value = String(id);
-    dies.forEach((die,i) => {
-      die.classList.toggle('active', i === selected);
-      die.querySelector('.cu')!.textContent = `${arrays*2} CUs`;
-    });
-    figure.querySelector('figcaption strong')!.textContent = `Workgroup ${id} → XCD ${selected}`;
-    figure.querySelector('figcaption span')!.textContent = `${arrays} shader arrays × 2 CUs × ${dies.length} XCDs = ${arrays*2*dies.length} CUs`;
+  const map = document.querySelector('.placement')!;
+  const models = map.querySelectorAll<HTMLButtonElement>('[data-arrays]');
+  const routes = map.querySelectorAll<HTMLButtonElement>('[data-keys]');
+  const dies = map.querySelectorAll<HTMLButtonElement>('.die');
+  const slider = map.querySelector('input')!;
+  function select(buttons: NodeListOf<HTMLButtonElement>, selected: HTMLButtonElement) {
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b === selected)));
   }
-  buttons.forEach(button => button.addEventListener('click', () => {
-    buttons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
-    updatePlacement();
+  function update() {
+    const arrays = Number(map.querySelector<HTMLElement>('[data-arrays][aria-pressed=true]')!.dataset.arrays);
+    const wg = slider.valueAsNumber;
+    const die = wg % dies.length;
+    select(dies, dies[die]);
+    map.querySelector('output')!.value = String(wg);
+    map.querySelectorAll('.dieName,.target').forEach(el => el.textContent = 'XCD ' + die);
+    map.querySelector('.arrays')!.textContent = arrays + ' shader arrays × 2 CUs';
+    map.querySelector('.total')!.textContent = arrays * 2 * dies.length + ' CUs';
+    dies.forEach(b => b.querySelector('small')!.textContent = arrays * 2 + ' CUs');
+  }
+  models.forEach(b=>b.addEventListener('click',()=>{select(models,b);update()}));
+  slider.addEventListener('input',update);
+  dies.forEach((b,i)=>b.addEventListener('click',()=>{
+    slider.valueAsNumber = slider.valueAsNumber - slider.valueAsNumber % dies.length + i;
+    update();
   }));
-  input.addEventListener('input',updatePlacement);
-  updatePlacement();
+  routes.forEach(b=>b.addEventListener('click',()=>{
+    select(routes,b);
+    const path = b.dataset.keys!.split(' ');
+    map.querySelector('.guide')!.textContent = b.dataset.detail!;
+    map.querySelectorAll<HTMLElement>('[data-block]').forEach(el=>{
+      el.classList.toggle('lit',el.dataset.block!.split(' ').some(k=>path.includes(k)));
+    });
+  }));
+  update();
 </script>
 <style>
-  .placement { margin:1.4rem 0; border:1px solid #d7e3e8; border-radius:12px; background:white; color:#023047; overflow:hidden; container-type:inline-size; font:16px/1.35 'Roboto Variable', sans-serif }
-  .controls { display:flex; gap:4px; padding:6px; background:#f2f6f8 }
-  button { flex:1; font:inherit; font-weight:650; color:inherit; background:none; border:none; border-radius:7px; padding:10px 0; cursor:pointer }
-  button span { font-size:14px; font-weight:400; margin-left:6px }
-  button:hover { background:#8ecae655 }
-  button[aria-pressed=true], .active { color:white; background:#023047 }
-  .body { padding:0 16px 16px; text-align:center }
-  label,.dispatch,figcaption { display:flex; align-items:center; gap:10px }
-  label { padding:14px 0; font-weight:600 }
-  output { font-variant-numeric:tabular-nums; min-width:2em; background:#e4f3fa; border-radius:4px }
-  input { min-width:0; flex:1; accent-color:#00748a; cursor:pointer }
-  .dispatch,.mall { background:#eff7fa; border:1px solid #8ecae6; border-radius:6px; padding:9px 12px }
-  .dispatch,figcaption { justify-content:space-between }
-  .dispatch span,figcaption span { color:#476673; font-size:14px }
-  .dies,.stacks { display:grid; gap:6px; grid-template-columns:repeat(8,1fr) }
-  .dies { margin:16px 0 }
-  .die,.iod { position:relative; border:1px solid #a4c4d1; border-radius:6px; padding:8px 0; font-size:14px }
-  .die::before,.die::after,.iod::before { content:''; position:absolute; left:calc(50% - 1.5px); bottom:100%; height:17px; width:3px; background:#c3cfd5 }
-  .die::after { top:100% }
-  .active::before { background:#ffb703 }
-  .active::after { background:#fb8500 }
-  .die span { display:block; margin-top:5px }
-  .die .cache { border-top:1px solid #a4c4d1; padding-top:6px; font-size:13px }
-  .mall { display:block; color:#023047; font-weight:650; text-decoration:none }
-  .mall:hover { text-decoration:underline }
-  .stacks { margin-top:16px; grid-template-columns:repeat(4,1fr) }
-  .iod { display:grid; grid-template-columns:1fr 1fr; gap:5px; padding:7px }
-  .iod b { grid-column:span 2 }
-  .iod span { background:#e4f3fa; padding:4px 0; border-radius:3px; font-size:13px }
-  figcaption { padding:14px 16px; border-top:1px solid #d7e3e8; flex-wrap:wrap }
-  @container (max-width:600px) {
-    .body { padding:0 9px 12px }
-    .dies { grid-template-columns:repeat(4,1fr); margin:10px 0 }
-    .die::before,.die::after { display:none }
-    .active { box-shadow:inset 0 3px #ffb703 }
-    .dispatch { padding:8px; font-size:14px }
-    .dispatch span { font-size:12px }
-    .iod { padding:6px 2px; gap:3px; font-size:12px }
-    .iod span { font-size:11px }
-    button span { display:block; margin:0 }
-    figcaption { gap:4px }
+  .placement{--ink:#07364b;--muted:#426474;--wire:#69b5c7;--edge:#add4dd;--pale:#edf8fb;--control:#e5a014;container-type:inline-size;color:var(--ink);background:white;border:1px solid var(--edge);border-radius:14px;margin:1.25rem 0;font:14px/1.35 'Inter Variable',sans-serif;text-align:center}
+  .placement *{box-sizing:border-box}
+  .map{padding:0 18px 15px}
+  .placement a{color:inherit;text-decoration:none;display:block}
+  .placement a:hover{outline:2px solid #00748a;outline-offset:1px}
+  button{font:inherit;font-weight:600;cursor:pointer;background:white;color:inherit;border:1px solid var(--edge);border-radius:6px}
+  button:hover{border-color:#00748a}
+  button[aria-pressed=true]{background:#023047;border-color:#023047;color:white}
+  small{font-size:12px;display:block}
+  .controls,.routes,label,.heading,.map .bar,.stores{display:flex;align-items:center;gap:8px}
+  .controls{padding:12px 16px;background:var(--pale);border-radius:14px 14px 0 0}
+  .controls button{padding:8px 12px}
+  .controls small{display:inline;margin-left:4px;font-weight:400}
+  .total{margin-left:auto}
+  .routes{flex-wrap:wrap;gap:5px;padding:12px 16px}
+  .routes button{padding:5px 9px;font-size:13px}
+  .guide,figcaption{padding:10px 16px;text-align:left;font-size:13px;color:var(--muted);line-height:1.5}
+  .guide{background:#fff7df;min-height:4.6em;display:flex;align-items:center;color:#624407}
+  figcaption{border-top:1px solid var(--edge)}
+  label{padding:14px 0;font-weight:600}
+  output{min-width:2em;background:var(--pale);border-radius:4px}
+  input{flex:1;min-width:0;accent-color:#057a92;cursor:pointer}
+  .map .bar,.heading{justify-content:space-between}
+  .map .bar{padding:9px 12px;border-radius:6px;border:1px solid var(--edge);background:#daf1f7}
+  .bar span,.heading span,.stores span,.foot,.services small,.lane small{font-size:12px;color:var(--muted)}
+  .dies,.twins,.lanes,.services,.simds,.iods,.stacks{display:grid;gap:6px}
+  .dies{grid-template-columns:repeat(8,1fr);padding:14px 0}
+  .die,.lane,.iod,.shared{position:relative}
+  .die{padding:6px 0;font-size:13px}
+  .die:before,.die[aria-pressed=true]:after,.lane:before,.iod:before{content:'';position:absolute;left:calc(50% - 1.5px);height:15px;width:3px;bottom:100%;background:var(--wire)}
+  .die:before,.die:after{background:var(--control)}
+  .die[aria-pressed=true]:after{top:100%;background:var(--control)}
+  .xcd,.iod{border:1px solid var(--edge);background:var(--pale);border-radius:9px;padding:10px}
+  .heading{margin-bottom:9px}
+  .heading b{font-size:15px}
+  .pair{background:white;border:1px solid var(--edge);border-radius:7px;padding:9px}
+  .caption{font-weight:650;letter-spacing:.09em;text-transform:uppercase;font-size:11px;color:var(--muted);margin-bottom:8px}
+  .twins,.stacks{grid-template-columns:repeat(2,1fr)}
+  .engine,.lane,.services a,.iod [data-block],.stores,.directory{font-size:13px;border-radius:6px;border:1px solid var(--edge);background:white;padding:7px}
+  .engine{background:var(--pale)}
+  .engine span{display:block;font-size:12px;line-height:1.55}
+  .simds{grid-template-columns:repeat(4,1fr);gap:3px;margin:5px 0}
+  .simds span,.stacks span,.slices i{background:#b7e6ee;border-radius:3px;font-weight:600;font-size:11px;padding:4px 0}
+  .services{grid-template-columns:repeat(3,1fr)}
+  .lanes{grid-template-columns:repeat(4,1fr);position:relative}
+  .lanes:before{content:"";position:absolute;left:12%;right:12%;height:3px;top:-9px;background:var(--wire)}
+  .lane:before{height:9px}
+  .lane.v:before{height:15px}
+  .lanes{margin-top:15px}
+  .lane span,.translation{display:block;background:var(--pale);margin-top:4px;padding:4px 0;border-radius:3px}
+  .translation{background:#eeedf9;color:#51437d!important}
+  .stores{margin:7px 0;justify-content:center}
+  .stores i{width:9%;height:3px;background:var(--wire)}
+  .slices{display:flex;gap:2px;flex:1;max-width:44%}
+  .slices i{flex:1;height:16px;background:#4c9eb1}
+  .shared{margin:0 9px;border-left:3px solid var(--wire);padding:14px 0 14px 14px}
+  .services a{display:flex;flex-direction:column;justify-content:center}
+  .services a:nth-child(-n+2){background:#f6f5ff;border-color:#c7c4e6}
+  .directory{margin-top:6px;background:#f6f9fa}
+  .io{padding-top:12px;margin-bottom:14px}
+  .iods{grid-template-columns:repeat(4,1fr)}
+  .iod{padding:6px;font-size:13px}
+  .iod [data-block]{padding:5px 1px;margin-top:5px}
+  .stacks{margin:5px 3px 0;gap:3px}
+  .foot{margin-top:10px;font-weight:600}
+  .placement .lit{box-shadow:inset 0 0 0 2px #e39800;background:#fff6d9;border-color:#e39800}
+  @container(max-width:550px){
+    .map{padding:0 8px 12px}
+    .controls,.routes,.guide,figcaption{padding:9px;gap:4px}
+    .controls small{display:block;margin:0}
+    .controls button{padding:5px 8px}
+    .routes button{padding:6px;font-size:12px}
+    .guide{min-height:6em}
+    .dies,.iods{grid-template-columns:repeat(4,1fr)}
+    .die:before,.die[aria-pressed=true]:after,.iod:before{display:none}
+    .dies{padding:7px 0}
+    .xcd,.pair,.engine,.lane,.services a{padding:5px}
+    .simds,.services,.iods{grid-template-columns:repeat(2,1fr)}
+    .engine span,.lane,.bar span,.heading span,.services small{font-size:11px}
+    .lane span{padding:5px 1px}
+    .lanes,.twins{gap:4px}
+    .lanes{grid-template-columns:repeat(2,1fr)}
+    .lanes:before,.lane:before{display:none}
+    .lane.v:before{display:block}
+    .lane.v{grid-row:1}
+    .engine span{font-size:12px}
+    .lane{font-size:12px}
+    .stores span{display:none}
+    .shared{padding-left:7px;margin:0 4px}
+    .map .bar{font-size:13px;padding:8px 5px}
+    .io{margin-bottom:6px}
   }
 </style>

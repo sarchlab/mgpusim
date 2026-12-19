@@ -5,15 +5,22 @@ description: Follow a workgroup from dispatch to a compute die and trace a local
 
 import DeviceMap from '../../../website/src/DeviceMap.astro';
 
-**Which workgroups share an L2 cache?** Try workgroups 0, 1 and 8 on one GPU. Switch the model to see which resources change.
+Select a GPU and follow a request from dispatch to memory. Each compute die (XCD) has a private L2. All eight share the memory-side cache (MALL).
 
 <DeviceMap />
 
-This example applies the simulator's dispatch rule to a single 16-workgroup grid. It illustrates placement, not measured timing or the physical layout of a chip.
+The map expands one representative shader array on the selected XCD. The two CUs share instruction and scalar resources. Each has its own vector path. Select a component to open its guide.
+
+## Paths through the GPU
+
+- **Instruction fetch** checks L1I before translation. The scalar and vector paths translate before checking their L1 caches. Each translator consults its own [L1 TLB](../address-translation/).
+- **Coherent atomics** use a shared service and dedicated address translators (ATs). The [atomic directory](https://github.com/sarchlab/mgpusim/tree/main/amd/timing/scalaratomic) tracks the lines it holds.
+- **Host transfers** through the [host mover](../overview/#host-copies) reach HBM directly. [Page migration](../multi-gpu/) uses the MALL on both GPUs.
+- **Kernel completion** uses the [release directory](https://github.com/sarchlab/mgpusim/tree/main/amd/timing/xcd) to coordinate writes across private L2 caches.
 
 ## Workgroup placement
 
-The command processor assigns successive workgroups to successive compute dies (XCDs). For this grid, divide the workgroup ID by eight and take the remainder.
+Try workgroups 0, 1 and 8 in the 16-workgroup grid above. The command processor assigns successive workgroups to successive XCDs. The XCD index is the workgroup ID modulo eight.
 
 - Workgroups **0 and 8** share XCD 0 and its L2.
 - Workgroup **1** uses XCD 1 and a different L2.
@@ -24,7 +31,7 @@ The [Unified GPU tutorial](../../experiments/workgroup-scheduling/) changes whic
 
 ## Inside a shader array
 
-The model groups CUs in pairs. Each pair shares instruction and scalar caches. Each CU has its own 32 KiB vector L1 cache. The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) groups 19 pairs per XCD (304 CUs total). The [MI355X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go) groups 16 pairs per XCD (256 CUs total).
+The [shader array builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/shaderarray/builder.go) connects each pair of CUs to the instruction, scalar and vector paths. The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) groups 19 pairs per XCD (304 CUs total). The [MI355X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go) groups 16 pairs per XCD (256 CUs total).
 
 Each preset supplies its own defaults. Both use the [CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go) to assemble the GPU.
 
