@@ -9,7 +9,7 @@ const base = import.meta.env.BASE_URL;
 const repo = 'https://github.com/sarchlab/mgpusim';
 const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
 const links = [
-  ['Docs', 'getting-started/installation/'], ['Workloads', 'workloads/overview/'],
+  ['Docs', 'getting-started/installation/'], ['Workloads', 'getting-started/workloads/'],
   ['Architecture', 'architecture/'], ['Experiments', 'experiments/design/'],
   ['Validation', 'validation/methodology/'], ['Publications', 'publications/'],
 ];
@@ -18,9 +18,9 @@ const models = [
   ['NVIDIA', 'H100 · A100', 'Replay an instruction trace', 'Follow a CUDA workload through the GPU using SASS instructions and addresses recorded with NVBit.', 'nvidia'],
 ];
 const examples = [
-  ['Kernel languages','HIP, CUDA and GPU DSLs','Triton on both platforms, plus TLX and FlyDSL on AMD','GPU languages','languages'],
-  ['GPU libraries','ROCm and CUDA libraries','Matrix operations, convolutions, FFTs and sparse kernels','Library kernels','libraries'],
-  ['LLM inference','Prefill and decoding','TinyStories and SmolLM2 on AMD, miniature prefill models on NVIDIA','Inference workloads','inference'],
+  ['Kernel languages','HIP, CUDA and GPU DSLs','Triton on both platforms, plus TLX and FlyDSL on AMD','GPU languages','gpu-languages'],
+  ['GPU libraries','ROCm and CUDA libraries','Matrix operations, convolutions, FFTs and sparse kernels','Library kernels','gpu-libraries'],
+  ['LLM inference','Prefill and decoding','TinyStories and SmolLM2 on AMD, miniature prefill models on NVIDIA','Inference workloads','llm-inference'],
 ];
 const commands = [
   ['Get the source', 'git clone https://github.com/sarchlab/mgpusim.git\ncd mgpusim'],
@@ -99,7 +99,7 @@ const commands = [
                 <><path d="M8 9 20 6 33 17 20 30 8 25 20 6M8 9l12 21M8 25l25-8L8 9"/>{[[8,9],[8,25],[20,6],[20,30],[33,17]].map(([cx,cy])=><circle cx={cx} cy={cy} r="3.5" fill="white"/>)}</>}
               </svg>{tag}
             </div>
-            <h3>{title}</h3><p>{detail}</p><a href={base+'workloads/'+hash+'/'}>{link} →</a>
+            <h3>{title}</h3><p>{detail}</p><a href={base+'getting-started/workloads/#'+hash}>{link} →</a>
           </article>)}
       </div>
     </section>

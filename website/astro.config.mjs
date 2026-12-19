@@ -14,7 +14,11 @@ export default defineConfig({
   site: 'https://sarchlab.github.io',
   base,
   trailingSlash: 'always',
-  redirects: { '/getting-started/introduction/': base + '/getting-started/installation/' },
+  redirects: {
+    '/getting-started/introduction/': base + '/getting-started/installation/',
+    ...Object.fromEntries(['overview', 'suites', 'microbenchmarks', 'libraries', 'languages', 'inference']
+      .map(page => [`/workloads/${page}/`, base + '/getting-started/workloads/'])),
+  },
   integrations: [starlight({
     title: 'MGPUSim',
     disable404Route: true,
@@ -24,15 +28,11 @@ export default defineConfig({
     sidebar: [
       section('Getting started', 'getting-started', [
         ['installation', 'Install and run'],
-        ['choosing', 'Choose a model'], ['amd', 'Run an AMD kernel'],
+        ['choosing', 'Choose a GPU'], ['workloads', 'What can I run?'],
+        ['amd', 'Run an AMD kernel'],
         ['nvidia', 'Replay an NVIDIA trace'],
         ['results', 'How to interpret results'],
       ], false),
-      section('Workloads', 'workloads', [
-        ['overview', 'Overview'], ['microbenchmarks', 'Microbenchmarks'],
-        ['suites', 'Application suites'], ['libraries', 'GPU libraries'],
-        ['languages', 'GPU languages'], ['inference', 'LLM inference'],
-      ]),
       'architecture',
       section('AMD architecture', 'amd', [
         ['overview', 'System overview'], ['runtime', 'Runtime'], ['driver', 'Driver'],

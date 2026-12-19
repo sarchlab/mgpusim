@@ -1,7 +1,21 @@
 ---
-title: Choose a simulation model
-description: Decide which input you need and which parts of execution can change during a simulation.
+title: Choose a GPU
+description: Select an AMD or NVIDIA GPU and prepare the input it needs.
 ---
+
+Use `-gpu` for AMD samples and `-device` for NVIDIA trace replay.
+
+| GPU | Command option | Scope |
+| --- | --- | --- |
+| AMD MI300X | `-gpu=mi300x` | Default AMD model, CDNA3 (gfx942) |
+| AMD MI355X | `-gpu=mi355x` | CDNA4 (gfx950) |
+| NVIDIA H100 PCIe | `-device H100` | Default NVIDIA model, Hopper |
+| NVIDIA A100 | `-device A100` | Experimental, uncalibrated |
+| AMD R9 Nano | `-gpu=r9nano` | Deprecated, GCN3 (gfx803) |
+
+AMD samples select the instruction set from the GPU. Use `-arch` only to override it. For NVIDIA, use a trace recorded on the GPU you want to study.
+
+[Compare the Instinct GPUs](../../amd/instinct/) · [Configure an NVIDIA GPU](../../nvidia/configuration/)
 
 ## Execute a binary on AMD
 
@@ -15,22 +29,8 @@ The simulator reads the SASS instructions and memory addresses that each warp ex
 
 Replay estimates timing. To check numerical results, verify the original application during collection. The [Vector Add example](../nvidia/) includes a short trace.
 
-## Select a device
-
-| Model | Command option | Scope |
-| --- | --- | --- |
-| AMD MI300X | `-gpu=mi300x` | Default AMD model, CDNA3 (gfx942) |
-| AMD MI355X | `-gpu=mi355x` | CDNA4 (gfx950) |
-| NVIDIA H100 PCIe | `-device H100` | Default NVIDIA model, Hopper |
-| NVIDIA A100 | `-device A100` | Experimental, uncalibrated |
-| AMD R9 Nano | `-gpu=r9nano` | Deprecated, GCN3 (gfx803) |
-
-AMD samples select the instruction set from the GPU. Use `-arch` only to override it. For NVIDIA, use a trace recorded on the GPU you want to study.
-
-[Compare the Instinct GPUs](../../amd/instinct/) · [Configure an NVIDIA GPU](../../nvidia/configuration/)
-
 ## Other platforms
 
 The experimental [wafer-scale platform](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig/waferscale) connects R9 Nano based tiles.
 
-[Browse workloads](../../workloads/overview/) · [Compare modeling limits](../../validation/limitations/)
+[Browse workloads](../workloads/) · [Compare modeling limits](../../validation/limitations/)

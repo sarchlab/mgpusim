@@ -36,7 +36,7 @@ for (const file of readdirSync('../docs/site', { recursive: true })) {
 }
 for (const slug of [
   'getting-started/installation',
-  'getting-started/amd', 'getting-started/nvidia', 'architecture',
+  'getting-started/workloads', 'getting-started/amd', 'getting-started/nvidia', 'architecture',
   'amd/overview', 'nvidia/overview', 'getting-started/results',
   'experiments/workgroup-scheduling', 'validation/methodology',
 ]) {
@@ -46,6 +46,8 @@ for (const [legacy, target] of [
   ['getting-started', 'getting-started/installation'],
   ['getting-started/introduction', 'getting-started/installation'],
   ['installation', 'getting-started/installation'],
+  ['workloads', 'getting-started/workloads'],
+  ['workloads/overview', 'getting-started/workloads'],
   ['workgroup-scheduling', 'experiments/workgroup-scheduling'],
   ['runtime-and-driver', 'amd/runtime'],
   ['validation', 'validation/methodology'],
