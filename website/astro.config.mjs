@@ -15,6 +15,7 @@ export default defineConfig({
   base,
   trailingSlash: 'always',
   redirects: {
+    '/architecture/': base + '/#architecture',
     '/getting-started/introduction/': base + '/getting-started/installation/',
     ...Object.fromEntries(['overview', 'suites', 'microbenchmarks', 'libraries', 'languages', 'inference']
       .map(page => [`/workloads/${page}/`, base + '/getting-started/workloads/'])),
@@ -33,7 +34,6 @@ export default defineConfig({
         ['nvidia', 'Replay an NVIDIA trace'],
         ['results', 'How to interpret results'],
       ], false),
-      'architecture',
       section('AMD architecture', 'amd', [
         ['overview', 'System overview'], ['runtime', 'Runtime'], ['driver', 'Driver'],
         ['instinct', 'Inside an Instinct GPU'], ['command-processor', 'Command processor'],

@@ -10,7 +10,7 @@ const repo = 'https://github.com/sarchlab/mgpusim';
 const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2';
 const links = [
   ['Docs', 'getting-started/installation/'], ['Workloads', 'getting-started/workloads/'],
-  ['Architecture', 'architecture/'], ['Experiments', 'experiments/design/'],
+  ['Architecture', '#architecture'], ['Experiments', 'experiments/design/'],
   ['Validation', 'validation/methodology/'], ['Publications', 'publications/'],
 ];
 const models = [
@@ -57,12 +57,12 @@ const commands = [
           <h2>Explore GPU architectures<br/>with real workloads.</h2>
           <p>Cycle-level models for AMD and NVIDIA.<br/>Written in Go and built on <a href="https://github.com/sarchlab/akita">Akita</a>.</p>
           <div class="buttons"><a class="button" href={base+'getting-started/installation/'}>Get started <span aria-hidden="true">→</span></a>
-          <a class="second" href={base+'architecture/'}>Explore the architecture</a></div>
+          <a class="second" href={base+'#architecture'}>Explore the architecture</a></div>
         </div>
         <div class="diagram"><Gpu /></div>
       </div>
     </section>
-    <section class="wrap models" aria-label="Simulation models">
+    <section class="wrap models" id="architecture" aria-label="Simulation models">
       {models.map(([name,devices,title,detail,slug]) =>
         <article>
           <div class="model-name">{name}<span>{devices}</span></div>

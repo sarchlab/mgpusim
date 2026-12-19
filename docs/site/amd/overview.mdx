@@ -9,12 +9,6 @@ import SystemMap from '../../../website/src/SystemMap.astro';
 
 <SystemMap />
 
-## Where to make a change
-
-- **User code** — Write a [benchmark](../../experiments/design/#write-a-host-program) to prepare inputs, launch kernels and verify results.
-- **MGPUSim code** — Change the [runtime](../runtime/) for allocation and queue policies. Runtime calls do not advance simulated time.
-- **Timing model** — Change the [driver](../driver/) for command handling or the [platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) for host memory, interconnects and GPU models. The host CPU subsystem groups the driver, host memory and IOMMU. It models command processing without simulating CPU instructions.
-
 The diagram shows two GPUs in timing mode. Select a path above or click a component. For output checks alone, functional emulation uses a simpler platform.
 
 ## Follow a dispatch
@@ -26,7 +20,7 @@ The diagram shows two GPUs in timing mode. Select a path above or click a compon
 
 ## Host copies
 
-For a large host-to-device copy, the driver sends addresses and a byte count to the GPU. The data mover transfers the payload from host memory to device memory. Small copies can use a GPU kernel instead.
+For a large host-to-device copy, the driver sends addresses and a byte count to the GPU. The host mover copies the payload directly to HBM. Small copies can use a GPU kernel instead.
 
 ## Translation
 
@@ -52,14 +46,20 @@ builder := timingconfig.MakeBuilder().WithPageMigration(spec)
 
 Use `driver.PageMigrationNone` to disable migration. See the [policy settings](https://github.com/sarchlab/mgpusim/blob/main/docs/page-migration.md#configuration) for thresholds and defaults.
 
-## Choose a starting point for a hardware change
+## Where to make a change
 
-| Question | Model notes |
+| I want to change… | Start here |
 | --- | --- |
-| Which wave can issue next? | [MI300X instruction issue](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-cu-issue.md) |
-| How are lane accesses combined? | [Vector memory](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) |
-| Which L2 slice handles a request? | [Address mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md) |
-| How are atomic operations ordered? | [Global atomics](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-atomics.md) |
-| When does data move between GPUs? | [Page migration](https://github.com/sarchlab/mgpusim/blob/main/docs/page-migration.md) |
+| Inputs and kernel launches | [Go benchmark](../../experiments/design/#write-a-host-program) |
+| Allocation and queue policies | [Runtime](../runtime/) |
+| Which GPU gets a workgroup | [Driver](../driver/) · [Placement tutorial](../../experiments/workgroup-scheduling/) |
+| Which CU gets a workgroup | [Command processor](../command-processor/) |
+| Which wave issues next | [Compute unit](../compute-unit/) |
+| How loads reach memory | [Cache hierarchy](../memory-hierarchy/) · [Address translation](../address-translation/) |
+| GPU parameters and host connections | [Device builder](../device-configuration/) · [Platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) |
 
-Keep device parameters in [timing configuration](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig). When changing components, follow the [Akita architecture rules](https://github.com/sarchlab/akita/blob/main/doc/architecture.md).
+**Would a larger L2 help?** On MI300X and MI355X, set capacity per XCD. Keep the workload fixed and compare both L2 misses and kernel time. A wave can hide a miss behind other work.
+
+The AMD and NVIDIA models share Akita’s event engine, messaging and memory components. Changes to a shared cache can affect both models. Each has its own dispatch and scheduling code.
+
+[Issue timing](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-cu-issue.md) · [Vector memory](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) · [L2 mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md) · [Atomics](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-atomics.md) · [Migration](https://github.com/sarchlab/mgpusim/blob/main/docs/page-migration.md)

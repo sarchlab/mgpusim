@@ -34,9 +34,13 @@ for (const file of readdirSync('../docs/site', { recursive: true })) {
   assert.ok(nav.includes('href="/mgpusim/' + slug + '/"'), 'Missing navigation entry for ' + slug);
   assert.ok(html(slug + '/index.html').includes('data-pagefind-body'), 'Missing searchable article ' + slug);
 }
+for (const file of ['index.html', 'architecture/index.html']) {
+  assert.ok(html(file).includes('href="/mgpusim/#architecture"'), file + ' missing GPU choices');
+}
+assert.ok(!nav.includes('href="/mgpusim/architecture/"'));
 for (const slug of [
   'getting-started/installation',
-  'getting-started/workloads', 'getting-started/amd', 'getting-started/nvidia', 'architecture',
+  'getting-started/workloads', 'getting-started/amd', 'getting-started/nvidia',
   'amd/overview', 'nvidia/overview', 'getting-started/results',
   'experiments/workgroup-scheduling', 'validation/methodology',
 ]) {

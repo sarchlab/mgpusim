@@ -1,5 +1,5 @@
 ---
-title: NVIDIA architecture
+title: NVIDIA system overview
 description: Follow a recorded Vector Add launch through the driver, GPU, streaming multiprocessors, and memory system.
 ---
 
@@ -13,7 +13,21 @@ Select a step to follow the first block of [Vector Add](../../getting-started/nv
 
 ## Follow one Vector Add launch
 
-The [recorded launch](../traces/) contains two blocks. The [driver](../driver/) measures each launch through its completion message. The [GPU controller](../dispatch/) places blocks, the [streaming multiprocessor (SM)](../sm/) coordinates warps and barriers, and each [SM sub-partition (SMSP)](../smsp/) schedules instructions. The [memory system](../memory/) determines how long the loads take.
+The [recorded launch](../traces/) contains two blocks. The driver sends the launch to the GPU and waits for completion. Each block runs on one streaming multiprocessor (SM). Its sub-partitions (SMSPs) schedule the warps.
+
+## Where to make a change
+
+| I want to change… | Start here |
+| --- | --- |
+| Instructions and addresses | [Trace collection](../collection/) |
+| When a kernel launches | [Trace driver](../driver/) |
+| Which SM gets a block | [Block dispatch](../dispatch/) |
+| How warps synchronize | [Streaming multiprocessor](../sm/) |
+| Which warp issues next | [SM sub-partition](../smsp/) |
+| How loads reach memory | [Cache hierarchy](../memory/) |
+| Device parameters | [Platform presets](../configuration/) |
+
+**Would a larger L2 help?** Replay the same trace and compare kernel cycles. On H100, [check near and home banks separately](../memory/#follow-an-h100-cache-miss). A miss in a near bank can still hit in a home bank.
 
 ## Can I reuse the trace?
 
