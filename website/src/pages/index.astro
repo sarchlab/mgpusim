@@ -11,7 +11,7 @@ const report = 'https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi3
 const links = [
   ['Docs', 'getting-started/installation/'], ['Workloads', 'getting-started/workloads/'],
   ['Architecture', '#architecture'], ['Experiments', 'experiments/design/'],
-  ['Validation', 'validation/methodology/'], ['Publications', 'publications/'],
+  ['Accuracy', 'getting-started/accuracy/'], ['Publications', 'publications/'],
 ];
 const models = [
   ['AMD', 'MI300X · MI355X', 'Execute a kernel binary', 'Run compiled HIP or DSL kernels with a Go host. Verify the output and measure execution time.', 'amd'],
@@ -133,16 +133,16 @@ const commands = [
           <div class="eyeline">AMD · MI355X</div>
           <h3>Hardware timings</h3>
           <p>Compare simulated kernel times with measurements from microbenchmarks and applications.</p>
-          <a href={base+'validation/amd/#mi355x-coverage'}>Explore the timing data →</a>
+          <a href={base+'getting-started/accuracy/#amd-mi355x'}>Explore the timing data →</a>
         </article>
         <article>
           <div class="eyeline">NVIDIA · H100 PCIe</div>
           <h3>19.9% median error</h3>
           <p>922 configurations · 85 benchmarks<br/>Raw timings, equal weight per benchmark</p>
-          <a href={base+'validation/nvidia/'}>Read the H100 study →</a>
+          <a href="https://github.com/sarchlab/gpu_benchmarks/pull/261">Read the H100 study ↗</a>
         </article>
       </div>
-      <div class="buttons"><a href={base+'validation/methodology/'}>How we measure error →</a><a href={base+'validation/limitations/'}>Modeling limits →</a></div>
+      <div class="buttons"><a href={base+'getting-started/accuracy/#check-your-workload'}>Check your workload →</a></div>
     </div></section>
     <section class="wrap split section study">
       <div>

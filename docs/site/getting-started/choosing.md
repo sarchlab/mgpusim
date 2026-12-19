@@ -33,4 +33,4 @@ Replay estimates timing. To check numerical results, verify the original applica
 
 The experimental [wafer-scale platform](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig/waferscale) connects R9 Nano based tiles.
 
-[Browse workloads](../workloads/) · [Compare modeling limits](../../validation/limitations/)
+[Browse workloads](../workloads/) · [How accurate is MGPUSim?](../accuracy/)

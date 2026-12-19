@@ -21,7 +21,7 @@ go run ./nvidia -trace-dir nvidia/trace/testdata/vectoradd -kernel-times times.j
 
 In the [per-launch records](https://github.com/sarchlab/mgpusim/blob/main/nvidia/runner/kerneltimes.go), `index` starts at zero and counts launches, skipping copy rows. Use it with `name` to distinguish repeated launches of the same kernel.
 
-- `cycles` equals `end_cycle - start_cycle`. Use it for [per-kernel hardware comparisons](../../validation/nvidia/).
+- `cycles` equals `end_cycle - start_cycle`. Use it for [per-kernel hardware comparisons](../../getting-started/accuracy/#nvidia-h100-pcie).
 - The last `end_cycle` gives the command's total simulated cycles. It includes the initial wait and any gaps between launches. [Try changing the delay](../configuration/) to see the difference.
 
 ## Change how launches work

@@ -15,6 +15,10 @@ export default defineConfig({
   base,
   trailingSlash: 'always',
   redirects: {
+    '/validation/amd/': base + '/getting-started/accuracy/#amd-mi300x',
+    '/validation/nvidia/': base + '/getting-started/accuracy/#nvidia-h100-pcie',
+    '/validation/methodology/': base + '/getting-started/accuracy/',
+    '/validation/limitations/': base + '/getting-started/accuracy/#check-your-workload',
     '/architecture/': base + '/#architecture',
     '/getting-started/introduction/': base + '/getting-started/installation/',
     ...Object.fromEntries(['overview', 'suites', 'microbenchmarks', 'libraries', 'languages', 'inference']
@@ -33,6 +37,7 @@ export default defineConfig({
         ['amd', 'Run an AMD kernel'],
         ['nvidia', 'Replay an NVIDIA trace'],
         ['results', 'How to interpret results'],
+        ['accuracy', 'How accurate is MGPUSim?'],
       ], false),
       section('AMD architecture', 'amd', [
         ['overview', 'System overview'], ['runtime', 'Runtime'], ['driver', 'Driver'],
@@ -49,10 +54,6 @@ export default defineConfig({
       section('Running experiments', 'experiments', [
         ['workgroup-scheduling', 'First architecture experiment'], ['design', 'Design an experiment'],
         ['results', 'Understand results'], ['monitoring', 'Monitor with AkitaRTM'], ['daisen', 'Trace analysis with Daisen'],
-      ]),
-      section('Validation', 'validation', [
-        ['methodology', 'Calibration methodology'], ['amd', 'AMD results'],
-        ['nvidia', 'NVIDIA results'], ['limitations', 'Modeling limits'],
       ]),
       {slug: 'publications', label: 'Publications'},
     ],

@@ -72,4 +72,4 @@ Each entry in `times.json` gives one launch in trace order. Match repeated kerne
 
 Open `mix.json`. Its `total` should match the instruction count for this example. The `opcodes` list sorts dynamic warp instruction counts from highest to lowest across all launches.
 
-Check the `match` and `template` fields for frequent instructions. An `exact` or `family` match selects a table entry or instruction family. A `similar` match borrows another opcode's timing, and `default` uses a one-cycle approximation. Check the [model limits](../../validation/nvidia/) before relying on a kernel dominated by these instructions.
+Check the `match` and `template` fields for frequent instructions. An `exact` or `family` match selects a table entry or instruction family. A `similar` match borrows another opcode's timing, and `default` uses a one-cycle approximation. Check the [model limits](https://github.com/sarchlab/mgpusim/blob/main/docs/nvidia.md#timing-accuracy) before relying on a kernel dominated by these instructions.

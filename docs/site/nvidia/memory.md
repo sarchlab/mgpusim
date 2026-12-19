@@ -27,4 +27,4 @@ Each [SMSP](../smsp/) sends at most one line request per cycle. A busy port can 
 
 Shared loads and stores use [32 banks on the SM](https://github.com/sarchlab/mgpusim/blob/main/nvidia/trace/shared.go). Consecutive four-byte words use different banks. A 128-byte stride sends all 32 lanes to distinct words in one bank, forcing extra service rounds. Lanes reading the same word can share a read.
 
-Local loads and stores use a fixed latency without L2 traffic. The model omits global atomic contention and memory traffic from Tensor Memory Accelerator (TMA) copies. Check the [validation limits](../../validation/nvidia/) for workloads that rely on these operations.
+Local loads and stores use a fixed latency without L2 traffic. The model omits global atomic contention and memory traffic from Tensor Memory Accelerator (TMA) copies. Check the [timing assumptions](https://github.com/sarchlab/mgpusim/blob/main/docs/nvidia.md#timing-accuracy) for workloads that rely on these operations.

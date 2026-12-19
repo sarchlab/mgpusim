@@ -14,7 +14,7 @@ go run ./amd/samples/fir -timing -verify -metric-file-name=fir
 Look for **`Passed!`** in the log. The result file is **`fir.sqlite3`** in your current directory. Repeating the command replaces that file.
 
 - `-timing` runs the timing model. Omit it for functional emulation.
-- `-verify` checks the computed output against a CPU reference. [Timing accuracy](../../validation/amd/) requires hardware measurements.
+- `-verify` checks the computed output against a CPU reference. [Timing accuracy](../accuracy/#amd-mi300x) requires hardware measurements.
 - `-metric-file-name=fir` gives the database a predictable name.
 
 ## What did you run?

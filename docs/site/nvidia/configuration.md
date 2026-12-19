@@ -10,7 +10,7 @@ description: Compare NVIDIA presets and isolate the effect of the modeled driver
 | H100 PCIe | 1,755 MHz | 114 | 50 MiB |
 | A100 | 1,410 MHz | 108 | 40 MiB |
 
-The A100 configuration inherits the remaining H100 settings and has no separate hardware calibration. See [Choose a GPU](../../getting-started/choosing/) and [NVIDIA validation](../../validation/nvidia/) for the scope of each model.
+The A100 configuration inherits the remaining H100 settings and has no separate hardware calibration. See [Choose a GPU](../../getting-started/choosing/) and [NVIDIA validation](../../getting-started/accuracy/#nvidia-h100-pcie) for the scope of each model.
 
 ## How much time goes to launching the kernel?
 

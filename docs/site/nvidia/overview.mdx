@@ -34,4 +34,4 @@ The [recorded launch](../traces/) contains two blocks. The driver sends the laun
 - **Change the modeled hardware.** Reuse a trace to isolate the effect of a [device setting](../configuration/) such as the number of blocks the GPU can dispatch at once.
 - **Change the program.** [Collect a new trace](../collection/) when recompiled code, new inputs, or a different launch shape can change the instructions, active lanes, or addresses. Check the program's numerical output during the CUDA run.
 
-Replay cannot predict a different branch outcome caused by a change in timing. For workloads with races or timing-dependent work assignment, check whether the recorded path still represents the experiment. Review the [NVIDIA validation results](../../validation/nvidia/) before interpreting cycle counts.
+Replay cannot predict a different branch outcome caused by a change in timing. For workloads with races or timing-dependent work assignment, check whether the recorded path still represents the experiment. Review the [NVIDIA validation results](../../getting-started/accuracy/#nvidia-h100-pcie) before interpreting cycle counts.

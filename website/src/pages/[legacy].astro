@@ -11,7 +11,7 @@ export function getStaticPaths() {
     results: 'experiments/results',
     'workgroup-scheduling': 'experiments/workgroup-scheduling',
     observability: 'experiments/monitoring',
-    validation: 'validation/methodology',
+    validation: 'getting-started/accuracy',
     ...Object.fromEntries(['runtime', 'driver', 'instinct', 'command-processor',
       'compute-unit', 'memory-hierarchy', 'address-translation', 'multi-gpu',
       'device-configuration'].map(page => [page, 'amd/' + page])),
@@ -30,9 +30,6 @@ const target = import.meta.env.BASE_URL + Astro.props.path + '/';
       const destination = new URL(target, location.origin);
       if (destination.pathname.endsWith('/monitoring/') && /daisen|timeline/.test(location.hash)) {
         destination.pathname = destination.pathname.replace(/monitoring\/$/, 'daisen/');
-      }
-      if (destination.pathname.endsWith('/validation/methodology/') && location.hash === '#interpret-the-homepage-snapshot') {
-        destination.pathname = destination.pathname.replace(/methodology\/$/, 'amd/');
       }
       destination.search = location.search;
       destination.hash = location.hash;

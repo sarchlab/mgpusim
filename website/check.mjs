@@ -51,7 +51,7 @@ for (const slug of [
   'getting-started/installation',
   'getting-started/workloads', 'getting-started/amd', 'getting-started/nvidia',
   'amd/overview', 'nvidia/overview', 'getting-started/results',
-  'experiments/workgroup-scheduling', 'validation/methodology',
+  'experiments/workgroup-scheduling', 'getting-started/accuracy',
 ]) {
   assert.ok(html('index.html').includes('href="/mgpusim/' + slug + '/"'), 'Homepage missing ' + slug);
 }
@@ -63,7 +63,8 @@ for (const [legacy, target] of [
   ['workloads/overview', 'getting-started/workloads'],
   ['workgroup-scheduling', 'experiments/workgroup-scheduling'],
   ['runtime-and-driver', 'amd/runtime'],
-  ['validation', 'validation/methodology'],
+  ...['validation', 'validation/amd', 'validation/nvidia', 'validation/methodology', 'validation/limitations']
+    .map(path => [path, 'getting-started/accuracy']),
 ]) {
   assert.ok(html(legacy + '/index.html').includes('/mgpusim/' + target + '/'), 'Missing redirect for ' + legacy);
 }

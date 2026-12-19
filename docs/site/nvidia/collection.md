@@ -35,4 +35,4 @@ Choose a new or empty directory for `-out`. To trace your own CUDA executable, r
 go run ./nvidia -trace-dir nvidia/traces/atax-256 -kernel-times atax-times.json
 ```
 
-Compare [individual launch durations](../driver/) with the [hardware measurements](../../validation/nvidia/). The time spent recording instructions includes tracer overhead.
+Compare [individual launch durations](../driver/) with the [hardware measurements](../../getting-started/accuracy/#nvidia-h100-pcie). The time spent recording instructions includes tracer overhead.
