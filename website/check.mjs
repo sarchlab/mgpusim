@@ -26,6 +26,13 @@ for (const file of pages) {
     }
   }
 }
+// CI checks these installation commands against the examples it runs.
+const installation = readFileSync('../docs/site/getting-started/installation.md', 'utf8');
+const commands = installation.match(/^go run .+$/gm);
+assert.equal(commands?.length, 2);
+for (const command of commands) {
+  assert.ok(html('index.html').includes('<code>' + command + '</code>'), 'Homepage missing command: ' + command);
+}
 const instinct = html('amd/instinct/index.html');
 for (const [attribute, count] of [['data-die', 8], ['data-core', 2], ['data-view', 3]]) {
   assert.equal(instinct.split(' ' + attribute + '=').length - 1, count, attribute);

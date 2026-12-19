@@ -2,13 +2,31 @@ name: MGPUSim website
 
 on:
   pull_request:
-    paths: &site-paths
+    paths:
       - 'website/**'
       - 'docs/site/**'
       - '.github/workflows/pages.yml'
+      # Inputs to the two quick starts and the workgroup experiment.
+      - 'go.mod'
+      - 'go.sum'
+      - 'amd/samples/fir/fir.go'
+      - 'amd/samples/vectoradd/main.go'
+      - 'amd/samples/sample/flag.go'
+      - 'amd/samples/sample/setup.go'
+      - 'amd/benchmarks/heteromark/fir/fir.go'
+      - 'amd/benchmarks/amdappsdk/vectoradd/vectoradd.go'
+      - 'amd/driver/driver.go'
+      - 'amd/kernels/gridbuilder.go'
+      - 'amd/runtime/internal/device.go'
+      - 'nvidia/nvidia.go'
+      - 'nvidia/runner/runner.go'
+      - 'nvidia/trace/testdata/vectoradd/**'
   push:
     branches: [main]
-    paths: *site-paths
+    paths:
+      - 'website/**'
+      - 'docs/site/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:

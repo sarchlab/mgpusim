@@ -1,7 +1,7 @@
 ---
 import '@fontsource-variable/roboto';
 const steps = [
-  ['Launch', 'The driver skips the two host copies in the trace and sends the launch to the GPU after the modeled delay.'],
+  ['Launch', 'Replay skips the two host copies. The driver sends the kernel to the GPU after the modeled launch delay.'],
   ['Place', 'Block 0 has eight warps. On an idle SM, the four sub-partitions each receive two warps.'],
   ['Load', 'Warp 0 issues LDG.E. Its 32 lanes read one aligned line. Follow the highlighted path if every cache misses.'],
   ['Add', 'FADD needs registers R4 and R3. The scheduler can issue a different warp while the scoreboard waits for both loads.'],
