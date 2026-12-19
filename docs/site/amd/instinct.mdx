@@ -5,11 +5,14 @@ description: Follow a workgroup from dispatch to a compute die and trace a local
 
 import DeviceMap from '../../../website/src/DeviceMap.astro';
 
-Select a GPU and follow a request from dispatch to memory. Each compute die (XCD) has a private L2. All eight share the memory-side cache (MALL).
+Select a compute die (XCD) to open a shader array, then select a compute unit (CU) to look inside. Use the tabs to follow the same request across all three views.
 
 <DeviceMap />
 
-The map expands one representative shader array on the selected XCD. The two CUs share instruction and scalar resources. Each has its own vector path. Select a component to open its guide.
+Each pair of squares represents one shader array. The map groups repeated components and shows the main request paths. Highlighting marks the units that can participate in a request. The GPU MMU and migration data mover are optional in the simulator.
+
+- **Shader array** · Each CU has a private vector path. Both share instruction and scalar resources. A reorder buffer (ROB) tracks responses. The dashed lines show prefetch and store publication paths.
+- **Compute unit** · Four wave pools feed the scheduler. The texture address (TA) and texture data (TD) units handle vector memory requests and replies. [Explore instruction issue](../compute-unit/).
 
 ## Paths through the GPU
 

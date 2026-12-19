@@ -26,6 +26,15 @@ for (const file of pages) {
     }
   }
 }
+const instinct = html('amd/instinct/index.html');
+for (const [attribute, count] of [['data-die', 8], ['data-core', 2], ['data-view', 3]]) {
+  assert.equal(instinct.split(' ' + attribute + '=').length - 1, count, attribute);
+}
+for (const part of ['Host mover', 'RDMA engine', 'Data mover', 'Atomic directory', 'GPU MMU',
+  'L2 TLB', 'L2 directory', 'Store link', 'Store input', 'MALL interfaces', 'Wavefront dispatcher',
+  'Issue arbiter', 'Matrix core', 'LDS banks', 'Vector A ROB', 'Instruction ROB', 'Scalar ROB']) {
+  assert.ok(instinct.includes(part), 'Missing Instinct component: ' + part);
+}
 // All guides must appear in the generated navigation. Redirect pages do not count.
 const nav = html('getting-started/installation/index.html');
 for (const file of readdirSync('../docs/site', { recursive: true })) {
