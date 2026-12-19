@@ -9,7 +9,9 @@ import GuideDiagram from '../../../website/src/GuideDiagram.astro';
 
 ## Follow workgroup 8
 
-The [FIR example](../../getting-started/amd/) launches 16 workgroups on one MI300X. Each group has 256 threads, or four 64-lane wavefronts. On the [eight compute dies](../instinct/), groups 0 and 8 both go to die 0. Do they have to wait for each other?
+The [FIR example](../../getting-started/amd/) launches 16 workgroups on one MI300X. Each group has 256 threads, or four 64-lane wavefronts. The dispatcher distributes this grid across [eight compute dies (XCDs)](../instinct/) in order. For this launch, the XCD index is `workgroup ID % 8`.
+
+Workgroups **0 and 8** share XCD 0’s L2 cache. Workgroup **1** uses XCD 1’s L2. Does workgroup 8 have to wait for workgroup 0 to finish?
 
 <GuideDiagram title="Workgroup 8 on MI300X" left="Dispatcher" right="What can delay it?" start={1}
   paths={[
@@ -37,6 +39,6 @@ The dispatch interval accounts for both workgroups and waves per unit of time. T
 
 ## Change and measure
 
-To change placement within one GPU, start in `NextForDie`. Keep the resource checks in place. To change the rate, inspect `workGroupDispatchCycles` instead.
+For placement across GPUs, try the [Unified GPU tutorial](../../experiments/workgroup-scheduling/). To change placement within one GPU, start in `NextForDie`. Keep the resource checks in place. To change the rate, inspect `workGroupDispatchCycles` instead.
 
 Run FIR twice at the same length with `-block-size=64` and `-block-size=256`. Predict **64 groups of one wave** versus **16 groups of four waves**. In a [trace](../../experiments/daisen/), compare the time from launch to the first wave and the spread of wave start times. Both runs have 64 waves. A changed block size can also affect kernel execution, so inspect the last wave before attributing a time difference to dispatch.

@@ -5,8 +5,8 @@ const models = [
   ['MI355X', 'CDNA 4', 16],
 ] as const;
 const paths = [
-  ['All', '', 'Select an XCD to inspect one shader array. Select a CU to see its execution units.'],
-  ['Dispatch', 'cp cu', 'The command processor sends a workgroup to one XCD. Its dispatcher selects a CU.'],
+  ['All', '', 'Each pair of squares is a shader array. Each square is a compute unit.'],
+  ['Dispatch', 'cp cu', 'The command processor has eight dispatch ports. Each port connects to the CUs on one compute die.'],
   ['Fetch', 'cu i l2 bus mall hbm', 'Instruction demand miss → L1I translator → private L2 → MALL → HBM. Prefetches skip the reorder buffer.'],
   ['Scalar load', 'cu s l2 bus mall hbm', 'Scalar buffer → address translation → shared L1S → private L2 → MALL → HBM on misses.'],
   ['Vector load', 'cu v l2 bus mall hbm', 'One CU → its vector L1 → the XCD’s L2 → shared MALL → HBM on misses.'],
@@ -41,10 +41,6 @@ const levels=['GPU','Shader array','Compute unit'];
     {paths.map(([name,keys,note],i)=><button data-keys={keys} data-note={note} aria-pressed={i===0}>{name}</button>)}
   </div>
   <div class="explain" aria-live="polite">{paths[0][2]}</div>
-  <label>Workgroup <output for="wg">0</output>
-    <input id="wg" type="range" min="0" max="15" value="0"/>
-    <b class="target">XCD 0</b>
-  </label>
   <div class="canvas">
     <svg viewBox="0 0 800 726" role="group" aria-label="Eight compute dies with shared translation, transfers and memory">
       <g class="wires">
@@ -72,7 +68,7 @@ const levels=['GPU','Shader array','Compute unit'];
       <Block x={634} y={244} w={150} h={66} name="Data mover" note="Page migration" page="multi-gpu" part="move"/>
       <text class="hint" x="400" y="97">COMPUTE DIES</text>
       {Array.from({length:8},(_,i)=>
-        <g class="die" transform={`translate(${199+i%4*102} ${122+Math.floor(i/4)*137})`} role="button" tabindex="0" aria-label={`Inspect XCD ${i}`} data-die={i}>
+        <g class="die" transform={`translate(${199+i%4*102} ${122+Math.floor(i/4)*137})`} role="button" tabindex="0" aria-label={`Open the shader array diagram from XCD ${i}`} data-die={i}>
           <rect class="tile" width="94" height="127" rx="6"/>
           <text x="47" y="23">XCD {i}</text>
           <text class="note number" x="47" y="42">38 CUs</text>
@@ -95,8 +91,8 @@ const levels=['GPU','Shader array','Compute unit'];
         </g>)}
     </svg>
     <svg viewBox="0 0 800 722" role="group" aria-label="One shader array and its connections to the XCD" hidden>
-      <text x="14" y="28" text-anchor="start" class="arrayTitle">XCD 0 · 19 shader arrays</text>
-      <text x="786" y="28" text-anchor="end" class="note">One pair expanded</text>
+      <text x="14" y="28" text-anchor="start" class="arrayTitle">19 shader arrays per XCD</text>
+      <text x="786" y="28" text-anchor="end" class="note">2 CUs per array</text>
       <rect class="frame" x="8" y="46" width="784" height="422" rx="9"/>
       <g class="wires">
         <path data-block="i" d="M260 126V146H536V126 M302 146V180"/>
@@ -181,7 +177,6 @@ const levels=['GPU','Shader array','Compute unit'];
 </figure>
 <script>
   const map=document.querySelector<HTMLElement>('.chip')!;
-  const input=map.querySelector('input')!;
   const panels=map.querySelectorAll<SVGSVGElement>('.canvas > svg');
   const buttons=(key:string)=>map.querySelectorAll<HTMLButtonElement>('button[data-'+key+']');
   const dies=map.querySelectorAll<SVGGElement>('[data-die]');
@@ -198,34 +193,27 @@ const levels=['GPU','Shader array','Compute unit'];
     panels.forEach((p,n)=>p.toggleAttribute('hidden',n!==i));
     zoom(0);
   }
-  function update() {
-    const count=Number(map.querySelector<HTMLElement>('[data-count][aria-pressed=true]')!.dataset.count);
-    const id=input.valueAsNumber%8;
-    map.querySelector('output')!.value=input.value;
-    map.querySelector('.target')!.textContent='XCD '+id;
-    map.querySelector('.arrayTitle')!.textContent='XCD '+id+' · '+count+' shader arrays';
-    map.querySelector('.total')!.textContent=count*16+' CUs';
-    dies.forEach((el,n)=>{
-      el.classList.toggle('selected',id===n);
-      el.querySelector('.number')!.textContent=count*2+' CUs';
-      el.querySelectorAll('.extra').forEach(g=>g.toggleAttribute('hidden',count===16));
-    });
-  }
   function drill(el:SVGGElement,fn:()=>void) {
     const go=()=>{fn();map.querySelector<HTMLButtonElement>('[data-view][aria-pressed=true]')!.focus({preventScroll:true})};
     el.addEventListener('click',go);
     el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}});
   }
-  dies.forEach((el,i)=>drill(el,()=>{
-    input.valueAsNumber=input.valueAsNumber-input.valueAsNumber%8+i;
-    update();show(1);
-  }));
+  dies.forEach(el=>drill(el,()=>show(1)));
   map.querySelectorAll<SVGGElement>('[data-core]').forEach((el,i)=>drill(el,()=>{
     map.querySelector('.cuTitle')!.textContent='Compute unit '+(i?'B':'A');
     show(2);
   }));
-  input.addEventListener('input',update);
-  buttons('count').forEach((b,i)=>b.onclick=()=>{choose('count',i);update()});
+  buttons('count').forEach((b,i)=>b.onclick=()=>{
+    choose('count',i);
+    const arrays=Number(b.dataset.count);
+    const cusPerDie=arrays*2;
+    map.querySelector('.arrayTitle')!.textContent=arrays+' shader arrays per XCD';
+    map.querySelector('.total')!.textContent=cusPerDie*dies.length+' CUs';
+    dies.forEach(el=>{
+      el.querySelector('.number')!.textContent=cusPerDie+' CUs';
+      el.querySelectorAll('.extra').forEach(g=>g.toggleAttribute('hidden',arrays===16));
+    });
+  });
   buttons('view').forEach((b,i)=>b.onclick=()=>show(i));
   buttons('zoom').forEach((b,i)=>b.onclick=()=>zoom(i));
   buttons('keys').forEach((b,i)=>b.onclick=()=>{
@@ -236,7 +224,7 @@ const levels=['GPU','Shader array','Compute unit'];
       el.classList.toggle('lit',el.dataset.block!.split(' ').some(k=>keys.includes(k)));
     });
     map.classList.toggle('computing',keys.includes('cu')||keys.includes('translate'));
-    map.classList.toggle('l2hit',keys.includes('l2'));
+    map.classList.toggle('uses-l2',keys.includes('l2'));
     if (!i || keys.includes('host') || keys.includes('move')) show(0);
   });
   const expand=map.querySelector<HTMLButtonElement>('.expand')!;
@@ -247,12 +235,11 @@ const levels=['GPU','Shader array','Compute unit'];
   }
   expand.onclick=()=>resizeMap(!map.classList.contains('large'));
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&map.classList.contains('large'))resizeMap(false)});
-  update();
 </script>
 <style is:global>
 .chip{--ink:#07374c;--edge:#bbd4dd;--data:#178998;--ctl:#df9918;--tlb:#8163ac;--hot:#c85216;container-type:inline-size;background:white;color:var(--ink);border:1px solid var(--edge);border-radius:12px;margin:1.3rem 0;overflow:hidden;font:14px/1.4 'Inter Variable',sans-serif}
 .chip.large{position:fixed;z-index:1000;inset:0;margin:0;border:0;border-radius:0;overflow:auto}
-.chip :is(.tools,.switch,.levels,.routes,label,figcaption,.zoom){display:flex;align-items:center;gap:6px}
+.chip :is(.tools,.switch,.levels,.routes,figcaption,.zoom){display:flex;align-items:center;gap:6px}
 .chip .tools{padding:10px 14px;background:#eef7fa}
 .chip button{padding:6px 10px;font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--edge);border-radius:6px;color:inherit;background:white}
 .chip button:hover{border-color:var(--data)}
@@ -265,10 +252,7 @@ const levels=['GPU','Shader array','Compute unit'];
 .chip .levels button[aria-pressed=true]{background:white;color:#006b7d;box-shadow:inset 0 -3px var(--data)}
 .chip .routes{flex-wrap:wrap;padding:10px 14px;gap:4px}
 .chip .routes button,.chip .zoom button{font-size:12px;padding:5px 8px}
-.chip .explain{margin:0 14px;font-size:13px;color:#365668;line-height:1.5}
-.chip label{padding:10px 14px;gap:10px;font-size:13px;font-weight:600}
-.chip output{min-width:2em;text-align:center;background:#e3f3f9}
-.chip input{flex:1;min-width:0;accent-color:#06758a}
+.chip .explain{margin:0 14px 12px;font-size:13px;color:#365668;line-height:1.5}
 .chip .canvas{background:radial-gradient(#d7e5ea 0.7px,transparent 1px) 0 0/14px 14px;padding:5px;border-block:1px solid #e5eef1}
 .chip .canvas svg{width:100%;display:block;max-width:1020px;margin:auto;font:600 17px 'Inter Variable',sans-serif;fill:var(--ink);text-anchor:middle}
 .chip [hidden]{display:none!important}
@@ -285,9 +269,8 @@ const levels=['GPU','Shader array','Compute unit'];
 .chip .control{stroke:var(--ctl)}
 .chip .translate{stroke:var(--tlb)}
 .chip .array{fill:#46919e}
-.chip .selected .tile{fill:#e9f7fa;stroke:#064c65;stroke-width:3}
-.chip .computing .selected .array{fill:var(--hot)}
-.chip .l2hit .selected .cache,.chip .unit.lit rect,.chip .core .lit{fill:#ffebd6;stroke:var(--hot);stroke-width:2.5}
+.chip .computing .array{fill:var(--hot)}
+.chip .uses-l2 .cache,.chip .unit.lit rect,.chip .core .lit{fill:#ffebd6;stroke:var(--hot);stroke-width:2.5}
 .chip .lit text,.chip .lit .note{fill:#76360e}
 .chip .wires .lit,.chip .wires.lit{stroke:var(--hot)}
 .chip .canvas :is(a,[role=button]){cursor:pointer}
