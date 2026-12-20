@@ -839,13 +839,11 @@ const instructionBlocksPerWave = 2
 // ways, indexed by the line number folded with the 4 KiB page number, reading
 // 16 lines ahead within the page. A hit reaches the CU 16 cycles after
 // its request, including the two link cycles on the direct path or five
-// cycles with the shared reorder buffer. At most
-// 10 lines of a 4 KiB page per active stream are read below at once:
-// single-wave cold sequential code
+// cycles with the shared reorder buffer. Read-ahead stops at 10 outstanding
+// lines per 4 KiB page per active stream. Single-wave cold sequential code
 // streams at 31 to 32 ns per line on MI300X (code_fetch_latency and the first
-// pass of a sequential chase), while the first pass of a page chase takes 0.3
-// us for every fetch that misses, however many lines the fetches read ahead
-// in other pages.
+// pass of a sequential chase), while a cold page chase takes about 0.3 us
+// per miss.
 func (b *Builder) instructionCacheSpec(directFetch bool) instcache.Spec {
 	const pageLog2 = 12
 	spec := instcache.DefaultSpec()
@@ -855,6 +853,10 @@ func (b *Builder) instructionCacheSpec(directFetch bool) instcache.Spec {
 		spec.HitLatency = 14
 		spec.FillLatency = 12
 		spec.BlocksPerWave = instructionBlocksPerWave
+		// The MI300X fetch interference and page chase sweeps suggest
+		// partial overlap across pages for reads starting in the same
+		// group of 16 lines. See docs/mi300x-cu-issue.md.
+		spec.SharedFillWindow = 13
 	}
 	spec.Lines.Log2BlockSize = b.log2CacheLineSize
 	spec.Lines.NumSets = int(64 * mem.KB >> b.log2CacheLineSize / uint64(spec.Lines.NumWays))
