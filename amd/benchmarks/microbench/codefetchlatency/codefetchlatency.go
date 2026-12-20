@@ -2,10 +2,9 @@
 // ported from sarchlab/gpu_benchmarks (tier1/code_fetch_latency) for the
 // MGPUSim MI300X and MI355X models.
 //
-// One kernel is launched once. Each work-item runs a straight-line body of
-// BodyOps dependent fused multiply-adds, Loops times, and stores the result.
-// There is one kernel per body size, so the launch brings in only the code of
-// the size under test.
+// The measured kernel runs once. Each work-item executes BodyOps dependent
+// fused multiply-adds for Loops iterations and stores its result. Optional
+// conditioning retains the layout of the original HIP executable.
 package codefetchlatency
 
 import (
@@ -54,7 +53,8 @@ type Benchmark struct {
 	benchmarks.Checkpoint[State]
 	rt *gpuruntime.Runtime
 
-	hsaco *insts.KernelCodeObject
+	hsaco       *insts.KernelCodeObject
+	conditioner *insts.KernelCodeObject
 }
 
 //go:embed kernels_gfx942.hsaco
@@ -113,12 +113,16 @@ func (b *Benchmark) loadProgram() error {
 		return err
 	}
 
+	if len(b.WarmerImage) > 0 {
+		return b.loadConditioned()
+	}
 	program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
 	name := KernelName(b.bodyOps())
 	hsaco := program.Load(name, fmt.Sprintf("_Z%d%sPfffi", len(name), name))
 	if hsaco == nil {
 		return fmt.Errorf("failed to load %s kernel binary", KernelName(b.bodyOps()))
 	}
+	b.conditioner = nil
 	b.hsaco = hsaco
 	return nil
 }
@@ -189,6 +193,10 @@ func (b *Benchmark) exec() {
 	args := KernelArgs{
 		Out: b.GOut, A: fmaMul, B: fmaAdd, Reps: int32(b.loops()),
 		Launch: benchmarks.NewGFX942LaunchDimensions(grid, group),
+	}
+	if b.conditioner != nil {
+		b.enqueueConditioned(grid, group, &args)
+		return
 	}
 	b.rt.EnqueueLaunchKernel(b.Queue, b.hsaco, grid, group, &args)
 }

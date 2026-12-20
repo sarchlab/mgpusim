@@ -12,6 +12,7 @@ import (
 // per-channel timing parameters belong to the GPU configuration.
 const (
 	waveLanes               = 64
+	decrementGroupSectors   = 4  // Four 64-byte sectors on MI300X.
 	overlappedReturnSectors = 2  // Sector lookups covered by packet setup.
 	combiningWindows        = 2  // Number of active combining windows before spill.
 	coldConflictCost        = 10 // Maximum extra cycles for a small hot working set.
@@ -62,6 +63,40 @@ func (a *access) layout(r WaveRequest, p *packetLayout) bool {
 	return true
 }
 
+func (op Operation) scalarDword() bool {
+	return op == Load || op == Store || op == Decrement
+}
+
+// A clean poll's refresh locks its sector. Other scalar traffic can
+// proceed, preserving admission order within a sector and within a wave.
+// Stop at vector packets, which can reserve many sectors at once.
+func (a *access) readyScalar() int {
+	c := a.c
+	s := &c.State.Waves
+	if !c.Spec.Wave.IndependentScalarSectors || len(s.Waiting) < 2 {
+		return -1
+	}
+	waves := make(map[uint64]bool)
+	sectors := make(map[int]bool)
+	for i, entry := range s.Waiting {
+		r := entry.Msg.Payload.(WaveRequest)
+		if !r.Op.scalarDword() {
+			break
+		}
+		base := r.Lanes[0].Address &^ (c.Spec.Wave.LineBytes - 1)
+		idx := c.Resources.Directory.index[r.PID][base]
+		line := &s.Lines[idx]
+		if i == 0 && !line.Refreshing {
+			break
+		}
+		if line.Data != nil && !line.Refreshing && !waves[r.Wave] && !sectors[idx] {
+			return i
+		}
+		waves[r.Wave], sectors[idx] = true, true
+	}
+	return -1
+}
+
 func (a *access) execute() bool {
 	c := a.c
 	s := &c.State.Waves
@@ -72,7 +107,14 @@ func (a *access) execute() bool {
 	r := entry.Msg.Payload.(WaveRequest)
 	var p packetLayout
 	if !a.layout(r, &p) {
-		return false
+		i := a.readyScalar()
+		if i < 0 {
+			return false
+		}
+		entry = s.Waiting[i]
+		r = entry.Msg.Payload.(WaveRequest)
+		a.layout(r, &p)
+		copy(s.Waiting[1:i+1], s.Waiting[:i])
 	}
 
 	if r.Op == Load {
@@ -88,6 +130,9 @@ func (a *access) execute() bool {
 	now := c.Spec.Freq.Cycle(entry.At)
 	last := s.updateWords(&cfg, now, r, &p, reply.Reply.Old)
 	last = max(last, s.reserveLines(&cfg, now, r, &p))
+	if r.Op == Decrement && cfg.DecrementGroupCycles > 0 {
+		last = max(last, a.reserveDecrement(&cfg, &s.Lines[p.Lines[0]], r.Lanes[0].Address, now))
+	}
 	front := max(s.CUFree[entry.Msg.Src], now) + uint64(cfg.issueCycles(r, &p))
 	s.CUFree[entry.Msg.Src] = front
 
@@ -97,16 +142,50 @@ func (a *access) execute() bool {
 	channels := uint64(cfg.Channels)
 	s.FabricFree = max(s.FabricFree, now*channels) + uint64(demand)
 	done := max(last, front, s.FabricFree/channels)
-	if r.Returns {
-		notice := cfg.ReturnCycles + max(p.Sectors-int(cfg.LineBytes/4), 0)*cfg.ResponseSectorCycles
-		done = max(done, now+uint64(notice))
-	} else {
-		done += uint64(cfg.PostedLatency)
-	}
+	done = cfg.responseCycle(r, &p, now, last, done)
 	reply.At = max(timing.VTimeInPicoSec(done)*c.Spec.Freq.Period(), c.Spec.Freq.NextTick(c.CurrentTime()))
 	heap.Push(&s.Completed, reply)
 	c.TickAt(reply.At)
 	return true
+}
+
+func (cfg *WaveSpec) responseCycle(r WaveRequest, p *packetLayout, now, last, done uint64) uint64 {
+	if !r.Returns {
+		return done + uint64(cfg.PostedLatency)
+	}
+	notice := cfg.ReturnCycles + max(p.Sectors-int(cfg.LineBytes/4), 0)*cfg.ResponseSectorCycles
+	switch {
+	case r.Op == Decrement && cfg.DecrementReturnCycles > 0:
+		// Only the outbound half of the round trip can overlap the
+		// queue for a read-modify-write that must return the old value.
+		notice = cfg.DecrementReturnCycles
+		done = max(done, last+uint64(notice)/2)
+	case r.Op == Load && cfg.LoadReturnCycles > 0:
+		notice = cfg.LoadReturnCycles
+	}
+	return max(done, now+uint64(notice))
+}
+
+// The group can reserve issue bandwidth at admission while the
+// sector is filling. The dword update still needs the actual data.
+// Each sector holds its last group reservation. Their maximum is the
+// group deadline, with the same lifetime and PID as the data.
+func (a *access) reserveDecrement(cfg *WaveSpec, line *sector, addr, now uint64) uint64 {
+	base := line.Key.Base &^ (decrementGroupSectors*cfg.LineBytes - 1)
+	lookup := a.c.Resources.Directory.index[line.Key.PID]
+	start := now * decrementGroupSectors
+	for i := range uint64(decrementGroupSectors) {
+		if idx, ok := lookup[base+i*cfg.LineBytes]; ok {
+			start = max(start, a.c.State.Waves.Lines[idx].GroupFree)
+		}
+	}
+	line.GroupFree = start + uint64(cfg.DecrementGroupCycles)
+	done := (line.GroupFree + decrementGroupSectors - 1) / decrementGroupSectors
+	// A poll of this word cannot complete before the decrement whose
+	// buffered value it observes, even if the group is the bottleneck.
+	ready := &line.Ready[(addr-line.Key.Base)/4]
+	*ready = max(*ready, line.SectorFree, done)
+	return *ready
 }
 
 // Process lanes in EXEC order. Each one sees the preceding update, even
@@ -161,6 +240,14 @@ func (s *waveService) reserveLines(cfg *WaveSpec, now uint64, r WaveRequest, p *
 	word := cfg.wordCycles(r.Op)
 	slots := len(r.Lanes) / p.Sectors
 	cost := word + (full-word)*slots/int(cfg.LineBytes/4)
+	if cfg.IndependentScalarSectors && r.Op.scalarDword() {
+		// The issue reservation can overlap the fill. The sector
+		// itself cannot serve any scalar dword before its data arrives.
+		now = max(now, s.Lines[p.Lines[0]].FilledAt)
+	}
+	if cfg.DecrementGroupCycles > 0 && r.Op == Decrement {
+		cost = word
+	}
 	for _, idx := range p.Unique[:p.Sectors] {
 		line := &s.Lines[idx]
 		if line.Owners[0] == 0 {

@@ -43,6 +43,8 @@ type FetchState struct {
 	Req           messaging.Msg
 	WF            waveHandle
 	Address, Task uint64
+	// Returned instruction bytes waiting for an earlier block of this stream.
+	Data []byte
 	// Epoch is the wavefront's fetch stream this request belongs to.
 	Epoch uint64
 	// Prefetch marks a line read ahead into the instruction cache; its data

@@ -18,6 +18,11 @@ import (
 
 func waveFixture(t *testing.T) (*sim.Simulation, *Comp) {
 	t.Helper()
+	return scalarSectorFixture(t, false)
+}
+
+func scalarSectorFixture(t *testing.T, independent bool) (*sim.Simulation, *Comp) {
+	t.Helper()
 	s := sim.MakeBuilder().Build()
 	t.Cleanup(func() {
 		if err := s.Terminate(); err != nil {
@@ -32,6 +37,7 @@ func waveFixture(t *testing.T) (*sim.Simulation, *Comp) {
 		PostedFloatPercent: 125, PostedSaturation: 16,
 		ReturnQueuePerChannel: 16, ReturnSaturation: 24,
 		SectorCycles: 7, FloatSectorCycles: 9, ReturnSectorCycles: 30}
+	spec.Wave.IndependentScalarSectors = independent
 	d := NewDirectory(s, "Sectors", spec.Wave.LineBytes)
 	c := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).WithResources(Resources{Directory: d}).Build("Atomic")
 	link := direct.NewConnection("Link", s, spec.Freq)

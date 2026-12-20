@@ -63,6 +63,9 @@ func (f *textureFixture) wave(opcode byte, mask uint64, offset, stride int) *Wav
 
 func (f *textureFixture) reply(req messaging.Msg) messaging.Msg {
 	c := f.u.cu.comp
+	if r, ok := req.Payload.(vectorbatch.ReadReq); ok {
+		req.Payload = batchmemprotocol.BatchReadReq{Members: r.Members}
+	}
 	p := req.Payload.(batchmemprotocol.BatchReadReq)
 	var members []messaging.Msg
 	for _, r := range p.Members {
@@ -418,6 +421,89 @@ func TestTextureDoesNotRedirectGCN3AddressesToCDNA3LDS(t *testing.T) {
 	if f.u.state().TA.Size() != 1 {
 		t.Fatal("GCN3 address matching CDNA3 aperture must take the global path")
 	}
+}
+
+func TestPackedSC1BufferLoadUsesTextureWindow(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar, spec.AtomicWindow = true, "Atomic.Top", 32
+	spec.Log2VectorCachelineSize = 7
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 16,
+		WideQuads: true, L1ReadBanks: 8, SC1ReadLimit: 4}
+	f := configuredTextureFixture(t, spec, false)
+	c := f.u.cu
+	w := checkpointGroup(c).waves()[0]
+	// buffer_load_dwordx2 v[46:47], v11, s[72:75], s31 offen sc0 sc1
+	w.setTestInst(lifecycleInstruction(t, c, []byte{0x00, 0xd0, 0x54, 0xe0, 0x0b, 0x2e, 0x12, 0x1f}))
+	w.execution().State = wavefront.WfRunning
+	w.SetEXEC(^uint64(0))
+	c.beginInstruction(w, w.InstID())
+	var descriptor [16]byte
+	binary.LittleEndian.PutUint32(descriptor[:], 0x1000)
+	binary.LittleEndian.PutUint32(descriptor[8:], 512)
+	w.emulation().WriteOperandBytes(w.Inst().Base, 0, descriptor[:])
+	for lane := range 64 {
+		w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(lane*8))
+	}
+	if w.Inst().FormatType != insts.MUBUF || !w.Inst().SC1 || c.orderedGlobal(w) {
+		t.Fatal("aligned BUFFER pair must use TA even with the ordered global path enabled")
+	}
+	f.u.AcceptWave(w)
+	for cycle := range 6 {
+		f.at(cycle)
+		f.u.Run()
+	}
+	head, ok := f.u.state().TA.Peek()
+	if !ok || len(f.p.sent) != 4 || f.u.state().InFlight != 4 ||
+		f.u.issueWait(head) != tasks.MilestoneKindHardwareResource {
+		t.Fatal("the fifth packed SC1 quad must wait for return credit")
+	}
+	for _, msg := range f.p.sent {
+		if !vectorbatch.IsQuad(msg) || vectorbatch.ScopeInst(msg) == 0 {
+			t.Fatal("SC1 or quad lost before the return window")
+		}
+	}
+}
+
+func TestSC1AdmissionHonorsFullBatchAndOrder(t *testing.T) {
+	spec := DefaultSpec()
+	spec.InFlightVectorMemAccessLimit = 8
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 4, SC1ReadLimit: 4}
+	f := configuredTextureFixture(t, spec, true)
+	w := f.wave(20, ^uint64(0), 0, 128)
+	w.Inst().SC1 = true
+	f.u.AcceptWave(w)
+	for cycle := range 3 {
+		f.at(cycle)
+		f.u.Run()
+	}
+	head, _ := f.u.state().TA.Peek()
+	if len(f.p.sent) != 1 || f.u.state().InFlight != 4 ||
+		f.u.issueWait(head) != tasks.MilestoneKindHardwareResource {
+		t.Fatal("SC1 batch escaped admission control")
+	}
+	ordinary := head
+	ordinary.SC1 = false
+	if f.u.issueWait(ordinary) != "" {
+		t.Fatal("ordinary read lost capacity")
+	}
+	f.p.Deliver(f.reply(f.p.sent[0]))
+	for cycle := 3; cycle <= 4; cycle++ {
+		f.at(cycle)
+		f.u.Run()
+	}
+	if len(f.p.sent) != 2 || f.u.state().InFlight != 4 ||
+		f.u.state().Outstanding[0].ID != f.p.sent[1].ID {
+		t.Fatal("SC1 head failed to resume after writeback")
+	}
+}
+
+func TestSC1WindowMustFitAnEntireBatch(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a full batch could stall even with no slots occupied")
+		}
+	}()
+	TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 4, SC1ReadLimit: 3}.validate(8)
 }
 
 func TestTextureAdmissionBackpressureTrace(t *testing.T) {

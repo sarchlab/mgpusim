@@ -16,6 +16,17 @@ import (
 // individual request protocol. Service costs are in core cycles per
 // channel unless specified otherwise.
 type WaveSpec struct {
+	// IndependentScalarSectors lets scalar packets advance past a
+	// refresh on another sector and starts each sector's own service
+	// only once its initial fill arrives.
+	IndependentScalarSectors bool `json:"independent_scalar_sectors"`
+	// Four decrements to an aligned group of four sectors share this
+	// many cycles in parallel with sector service. Zero disables this
+	// additional reservation.
+	DecrementGroupCycles int `json:"decrement_group_cycles"`
+	// Scalar return latencies in core cycles. Zero uses ReturnCycles.
+	DecrementReturnCycles int `json:"decrement_return_cycles"`
+	LoadReturnCycles      int `json:"load_return_cycles"`
 	ClaimCost             int `json:"claim_cost"`
 	FloatClaimCost        int `json:"float_claim_cost"`
 	SharedReturnCost      int `json:"shared_return_cost"`
@@ -98,6 +109,8 @@ type sector struct {
 	Dirty      []bool
 	Ready      []uint64
 	SectorFree uint64
+	FilledAt   uint64
+	GroupFree  uint64 // Last decrement reservation, in quarter cycles.
 	References int
 	Polls      int
 	Refreshing bool
@@ -156,7 +169,8 @@ func (s *waveService) initialize(c *Comp) {
 		min(cfg.MaxPending, cfg.Width, cfg.MemoryWidth, cfg.Channels, cfg.IssueCycles,
 			cfg.IntegerCycles, cfg.FloatCycles, cfg.ReturnQueuePerChannel, cfg.ReturnSaturation,
 			cfg.PostedFloatPercent, cfg.PostedSaturation) < 1 ||
-		min(cfg.ClaimCost, cfg.FloatClaimCost, cfg.SharedReturnCost, cfg.SharedFloatReturnCost,
+		min(cfg.DecrementGroupCycles, cfg.DecrementReturnCycles, cfg.LoadReturnCycles,
+			cfg.ClaimCost, cfg.FloatClaimCost, cfg.SharedReturnCost, cfg.SharedFloatReturnCost,
 			cfg.PostedLatency, cfg.AddressHalfCycles, cfg.AddressOverlap, cfg.ResponseSectorCycles,
 			cfg.SharedIssueGap, cfg.SharedReturnCycles, cfg.IntegerLineCycles, cfg.FloatLineCycles,
 			cfg.CompareLineCycles, cfg.PostedBurstCost, cfg.PostedPacketCost, cfg.PostedSpillCost,
@@ -297,6 +311,7 @@ func (a *access) receive() (progress, sector bool) {
 			}
 			line.Refreshing = false
 		} else {
+			line.FilledAt = c.Spec.Freq.Cycle(c.CurrentTime())
 			line.Data = slices.Clone(data)
 			line.Dirty = make([]bool, len(line.Data))
 			line.Ready = make([]uint64, len(line.Data)/4)

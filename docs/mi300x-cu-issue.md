@@ -6,6 +6,68 @@ issue policy. Other presets keep that value. The new rules affect issue
 eligibility and arbitration. They leave the emulator, ISA decoder, register
 contents, instruction count and dispatch timing boundaries unchanged.
 
+## Kernel entry and instruction fetch
+
+The MI300X timing preset assumes firmware support for
+[preloaded kernel arguments](https://llvm.org/docs/AMDGPUUsage.html#preloaded-kernel-arguments).
+In an MI300X thread trace of six hipBLASLt kernels at a 1680 MHz clock
+limit, all 2,560 sampled waves started at the instruction 256 bytes past
+the entry symbol. Each gfx942 descriptor requested eleven dwords after
+the two user SGPRs for the kernarg pointer.
+
+For that register layout, the runtime copies the descriptor's requested
+dword range from the finalized launch segment, including any zero-filled
+implicit arguments. The copy travels with the simulated dispatch. The
+64-byte AQL packet and the code image are unchanged. The model assumes
+that a supported nonzero request denotes the ABI's 256-byte
+compatibility prologue. The CU initializes those SGPRs and skips the
+prologue without inspecting its instructions. A missing or
+incomplete range, an unsupported layout, other device presets and the
+functional emulator retain the software entry path.
+
+A shared instruction cache can return a hit while an unrelated miss is
+outstanding. For example, the observed interval from a scalar store to
+the first device-scope vector load spanned 100–132 cycles across 208
+sampled consumer waves of one reduction. A shared FIFO delayed some
+waves for hundreds of extra cycles behind misses in other streams.
+MI300X orders replies at the CU, separately for each wave and branch
+redirect. Replies for an obsolete path drain without changing the new
+instruction buffer. A cache hit still takes 16 cycles including the
+direct connection. MI355X keeps the shared instruction reorder buffer.
+
+MI300X estimates concurrent access to each read-ahead page from its
+outstanding demand blocks. Each wave has two blocks. Three outstanding
+blocks on a page therefore suggest at least two concurrent fetch streams.
+The cache stops issuing read-ahead when a 4 KiB page has ten fills
+in flight per estimated stream. Demand reads take priority and can
+exceed that page limit.
+
+Across pages, requests starting in the same 16-line group of page
+offsets share a window of 13 outstanding lines per estimated stream.
+For example, a demand for line 15 and its read-ahead through line 31
+use the same window as a demand for line 0 on another page. New fills
+triggered at line 16 use a different window. A demand joining an existing
+fill keeps the original window. The busiest page sets the stream count,
+so a redirect alone grants no extra capacity. The 16-line read-ahead
+distance, page boundary and issue width stay unchanged.
+
+This grouping uses the existing read-ahead distance to approximate
+contention. The timings leave the physical organization and capacity
+unknown. Using one window for every offset slowed seven previously
+accurate page chase cases enough to exceed 10% error. Grouping by the
+starting offset kept all 82 previously accurate cases below 10%.
+Across 80 MI300X instruction fetch interference cases, the mean of
+`abs(sim - hardware) / min(sim, hardware)` for dispatch duration fell
+from 10.35% to 2.69%. The model still underestimates
+the cold versus hot difference for long probes. At 192–512 iterations
+the mean difference was +0.53 µs on hardware and −0.22 µs in simulation.
+
+Redirects can leave old requests pending, and identical sequential
+streams can share most of their lines. In code-fetch checks with 2,048–8,192
+instructions and 64–1,024 threads, extra concurrency sometimes made
+multi-wave sequential code too fast. The post-warmer hardware times
+also varied substantially across launches.
+
 ## Eligibility
 
 Each wave records absolute deadlines in `WaveState.Issue`. The CU schedules a

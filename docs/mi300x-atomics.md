@@ -35,14 +35,18 @@ not prevent a non-atomic launch. SC1 loads and stores remain supported.
   old dword to an SGPR. Stores and posted decrements leave the source
   register intact.
 * A shared service merges fills of the same process virtual sector. Packets
-  execute in admission order, then lane order. Each update uses the
+  normally execute in admission order, then lane order. Each update uses the
   buffered old dword, even for failed CAS. Arithmetic stays per lane,
   including floating-point rounding. SC1 pair requests may proceed on disjoint
   lines. A scalar poll reads a dirty dword from the buffer. For a clean
   dword, it fetches a fresh snapshot from memory, merging polls in flight
-  and preserving dirty bytes. A poll waiting at the head of the queue
-  blocks later packets, including those for unrelated sectors. Only polls
-  request a refresh. A read-modify-write on a clean dword can miss an
+  and preserving dirty bytes. While a refresh holds the head of the queue,
+  independent scalar packets can proceed. A packet must wait behind any
+  earlier request from its wave, for its sector or for a vector operation.
+  Initial fills retain FIFO ordering. Only polls request a refresh.
+  MI300X enables this policy with `IndependentScalarSectors`. MI355X
+  retains FIFO service across all sectors while a refresh is pending.
+  A read-modify-write on a clean dword can miss an
   ordinary store that passed the CU interlock before reservation and
   reached memory after the last snapshot. A sector that was only read
   requires no writeback.
@@ -73,8 +77,9 @@ not prevent a non-atomic launch. SC1 loads and stores remain supported.
 
 The service accounts for the maximum of per-CU issue bandwidth, address
 conflicts and aggregate fabric demand. Replies also wait for real fills.
-The service time begins at admission, allowing the data transfer and the
-reservation to overlap. A dependency on a dword advances its next
+Service starts at admission. On MI300X, a coherent scalar dword also
+waits for the first sector fill before reserving sector bandwidth.
+A dependency on a dword advances its next
 available cycle. A separate sector reservation limits concurrent access
 to a packed line. The issue interval depends on the number of distinct
 128-byte address regions and the maximum multiplicity of one word.
@@ -134,28 +139,66 @@ and by the number of waves visiting the busiest sector.
 For the simulation, the same gfx942 loop ran once per condition. Equal-size
 scalar moves replaced the two timestamp reads and the XCC ID read. The
 simulated span runs from the first start marker to the last end marker
-at CU issue. All 30 runs checked final words and sums of returned values.
+at CU issue. All 48 runs checked final words and sums of returned values.
 The marker timing is approximate. The table gives measured / simulated
 core cycles per extra operation per wave on the busiest sector.
 
 | Waves | Sectors | Dwords per sector | Scalar decrement | Scalar load | Vector add |
 |---|---|---|---|---|---|
-| 1152 | 1 | 16 | 15.94 / 17.99 | 33.72 / 17.99 | 15.92 / 17.99 |
-| 1152 | 8 | 1 | 26.22 / 17.99 | 33.85 / 17.99 | 26.36 / 17.99 |
-| 1152 | 8 | 16 | 26.35 / 17.99 | 33.83 / 17.99 | 26.28 / 17.99 |
-| 1024 | 16 | 16 | 26.94 / 17.99 | 33.60 / 17.99 | 27.41 / 17.99 |
-| 512 | 32 | 16 | 52.36 / 44.98 | 44.92 / 44.98 | 58.77 / 47.12 |
+| 1152 | 1 | 16 | 15.94 / 15.99 | 33.72 / 17.99 | 15.92 / 17.99 |
+| 1152 | 2 | 16 | 16.05 / 15.99 | 33.71 / 17.99 | 16.06 / 17.99 |
+| 1152 | 4 | 16 | 26.29 / 26.99 | 33.68 / 17.99 | 26.35 / 17.99 |
+| 1152 | 8 | 1 | 26.22 / 26.92 | 33.85 / 17.99 | 26.36 / 17.99 |
+| 1152 | 8 | 16 | 26.35 / 26.99 | 33.83 / 17.99 | 26.28 / 17.99 |
+| 1024 | 16 | 16 | 26.94 / 26.99 | 33.60 / 17.99 | 27.41 / 17.99 |
+| 512 | 32 | 16 | 52.36 / 35.02 | 44.92 / 30.24 | 58.77 / 47.12 |
+| 1 | 1 | 1 | 558.68 / 559.78 | 501.40 / 483.81 | 693.31 / 751.70 |
 
-The two atomic paths track each other closely. At low contention the
-per-wave dependency latency contributes more to this ratio. The model
-shares the existing packet service across the two paths. It does not
-separately fit the load slope or reproduce all intermediate rates.
+The two atomic paths track each other closely on hardware. Vector add
+keeps its previous service model. At low contention the per-wave
+dependency latency contributes more to this ratio. The 512-wave case
+shows a limitation of the scalar latency fit. Its simulated decrement
+and load slopes previously both measured 44.98 cycles. The current
+model underestimates both at this intermediate degree of sharing.
+
+### Aligned scalar decrement service on MI300X
+
+A second sweep kept 1,152 waves and varied the base address and spacing
+of the 64-byte sectors. With four consecutive sectors, the measured
+cycles per extra operation per wave visiting the busiest sector were
+26.29, 19.80, 16.07 and 19.79 as the first sector moved from offset
+0 to 3 in a 256-byte region. Moving the base another four sectors gave
+26.25, 19.80, 16.07 and 19.79. Four sectors at stride two cost about
+16 cycles. The offsets matter even when the number of decrements to
+each word stays fixed.
+
+The MI300X preset reserves two resources for a scalar decrement. A sector
+accepts one operation every 16 cycles. The four sectors in an aligned
+256-byte region share 27 cycles per four operations. The region can
+reserve issue bandwidth while a sector is filling. Updating the dword
+requires both reservations and actual data. For equally busy sectors,
+the longer reservation gives 16, 16, 20.25 and 27 cycles for one
+through four active sectors in the busiest region. A poll of the same
+dword also waits for the decrement reservation. The rates are empirical.
+They do not identify a particular physical queue. With 64 widely
+spaced sectors the model
+misses additional contention on hardware.
+
+Returning scalar decrements and coherent loads have separate latency
+estimates. In one-wave tests the measured increment for a decrement
+was 559 cycles and for a load it was about 454–501 cycles. The simulated
+loop and wait add about 184 cycles beyond the packet return. The model
+uses 375 and 300 cycles respectively. For a returning decrement, the
+outbound half of the estimated round trip can overlap service.
+The single-wave fit underestimates some multigroup polling latencies.
 The split-K kernels also expose sensitivity to cold memory bandwidth
 and instruction fetches. A comparison should include longer reductions
 and output checks alongside short dispatch times.
 
-The MI355X preset shares the CDNA service. The numbers here were measured
-on MI300X only.
+The MI355X preset keeps its earlier packet ordering, sector service
+and return timings. Independent scalar sectors, aligned-region
+reservations and separate scalar return latencies are calibrated for
+MI300X only.
 
 For validation, use the original gfx942 code object, the measured
 launches and the kernel dispatch start and end timestamps. Compare each

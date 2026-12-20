@@ -31,10 +31,18 @@ type Spec struct {
 	// FillLatency is the number of cycles from the arrival of a line to the
 	// responses of the requests that waited for it.
 	FillLatency int `json:"fill_latency"`
-	// MaxFillsInFlight holds back the lines read ahead in one read-ahead
-	// page while this many lines of that page are on the lower port. A line
-	// that a request waits for always goes. Zero sets no limit.
+	// MaxFillsInFlight limits read-ahead fills per page. Demand reads
+	// always go first. Zero sets no limit.
 	MaxFillsInFlight int `json:"max_fills_in_flight"`
+	// SharedFillWindow limits outstanding lower reads, including demands,
+	// triggered in the same group of ReadAheadLines offsets across pages.
+	// With no page or read-ahead, all reads share a single window.
+	// Zero disables this limit.
+	SharedFillWindow int `json:"shared_fill_window"`
+	// BlocksPerWave scales each limit by the minimum number of waves needed
+	// for the pending block requests on that page. The shared window uses
+	// the busiest page. Zero keeps both limits fixed.
+	BlocksPerWave int `json:"blocks_per_wave"`
 }
 
 // DefaultSpec describes the instruction cache of an MI300X shader array.
@@ -93,6 +101,9 @@ type fill struct {
 	Line uint64
 	Set  int
 	Way  int
+	// Window belongs to the request that started this fill. A later
+	// demand for a line read ahead keeps the original window.
+	Window uint64
 	// Fetched marks a line that a request waits for; such lines go to the
 	// lower port before the lines read ahead.
 	Fetched bool
@@ -126,7 +137,13 @@ type Counts struct {
 // State is the cache's lines and the work in progress.
 type State struct {
 	Directory cache.DirectoryState
-	Counts    Counts
+	// After a restart, the cache serves a resident entry immediately.
+	// It extends read-ahead once the stream requests a distinct line.
+	AwaitingEntry bool
+	EntryHit      bool
+	EntryLine     uint64
+	EntryPID      vm.PID
+	Counts        Counts
 	// Requests are the block reads in progress, oldest first.
 	Requests []request
 	// Fills are the lines being read below, in the order they were asked for.
@@ -156,7 +173,7 @@ func (s *State) Initialize(c *Comp) {
 		panic(err)
 	}
 	if v.Freq <= 0 || v.NumReqPerCycle < 1 || v.HitLatency < 1 || v.MissLatency < 0 ||
-		v.FillLatency < 0 || v.MaxFillsInFlight < 0 {
+		v.FillLatency < 0 || v.MaxFillsInFlight < 0 || v.SharedFillWindow < 0 || v.BlocksPerWave < 0 {
 		panic("instcache: invalid configuration")
 	}
 	if err := v.Bottom.Validate(); err != nil {

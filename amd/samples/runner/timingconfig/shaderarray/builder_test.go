@@ -36,6 +36,10 @@ func TestShaderArrayBuildsItsInstructionCache(t *testing.T) {
 		t.Fatal("the compute unit prefetches in front of a cache that reads ahead")
 	}
 
+	direct := b.WithInstructionCache(instcache.DefaultSpec()).WithDirectInstFetch(true).Build("Direct")
+	if direct.L1IROB != nil || direct.CUs[0].Spec.InstMem != direct.InstCache.Ports.Top.AsRemote() {
+		t.Fatal("direct instruction fetch still uses a shared reorder buffer")
+	}
 	cause := buildPanic(t, func(b Builder) Builder {
 		return b.WithInstBlockFetch(32, 2, 16).WithInstPrefetchLines(8).WithInstructionCache(instcache.DefaultSpec())
 	})
@@ -75,6 +79,9 @@ func TestShaderArrayRejectsInvalidInstructionFetch(t *testing.T) {
 		{"negative block size", func(b Builder) Builder {
 			return b.WithInstBlockFetch(-32, 2, 16)
 		}, "must be non-negative"},
+		{"direct instruction fetch without block fetch", func(b Builder) Builder {
+			return b.WithInstructionCache(instcache.DefaultSpec()).WithDirectInstFetch(true)
+		}, "requires block fetch"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
