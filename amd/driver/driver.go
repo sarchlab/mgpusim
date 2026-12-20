@@ -130,7 +130,7 @@ func (m *executionMW) launch(e *Execution) {
 		uint64((p.GridSizeZ-1)/uint32(p.WorkgroupSizeZ)+1)
 	for i, gpu := range cmd.GPUs {
 		req := protocol.LaunchKernelReq{
-			PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
+			QueueID: uint64(e.Queue), PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
 			CodeObject:    cmd.Code.Metadata(),
 			Packet:        cmd.Packets[i].Packet,
 			Preload:       cmd.Packets[i].Preload,

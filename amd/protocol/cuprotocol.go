@@ -16,6 +16,20 @@ type WfDispatchLocation struct {
 	LDSOffset   int
 }
 
+// XCDLaunch submits one strided slice of a grid. Each participating XCD
+// receives the same grid and selects its own work-groups by logical die ID.
+type XCDLaunch struct {
+	QueueID uint64
+	PID     vm.PID
+	Grid    kernels.GridBuilderState
+	Preload kernels.KernargPreload
+}
+
+// XCDDone reports local retirement, not global completion or fence release.
+type XCDDone struct {
+	First, Last timing.VTimeInPicoSec
+}
+
 // MapWGReq is a request that dispatches a work-group to a compute unit.
 type MapWGReq struct {
 	WorkGroup  kernels.WorkGroupValue

@@ -30,6 +30,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
@@ -69,6 +70,8 @@ const (
 // Device holds the hardware parameters supplied by each CDNA preset.
 // Cache sizes and DRAMSize are in bytes. L2CacheSize is per XCD.
 type Device struct {
+	NumACEs             int
+	QueuesPerACE        int
 	ISA                 arch.Type
 	Freq                timing.Freq
 	NumCUPerShaderArray int
@@ -118,6 +121,7 @@ type Builder struct {
 
 	gpu                *gpubuilder.GPU
 	cp                 *cp.Comp
+	schedulers         []*hws.Comp
 	rdmaEngine         *rdma.Comp
 	hostMover          *datamover.Comp
 	dataMover          *datamover.Comp
@@ -543,7 +547,11 @@ func (b *Builder) connectCPWithCUs() {
 	for xcd, port := range b.cp.Ports.XCDDispatch {
 		link := directconnection.NewConnection(fmt.Sprintf("%s.XCD[%d].Dispatch", b.name, xcd),
 			b.simulation, b.device.Freq)
-		link.BindPort(port)
+		scheduler := b.schedulers[xcd]
+		control := directconnection.NewConnection(fmt.Sprintf("%s.XCD[%d].Launch", b.name, xcd), b.simulation, b.device.Freq)
+		control.BindPort(port)
+		control.BindPort(scheduler.Ports.ToCP)
+		link.BindPort(scheduler.Ports.ToCUs)
 		for _, sa := range b.sas[xcd*arraysPerXCD : (xcd+1)*arraysPerXCD] {
 			for _, cuComp := range sa.CUs {
 				link.BindPort(cuComp.Ports.Top)
@@ -1360,6 +1368,7 @@ func (b *Builder) buildCP() {
 		spec.DataMover = b.dataMover.Ports.Top.AsRemote()
 	}
 
+	b.buildSchedulers(&spec)
 	b.cp = cp.MakeBuilder().WithSampler(b.sampler).WithXCDDirectory(b.writeDirectory).
 		WithSimulation(b.simulation).
 		WithSpec(spec).
@@ -1436,6 +1445,27 @@ func (b *Builder) mallControlPorts() []messaging.RemotePort {
 		ports = append(ports, mall.Ports.Control.AsRemote())
 	}
 	return ports
+}
+
+func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
+	n := len(cpSpec.CUs) / NumXCD
+	for die := range NumXCD {
+		spec := hws.DefaultSpec()
+		spec.Die, spec.NumDies = die, NumXCD
+		spec.NumACEs, spec.QueuesPerACE = b.device.NumACEs, b.device.QueuesPerACE
+		spec.Freq = b.device.Freq
+		spec.CUs = cpSpec.CUs[die*n : (die+1)*n]
+		spec.CursorStride = cpSpec.PerDieCursorStride
+		spec.MinWGCycles = cpSpec.MinWorkGroupDispatchCycles
+		spec.WaveCycles = cpSpec.WavefrontDispatchCycles
+		spec.WavesPerPeriod = cpSpec.WavefrontsPerDispatchPeriod
+		scheduler := modeling.MakeBuilder[*hws.Comp](spec).WithSimulation(b.simulation).
+			WithResources(hws.Resources{Sampler: b.sampler}).Build(fmt.Sprintf("%s.XCD[%d].HWS", b.name, die))
+		port := b.buildPort(scheduler, "ToCP", cpPortBufSize)
+		b.buildPort(scheduler, "ToCUs", cpPortBufSize)
+		cpSpec.HWS = append(cpSpec.HWS, port.AsRemote())
+		b.schedulers = append(b.schedulers, scheduler)
+	}
 }
 
 func (b *Builder) setComputePeers(spec *cp.Spec) {

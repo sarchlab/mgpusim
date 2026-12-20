@@ -23,6 +23,7 @@ type Builder = cdna.Builder
 // MakeBuilder returns an independent MI300X configuration.
 func MakeBuilder() Builder {
 	return cdna.MakeBuilder(cdna.Device{
+		NumACEs: 4, QueuesPerACE: 8,
 		ISA: arch.CDNA3,
 		// The MI300X measurements capped the core clock at 1,680 MHz.
 		Freq:                1680 * timing.MHz,

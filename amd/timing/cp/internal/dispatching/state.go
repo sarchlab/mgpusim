@@ -52,6 +52,9 @@ type AlgorithmState struct {
 }
 
 type State struct {
+	// Outstanding HWS requests indexed by the physical link.
+	XCDRequests []uint64
+
 	Algorithm           AlgorithmState
 	Current             Location
 	Inflight            map[uint64]Location

@@ -27,7 +27,7 @@ var Protocol = messaging.DefineProtocol(
 			GeneralRsp{},
 			RDMADrainRspToDriver{},
 			RDMARestartRspToDriver{},
-			MapWGReq{},
+			MapWGReq{}, XCDLaunch{},
 		},
 	},
 	messaging.RoleDef{
@@ -36,6 +36,7 @@ var Protocol = messaging.DefineProtocol(
 			MemCopyD2HReq{},
 		},
 	},
+	messaging.RoleDef{Name: "hws", Sends: []any{XCDDone{}}},
 	messaging.RoleDef{Name: "cu", Sends: []any{WGCompletionMsg{}}},
 	messaging.RoleDef{Name: "accesscounter", Sends: []any{AccessCounterNotification{}}},
 	messaging.RoleDef{Name: "dma", Sends: []any{GeneralRsp{}, MemCopyD2HRsp{}}},

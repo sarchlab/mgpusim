@@ -83,22 +83,60 @@ func (a *perDieAlgorithm) NextForDie(die int) dispatchLocation {
 		if a.gridForDie != nil {
 			wg = a.gridForDie(die).NextWG()
 		} else {
-			// Index relative to the selected launch (which can itself be a
-			// Unified GPU partition); preserve IDs in the original grid.
-			index := uint64(die + ds.Dispatched*a.numDies)
-			if ds.Grid.Selection.Partitioned {
-				index += ds.Grid.Selection.First
-			}
-			ds.Grid.Seek(index)
-			wg = kernels.NextWorkGroup(&ds.Grid, a.ids)
+			wg = ds.nextWG(die, a.numDies, a.ids)
 		}
 		ds.Current = retainWG(wg)
 	}
 
-	for k := 0; k < a.state().CUsPerDie; k++ {
-		cuOffset := (ds.NextCU + k) % a.state().CUsPerDie
+	loc := ds.reserve(wg, a.cuPool, a.state().CUsPerDie)
+	if loc.valid {
+		if a.cursorStride > 0 {
+			a.state().DieNextCU[die] = ds.NextStart(a.cursorStride, a.state().CUsPerDie)
+		}
+		a.state().Dispatched++
+	}
+	return loc
+}
+
+// NextStart advances a persistent placement cursor to the next CU group.
+func (ds *PartitionState) NextStart(stride, n int) int {
+	if stride == 0 {
+		return 0
+	}
+	return ((ds.NextCU-1)/stride + 1) * stride % n
+}
+
+// Index relative to the selected launch, preserving the original grid IDs
+// when the launch is itself a Unified GPU partition.
+func (ds *PartitionState) nextWG(die, dies int, ids interface{ NewID() uint64 }) *kernels.WorkGroup {
+	index := uint64(die + ds.Dispatched*dies)
+	if ds.Grid.Selection.Partitioned {
+		index += ds.Grid.Selection.First
+	}
+	ds.Grid.Seek(index)
+	return kernels.NextWorkGroup(&ds.Grid, ids)
+}
+
+// ReserveLocal selects one WG of this XCD, retaining it across blocked ticks.
+func (ds *PartitionState) ReserveLocal(
+	die, dies int, ids interface{ NewID() uint64 }, pool resource.CUResourcePool,
+) Location {
+	if ds.Dispatched >= ds.Count {
+		return Location{}
+	}
+	wg := currentWG(ds.Current)
+	if wg == nil {
+		wg = ds.nextWG(die, dies, ids)
+		ds.Current = retainWG(wg)
+	}
+	return saveLocation(ds.reserve(wg, pool, pool.NumCU()))
+}
+
+func (ds *PartitionState) reserve(wg *kernels.WorkGroup, pool resource.CUResourcePool, n int) dispatchLocation {
+	for k := 0; k < n; k++ {
+		cuOffset := (ds.NextCU + k) % n
 		cuID := ds.FirstCU + cuOffset
-		cu := a.cuPool.GetCU(cuID)
+		cu := pool.GetCU(cuID)
 
 		locations, ok := cu.ReserveResourceForWG(wg)
 		if !ok {
@@ -119,10 +157,6 @@ func (a *perDieAlgorithm) NextForDie(die int) dispatchLocation {
 		ds.Current = Location{}
 		ds.Dispatched++
 		ds.NextCU = cuOffset + 1
-		if a.cursorStride > 0 {
-			a.state().DieNextCU[die] = (cuOffset/a.cursorStride + 1) * a.cursorStride % a.state().CUsPerDie
-		}
-		a.state().Dispatched++
 
 		return dispatch
 	}

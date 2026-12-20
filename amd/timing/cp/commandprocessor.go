@@ -37,7 +37,8 @@ type Spec struct {
 	TLBs               []messaging.RemotePort `json:"tlbs"`
 	DataMover          messaging.RemotePort   `json:"data_mover"`
 
-	CUs []resource.CUConfig `json:"cus"`
+	HWS []messaging.RemotePort `json:"hws,omitempty"`
+	CUs []resource.CUConfig    `json:"cus"`
 
 	Freq           timing.Freq `json:"freq"`
 	NumDispatchers int         `json:"num_dispatchers"`
@@ -387,9 +388,15 @@ func (s *State) Initialize(c *Comp) {
 		if c.Spec.Alg != "per-die" || n != c.Spec.NumDies {
 			panic("cp: XCD dispatch requires one local link per die")
 		}
-		s.XCDIssueCycles = make([]int, n)
+		if len(c.Spec.HWS) == 0 {
+			s.XCDIssueCycles = make([]int, n)
+		}
 	}
-	s.CUResources = resource.InitialState(c.Spec.CUs)
+	if len(c.Spec.HWS) == 0 {
+		s.CUResources = resource.InitialState(c.Spec.CUs)
+	} else if len(c.Spec.HWS) != len(c.Ports.XCDDispatch) {
+		panic("cp: missing HWS links")
+	}
 	for i := 0; i < c.Spec.NumDispatchers; i++ {
 		s.Dispatchers = append(s.Dispatchers, dispatching.NewState(c.Spec.Alg, c.Spec.NumDies))
 	}
