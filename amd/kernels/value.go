@@ -7,10 +7,18 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
+// KernargPreload carries launch-specific user register contents outside
+// the AQL packet. A gfx942 kernarg pointer uses two of the 16 user SGPRs.
+type KernargPreload struct {
+	Dwords uint8
+	Data   [14 * 4]byte
+}
+
 // PacketValue preserves an optional dispatch packet without an object pointer.
 type PacketValue struct {
 	Present bool
 	Packet  HsaKernelDispatchPacket
+	Preload KernargPreload
 }
 
 func PacketSnapshot(p *HsaKernelDispatchPacket) PacketValue {
@@ -66,6 +74,7 @@ func WorkGroupSnapshot(wg *WorkGroup) WorkGroupValue {
 		SizeX: wg.SizeX, SizeY: wg.SizeY, SizeZ: wg.SizeZ, IDX: wg.IDX, IDY: wg.IDY, IDZ: wg.IDZ,
 		CurrSizeX: wg.CurrSizeX, CurrSizeY: wg.CurrSizeY, CurrSizeZ: wg.CurrSizeZ,
 	}
+	v.Packet.Preload = wg.Preload
 	indices := make(map[*WorkItem]int, len(wg.WorkItems))
 	for i, wi := range wg.WorkItems {
 		indices[wi] = i
@@ -102,6 +111,7 @@ func (v WorkGroupValue) Restore() (*WorkGroup, error) {
 		UID:                   v.UID,
 		CodeObject:            v.CodeObject.Restore(),
 		Packet:                v.Packet.Restore(),
+		Preload:               v.Packet.Preload,
 		PacketAddress:         v.PacketAddress,
 		SizeX:                 v.SizeX,
 		SizeY:                 v.SizeY,

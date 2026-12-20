@@ -165,3 +165,54 @@ func TestGlobalAtomicScopeBeforeIssue(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarAtomicPacketAcrossCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		encoding byte
+		returns  bool
+	}{
+		{"returning", 0x33, true},
+		{"posted", 0x32, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := DefaultSpec()
+			spec.IsCDNA3, spec.CoherentScalar, spec.AtomicWindow = true, "Atomic.Top", 2
+			c := checkpointCU(t, spec)
+			w := checkpointGroup(c).waves()[0]
+			// s_atomic_dec s40, s[68:69], 0x24 with and without glc.
+			dec := lifecycleInstruction(t, c, []byte{0x22, 0x0a, tc.encoding, 0xc2, 0x24, 0, 0, 0})
+			w.setTestInst(dec)
+			w.SetEXEC(0)
+			w.WriteOperand(dec.Base, 0, 0x100001000)
+			w.WriteOperand(dec.Data, 0, 3)
+			c.beginInstruction(w, w.InstID())
+			c.ScalarUnit.AcceptWave(w)
+			c.ScalarUnit.Run()
+			c.ScalarUnit.Run()
+			req, ok := c.comp.Ports.CoherentScalar[0].RetrieveOutgoing()
+			packet, valid := req.Payload.(scalaratomic.WaveRequest)
+			if !ok || !valid || packet.Op != scalaratomic.Decrement || packet.Mask != 1 || packet.Returns != tc.returns ||
+				packet.Wave != w.UID || packet.PID != w.PID() || len(packet.Lanes) != 1 ||
+				packet.Lanes[0] != (scalaratomic.Operand{Address: 0x100001024, Value: 3}) {
+				t.Fatal("incorrect scalar atomic packet", req)
+			}
+			c = roundTripCUState(t, c)
+			w = c.wave(w.handle)
+			if w.execution().OutstandingScalarMemAccess != 1 || w.execution().OutstandingVectorMemAccess != 0 {
+				t.Fatal("scalar decrements count only toward lgkmcnt")
+			}
+			rsp := scalaratomic.WaveResponse{}
+			want := uint64(3)
+			if tc.returns {
+				rsp.Old = []uint32{2}
+				want = 2
+			}
+			c.handleScalarDataLoadReturn(messaging.Msg{RspTo: req.ID, Payload: rsp})
+			if w.execution().OutstandingScalarMemAccess != 0 || w.execution().OutstandingVectorMemAccess != 0 ||
+				w.ReadOperand(dec.Data, 0) != want {
+				t.Fatal("scalar decrement return or retirement")
+			}
+		})
+	}
+}

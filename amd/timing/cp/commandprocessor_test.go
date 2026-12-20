@@ -197,6 +197,38 @@ var _ = Describe("CommandProcessor", func() {
 		return append(l1Dsts(), cp.Spec.L2Caches...)
 	}
 
+	When("the instruction stream restarts across dispatches", func() {
+		BeforeEach(func() { spec.RestartInstructionStream = true })
+		DescribeTable("preserves resident instruction lines and restarts only after an idle boundary",
+			func(done uint64, internal, overlap, restart bool) {
+				useMockDispatcher()
+				dispatcher.EXPECT().IsDispatching().Return(false).AnyTimes()
+				if overlap {
+					peer := NewMockDispatcher(mockCtrl)
+					peer.EXPECT().Tick().Return(false).AnyTimes()
+					peer.EXPECT().IsDispatching().Return(true).AnyTimes()
+					cp.Middlewares.Data.dispatchers = append(cp.Middlewares.Data.dispatchers, peer)
+				}
+				cp.State.KernelsDone = done
+				toDriver.Deliver(messaging.Msg{ID: cp.NewID(), Src: driverPort, Dst: toDriver.AsRemote(),
+					Payload: protocol.LaunchKernelReq{InternalCopy: internal}})
+				tickUntilQuiet()
+				data := append(append([]messaging.RemotePort{}, cp.Spec.L1SCaches...), cp.Spec.L1VCaches...)
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdDrain, data)
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdInvalidate, data)
+				dispatcher.EXPECT().StartDispatching(gomock.Any())
+				if restart {
+					data = l1Dsts()
+				}
+				expectCtrlStep(toCaches, memcontrolprotocol.CmdEnable, data)
+				Expect(cp.State.RestartL1I).To(BeFalse())
+			},
+			Entry("first workload", uint64(0), false, false, false),
+			Entry("another kernel after completion", uint64(1), false, false, true),
+			Entry("driver copy", uint64(1), true, false, false),
+			Entry("another dispatcher still active", uint64(1), false, true, false))
+	})
+
 	It("should forward kernel launching request to a Dispatcher", func() {
 		useMockDispatcher()
 

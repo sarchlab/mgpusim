@@ -76,9 +76,12 @@ type TextureSpec struct {
 	SetPortTemporalMiss bool `json:"set_port_temporal_miss"`
 	// NTReadReturnPipeline applies the vector read response delay to bypasses.
 	NTReadReturnPipeline bool `json:"nt_read_return_pipeline"`
-	TDLatency            int  `json:"td_latency"`
-	BatchWidth           int  `json:"batch_width"`     // maximum cache-line requests in an envelope
-	WritebackWidth       int  `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
+	// SC1ReadLimit bounds occupied return slots after admitting a
+	// device-scope read. Zero keeps the ordinary CU limit.
+	SC1ReadLimit   int `json:"sc1_read_limit"`
+	TDLatency      int `json:"td_latency"`
+	BatchWidth     int `json:"batch_width"`     // maximum cache-line requests in an envelope
+	WritebackWidth int `json:"writeback_width"` // 32-bit VGPR values per CU per cycle
 }
 
 func (s TextureSpec) modelsReadCompletion() bool {
@@ -109,6 +112,9 @@ func (s TextureSpec) validate(limit int) {
 	}
 	if s.TALatency < 1 || s.TDLatency < 1 || s.WritebackWidth < 1 || s.BatchWidth < 1 || s.BatchWidth > limit {
 		panic("cu: TA and TD require positive latencies and widths, and an in-flight limit that fits a batch")
+	}
+	if s.SC1ReadLimit != 0 && s.SC1ReadLimit < s.BatchWidth {
+		panic("cu: SC1 read limit must fit a complete batch")
 	}
 }
 
@@ -425,8 +431,14 @@ func (u *textureUnit) releaseTA(id uint64) {
 func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 	s := u.state()
 	var wait tasks.MilestoneKind
+	limit := u.cu.InFlightVectorMemAccessLimit
+	if n := u.cu.comp.Spec.Texture.SC1ReadLimit; n > 0 && b.SC1 && len(b.Members) > 0 {
+		if _, read := b.Members[0].Message.Payload.(memprotocol.ReadReq); read {
+			limit = min(limit, n)
+		}
+	}
 	switch {
-	case s.InFlight+b.slots() > u.cu.InFlightVectorMemAccessLimit:
+	case s.InFlight+b.slots() > limit:
 		wait = tasks.MilestoneKindHardwareResource
 	case b.ZeroLanes == 0 && !u.port().CanSend():
 		wait = tasks.MilestoneKindNetworkBusy

@@ -33,11 +33,16 @@ var _ = Describe("Dispatcher", func() {
 		dispatcher *DispatcherImpl
 	)
 
+	preload := kernels.KernargPreload{Dwords: 2}
+	preload.Data[4] = 17
 	makeLaunchReq := func() messaging.Msg {
 		return messaging.Msg{ID: testNewID(),
 			Src: "Driver",
-			Dst: "CP.ToDriver", Payload: protocol.LaunchKernelReq{}}
+			Dst: "CP.ToDriver", Payload: protocol.LaunchKernelReq{Preload: preload}}
+	}
 
+	checkPreload := func(req messaging.Msg) {
+		Expect(req.Payload.(protocol.MapWGReq).WorkGroup.Packet.Preload).To(Equal(preload))
 	}
 
 	BeforeEach(func() {
@@ -123,7 +128,7 @@ var _ = Describe("Dispatcher", func() {
 		}).After(firstCall).AnyTimes()
 		dispatchingPort.EXPECT().PeekIncoming().Return(messaging.Msg{}, false).AnyTimes()
 		dispatchingPort.EXPECT().CanSend().Return(true)
-		dispatchingPort.EXPECT().Send(gomock.Any())
+		dispatchingPort.EXPECT().Send(gomock.Any()).Do(checkPreload)
 
 		madeProgress := dispatcher.Tick()
 
@@ -144,7 +149,7 @@ var _ = Describe("Dispatcher", func() {
 		ports[0].EXPECT().CanSend().Return(false).Times(2)
 		ports[1].EXPECT().CanSend().Return(true)
 		ports[1].EXPECT().AsRemote().Return(messaging.RemotePort("CP.XCDDispatch[1]"))
-		ports[1].EXPECT().Send(gomock.Any())
+		ports[1].EXPECT().Send(gomock.Any()).Do(checkPreload)
 		for i := range 2 {
 			d := builder.Build("dispatcher").(*DispatcherImpl)
 			alg := NewMockdieAwareAlgorithm(ctrl)

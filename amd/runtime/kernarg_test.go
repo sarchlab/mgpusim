@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"debug/elf"
 	"encoding/binary"
 	goruntime "runtime"
 	"testing"
@@ -172,6 +173,57 @@ func TestALinkedKernelsArgumentsStayAlignedWithTheFirstSlotTaken(t *testing.T) {
 		upload.ByteSize != 512 || f.page(kernarg).VAddr == f.page(taken).VAddr {
 		t.Fatalf("the dispatch reads its arguments at %#x (upload of %d bytes) beside the slot at %#x; want a page",
 			dispatched, upload.ByteSize, taken)
+	}
+}
+
+func TestPreloadUsesEachStagedKernargSegment(t *testing.T) {
+	f := newPageFixture(t, 12, keepSpec)
+	kernel := &insts.KernelCodeObject{
+		Version: insts.CodeObjectV5, Data: make([]byte, 260),
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
+			KernargSegmentByteSize: 32, KernargPreloadOffset: 4, KernargPreloadLength: 4,
+		},
+	}
+	args := copyArgs{N: 42}
+	for _, n := range []int64{42, 93} {
+		args.N = n
+		f.stagedKernarg(kernel, &args)
+	}
+	args.N = -1
+	launches := 0
+	var code uint64
+	for _, cmd := range f.r.queue(f.q).Pending {
+		if cmd.Kind != LaunchKernel {
+			continue
+		}
+		p := cmd.Packets[0]
+		if launches > 0 && code != p.Packet.KernelObject {
+			t.Fatal("argument change invalidated code cache")
+		}
+		code = p.Packet.KernelObject
+		want := []int64{42, 93}[launches]
+		if p.Preload.Dwords != 4 || binary.LittleEndian.Uint64(p.Preload.Data[:]) != uint64(want) ||
+			binary.LittleEndian.Uint64(p.Preload.Data[8:]) != 0 || binary.Size(p.Packet) != 64 {
+			t.Fatalf("launch %d: bad preload or AQL size: %+v", launches, p)
+		}
+		launches++
+	}
+	if launches != 2 {
+		t.Fatalf("got %d launches", launches)
+	}
+	kernel.KernargPreloadOffset++
+	if preloadKernargs(kernel, make([]byte, 64)).Dwords != 0 {
+		t.Fatal("preload outside declared segment")
+	}
+	kernel.KernargPreloadOffset--
+	kernel.Data = kernel.Data[:256]
+	if preloadKernargs(kernel, make([]byte, 32)).Dwords != 0 {
+		t.Fatal("skipped past end of kernel")
+	}
+	kernel.Data = make([]byte, 1024)
+	kernel.Symbol = &elf.Symbol{Size: 256}
+	if preloadKernargs(kernel, make([]byte, 32)).Dwords != 0 {
+		t.Fatal("used adjacent image bytes past the function symbol")
 	}
 }
 

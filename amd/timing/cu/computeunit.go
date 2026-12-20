@@ -360,35 +360,46 @@ func (cu *ComputeUnit) processInputFromInstMem() bool {
 func (cu *ComputeUnit) handleFetchReturn(
 	rsp messaging.Msg,
 ) bool {
-	matchIdx := -1
-	for i, info := range cu.comp.State.InstFetch {
-		if info.Req.ID == rsp.RspTo {
-			matchIdx = i
-			break
-		}
-	}
-	if matchIdx < 0 {
+	s := &cu.comp.State
+	i := slices.IndexFunc(s.InstFetch, func(f FetchState) bool { return f.Req.ID == rsp.RspTo })
+	if i < 0 || s.InstFetch[i].Data != nil {
 		return false
 	}
-
-	info := cu.comp.State.InstFetch[matchIdx]
-	cu.comp.State.InstFetch = append(
-		cu.comp.State.InstFetch[:matchIdx],
-		cu.comp.State.InstFetch[matchIdx+1:]...)
+	info := s.InstFetch[i]
+	cu.completeRequest(info.Req.ID)
 
 	// A prefetch only warmed the instruction cache. Its wavefront may be gone.
 	if info.Prefetch {
-		cu.completeRequest(info.Req.ID)
+		s.InstFetch = slices.Delete(s.InstFetch, i, i+1)
 		cu.comp.TaskTracker().EndTask(info.Task)
 		return true
 	}
 
+	s.InstFetch[i].Data = rsp.Payload.(memprotocol.DataReadyRsp).Data
+	// The list is in request order. A miss holds only subsequent blocks
+	// of its own stream. A redirect starts a new epoch immediately.
+	for i := 0; i < len(s.InstFetch); {
+		f := s.InstFetch[i]
+		if f.WF != info.WF || f.Epoch != info.Epoch {
+			i++
+			continue
+		}
+		if f.Data == nil {
+			break
+		}
+		s.InstFetch = slices.Delete(s.InstFetch, i, i+1)
+		cu.retireFetch(f)
+	}
+	return true
+}
+
+func (cu *ComputeUnit) retireFetch(info FetchState) {
 	wf := cu.wave(info.WF)
 	wasWaitingForFetch := wf.execution().InFlightInsts == 0 && !cu.hasInstructionReady(wf)
 
 	used := cu.continuesInstBuffer(wf, info)
 	if used {
-		wf.execution().InstBuffer = append(wf.execution().InstBuffer, rsp.Payload.(memprotocol.DataReadyRsp).Data...)
+		wf.execution().InstBuffer = append(wf.execution().InstBuffer, info.Data...)
 	}
 
 	wf.execution().IsFetching = cu.hasOutstandingFetch(info.WF)
@@ -404,9 +415,7 @@ func (cu *ComputeUnit) handleFetchReturn(
 		cu.markWfMilestone(wf, tasks.MilestoneKindData, "inst_fetch")
 	}
 
-	cu.completeRequest(info.Req.ID)
 	cu.comp.TaskTracker().EndTask(info.Task)
-	return true
 }
 
 // continuesInstBuffer reports whether a returned line or block is appended to
@@ -480,7 +489,7 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	cu.comp.State.Scalar = slices.Delete(pending, matchIdx, matchIdx+1)
 	cu.completeRequest(info.Req.ID)
 	wf := cu.wave(info.WF)
-	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok {
+	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok && !info.ScalarPacket {
 		cu.retireAtomicPacket(wf, info, reply)
 		return
 	}
@@ -497,6 +506,8 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 			data = r.Data
 		case scalaratomic.Response:
 			data = insts.Uint32ToBytes(r.Value)
+		case scalaratomic.WaveResponse:
+			data = insts.Uint32ToBytes(r.Old[0])
 		default:
 			panic("cu: unknown scalar response")
 		}

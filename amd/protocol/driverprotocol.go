@@ -22,6 +22,7 @@ type LaunchKernelReq struct {
 	PID          vm.PID
 
 	Packet        kernels.HsaKernelDispatchPacket
+	Preload       kernels.KernargPreload
 	PacketAddress uint64
 	CodeObject    insts.CodeObjectMetadata
 	Selection     kernels.WGSelection

@@ -203,3 +203,97 @@ func TestThroughWriterSharesSliceOwnership(t *testing.T) {
 		t.Fatalf("duplicate publication changed the sector counts: %+v", r)
 	}
 }
+
+func TestPeerFillAfterPublicationStillInvalidates(t *testing.T) {
+	d := twoDies().WithPresence(64, 0)
+	d.AddWriter(0, "X0.Through")
+	d.RecordFill("X1.Bottom", 0)
+	d.Take()
+	d.RecordFill("X1.Bottom", 128)
+	for _, line := range []uint64{0, 128, 256} {
+		d.Record("X0.Through", line)
+		d.RecordFill("X1.Bottom", line)
+		d.Record("X0.Bottom", line) // writeback of the published data
+	}
+
+	// Only the first two lines could have an old copy on die 1. Both
+	// dies must still invalidate every line, including the last one.
+	r := d.Take()
+	if !slices.Equal(r.Peer, []int{0, 2}) || !slices.Equal(r.New, []int{3, 0}) {
+		t.Fatalf("evictions: %+v", r)
+	}
+	for _, port := range []messaging.RemotePort{"X0.Control", "X1.Control"} {
+		if !slices.Equal(r.Stale[port], []uint64{0, 128, 256}) {
+			t.Fatalf("stale lines: %v", r.Stale)
+		}
+	}
+}
+
+func TestPartialPublicationAcrossCheckpoint(t *testing.T) {
+	makeDirectory := func() *Directory {
+		d := twoDies().WithPresence(64, 0)
+		d.AddWriter(0, "X0.Through")
+		return d
+	}
+	d := makeDirectory()
+	for line := uint64(0); line < 6*128; line += 128 {
+		d.Record("X0.Through", line)
+		d.RecordFill("X1.Bottom", line)
+	}
+	var b bytes.Buffer
+	if err := d.SaveCheckpoint(&b); err != nil {
+		t.Fatal(err)
+	}
+	d = makeDirectory()
+	if err := d.LoadCheckpoint(&b); err != nil {
+		t.Fatal(err)
+	}
+	// The first sector's matching L2 writeback preserves the publication.
+	// A later write of the other sector, a new publication and an external
+	// write each leave one stale sector. A reader that writes is a writer.
+	d.Record("X0.Bottom", 0)
+	d.Record("X0.Bottom", 128+64)
+	d.Record("X0.Through", 256)
+	d.Record("RDMA", 384)
+	d.Record("X1.Bottom", 512)
+	d.Record("X0.Bottom", 640)
+	d.Record("X0.Bottom", 640)
+	r := d.Take()
+	if !slices.Equal(r.Peer, []int{0, 4}) || !slices.Equal(r.New, []int{7, 1}) {
+		t.Fatalf("restored evictions: %+v", r)
+	}
+	d.RecordFill("X1.Bottom", 0)
+	d.Record("X0.Bottom", 0)
+	if got := d.Take().Peer[1]; got != 1 {
+		t.Fatalf("publication leaked past fence: %d", got)
+	}
+}
+
+func TestPublishedFillReplacesOldestLine(t *testing.T) {
+	d := twoDies().WithPresence(64, 1)
+	d.AddWriter(0, "X0.Through")
+	d.RecordFill("X1.Bottom", 0)
+	d.Record("X0.Through", 128)
+	d.RecordFill("X1.Bottom", 128)
+	d.Record("X0.Bottom", 0)
+	if got := d.Take().Peer[1]; got != 0 {
+		t.Fatalf("reader still held the older line: %d", got)
+	}
+}
+
+func TestWritebackBeforeThroughAcknowledgment(t *testing.T) {
+	d := twoDies().WithPresence(64, 0)
+	d.AddWriter(0, "X0.Through")
+	d.Record("X0.Bottom", 0)
+	d.RecordFill("X1.Bottom", 0)
+	d.Record("X0.Through", 0)
+	// Only a fill after the SC1 acknowledgment counts as fresh.
+	d.Record("X0.Bottom", 128)
+	d.Record("X0.Through", 128)
+	d.RecordFill("X1.Bottom", 128)
+	r := d.Take()
+	if !slices.Equal(r.Peer, []int{0, 1}) || !slices.Equal(r.New, []int{2, 0}) ||
+		!slices.Equal(r.Stale["X1.Control"], []uint64{0, 128}) {
+		t.Fatalf("reversed acknowledgments: %+v", r)
+	}
+}

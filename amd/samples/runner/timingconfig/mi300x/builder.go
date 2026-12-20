@@ -38,6 +38,11 @@ func MakeBuilder() Builder {
 		// Calibrated against vector pointer chasing with 8–32 MiB working sets.
 		MALLCacheSize:   256 * mem.MB,
 		MALLBankLatency: 185,
+		// Model the observed cold-read bandwidth with a per-channel
+		// fill budget. Independent lines can issue past a busy line
+		// in the directory output queue. See docs/mi300x-vector-memory.md.
+		MALLMSHREntries:    44,
+		MALLDirIssueWindow: 64,
 		// The default simulated address range is 4 GiB. The 128 HBM
 		// channels serve 64 B per beat at 580 MHz for 4.75 TB/s in total.
 		DRAMSize:         4 * mem.GB,
