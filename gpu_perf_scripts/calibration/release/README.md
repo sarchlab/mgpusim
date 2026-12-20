@@ -447,12 +447,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 64,769 configurations and 932,107 dispatch
-points across 14,151 series.
+The default v1.2 plan covers 65,296 configurations and 932,634 dispatch
+points across 14,340 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 34 | 13,608 | 57,565 | 63,197 |
+| Micro | 38 | 13,797 | 58,092 | 63,724 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -786,6 +786,63 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### gfx942 diagnostics
+
+The [four MI300X diagnostics](../../../amd/benchmarks/microbench/diagnostics)
+contribute 527 single-dispatch configurations across 189 series. The
+default plan includes 80 fetch interference, 240 scalar service, 111
+scalar polling and 96 matrix issue cases. It preserves the original
+single-wave code fetch collection.
+
+The [GPU Benchmarks collector](https://github.com/sarchlab/gpu_benchmarks/blob/afa0f9cad36d3a541bf576e56e45f1b4c43191a0/scripts/gfx942_diagnostics.py)
+defines the canonical case order. Build the four HIP targets from that
+revision with ROCm 10.2.0 on a dedicated MI300X. The later
+[ISA checker](https://github.com/sarchlab/gpu_benchmarks/blob/b9c7eae4ab441e38d5a61443ead36954979e4a28/tests/gfx942_diagnostics_isa.py)
+recognizes the `lit(...)` syntax of the ROCm 10.2 disassembler. Set both
+GFX clock limits to 1680 MHz and use a fresh output directory. From the
+GPU Benchmarks root, run the following commands.
+
+```sh
+gpu_revision=$(git rev-parse HEAD)
+for sample in instruction_fetch_interference scalar_atomic_service scalar_polling mfma_issue; do
+  make -B -C "tier1/$sample/hip" PLATFORM=rocm all
+done
+(hipcc --version; rocprofv3 --version; rocminfo | grep -E 'Marketing Name|gfx942') > versions.txt
+amd-smi metric --clock > clocks-before.txt
+python3 scripts/gfx942_diagnostics.py collect run --repetitions 7
+amd-smi metric --clock > clocks-after.txt
+```
+
+The collector verifies outputs, checks that the vector-add warmer
+precedes each target on the same GPU, and exports the target dispatch
+timestamps from the counter-free kernel trace. Each fetch case starts a
+fresh process for every repetition. The scalar and MFMA sweeps run all
+cases of one benchmark in shuffled order in one process per repetition.
+Each case resets its buffers, but later launches can reuse code from the
+same module. MGPUSim runs every case in a fresh process, so consider this
+difference in code residency when interpreting short dispatches.
+
+Copy the four
+`tier1/<sample>/hip/<sample>.hsaco` files to
+`amd/benchmarks/microbench/diagnostics/` in MGPUSim. From this directory,
+with `$GPU_BENCHMARKS` pointing to the collection checkout, run
+
+```sh
+python3 build_gfx942_diagnostics_reference.py \
+  --manifest "$GPU_BENCHMARKS/run/manifest.json" \
+  --dispatches "$GPU_BENCHMARKS/run/results.csv" \
+  --clocks-before "$GPU_BENCHMARKS/clocks-before.txt" \
+  --clocks-after "$GPU_BENCHMARKS/clocks-after.txt" \
+  --versions "$GPU_BENCHMARKS/versions.txt" \
+  --revision "$gpu_revision" mi300x-gfx942-diagnostics.json.gz
+```
+
+The importer checks the manifest digest, clock limits on all eight XCDs,
+code object hashes, repetitions, symbols and launch sizes. The report uses
+the median kernel duration in ns. If collecting each benchmark separately,
+use the full manifest from `scripts/gfx942_diagnostics.py manifest` and
+concatenate the four CSVs with just one header.
 
 ### Instruction sequence
 
