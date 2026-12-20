@@ -38,8 +38,11 @@ not prevent a non-atomic launch. SC1 loads and stores remain supported.
   execute in admission order, then lane order. Each update uses the actual
   old dword, including for failed CAS. Arithmetic stays per lane, including
   floating-point rounding. SC1 pair requests may proceed on disjoint
-  lines. A scalar poll observes earlier changes in the same sector.
-  A sector that was only read requires no writeback.
+  lines. A scalar poll reads a dirty dword from the buffer. For a clean
+  dword, it fetches a fresh snapshot from memory, merging polls in flight
+  and preserving dirty bytes. This covers stores that already passed the
+  CU interlock before the first poll. A sector that was only read requires
+  no writeback.
 * Fills and masked writes pass through striped address translators, the
   shared L2 TLB and MALL. A conflicting individual request, a publish
   from an ordinary CU data path, buffer exhaustion, a release or a copy
@@ -140,6 +143,9 @@ separately fit the load slope or reproduce all intermediate rates.
 The split-K kernels also expose sensitivity to cold memory bandwidth
 and instruction fetches. A comparison should include longer reductions
 and output checks alongside short dispatch times.
+
+The MI355X preset shares the CDNA service. The numbers here were measured
+on MI300X only.
 
 For validation, use the original gfx942 code object, the measured
 launches and the kernel dispatch start and end timestamps. Compare each

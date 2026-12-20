@@ -79,6 +79,8 @@ type Device struct {
 	L2BankLatency       int
 	MALLCacheSize       uint64
 	MALLBankLatency     int
+	MALLMSHREntries     int // Per channel. Zero keeps 512 outstanding fills.
+	MALLDirIssueWindow  int // Directory output entries visible to arbitration. Zero keeps FIFO.
 	DRAMSize            uint64
 	HBMFreq             timing.Freq
 	HBMPipelineDepth    int
@@ -148,6 +150,9 @@ func (b Builder) Device() Device { return b.device }
 func MakeBuilder(device Device) Builder {
 	if !device.ISA.IsCDNA() {
 		panic("cdna: expected a CDNA instruction set")
+	}
+	if device.MALLMSHREntries < 0 || device.MALLDirIssueWindow < 0 {
+		panic("cdna: MALL fill capacity and issue window must be non-negative")
 	}
 	return Builder{
 		device:            device,
@@ -1061,7 +1066,11 @@ func (b *Builder) buildMALL() {
 	spec.Log2BlockSize = b.log2CacheLineSize
 	spec.NumWays = 16
 	spec.NumSets = int((byteSize) / (uint64(spec.NumWays) * (1 << spec.Log2BlockSize)))
-	spec.NumMSHREntries = 512
+	spec.NumMSHREntries = b.device.MALLMSHREntries
+	if spec.NumMSHREntries == 0 {
+		spec.NumMSHREntries = 512
+	}
+	spec.DirIssueWindow = b.device.MALLDirIssueWindow
 	spec.NumReqPerCycle = 64
 	spec.DirectoryWidth = spec.NumReqPerCycle
 	spec.BankWidth = spec.NumReqPerCycle

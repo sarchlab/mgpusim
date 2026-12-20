@@ -99,6 +99,8 @@ type sector struct {
 	Ready      []uint64
 	SectorFree uint64
 	References int
+	Polls      int
+	Refreshing bool
 }
 type transfer struct {
 	Index int
@@ -141,6 +143,7 @@ type waveService struct {
 	Issued              map[uint64]transfer
 	Completed           replies
 	NextFill, NextWrite int
+	Refills             []int
 	Draining, Paused    bool
 	CUFree              map[messaging.RemotePort]uint64
 	FabricFree          uint64
@@ -285,9 +288,19 @@ func (a *access) receive() (progress, sector bool) {
 		line := &s.Lines[x.Index]
 		// Several MALL misses can share a fill payload. Keep the atomic
 		// copy private until the masked write has been published.
-		line.Data = slices.Clone(m.Payload.(memprotocol.DataReadyRsp).Data)
-		line.Dirty = make([]bool, len(line.Data))
-		line.Ready = make([]uint64, len(line.Data)/4)
+		data := m.Payload.(memprotocol.DataReadyRsp).Data
+		if line.Refreshing {
+			for i, b := range data {
+				if !line.Dirty[i] {
+					line.Data[i] = b
+				}
+			}
+			line.Refreshing = false
+		} else {
+			line.Data = slices.Clone(data)
+			line.Dirty = make([]bool, len(line.Data))
+			line.Ready = make([]uint64, len(line.Data)/4)
+		}
 	}
 	return true, true
 }
@@ -333,11 +346,39 @@ func (a *access) admit() (progress, packet bool) {
 	if !r.valid() {
 		panic("scalaratomic: invalid wave packet")
 	}
+	if r.Op == Load && !a.preparePoll(r) {
+		return false, false
+	}
 	a.reserve(r)
 	c.Ports.Top.RetrieveIncoming()
 	s.Clients[r.Wave]++
 	s.Waiting = append(s.Waiting, incoming{Msg: m, Task: c.TaskTracker().StartReqIn(c, m), At: c.CurrentTime()})
 	return true, true
+}
+
+// Only dirty dwords are authoritative in the buffer. An earlier vector
+// store can reach memory after the first sector fill. Refresh clean polls
+// and combine those that arrive while the read is still in flight.
+func (a *access) preparePoll(r WaveRequest) bool {
+	c := a.c
+	s := &c.State.Waves
+	addr := r.Lanes[0].Address
+	idx, ok := c.Resources.Directory.index[r.PID][addr&^(c.Spec.Wave.LineBytes-1)]
+	if !ok {
+		return true
+	}
+	line := &s.Lines[idx]
+	if line.Data == nil || line.Dirty[addr-line.Key.Base] || line.Refreshing {
+		return true
+	}
+	// Let older polls consume their answer before requesting the next
+	// snapshot, even if new readers arrive on every cycle.
+	if line.Polls > 0 {
+		return false
+	}
+	line.Refreshing = true
+	s.Refills = append(s.Refills, idx)
+	return true
 }
 
 func (r WaveRequest) valid() bool {
@@ -362,8 +403,11 @@ func (a *access) submit() bool {
 		return false
 	}
 	idx := s.NextFill
-	write := idx >= len(s.Lines)
-	if write {
+	write := idx >= len(s.Lines) && len(s.Refills) == 0
+	if len(s.Refills) > 0 {
+		idx = s.Refills[0]
+		s.Refills = s.Refills[1:]
+	} else if write {
 		if !s.Draining || len(s.Waiting) > 0 || len(s.Completed) > 0 || s.NextWrite >= len(s.Lines) {
 			return false
 		}
@@ -466,6 +510,9 @@ func (a *access) reserve(r WaveRequest) {
 		if _, found := d.index[k.PID][k.Base]; !found {
 			d.index[k.PID][k.Base] = len(s.Lines)
 			s.Lines = append(s.Lines, sector{Key: k})
+		}
+		if r.Op == Load {
+			s.Lines[d.index[k.PID][k.Base]].Polls++
 		}
 	}
 }

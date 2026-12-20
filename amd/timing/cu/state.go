@@ -51,11 +51,12 @@ type FetchState struct {
 	Prefetch bool
 }
 type ScalarAccessState struct {
-	Req        messaging.Msg
-	WF         waveHandle
-	Inst       uint64
-	Register   insts.RegType
-	VectorLane int // lane + 1 for coherent vector accesses; zero for scalar requests
+	Req          messaging.Msg
+	WF           waveHandle
+	Inst         uint64
+	Register     insts.RegType
+	VectorLane   int  // lane + 1 for individual coherent vector accesses
+	ScalarPacket bool // a one-dword SMEM packet, including posted operations
 }
 type LaneState struct {
 	Lane     int

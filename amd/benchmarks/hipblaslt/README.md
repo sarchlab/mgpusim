@@ -110,7 +110,8 @@ and shared MALL. This models the split-K counter protocol within a GPU.
 Only operations routed through this unit participate in that ordering.
 Ordinary cached scalar or vector loads may still hold older values.
 It does not provide arbitrary physical alias detection, multi-GPU atomic
-ordering. S_SLEEP uses the upper bound
+ordering or a separate calibration of scalar decrement throughput.
+S_SLEEP uses the upper bound
 of the documented delay interval.
 
 ## Release calibration

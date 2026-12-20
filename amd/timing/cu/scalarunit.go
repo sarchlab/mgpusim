@@ -302,7 +302,7 @@ func (u *ScalarUnit) executeCoherent(op scalaratomic.Operation) bool {
 			Lanes: []scalaratomic.Operand{{Address: payload.Address, Value: payload.Value}},
 		}
 	}
-	info := ScalarAccessState{Req: req, WF: w.handle, Inst: w.InstID()}
+	info := ScalarAccessState{Req: req, WF: w.handle, Inst: w.InstID(), ScalarPacket: c.Spec.AtomicWindow > 0}
 	if returns {
 		info.Register = inst.Data.Register.RegType
 	}

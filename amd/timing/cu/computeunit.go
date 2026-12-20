@@ -480,7 +480,7 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	cu.comp.State.Scalar = slices.Delete(pending, matchIdx, matchIdx+1)
 	cu.completeRequest(info.Req.ID)
 	wf := cu.wave(info.WF)
-	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok && cu.instruction(info.Inst).FormatType != insts.SMEM {
+	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok && !info.ScalarPacket {
 		cu.retireAtomicPacket(wf, info, reply)
 		return
 	}

@@ -106,8 +106,8 @@ func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
 	d.control[die].Destinations = append(d.control[die].Destinations, control)
 }
 
-// AddWriter associates a local publication port with the XCD whose private
-// L2 receives the same update. The port itself is not an L2 control endpoint.
+// AddWriter registers an SC1 write-through port. Its XCD's private L2
+// receives the same update and can write the sector back a second time.
 func (d *Directory) AddWriter(die int, port messaging.RemotePort) {
 	d.addWriter(die, port, true)
 }

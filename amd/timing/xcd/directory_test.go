@@ -280,3 +280,20 @@ func TestPublishedFillReplacesOldestLine(t *testing.T) {
 		t.Fatalf("reader still held the older line: %d", got)
 	}
 }
+
+func TestWritebackBeforeThroughAcknowledgment(t *testing.T) {
+	d := twoDies().WithPresence(64, 0)
+	d.AddWriter(0, "X0.Through")
+	d.Record("X0.Bottom", 0)
+	d.RecordFill("X1.Bottom", 0)
+	d.Record("X0.Through", 0)
+	// Only a fill after the SC1 acknowledgment counts as fresh.
+	d.Record("X0.Bottom", 128)
+	d.Record("X0.Through", 128)
+	d.RecordFill("X1.Bottom", 128)
+	r := d.Take()
+	if !slices.Equal(r.Peer, []int{0, 1}) || !slices.Equal(r.New, []int{2, 0}) ||
+		!slices.Equal(r.Stale["X1.Control"], []uint64{0, 128}) {
+		t.Fatalf("reversed acknowledgments: %+v", r)
+	}
+}

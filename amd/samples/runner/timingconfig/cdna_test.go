@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
@@ -19,12 +20,14 @@ type cdnaTopology struct {
 	dramSize uint64
 	hbmFreq  timing.Freq
 	depth    int
+	fills    int
+	window   int
 }
 
 func TestCDNATopology(t *testing.T) {
 	for _, tc := range []cdnaTopology{
-		{"mi300x", false, 304, 64 << 10, 1680 * timing.MHz, 4 * mem.GB, 580 * timing.MHz, 56},
-		{"mi355x", true, 256, 160 << 10, 1875 * timing.MHz, 288 * mem.GB, 976562500, 94},
+		{"mi300x", false, 304, 64 << 10, 1680 * timing.MHz, 4 * mem.GB, 580 * timing.MHz, 56, 44, 64},
+		{"mi355x", true, 256, 160 << 10, 1875 * timing.MHz, 288 * mem.GB, 976562500, 94, 512, 0},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			checkCDNATopology(t, tc)
@@ -40,7 +43,7 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 		rt.DeviceIDByPAddr(tc.dramSize) != 1 {
 		t.Fatal("runtime CU count or device address range differs from preset")
 	}
-	cores, channels := 0, 0
+	cores, channels, malls := 0, 0, 0
 	for _, c := range p.sim.Components() {
 		switch m := c.(type) {
 		case *cu.Comp:
@@ -48,6 +51,15 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
 				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq {
 				t.Fatalf("wrong resources for %s", m.Name())
+			}
+		case *writethrough.Comp:
+			if !strings.Contains(m.Name(), ".MALL[") {
+				continue
+			}
+			malls++
+			if m.Spec.NumMSHREntries != tc.fills || m.Spec.DirIssueWindow != tc.window ||
+				m.Spec.WritePolicy != "write-through" || m.Spec.MaxInFlightRequests != 512 {
+				t.Fatalf("wrong MALL service or write policy for %s", m.Name())
 			}
 		case *simplebankedmemory.Comp:
 			if !strings.Contains(m.Name(), ".HBM[") {
@@ -59,8 +71,8 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 			}
 		}
 	}
-	if cores != tc.cores || channels != 128 {
-		t.Fatalf("%d CUs and %d HBM channels", cores, channels)
+	if cores != tc.cores || channels != 128 || malls != 128 {
+		t.Fatalf("%d CUs, %d HBM channels and %d MALL slices", cores, channels, malls)
 	}
 }
 

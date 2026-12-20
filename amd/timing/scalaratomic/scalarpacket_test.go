@@ -121,3 +121,104 @@ func TestScalarPollWithoutWriterDoesNotPublishCleanData(t *testing.T) {
 		t.Fatal("clean read wrote memory or blocked publication")
 	}
 }
+
+// A vector write that passed the CU interlock before the first poll may
+// finish afterwards. Its new value must be visible without an explicit
+// publication, including when a neighboring dword has a buffered writer.
+func TestCleanPollRefreshesWithoutDroppingBufferedUpdates(t *testing.T) {
+	for _, dirty := range []bool{false, true} {
+		s, c := waveFixture(t)
+		send := func(op Operation, addr uint64) uint64 {
+			t.Helper()
+			id := c.NewID()
+			packet := WaveRequest{PID: 2, Wave: id, Mask: 1, Op: op, Returns: op == Load,
+				Lanes: []Operand{{Address: addr, Value: 9}}}
+			c.Ports.Top.Deliver(messaging.Msg{ID: id, Src: "CU", Payload: packet})
+			return id
+		}
+		if dirty {
+			send(Store, 8)
+		}
+		first := send(Load, 4)
+		modelingtest.Tick(c)
+		fillPoll(t, c, 0)
+		checkPoll(t, c, first, 0)
+
+		second := send(Load, 4)
+		modelingtest.Tick(c)
+		file := filepath.Join(t.TempDir(), "poll.zip")
+		if err := s.SaveCheckpoint(file); err != nil {
+			t.Fatal(err)
+		}
+		s, c = waveFixture(t)
+		if err := s.LoadCheckpoint(file); err != nil {
+			t.Fatal(err)
+		}
+		fillPoll(t, c, 7)
+		checkPoll(t, c, second, 7)
+		if dirty {
+			neighbor := send(Load, 8)
+			modelingtest.Tick(c)
+			checkPoll(t, c, neighbor, 9)
+			if _, ok := c.Ports.Bottom.RetrieveOutgoing(); ok {
+				t.Fatal("dirty dword required a memory read")
+			}
+		}
+	}
+}
+
+func TestNewPollCannotDelayAnEarlierBatch(t *testing.T) {
+	_, c := waveFixture(t)
+	send := func(wave uint64) uint64 {
+		t.Helper()
+		id := c.NewID()
+		packet := WaveRequest{PID: 2, Wave: wave, Mask: 1, Op: Load, Returns: true,
+			Lanes: []Operand{{Address: 4}}}
+		c.Ports.Top.Deliver(messaging.Msg{ID: id, Src: "CU", Payload: packet})
+		return id
+	}
+	first, second := send(1), send(2)
+	modelingtest.Tick(c)
+	// A new reader arrives in the cycle in which the first fill returns.
+	third := send(3)
+	fillPoll(t, c, 7)
+	checkPoll(t, c, first, 7)
+	checkPoll(t, c, second, 7)
+	fillPoll(t, c, 11)
+	checkPoll(t, c, third, 11)
+	if _, ok := c.Ports.Bottom.RetrieveOutgoing(); ok {
+		t.Fatal("polls in one batch did not share a fill")
+	}
+}
+
+func fillPoll(t *testing.T, c *Comp, value byte) {
+	t.Helper()
+	read, ok := c.Ports.Bottom.RetrieveOutgoing()
+	if !ok || read.Payload != (memprotocol.ReadReq{PID: 2, Address: 0, AccessByteSize: 64}) {
+		t.Fatal("clean dword requires a fresh read", read)
+	}
+	data := make([]byte, 64)
+	data[4] = value
+	c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: read.ID, Payload: memprotocol.DataReadyRsp{Data: data}})
+	modelingtest.Tick(c)
+}
+
+func checkPoll(t *testing.T, c *Comp, id uint64, value uint32) {
+	t.Helper()
+	for i := range c.State.Waves.Completed {
+		c.State.Waves.Completed[i].At = c.CurrentTime()
+	}
+	modelingtest.Tick(c)
+	for {
+		rsp, ok := c.Ports.Top.RetrieveOutgoing()
+		if !ok {
+			t.Fatal("missing poll response")
+		}
+		if rsp.RspTo == id {
+			if !slices.Equal(rsp.Payload.(WaveResponse).Old, []uint32{value}) {
+				t.Fatalf("poll returned %v, want %d", rsp.Payload, value)
+			}
+			return
+		}
+	}
+}

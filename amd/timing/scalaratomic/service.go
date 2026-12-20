@@ -44,7 +44,7 @@ func (a *access) layout(r WaveRequest, p *packetLayout) bool {
 		if !ok {
 			panic("scalaratomic: missing reservation for admitted sector")
 		}
-		if s.Lines[idx].Data == nil {
+		if s.Lines[idx].Data == nil || s.Lines[idx].Refreshing {
 			return false
 		}
 		p.Lines[i] = idx
@@ -75,6 +75,9 @@ func (a *access) execute() bool {
 		return false
 	}
 
+	if r.Op == Load {
+		s.Lines[p.Lines[0]].Polls--
+	}
 	s.Waiting[0] = incoming{}
 	s.Waiting = s.Waiting[1:]
 	reply := completion{Wave: r.Wave, ID: entry.Msg.ID, Task: entry.Task, Dst: entry.Msg.Src}
