@@ -480,7 +480,7 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 	cu.comp.State.Scalar = slices.Delete(pending, matchIdx, matchIdx+1)
 	cu.completeRequest(info.Req.ID)
 	wf := cu.wave(info.WF)
-	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok {
+	if reply, ok := rsp.Payload.(scalaratomic.WaveResponse); ok && cu.instruction(info.Inst).FormatType != insts.SMEM {
 		cu.retireAtomicPacket(wf, info, reply)
 		return
 	}
@@ -497,6 +497,8 @@ func (cu *ComputeUnit) handleScalarDataLoadReturn(
 			data = r.Data
 		case scalaratomic.Response:
 			data = insts.Uint32ToBytes(r.Value)
+		case scalaratomic.WaveResponse:
+			data = insts.Uint32ToBytes(r.Old[0])
 		default:
 			panic("cu: unknown scalar response")
 		}

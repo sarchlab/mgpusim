@@ -611,7 +611,8 @@ sector takes
 
 | the XCD's copy of the line | time | measured on |
 |---|---|---|
-| held, and only other XCDs wrote the line | 0.665 ns | Altis CFD update kernel |
+| held before another XCD published the sector, and only other XCDs wrote the line | 0.665 ns | Altis CFD update kernel |
+| first filled after another XCD published the sector through SC1 | 0 ns | same-dispatch producer and consumer |
 | written by this XCD, which already held the line when the kernel started | 0.43 ns | Altis CFD copy and update kernels |
 | written by this XCD, which first held the line in this kernel | 0.105 ns | `global_memory_concurrency` write kernel |
 
@@ -621,6 +622,29 @@ fixed and do not follow the core clock; only the peer time was measured at a
 second clock limit. A kernel that rewrites data that several XCDs have read
 therefore ends later than one that writes the same bytes into lines that no
 XCD held.
+
+An SC1 store publishes its bytes to the shared path before a consumer
+can read them from there. The directory records which sectors had already
+been published when each XCD first filled the line. A reader then pays
+only for sectors it could hold from before publication. The model treats
+the first subsequent L2 writeback of a sector from its publishing XCD as
+the duplicate of the SC1 write. An intervening ordinary write on that XCD
+is indistinguishable at this interface. This approximation affects the
+eviction time only. The CP still invalidates every copy of every written
+line and waits for every writeback acknowledgment.
+
+On a 1680 MHz MI300X, 128 single-wave producers on four XCDs wrote
+512 KiB, 1 MiB or 2 MiB in equal tiles with SC1 dwordx4 stores. Readers
+on one, two or four other XCDs loaded the same tiles or a disjoint copy
+with SC1 dwordx4 loads. Each tile used a release flag with bounded acquire
+polling. All values and XCC IDs were checked. For seven repetitions
+per condition, subtracting the span of the wave timestamps
+(`s_memrealtime`) from the rocprofv3 dispatch duration gave differences
+between the median residuals of at most 124 ns. The residual includes
+both startup and release. A separate control primed the readers before a
+synchronization and the writer dispatch. With 1 MiB the median writer
+duration rose by 2927, 1363 and 321 ns respectively. The evidence supports
+retaining a release cost for pre-existing copies.
 
 The model charges an XCD for at most 2 MiB of written sectors of its own
 lines. The measurement behind the limit is that the cost of the write-only

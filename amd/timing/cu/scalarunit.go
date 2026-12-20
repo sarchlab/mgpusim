@@ -293,8 +293,17 @@ func (u *ScalarUnit) executeCoherent(op scalaratomic.Operation) bool {
 		payload.Value = uint32(w.ReadOperand(inst.Data, 0))
 	}
 	req := messaging.Msg{ID: c.NewID(), Src: port.AsRemote(), Dst: c.Spec.CoherentScalar, Payload: payload}
+	// Coherent scalar reads, writes and atomics access the same buffered
+	// sectors as vector atomics. They issue one dword independent of EXEC.
+	returns := op == scalaratomic.Load || op == scalaratomic.Decrement && inst.GlobalLevelCoherent
+	if c.Spec.AtomicWindow > 0 {
+		req.Payload = scalaratomic.WaveRequest{
+			Wave: w.UID, PID: payload.PID, Op: op, Mask: 1, Returns: returns,
+			Lanes: []scalaratomic.Operand{{Address: payload.Address, Value: payload.Value}},
+		}
+	}
 	info := ScalarAccessState{Req: req, WF: w.handle, Inst: w.InstID()}
-	if op == scalaratomic.Load || op == scalaratomic.Decrement && inst.GlobalLevelCoherent {
+	if returns {
 		info.Register = inst.Data.Register.RegType
 	}
 	c.State.Scalar = append(c.State.Scalar, info)

@@ -119,9 +119,15 @@ func (s *waveService) updateWords(cfg *WaveSpec, now uint64, r WaveRequest, p *p
 		if out != nil {
 			out[i] = old
 		}
-		binary.LittleEndian.PutUint32(word, r.Op.apply(old, x.Value, x.High))
-		for k := range line.Dirty[off : off+4] {
-			line.Dirty[off+uint64(k)] = true
+		if r.Op != Load {
+			value := x.Value
+			if r.Op != Store {
+				value = r.Op.apply(old, x.Value, x.High)
+			}
+			binary.LittleEndian.PutUint32(word, value)
+			for k := range line.Dirty[off : off+4] {
+				line.Dirty[off+uint64(k)] = true
+			}
 		}
 		ready := &line.Ready[off/4]
 		*ready = max(*ready, now) + uint64(cfg.wordCycles(r.Op))

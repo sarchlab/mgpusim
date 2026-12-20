@@ -330,8 +330,7 @@ func (a *access) admit() (progress, packet bool) {
 		s.Draining = true
 		return false, false
 	}
-	if len(r.Lanes) != bits.OnesCount64(r.Mask) || len(r.Lanes) == 0 ||
-		(r.Op != Add && r.Op != AddF32 && r.Op != CompareSwap && r.Op != UnsignedMin) {
+	if !r.valid() {
 		panic("scalaratomic: invalid wave packet")
 	}
 	a.reserve(r)
@@ -339,6 +338,21 @@ func (a *access) admit() (progress, packet bool) {
 	s.Clients[r.Wave]++
 	s.Waiting = append(s.Waiting, incoming{Msg: m, Task: c.TaskTracker().StartReqIn(c, m), At: c.CurrentTime()})
 	return true, true
+}
+
+func (r WaveRequest) valid() bool {
+	if len(r.Lanes) != bits.OnesCount64(r.Mask) || len(r.Lanes) == 0 {
+		return false
+	}
+	switch r.Op {
+	case Add, AddF32, CompareSwap, UnsignedMin:
+		return true
+	case Load, Store:
+		return r.Mask == 1 && r.Returns == (r.Op == Load)
+	case Decrement:
+		return r.Mask == 1
+	}
+	return false
 }
 
 func (a *access) submit() bool {
@@ -359,6 +373,10 @@ func (a *access) submit() bool {
 		s.NextFill++
 	}
 	line := s.Lines[idx]
+	if write && !slices.Contains(line.Dirty, true) {
+		// A sector reserved only by scalar loads has nothing to publish.
+		return true
+	}
 	dst := c.Spec.Translators.Find(line.Key.Base)
 	msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst}
 	if write {

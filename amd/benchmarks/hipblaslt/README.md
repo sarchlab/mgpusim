@@ -101,15 +101,16 @@ upload sizes, strides, and verification are unchanged. The runtime still
 assumes that a kernel accesses only its own allocations. Reads beyond
 the reserved tail can cache stale data for subsequent allocations.
 
-The MI300X timing platform routes coherent scalar dword loads, stores,
-and decrement atomics through a single device-wide unit. Readers of the same
-process virtual address can overlap. Writers wait for earlier readers
-and writers and retain ownership through the write acknowledgment. Its translators use the L2 TLB and
-shared MALL. This models the split-K counter protocol within a GPU.
+The MI300X timing platform shares [sector buffers](../../../docs/mi300x-atomics.md)
+between coherent scalar dword loads, stores, decrement atomics and
+GLOBAL dword atomics. Ordered operations on one sector can see buffered
+updates while other sectors are in flight. The buffers retain ownership
+through the publication acknowledgment. Their translators use the L2 TLB
+and shared MALL. This models the split-K counter protocol within a GPU.
 Only operations routed through this unit participate in that ordering.
 Ordinary cached scalar or vector loads may still hold older values.
 It does not provide arbitrary physical alias detection, multi-GPU atomic
-ordering, or calibrated scalar decrement throughput. S_SLEEP uses the upper bound
+ordering. S_SLEEP uses the upper bound
 of the documented delay interval.
 
 ## Release calibration
