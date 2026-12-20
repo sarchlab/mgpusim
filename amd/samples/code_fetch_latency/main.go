@@ -12,6 +12,8 @@ import (
 
 var bodyOps = flag.Int("body-ops", 256,
 	"The number of FMAs in the loop body; a power of two from 16 to 65536.")
+var warmerImage = flag.String("warmer-image", "",
+	"MI300X only. Condition instruction caches using the warmer in a linked GPU Benchmarks gfx942 HSACO.")
 var loops = flag.Int("loops", 1, "How many times the kernel executes its body.")
 var numBlocks = flag.Int("num-blocks", 1, "The number of thread blocks to launch.")
 var threadsPerBlock = flag.Int("threads-per-block", 64,
@@ -37,6 +39,16 @@ func main() {
 	benchmark.NumBlocks = *numBlocks
 	benchmark.ThreadsPerBlock = *threadsPerBlock
 	benchmark.Arch = config.ArchType
+	if *warmerImage != "" {
+		image, err := os.ReadFile(*warmerImage)
+		if err != nil {
+			panic(err)
+		}
+		if len(image) == 0 {
+			panic("empty warmer image")
+		}
+		benchmark.WarmerImage = image
+	}
 
 	config.Configure(benchmark)
 	runner.AddBenchmark(benchmark)

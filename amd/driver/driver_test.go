@@ -330,13 +330,15 @@ func TestKernelLaunchNamesThePhysicalCodeRanges(t *testing.T) {
 
 func TestKernelSubmitAndCompletion(t *testing.T) {
 	f := newFixture(t, false)
+	preload := kernels.KernargPreload{Dwords: 2}
+	preload.Data[4] = 59
 	code := insts.CodeObjectValue{Present: true, HasMeta: true, Version: insts.CodeObjectV5,
 		Meta: insts.KernelCodeObjectMeta{WFSgprCount: 17}, Data: []byte{1, 2, 3, 4}}
 	cmd := gpuruntime.Command{
 		Kind: gpuruntime.LaunchKernel,
 		Code: code,
 		GPUs: []int{1},
-		Packets: []kernels.PacketValue{{Packet: kernels.HsaKernelDispatchPacket{
+		Packets: []kernels.PacketValue{{Preload: preload, Packet: kernels.HsaKernelDispatchPacket{
 			GridSizeX:      256,
 			GridSizeY:      1,
 			GridSizeZ:      1,
@@ -356,6 +358,9 @@ func TestKernelSubmitAndCompletion(t *testing.T) {
 		t.Fatal("kernel lost PID")
 	}
 	payload := req.Payload.(protocol.LaunchKernelReq)
+	if payload.Preload != preload {
+		t.Fatal("launch lost preloaded arguments")
+	}
 	if !payload.CodeObject.Present || !payload.CodeObject.HasMeta ||
 		payload.CodeObject.Version != insts.CodeObjectV5 || payload.CodeObject.Meta.WFSgprCount != 17 {
 		t.Fatal("launch lost code metadata")

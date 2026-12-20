@@ -406,6 +406,12 @@ func (d *DispatcherImpl) completeKernel() (
 	return true
 }
 
+func (d *DispatcherImpl) mapWG(wg kernels.WorkGroupValue, locations []protocol.WfDispatchLocation) protocol.MapWGReq {
+	launch := d.state().Dispatching.Payload.(protocol.LaunchKernelReq)
+	wg.Packet.Preload = launch.Preload
+	return protocol.MapWGReq{WorkGroup: wg, PID: launch.PID, Wavefronts: locations}
+}
+
 func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {
 	if !d.state().Current.Valid {
 		if !d.alg.HasNext() {
@@ -424,9 +430,7 @@ func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {
 
 	req := messaging.Msg{ID: d.cp.NewID(),
 		Src: port.AsRemote(),
-		Dst: d.state().Current.CU, Payload: protocol.MapWGReq{WorkGroup: d.state().Current.WG,
-			PID:        d.state().Dispatching.Payload.(protocol.LaunchKernelReq).PID,
-			Wavefronts: d.state().Current.Locations}}
+		Dst: d.state().Current.CU, Payload: d.mapWG(d.state().Current.WG, d.state().Current.Locations)}
 
 	d.state().WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, d.state().LaunchTaskID)
 	port.Send(req)
@@ -494,9 +498,7 @@ func (d *DispatcherImpl) dispatchNextWGForDie(die int) (madeProgress bool) {
 
 	req := messaging.Msg{ID: d.cp.NewID(),
 		Src: port.AsRemote(),
-		Dst: loc.cu, Payload: protocol.MapWGReq{WorkGroup: kernels.WorkGroupSnapshot(loc.wg),
-			PID:        d.state().Dispatching.Payload.(protocol.LaunchKernelReq).PID,
-			Wavefronts: loc.locations}}
+		Dst: loc.cu, Payload: d.mapWG(kernels.WorkGroupSnapshot(loc.wg), loc.locations)}
 
 	d.state().WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, d.state().LaunchTaskID)
 	port.Send(req)

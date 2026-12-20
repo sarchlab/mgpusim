@@ -16,6 +16,17 @@ import (
 // individual request protocol. Service costs are in core cycles per
 // channel unless specified otherwise.
 type WaveSpec struct {
+	// IndependentScalarSectors lets scalar packets advance past a
+	// refresh on another sector and starts each sector's own service
+	// only once its initial fill arrives.
+	IndependentScalarSectors bool `json:"independent_scalar_sectors"`
+	// Four decrements to an aligned group of four sectors share this
+	// many cycles in parallel with sector service. Zero disables this
+	// additional reservation.
+	DecrementGroupCycles int `json:"decrement_group_cycles"`
+	// Scalar return latencies in core cycles. Zero uses ReturnCycles.
+	DecrementReturnCycles int `json:"decrement_return_cycles"`
+	LoadReturnCycles      int `json:"load_return_cycles"`
 	ClaimCost             int `json:"claim_cost"`
 	FloatClaimCost        int `json:"float_claim_cost"`
 	SharedReturnCost      int `json:"shared_return_cost"`
@@ -98,7 +109,11 @@ type sector struct {
 	Dirty      []bool
 	Ready      []uint64
 	SectorFree uint64
+	FilledAt   uint64
+	GroupFree  uint64 // Last decrement reservation, in quarter cycles.
 	References int
+	Polls      int
+	Refreshing bool
 }
 type transfer struct {
 	Index int
@@ -141,6 +156,7 @@ type waveService struct {
 	Issued              map[uint64]transfer
 	Completed           replies
 	NextFill, NextWrite int
+	Refills             []int // Each refresh keeps its poll in Waiting until the read returns.
 	Draining, Paused    bool
 	CUFree              map[messaging.RemotePort]uint64
 	FabricFree          uint64
@@ -153,7 +169,8 @@ func (s *waveService) initialize(c *Comp) {
 		min(cfg.MaxPending, cfg.Width, cfg.MemoryWidth, cfg.Channels, cfg.IssueCycles,
 			cfg.IntegerCycles, cfg.FloatCycles, cfg.ReturnQueuePerChannel, cfg.ReturnSaturation,
 			cfg.PostedFloatPercent, cfg.PostedSaturation) < 1 ||
-		min(cfg.ClaimCost, cfg.FloatClaimCost, cfg.SharedReturnCost, cfg.SharedFloatReturnCost,
+		min(cfg.DecrementGroupCycles, cfg.DecrementReturnCycles, cfg.LoadReturnCycles,
+			cfg.ClaimCost, cfg.FloatClaimCost, cfg.SharedReturnCost, cfg.SharedFloatReturnCost,
 			cfg.PostedLatency, cfg.AddressHalfCycles, cfg.AddressOverlap, cfg.ResponseSectorCycles,
 			cfg.SharedIssueGap, cfg.SharedReturnCycles, cfg.IntegerLineCycles, cfg.FloatLineCycles,
 			cfg.CompareLineCycles, cfg.PostedBurstCost, cfg.PostedPacketCost, cfg.PostedSpillCost,
@@ -178,7 +195,7 @@ func (a *access) tickWaves() bool {
 		return p
 	}
 	cfg := c.Spec.Wave
-	// A scalar response ends the current beat. A pending scalar
+	// An individual response ends the current beat. A pending individual
 	// transaction alone does not throttle unrelated sector transfers.
 	for range cfg.MemoryWidth {
 		progress, sector := a.receive()
@@ -285,9 +302,20 @@ func (a *access) receive() (progress, sector bool) {
 		line := &s.Lines[x.Index]
 		// Several MALL misses can share a fill payload. Keep the atomic
 		// copy private until the masked write has been published.
-		line.Data = slices.Clone(m.Payload.(memprotocol.DataReadyRsp).Data)
-		line.Dirty = make([]bool, len(line.Data))
-		line.Ready = make([]uint64, len(line.Data)/4)
+		data := m.Payload.(memprotocol.DataReadyRsp).Data
+		if line.Refreshing {
+			for i, b := range data {
+				if !line.Dirty[i] {
+					line.Data[i] = b
+				}
+			}
+			line.Refreshing = false
+		} else {
+			line.FilledAt = c.Spec.Freq.Cycle(c.CurrentTime())
+			line.Data = slices.Clone(data)
+			line.Dirty = make([]bool, len(line.Data))
+			line.Ready = make([]uint64, len(line.Data)/4)
+		}
 	}
 	return true, true
 }
@@ -330,15 +358,57 @@ func (a *access) admit() (progress, packet bool) {
 		s.Draining = true
 		return false, false
 	}
-	if len(r.Lanes) != bits.OnesCount64(r.Mask) || len(r.Lanes) == 0 ||
-		(r.Op != Add && r.Op != AddF32 && r.Op != CompareSwap && r.Op != UnsignedMin) {
+	if !r.valid() {
 		panic("scalaratomic: invalid wave packet")
+	}
+	if r.Op == Load && !a.preparePoll(r) {
+		return false, false
 	}
 	a.reserve(r)
 	c.Ports.Top.RetrieveIncoming()
 	s.Clients[r.Wave]++
 	s.Waiting = append(s.Waiting, incoming{Msg: m, Task: c.TaskTracker().StartReqIn(c, m), At: c.CurrentTime()})
 	return true, true
+}
+
+// Only dirty dwords are authoritative in the buffer. An earlier vector
+// store can reach memory after the first sector fill. Refresh clean polls
+// and combine those that arrive while the read is still in flight.
+func (a *access) preparePoll(r WaveRequest) bool {
+	c := a.c
+	s := &c.State.Waves
+	addr := r.Lanes[0].Address
+	idx, ok := c.Resources.Directory.index[r.PID][addr&^(c.Spec.Wave.LineBytes-1)]
+	if !ok {
+		return true
+	}
+	line := &s.Lines[idx]
+	if line.Data == nil || line.Dirty[addr-line.Key.Base] || line.Refreshing {
+		return true
+	}
+	// Let older polls consume their answer before requesting the next
+	// snapshot, even if new readers arrive on every cycle.
+	if line.Polls > 0 {
+		return false
+	}
+	line.Refreshing = true
+	s.Refills = append(s.Refills, idx)
+	return true
+}
+
+func (r WaveRequest) valid() bool {
+	if len(r.Lanes) != bits.OnesCount64(r.Mask) || len(r.Lanes) == 0 {
+		return false
+	}
+	switch r.Op {
+	case Add, AddF32, CompareSwap, UnsignedMin:
+		return true
+	case Load, Store:
+		return r.Mask == 1 && r.Returns == (r.Op == Load)
+	case Decrement:
+		return r.Mask == 1
+	}
+	return false
 }
 
 func (a *access) submit() bool {
@@ -348,8 +418,11 @@ func (a *access) submit() bool {
 		return false
 	}
 	idx := s.NextFill
-	write := idx >= len(s.Lines)
-	if write {
+	write := idx >= len(s.Lines) && len(s.Refills) == 0
+	if len(s.Refills) > 0 {
+		idx = s.Refills[0]
+		s.Refills = s.Refills[1:]
+	} else if write {
 		if !s.Draining || len(s.Waiting) > 0 || len(s.Completed) > 0 || s.NextWrite >= len(s.Lines) {
 			return false
 		}
@@ -359,6 +432,10 @@ func (a *access) submit() bool {
 		s.NextFill++
 	}
 	line := s.Lines[idx]
+	if write && !slices.Contains(line.Dirty, true) {
+		// A sector reserved only by scalar loads has nothing to publish.
+		return true
+	}
 	dst := c.Spec.Translators.Find(line.Key.Base)
 	msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst}
 	if write {
@@ -448,6 +525,9 @@ func (a *access) reserve(r WaveRequest) {
 		if _, found := d.index[k.PID][k.Base]; !found {
 			d.index[k.PID][k.Base] = len(s.Lines)
 			s.Lines = append(s.Lines, sector{Key: k})
+		}
+		if r.Op == Load {
+			s.Lines[d.index[k.PID][k.Base]].Polls++
 		}
 	}
 }

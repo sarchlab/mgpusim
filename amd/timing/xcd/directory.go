@@ -25,15 +25,28 @@ type Directory struct {
 	name        string
 	lineBytes   uint64
 	sectorBytes uint64
-	writers     map[messaging.RemotePort]int
+	writers     map[messaging.RemotePort]writerPort
 	control     []mem.AddressMapper
 	modified    map[uint64]uint64
 	sectors     map[uint64]uint64
+	published   map[uint64]publication
 	holders     []presence
 	external    bool
 }
 
 const externalWriter = uint64(1) << 63
+
+type writerPort struct {
+	die     int
+	through bool
+}
+
+// Only write-through stores publish a sector independently of its L2
+// writeback. Readers marks dies that first acquired the line afterwards.
+type publication struct {
+	Writer  uint64 `json:"writer"`
+	Readers uint64 `json:"readers"`
+}
 
 // Release is the outcome of one fence.
 type Release struct {
@@ -41,8 +54,8 @@ type Release struct {
 	Stale map[messaging.RemotePort][]uint64
 	// Held, New and Peer count, for each XCD, the written sectors it has to
 	// evict: of lines it wrote and already held when the kernel started, of
-	// lines it wrote and first held in this kernel, and of lines it held that
-	// only others wrote.
+	// lines it wrote and first held in this kernel, and of lines it held
+	// before another die published them.
 	Held, New, Peer []int
 }
 
@@ -51,9 +64,9 @@ func NewDirectory(s *sim.Simulation, name string, dies int, lineBytes, stripe ui
 		panic("invalid XCD write-set geometry")
 	}
 	d := &Directory{name: name, lineBytes: lineBytes, sectorBytes: lineBytes,
-		writers: make(map[messaging.RemotePort]int), control: make([]mem.AddressMapper, dies),
+		writers: make(map[messaging.RemotePort]writerPort), control: make([]mem.AddressMapper, dies),
 		modified: make(map[uint64]uint64), sectors: make(map[uint64]uint64),
-		holders: make([]presence, dies)}
+		holders: make([]presence, dies), published: make(map[uint64]publication)}
 	for die := range d.control {
 		d.control[die].InterleavingSize = stripe
 	}
@@ -89,17 +102,21 @@ func (d *Directory) Name() string { return d.name }
 
 // AddSlice registers private L2 slices in address-interleave order within each XCD.
 func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
-	d.AddWriter(die, writePort)
+	d.addWriter(die, writePort, false)
 	d.control[die].Destinations = append(d.control[die].Destinations, control)
 }
 
-// AddWriter associates a local publication port with the XCD whose private
-// L2 receives the same update. The port itself is not an L2 control endpoint.
+// AddWriter registers an SC1 write-through port. Its XCD's private L2
+// receives the same update and can write the sector back a second time.
 func (d *Directory) AddWriter(die int, port messaging.RemotePort) {
+	d.addWriter(die, port, true)
+}
+
+func (d *Directory) addWriter(die int, port messaging.RemotePort, through bool) {
 	if die < 0 || die >= len(d.control) || port == "" {
 		panic("invalid XCD writer")
 	}
-	d.writers[port] = die
+	d.writers[port] = writerPort{die, through}
 }
 
 // ValidateControlPorts checks that the CP can release every registered slice
@@ -144,22 +161,52 @@ func (d *Directory) Record(src messaging.RemotePort, address uint64) {
 	defer d.mu.Unlock()
 	line := d.line(address)
 	writer := externalWriter
-	if die, ok := d.writers[src]; ok {
-		writer = uint64(1) << die
-		d.holders[die].add(line)
+	port, local := d.writers[src]
+	if local {
+		writer = uint64(1) << port.die
+		d.holders[port.die].add(line)
 	} else {
 		d.external = true
 	}
 	d.modified[line] |= writer
 	d.sectors[line] |= uint64(1) << ((address - line) / d.sectorBytes)
+	sector := address / d.sectorBytes
+	if port.through {
+		d.published[sector] = publication{Writer: writer}
+	} else if p, ok := d.published[sector]; ok {
+		// SC1 also dirties the local L2. Its matching writeback is the
+		// second ACK of the same publication. Any other write supersedes it.
+		if p.Writer == writer {
+			p.Writer = 0
+			d.published[sector] = p
+		} else {
+			delete(d.published, sector)
+		}
+	}
 }
 
 // RecordFill runs when a private L2 has read a line from the memory side.
+// A reader that first fills after a local publication has no older copy
+// of those sectors to retire. In same-dispatch producer/consumer measurements
+// these fills incur no measurable peer cost at release. Keep their FIFO
+// position, and remember just the sectors already published at first fill.
+// After a replacement or invalidation the next fill takes a new snapshot.
 func (d *Directory) RecordFill(src messaging.RemotePort, address uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if die, ok := d.writers[src]; ok {
-		d.holders[die].add(d.line(address))
+	if port, ok := d.writers[src]; ok {
+		line := d.line(address)
+		holder := &d.holders[port.die]
+		if len(d.published) != 0 && holder.member[line] == 0 {
+			for sectors := d.sectors[line]; sectors != 0; sectors &= sectors - 1 {
+				key := line/d.sectorBytes + uint64(bits.TrailingZeros64(sectors))
+				if p, ok := d.published[key]; ok {
+					p.Readers |= 1 << port.die
+					d.published[key] = p
+				}
+			}
+		}
+		holder.add(line)
 	}
 }
 
@@ -179,9 +226,8 @@ func (d *Directory) HasExternalWrites() bool {
 
 // Take ends a fence. It is called after all private L2s drain and write back
 // their dirty data. Every private copy of a written line is evicted, the
-// writer's included, so every XCD invalidates the line; an XCD that held it
-// also counts each written sector. Sorting preserves event order across
-// checkpoints.
+// writer's included. A reader only pays for sectors it could have seen
+// before publication. Sorting preserves event order across checkpoints.
 //
 // A line is classified once for each XCD: an XCD that wrote any sector of a
 // line counts all written sectors of the line as its own, including sectors
@@ -201,7 +247,7 @@ func (d *Directory) Take() Release {
 			switch {
 			case !held:
 			case writers&(uint64(1)<<die) == 0:
-				release.Peer[die] += sectors
+				release.Peer[die] += d.peerSectors(address, die)
 			case earlier:
 				release.Held[die] += sectors
 			default:
@@ -217,8 +263,20 @@ func (d *Directory) Take() Release {
 	}
 	clear(d.modified)
 	clear(d.sectors)
+	clear(d.published)
 	d.external = false
 	return release
+}
+
+func (d *Directory) peerSectors(line uint64, die int) int {
+	count := 0
+	for sectors := d.sectors[line]; sectors != 0; sectors &= sectors - 1 {
+		key := line/d.sectorBytes + uint64(bits.TrailingZeros64(sectors))
+		if d.published[key].Readers&(1<<die) == 0 {
+			count++
+		}
+	}
+	return count
 }
 
 // Invalidated is called once every private L2 has acknowledged the
@@ -241,6 +299,7 @@ func (d *Directory) Cleared() {
 	defer d.mu.Unlock()
 	clear(d.modified)
 	clear(d.sectors)
+	clear(d.published)
 	for die := range d.holders {
 		d.holders[die].reset()
 	}
@@ -250,16 +309,17 @@ func (d *Directory) Cleared() {
 // Holders lists each XCD's lines in fill order; the first Earlier of them
 // were held before the kernel in progress started.
 type checkpoint struct {
-	Modified map[uint64]uint64 `json:"modified"`
-	Sectors  map[uint64]uint64 `json:"sectors"`
-	Holders  [][]uint64        `json:"holders"`
-	Earlier  []int             `json:"earlier"`
+	Modified  map[uint64]uint64      `json:"modified"`
+	Sectors   map[uint64]uint64      `json:"sectors"`
+	Published map[uint64]publication `json:"published,omitempty"`
+	Holders   [][]uint64             `json:"holders"`
+	Earlier   []int                  `json:"earlier"`
 }
 
 func (d *Directory) SaveCheckpoint(w io.Writer) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	state := checkpoint{Modified: d.modified, Sectors: d.sectors}
+	state := checkpoint{Modified: d.modified, Sectors: d.sectors, Published: d.published}
 	for die := range d.holders {
 		lines, earlier := d.holders[die].lines()
 		state.Holders = append(state.Holders, lines)
@@ -279,6 +339,10 @@ func (d *Directory) LoadCheckpoint(r io.Reader) error {
 		return fmt.Errorf("checkpoint has %d XCD presence sets, expected %d", len(state.Holders), len(d.holders))
 	}
 	d.modified, d.sectors = state.Modified, state.Sectors
+	d.published = state.Published
+	if d.published == nil {
+		d.published = make(map[uint64]publication)
+	}
 	if d.modified == nil {
 		d.modified = make(map[uint64]uint64)
 	}

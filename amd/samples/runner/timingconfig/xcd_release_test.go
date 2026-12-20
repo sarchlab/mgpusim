@@ -335,6 +335,41 @@ func TestRemoteWriteAcquiredBeforeKernelExecution(t *testing.T) {
 	}
 }
 
+// Inject the two legs of an SC1 write below L1. The real through port
+// identifies the publisher at the memory-side adapter. The later L2
+// writeback at release must leave only the writer's eviction time.
+func TestPublishedSC1SectorReachesPeerBeforeRelease(t *testing.T) {
+	r := newXCDReleaseRig(t)
+	const addr = sliceZeroFrame
+	var source messaging.Port
+	var target messaging.RemotePort
+	for _, component := range r.p.sim.Components() {
+		v, ok := component.(*vectorcache.Comp)
+		if ok && v.Spec.Bottom.Find(addr) == r.cache[0].Ports.Top.AsRemote() {
+			source = v.Ports.Through[0]
+			target = v.Spec.ThroughMemory.Find(addr)
+			break
+		}
+	}
+	if source == nil {
+		t.Fatal("missing through port on XCD 0")
+	}
+	r.write(t, 0, addr, 0x53)
+	source.Send(messaging.Msg{ID: r.p.sim.NewID(), Src: source.AsRemote(), Dst: target,
+		Payload: memprotocol.WriteReq{Address: addr, Data: []byte{0x53}}})
+	if err := r.p.sim.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if r.processor.Resources.XCDDirectory.HasExternalWrites() || r.read(t, 1, addr)[0] != 0x53 {
+		t.Fatal("peer missed local SC1 publication")
+	}
+	r.fence(t)
+	p := r.processor
+	if got := p.State.EvictionEnd - p.State.FenceStart; got != 105 || r.resident(1, addr) {
+		t.Fatalf("peer eviction after SC1 publication took %d ps, resident=%v", got, r.resident(1, addr))
+	}
+}
+
 func TestCleanKernelReleaseKeepsResidentLinesWithoutWritingToMemory(t *testing.T) {
 	r := newXCDReleaseRig(t)
 	const addr = sliceZeroFrame

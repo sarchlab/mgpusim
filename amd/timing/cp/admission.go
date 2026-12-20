@@ -194,7 +194,8 @@ func (m *cpMiddleware) anyKernelInFlight() bool {
 // kernels complete.
 func (m *cpMiddleware) tracksKernels() bool {
 	spec := &m.comp.Spec
-	return spec.IdleExitCycles > 0 || spec.FlushTLBsOnKernelStart || spec.InstructionResumeCycles > 0
+	return spec.IdleExitCycles > 0 || spec.FlushTLBsOnKernelStart ||
+		spec.InstructionResumeCycles > 0 || spec.RestartInstructionStream
 }
 
 // resumeL1I restarts the L1 instruction caches that the last kernel start

@@ -43,6 +43,8 @@ type FetchState struct {
 	Req           messaging.Msg
 	WF            waveHandle
 	Address, Task uint64
+	// Returned instruction bytes waiting for an earlier block of this stream.
+	Data []byte
 	// Epoch is the wavefront's fetch stream this request belongs to.
 	Epoch uint64
 	// Prefetch marks a line read ahead into the instruction cache; its data
@@ -51,11 +53,12 @@ type FetchState struct {
 	Prefetch bool
 }
 type ScalarAccessState struct {
-	Req        messaging.Msg
-	WF         waveHandle
-	Inst       uint64
-	Register   insts.RegType
-	VectorLane int // lane + 1 for coherent vector accesses; zero for scalar requests
+	Req          messaging.Msg
+	WF           waveHandle
+	Inst         uint64
+	Register     insts.RegType
+	VectorLane   int  // lane + 1 for individual coherent vector accesses
+	ScalarPacket bool // a one-dword SMEM packet, including posted operations
 }
 type LaneState struct {
 	Lane     int

@@ -107,7 +107,21 @@ On the TA/TD path, each CU's vector L1 admits 352 read members. The
 256 fill MSHRs are separate. A packed dwordx4 stream can have 22 KiB
 in these slots. Each four-lane quad occupies one slot until L1 sends
 its reply, even if two quads share a single 128-byte request to L2.
-The CU and vector ROB each retain their 512-member limit.
+The CU and vector ROB each retain their 512-member limit. On MI300X,
+the texture address unit admits an SC1 read only if the complete batch
+fits within 128 occupied return slots, including earlier operations.
+This corresponds to eight waves of packed `buffer_load_dwordx2` (MUBUF)
+reads at four lanes per member. Stores and ordinary loads retain their
+previous limits. Aligned device-scope `global_load_dwordx2` uses the
+ordered service, which bypasses the texture path.
+
+The limit is an effective estimate of pressure on overlapping
+device-scope reads. In a trace of a reduction, the median time to issue
+36 SC1 `buffer_load_dwordx2` instructions in four bursts
+was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
+and the 128-slot limit raised it to 5,040. The limit can overestimate
+contention in individual bursts. The trace constrains overlap but does
+not measure a physical buffer size.
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
 request. A device-scope store updates the private L2 and publishes its
@@ -573,6 +587,28 @@ transfers. It can affect well-distributed workloads too. Use
 interleaving. Custom channel counts and custom stripe sizes keep modulo
 interleaving.
 
+Each MI300X MALL channel allows 44 outstanding fills from HBM. A miss
+holds one entry until the response arrives, and requests that merge into
+the miss share its entry. Hits and full-line writes need no new fill.
+Partial writes that fetch missing data can consume entries. The directory
+can issue independent lines past a busy line in its 64-entry output queue,
+preserving the order of requests to that line in the queue. A miss waiting
+for a free fill entry still stalls issue. The controller still has one
+64-byte lane at 580 MHz. MI355X retains 512 fill entries and FIFO issue.
+
+The [MI300X cold-read study](https://github.com/sarchlab/mgpusim/pull/436)
+used `global_memory_concurrency` with the `cfd5` grid. After a 768 MiB
+vector-add warmup at a 1680 MHz clock limit, reads took an additional
+0.37–0.38 µs per MiB from 8 to 128 MiB. Without the warmup and clock
+limit the 128 MiB read took 36.7 µs, about 3.66 TB/s. Using this higher
+rate and the modeled 56-cycle HBM latency gives an effective capacity of
+`ceil(3.66e12 × 56 / 580e6 / 128 / 64) = 44` lines per channel. This
+estimate favors the faster streams. In an 8 MiB check, simulated read
+time rose from 3.90 to 4.40 µs against 5.53 µs measured. The 8 and
+32 MiB write times were unchanged. Mixed traffic can affect both reads
+and writes. The physical queue sizes, arbitration and cause of the
+warmup dependence remain unknown.
+
 At a simulated kernel's completion, the CP drains admissions to all private
 L2s and orders dirty data written through the MALL. It waits for memory-side
 acknowledgements before invalidating every private copy of the modified
@@ -611,7 +647,8 @@ sector takes
 
 | the XCD's copy of the line | time | measured on |
 |---|---|---|
-| held, and only other XCDs wrote the line | 0.665 ns | Altis CFD update kernel |
+| held before another XCD published the sector, and only other XCDs wrote the line | 0.665 ns | Altis CFD update kernel |
+| first filled after another XCD published the sector through SC1 | 0 ns | same-dispatch producer and consumer |
 | written by this XCD, which already held the line when the kernel started | 0.43 ns | Altis CFD copy and update kernels |
 | written by this XCD, which first held the line in this kernel | 0.105 ns | `global_memory_concurrency` write kernel |
 
@@ -621,6 +658,42 @@ fixed and do not follow the core clock; only the peer time was measured at a
 second clock limit. A kernel that rewrites data that several XCDs have read
 therefore ends later than one that writes the same bytes into lines that no
 XCD held.
+
+An SC1 store publishes its bytes to the shared path before a consumer
+can read them from there. The directory records which sectors had already
+been published when each XCD first filled the line. A reader then pays
+only for sectors it could hold from before publication. The model treats
+the first subsequent L2 writeback of a sector from its publishing XCD as
+the duplicate of the SC1 write. An intervening ordinary write on that XCD
+is indistinguishable at this interface. If the L2 acknowledgment arrives
+first, the later SC1 acknowledgment starts a new publication. A reader
+between the acknowledgments is then charged for its copy. The directory
+uses the order in which the memory-side adapter processes responses.
+A delayed fill carrying older bytes can therefore count as a new copy
+if the adapter processes the SC1 acknowledgment first. These
+approximations affect eviction time only. The CP still invalidates
+every copy of every written line and waits for every writeback acknowledgment.
+
+On a 1680 MHz MI300X, 128 single-wave producers on four XCDs wrote
+512 KiB, 1 MiB or 2 MiB in equal tiles with SC1 dwordx4 stores. Readers
+on one, two or four other XCDs loaded the same tiles or a disjoint copy
+with ordinary or SC1 dwordx4 loads. Each tile used a release flag with
+bounded acquire polling. All values and XCC IDs were checked. Subtract
+the span of the wave timestamps (`s_memrealtime`) from the rocprofv3
+dispatch duration to estimate startup and release together. The largest
+absolute difference between the seven-run median residuals was 192 ns
+for ordinary loads and 144 ns for SC1 loads. Zero additional release
+cost for these readers is a model approximation.
+
+A control primed the readers before a synchronization and the writer
+dispatch. At 1 MiB the median writer duration rose by 2767, 1283 and
+401 ns for ordinary readers on one, two and four XCDs respectively.
+With SC1 readers the increases were 3088, 1523 and 721 ns. Both controls
+support retaining a release cost for pre-existing copies. The model keeps
+the 0.665 ns per sector fitted to Altis CFD. These controls establish
+the timing difference without independently validating that rate.
+MI355X uses the same CDNA path, with the peer timing extrapolated
+from MI300X.
 
 The model charges an XCD for at most 2 MiB of written sectors of its own
 lines. The measurement behind the limit is that the cost of the write-only

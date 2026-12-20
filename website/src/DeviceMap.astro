@@ -7,7 +7,7 @@ const models = [
 const paths = [
   ['All', '', 'Each pair of squares is a shader array. Each square is a compute unit.'],
   ['Dispatch', 'cp cu', 'The command processor has eight dispatch ports. Each port connects to the CUs on one compute die.'],
-  ['Fetch', 'cu i l2 bus mall hbm', 'Instruction demand miss → L1I translator → private L2 → MALL → HBM. Prefetches skip the reorder buffer.'],
+  ['Fetch', 'cu i l2 bus mall hbm', 'Instruction demand miss → L1I translator → private L2 → MALL → HBM. MI300X orders replies at the CU. MI355X uses a shared ROB.'],
   ['Scalar load', 'cu s l2 bus mall hbm', 'Scalar buffer → address translation → shared L1S → private L2 → MALL → HBM on misses.'],
   ['Vector load', 'cu v l2 bus mall hbm', 'One CU → its vector L1 → the XCD’s L2 → shared MALL → HBM on misses.'],
   ['Store', 'cu v store l2 bus mall', 'A store targeting L2 uses the array’s store link and one slice input. The vector cache can also publish directly to the MALL interface.'],

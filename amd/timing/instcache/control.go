@@ -35,6 +35,9 @@ func (m *pipeline) control(now uint64) bool {
 			s.Paused, s.PausedAt = true, now
 		}
 	case memcontrolprotocol.CmdEnable:
+		if !s.Paused {
+			s.AwaitingEntry, s.EntryHit = true, false
+		}
 		m.resume(now)
 	case memcontrolprotocol.CmdDrain:
 		m.resume(now)
