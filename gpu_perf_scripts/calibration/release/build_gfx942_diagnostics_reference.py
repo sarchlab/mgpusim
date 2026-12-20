@@ -13,15 +13,19 @@ from build_reference import write
 # The case order, sample flags, scaling axes and launch signatures come from
 # the native collector. Reject omissions, reordering and incompatible plans.
 PLAN_SHA256 = "712819e92aa2c082ae99fa1341db8d1f8983fcebd9c011da188272ab0582e01c"
-FIRST_CASE = 2300001
+RETURN_SHA256 = "aca0627e9154198f5103999587755f7dfc2be51fdc3f4e6e267314ca875c806b"
+FIRST_CASE = {PLAN_SHA256: 2300001, RETURN_SHA256: 2400001}
 OBJECTS = Path(__file__).resolve().parents[3] / "amd/benchmarks/microbench/diagnostics"
 REFERENCE = Path(__file__).with_name("mi300x-gfx942-diagnostics.json.gz")
+RETURN_REFERENCE = Path(__file__).with_name("mi300x-memory-return.json.gz")
 
 
 def check_plan(plan):
     encoded = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
-    if sha256(encoded).hexdigest() != PLAN_SHA256:
-        raise ValueError("Expected the complete GPU Benchmarks gfx942 diagnostics manifest")
+    digest = sha256(encoded).hexdigest()
+    if digest not in FIRST_CASE:
+        raise ValueError("Expected a complete gfx942 diagnostics or memory return manifest")
+    return digest
 
 
 def check_clocks(text):
@@ -64,7 +68,7 @@ def check_versions(text):
     return fields
 
 
-def collect_series(plan, rows, digests):
+def collect_series(plan, rows, digests, first_case):
     keyed = {(case["benchmark"], " ".join(case["args"])): case for case in plan}
     durations = {key: {} for key in keyed}
     for row in rows:
@@ -80,7 +84,7 @@ def collect_series(plan, rows, digests):
         durations[key][rep] = end - start
 
     series = {}
-    for case_id, (key, case) in enumerate(keyed.items(), FIRST_CASE):
+    for case_id, (key, case) in enumerate(keyed.items(), first_case):
         if len(durations[key]) != 7:
             raise ValueError(f"Missing measurements for {key}")
         params = case["params"].copy()
@@ -98,18 +102,18 @@ def build(manifest, dispatches, before, after, versions, revision):
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Expected full GPU Benchmarks git commit")
     plan = json.loads(manifest.read_text())
-    check_plan(plan)
+    manifest_hash = check_plan(plan)
     check_clocks(before.read_text())
     check_clocks(after.read_text())
     platform = check_versions(versions.read_text())
     names = sorted({case["benchmark"] for case in plan})
     digests = {name: sha256((OBJECTS / f"{name}.hsaco").read_bytes()).hexdigest() for name in names}
     with dispatches.open(newline="") as stream:
-        series = collect_series(plan, csv.DictReader(stream), digests)
+        series = collect_series(plan, csv.DictReader(stream), digests, FIRST_CASE[manifest_hash])
     hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in
               (("dispatches", dispatches), ("clocks_before", before), ("clocks_after", after),
                ("versions", versions))}
-    return dict(platform=platform, benchmark_revision=revision, manifest_sha256=PLAN_SHA256, sources_sha256=hashes,
+    return dict(platform=platform, benchmark_revision=revision, manifest_sha256=manifest_hash, sources_sha256=hashes,
                 hsaco_sha256=digests, vector_add_warmup=True, gfx_clock_min_mhz=1680, gfx_clock_max_mhz=1680,
                 timer="Median of seven verified rocprofv3 --kernel-trace dispatch durations (ns)", series=series)
 

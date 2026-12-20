@@ -85,11 +85,11 @@ Check the separate hardware placement records for CU, XCD and overlapping
 intervals before drawing conclusions about sharing across CUs. The
 simulator runs only the uninstrumented kernels.
 
-This sample runs independently of release calibration. Adding the 320
-cases to the default plan requires a measured MI300X reference.
+The [MI300X release plan](../../../../gpu_perf_scripts/calibration/release/README.md#memory-return-interference)
+includes 320 configurations in 32 series.
 
 To reproduce the embedded object, use [GPU Benchmarks at
-`6cbd2203`](https://github.com/sarchlab/gpu_benchmarks/tree/6cbd2203af1ce8f0eb09ec48ee413412127c07b6/tier1/memory_return_interference/hip)
+`8645a543`](https://github.com/sarchlab/gpu_benchmarks/tree/8645a5439fb5285ed02327e8106358910c735523/tier1/memory_return_interference/hip)
 with [ROCm 10.2.0](../../../../docs/gfx942-kernel-build.md). Run these
 commands in the GPU Benchmarks root.
 
@@ -101,4 +101,4 @@ python3 scripts/gfx942_diagnostics.py manifest --benchmark memory_return_interfe
 ```
 
 The SHA-256 of the linked image is
-`df2fd16d4b119b342ef0cd76d289c7129950f4398b4a1ddfedd565a9bc8974e3`.
+`60d9b31d945761ab278abc7384c63592a20369a9d7b8b43c100fd861f0562d93`.

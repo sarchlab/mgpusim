@@ -447,12 +447,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 65,296 configurations and 932,634 dispatch
-points across 14,340 series.
+The default v1.2 plan covers 65,616 configurations and 932,954 dispatch
+points across 14,372 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 38 | 13,797 | 58,092 | 63,724 |
+| Micro | 39 | 13,829 | 58,412 | 64,044 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -843,6 +843,55 @@ code object hashes, repetitions, symbols and launch sizes. The report uses
 the median kernel duration in ns. If collecting each benchmark separately,
 use the full manifest from `scripts/gfx942_diagnostics.py manifest` and
 concatenate the four CSVs with just one header.
+
+### Memory return interference
+
+The [memory return probe](../../../amd/benchmarks/microbench/diagnostics)
+adds 320 configurations in 32 series. The scaling parameter is the number
+of probe loads. One dispatch exercises one of three placements.
+
+| Placement | Configurations | Comparison |
+|---|---:|---|
+| Same workgroup, different waves | 240 | Scalar and vector loads with 2, 4, 8 or 16 waves. At two vector waves, hold addresses fixed and change the probe lane. |
+| Same wave | 40 | Compare lanes 0 and 1 for younger vector loads, followed by one wait for all loads. |
+| Two workgroups | 40 | Compare scalar and vector loads without a barrier between groups. |
+
+Use the same MI300X clock limits, vector-add warmer and ROCm 10.2.0
+environment as the other gfx942 diagnostics. In GPU Benchmarks at
+[the measured revision](https://github.com/sarchlab/gpu_benchmarks/tree/8645a5439fb5285ed02327e8106358910c735523/tier1/memory_return_interference/hip),
+use a fresh working directory for the results.
+
+```sh
+sample=memory_return_interference
+gpu_revision=$(git rev-parse HEAD)
+make -B -C "tier1/$sample/hip" PLATFORM=rocm all check-isa
+(hipcc --version; rocprofv3 --version; rocminfo | grep -E 'Marketing Name|gfx942') > versions.txt
+amd-smi metric --clock > clocks-before.txt
+python3 scripts/gfx942_diagnostics.py collect return-run --benchmark "$sample" --repetitions 7
+amd-smi metric --clock > clocks-after.txt
+cp "tier1/$sample/hip/$sample.hsaco" "$MGPUSIM/amd/benchmarks/microbench/diagnostics/"
+```
+
+From this directory in MGPUSim, import the independent collection with
+the same reference builder. The manifest hash selects the case ID range
+and keeps the earlier four probes unchanged.
+
+```sh
+python3 build_gfx942_diagnostics_reference.py \
+  --manifest "$GPU_BENCHMARKS/return-run/manifest.json" \
+  --dispatches "$GPU_BENCHMARKS/return-run/results.csv" \
+  --clocks-before "$GPU_BENCHMARKS/clocks-before.txt" \
+  --clocks-after "$GPU_BENCHMARKS/clocks-after.txt" \
+  --versions "$GPU_BENCHMARKS/versions.txt" \
+  --revision "$gpu_revision" mi300x-memory-return.json.gz
+```
+
+The simulator issues the linked `return_scalar`, `return_vector` and
+`return_burst` symbols. The native collector shuffles the cases within
+each repetition, resetting inputs and priming in the kernel. As with the
+scalar probes above, code residency may differ from a fresh simulation.
+Hardware placement records and ATT traces are separate observations and
+never supply calibration timings.
 
 ### Instruction sequence
 
