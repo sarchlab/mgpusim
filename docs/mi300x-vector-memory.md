@@ -110,10 +110,14 @@ its reply, even if two quads share a single 128-byte request to L2.
 The CU and vector ROB each retain their 512-member limit. On MI300X,
 the texture address unit admits an SC1 read only if the complete batch
 fits within 128 occupied return slots, including earlier operations.
-This corresponds to eight waves of contiguous dwordx2 reads at four lanes
-per member. Stores and ordinary loads retain their previous limits.
-The limit models pressure on overlapping device-scope reads. In a trace
-of a reduction, the median time to issue 36 such reads in four bursts
+This corresponds to eight waves of packed `buffer_load_dwordx2` (MUBUF)
+reads at four lanes per member. Stores and ordinary loads retain their
+previous limits. Aligned device-scope `global_load_dwordx2` uses the
+ordered service, which bypasses the texture path.
+
+The limit is an effective estimate of pressure on overlapping
+device-scope reads. In a trace of a reduction, the median time to issue
+36 SC1 `buffer_load_dwordx2` instructions in four bursts
 was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
 and the 128-slot limit raised it to 5,040. The limit can overestimate
 contention in individual bursts. The trace constrains overlap but does

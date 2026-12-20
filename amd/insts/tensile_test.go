@@ -30,6 +30,7 @@ func TestTensileAssemblyEntry(t *testing.T) {
 	co := LoadKernelCodeObjectFromBytes(raw, "entry")
 	if len(co.Data) != 4 || co.Symbol.Size != 4 || co.KernargSegmentByteSize != 192 || !co.EnableSgprKernargSegmentPtr ||
 		co.ComputePgmRsrc3 != 11 || co.WIVgprCount != 56 || co.UserSgprCount() != 13 ||
+		co.KernargPreloadLength != 11 || co.KernargPreloadOffset != 0 ||
 		co.KernelCodeEntryByteOffset != 0 {
 		t.Fatalf("wrong text (%d bytes) or metadata %+v", len(co.Data), co.KernelCodeObjectMeta)
 	}

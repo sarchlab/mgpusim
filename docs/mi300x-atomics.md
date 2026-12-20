@@ -44,7 +44,8 @@ not prevent a non-atomic launch. SC1 loads and stores remain supported.
   independent scalar packets can proceed. A packet must wait behind any
   earlier request from its wave, for its sector or for a vector operation.
   Initial fills retain FIFO ordering. Only polls request a refresh.
-  This arbitration applies to both MI300X and MI355X in packet mode.
+  MI300X enables this policy with `IndependentScalarSectors`. MI355X
+  retains FIFO service across all sectors while a refresh is pending.
   A read-modify-write on a clean dword can miss an
   ordinary store that passed the CU interlock before reservation and
   reached memory after the last snapshot. A sector that was only read
@@ -194,9 +195,10 @@ The split-K kernels also expose sensitivity to cold memory bandwidth
 and instruction fetches. A comparison should include longer reductions
 and output checks alongside short dispatch times.
 
-The MI355X preset uses the same packet ordering. It keeps the earlier
-sector service and return timings. The aligned-region reservations and
-separate scalar return latencies are calibrated for MI300X only.
+The MI355X preset keeps its earlier packet ordering, sector service
+and return timings. Independent scalar sectors, aligned-region
+reservations and separate scalar return latencies are calibrated for
+MI300X only.
 
 For validation, use the original gfx942 code object, the measured
 launches and the kernel dispatch start and end timestamps. Compare each

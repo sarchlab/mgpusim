@@ -74,6 +74,7 @@ func WorkGroupSnapshot(wg *WorkGroup) WorkGroupValue {
 		SizeX: wg.SizeX, SizeY: wg.SizeY, SizeZ: wg.SizeZ, IDX: wg.IDX, IDY: wg.IDY, IDZ: wg.IDZ,
 		CurrSizeX: wg.CurrSizeX, CurrSizeY: wg.CurrSizeY, CurrSizeZ: wg.CurrSizeZ,
 	}
+	v.Packet.Preload = wg.Preload
 	indices := make(map[*WorkItem]int, len(wg.WorkItems))
 	for i, wi := range wg.WorkItems {
 		indices[wi] = i
@@ -110,6 +111,7 @@ func (v WorkGroupValue) Restore() (*WorkGroup, error) {
 		UID:                   v.UID,
 		CodeObject:            v.CodeObject.Restore(),
 		Packet:                v.Packet.Restore(),
+		Preload:               v.Packet.Preload,
 		PacketAddress:         v.PacketAddress,
 		SizeX:                 v.SizeX,
 		SizeY:                 v.SizeY,

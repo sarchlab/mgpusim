@@ -18,8 +18,10 @@ the two user SGPRs for the kernarg pointer.
 For that register layout, the runtime copies the descriptor's requested
 dword range from the finalized launch segment, including any zero-filled
 implicit arguments. The copy travels with the simulated dispatch. The
-64-byte AQL packet and the code image are unchanged. The CU initializes
-those SGPRs and skips the 256-byte compatibility prologue. A missing or
+64-byte AQL packet and the code image are unchanged. The model assumes
+that a supported nonzero request denotes the ABI's 256-byte
+compatibility prologue. The CU initializes those SGPRs and skips the
+prologue without inspecting its instructions. A missing or
 incomplete range, an unsupported layout, other device presets and the
 functional emulator retain the software entry path.
 

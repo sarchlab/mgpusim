@@ -192,7 +192,13 @@ func TestNewPollCannotDelayAnEarlierBatch(t *testing.T) {
 }
 
 func TestRefreshOnlyBlocksDependentScalarPackets(t *testing.T) {
-	s, c := waveFixture(t)
+	t.Run("independent sectors", func(t *testing.T) { checkRefreshOrder(t, true) })
+	t.Run("shared FIFO", func(t *testing.T) { checkRefreshOrder(t, false) })
+}
+
+func checkRefreshOrder(t *testing.T, independent bool) {
+	t.Helper()
+	s, c := scalarSectorFixture(t, independent)
 	send := func(wave uint64, op Operation, addr uint64) uint64 {
 		id := c.NewID()
 		r := WaveRequest{Wave: wave, PID: 2, Op: op, Mask: 1, Returns: op == Load,
@@ -211,6 +217,12 @@ func TestRefreshOnlyBlocksDependentScalarPackets(t *testing.T) {
 	bypass := send(6, Load, 128)
 	modelingtest.Tick(c)
 	q := c.State.Waves
+	if !independent {
+		if len(q.Waiting) != 4 || len(q.Completed) != 0 || q.Waiting[3].Msg.ID != bypass {
+			t.Fatal("a scalar refresh must hold the shared FIFO")
+		}
+		return
+	}
 	if len(q.Waiting) != 3 || q.Waiting[0].Msg.ID != poll || q.Waiting[1].Msg.ID != sameWave ||
 		q.Waiting[2].Msg.ID != sameSector || len(q.Completed) != 1 || q.Completed[0].ID != bypass {
 		t.Fatal("wrong refill arbitration")
@@ -225,7 +237,7 @@ func TestRefreshOnlyBlocksDependentScalarPackets(t *testing.T) {
 	if err := s.SaveCheckpoint(file); err != nil {
 		t.Fatal(err)
 	}
-	s, c = waveFixture(t)
+	s, c = scalarSectorFixture(t, independent)
 	if err := s.LoadCheckpoint(file); err != nil {
 		t.Fatal(err)
 	}
@@ -291,8 +303,29 @@ func TestDecrementRegionBandwidth(t *testing.T) {
 	}
 }
 
+func TestInitialFillWaitIsIndependentOfDecrementBandwidth(t *testing.T) {
+	cfg := WaveSpec{LineBytes: 64, IntegerCycles: 16, IntegerLineCycles: 16}
+	for _, op := range []Operation{Load, Store, Decrement, Add} {
+		r := WaveRequest{Op: op, Lanes: []Operand{{Address: 4}}}
+		for _, independent := range []bool{false, true} {
+			cfg.IndependentScalarSectors = independent
+			for _, group := range []int{0, 27} {
+				cfg.DecrementGroupCycles = group
+				s := waveService{Lines: []sector{{FilledAt: 100}}}
+				want := uint64(16)
+				if independent && op != Add {
+					want += 100
+				}
+				if got := s.reserveLines(&cfg, 0, r, &packetLayout{Sectors: 1}); got != want {
+					t.Fatalf("op %v independent %t group %d: got %d, want %d", op, independent, group, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestDecrementReservesIssueDuringFillAndOrdersPoll(t *testing.T) {
-	_, c := waveFixture(t)
+	_, c := scalarSectorFixture(t, true)
 	cfg := c.Spec.Wave
 	cfg.DecrementGroupCycles = 27
 	a := access{c}

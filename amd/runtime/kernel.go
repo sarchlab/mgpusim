@@ -193,13 +193,14 @@ func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args
 // Model the CP's register copy from the same private launch segment as
 // the upload, including hidden arguments and resolved local pointers.
 func preloadKernargs(co *insts.KernelCodeObject, segment []byte) kernels.KernargPreload {
+	const minCodeBytes = insts.KernargPrologueBytes + 4
 	var out kernels.KernargPreload
 	offset, size := int(co.KernargPreloadOffset)*4, int(co.KernargPreloadLength)*4
 	if co.Version != insts.CodeObjectV5 || size == 0 || size > len(out.Data) ||
 		offset+size > len(segment) || uint64(offset+size) > co.KernargSegmentByteSize ||
-		(co.Symbol != nil && co.Symbol.Size < 256+4) ||
+		(co.Symbol != nil && co.Symbol.Size < minCodeBytes) ||
 		co.KernelCodeEntryByteOffset > uint64(len(co.Data)) ||
-		uint64(len(co.Data))-co.KernelCodeEntryByteOffset < 256+4 {
+		uint64(len(co.Data))-co.KernelCodeEntryByteOffset < minCodeBytes {
 		return out
 	}
 	out.Dwords = co.KernargPreloadLength

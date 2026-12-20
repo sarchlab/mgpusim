@@ -366,7 +366,9 @@ func TestBlockRepliesAreOrderedPerWaveAndEpoch(t *testing.T) {
 		return req.ID
 	}
 	reply := func(id uint64, data byte) {
-		if !c.handleFetchReturn(messaging.Msg{RspTo: id, Payload: memprotocol.DataReadyRsp{Data: []byte{data, 0, 0, 0}}}) {
+		c.instMemPort().Deliver(messaging.Msg{ID: c.comp.NewID(), RspTo: id,
+			Payload: memprotocol.DataReadyRsp{Data: []byte{data, 0, 0, 0}}})
+		if !c.processInputFromInstMem() {
 			t.Fatalf("missing fetch %d", id)
 		}
 	}

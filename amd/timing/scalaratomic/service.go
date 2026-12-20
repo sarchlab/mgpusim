@@ -73,6 +73,9 @@ func (op Operation) scalarDword() bool {
 func (a *access) readyScalar() int {
 	c := a.c
 	s := &c.State.Waves
+	if !c.Spec.Wave.IndependentScalarSectors || len(s.Waiting) < 2 {
+		return -1
+	}
 	waves := make(map[uint64]bool)
 	sectors := make(map[int]bool)
 	for i, entry := range s.Waiting {
@@ -237,11 +240,13 @@ func (s *waveService) reserveLines(cfg *WaveSpec, now uint64, r WaveRequest, p *
 	word := cfg.wordCycles(r.Op)
 	slots := len(r.Lanes) / p.Sectors
 	cost := word + (full-word)*slots/int(cfg.LineBytes/4)
-	if cfg.DecrementGroupCycles > 0 && r.Op.scalarDword() {
+	if cfg.IndependentScalarSectors && r.Op.scalarDword() {
+		// The issue reservation can overlap the fill. The sector
+		// itself cannot serve any scalar dword before its data arrives.
 		now = max(now, s.Lines[p.Lines[0]].FilledAt)
-		if r.Op == Decrement {
-			cost = word
-		}
+	}
+	if cfg.DecrementGroupCycles > 0 && r.Op == Decrement {
+		cost = word
 	}
 	for _, idx := range p.Unique[:p.Sectors] {
 		line := &s.Lines[idx]

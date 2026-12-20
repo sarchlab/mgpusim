@@ -34,6 +34,8 @@ func TestWorkGroupValueRestoresLinks(t *testing.T) {
 	builder.SetKernel(testLaunch())
 	for original := builder.NextWG(); original != nil; original = builder.NextWG() {
 		original.Wavefronts[0].IssueTime = 100
+		original.Preload = KernargPreload{Dwords: 2}
+		original.Preload.Data[4] = 73
 		var data bytes.Buffer
 		if err := modeling.WriteCheckpoint(&data, WorkGroupSnapshot(original), nil); err != nil {
 			t.Fatal(err)

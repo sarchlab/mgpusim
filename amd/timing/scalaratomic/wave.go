@@ -16,9 +16,13 @@ import (
 // individual request protocol. Service costs are in core cycles per
 // channel unless specified otherwise.
 type WaveSpec struct {
-	// A nonzero DecrementGroupCycles enables the scalar service
-	// model. Four decrements to one aligned group of four sectors
-	// share this many cycles, in parallel with per-sector service.
+	// IndependentScalarSectors lets scalar packets advance past a
+	// refresh on another sector and starts each sector's own service
+	// only once its initial fill arrives.
+	IndependentScalarSectors bool `json:"independent_scalar_sectors"`
+	// Four decrements to an aligned group of four sectors share this
+	// many cycles in parallel with sector service. Zero disables this
+	// additional reservation.
 	DecrementGroupCycles int `json:"decrement_group_cycles"`
 	// Scalar return latencies in core cycles. Zero uses ReturnCycles.
 	DecrementReturnCycles int `json:"decrement_return_cycles"`

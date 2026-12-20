@@ -270,13 +270,12 @@ func (d *WfDispatcherImpl) initRegisters(wf *Wavefront, value *insts.CodeObjectM
 // Compatible firmware skips a 256-byte software preload prologue only
 // when the entire requested range is available to this dispatch.
 func (d *WfDispatcherImpl) preloadKernargs(wf *Wavefront, co *insts.KernelCodeObjectMeta, offset int) {
-	msg, ok := wf.group().state().Request.Payload.(protocol.MapWGReq)
-	p := msg.Preload
-	if !ok || p.Dwords != co.KernargPreloadLength || int(p.Dwords)*4 > len(p.Data) ||
+	p := wf.group().raw().Packet.Preload
+	if p.Dwords != co.KernargPreloadLength || int(p.Dwords)*4 > len(p.Data) ||
 		!co.EnableSgprKernargSegmentPtr || offset != 8 || offset/4+int(p.Dwords) != int(co.UserSgprCount()) {
 		return
 	}
 	d.cu.SRegFile.Write(RegisterAccess{0, insts.SReg(offset / 4), int(p.Dwords),
 		0, wf.execution().SRegOffset, p.Data[:4*p.Dwords], false})
-	wf.SetPC(wf.PC() + 256)
+	wf.SetPC(wf.PC() + insts.KernargPrologueBytes)
 }

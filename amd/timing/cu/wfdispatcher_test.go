@@ -26,7 +26,7 @@ func TestPreloadAndSystemRegistersSurviveCheckpoint(t *testing.T) {
 		}
 		p := kernels.KernargPreload{Dwords: words}
 		p.Data[0], p.Data[4] = 33, 77
-		g.state().Request.Payload = protocol.MapWGReq{Preload: p}
+		g.raw().Packet.Preload = p
 		w := g.waves()[0]
 		c = roundTripCUState(t, c)
 		w = c.wave(w.handle)

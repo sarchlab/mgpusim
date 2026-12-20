@@ -19,6 +19,10 @@ const (
 	CodeObjectV3 CodeObjectVersion = 3
 	// CodeObjectV5 is the new code object format (GFX9+)
 	CodeObjectV5 CodeObjectVersion = 5
+
+	// KernargPrologueBytes is the compatibility entry sequence reserved
+	// by the gfx942 ABI for firmware without kernarg preloading.
+	KernargPrologueBytes = 256
 )
 
 // An KernelCodeObject is the kernel code to be executed on an AMD GPU
@@ -38,7 +42,8 @@ type KernelCodeObjectMeta struct {
 	ComputePgmRsrc3        uint32 // V5 only, 0 for V2/V3
 	KernargSegmentByteSize uint64
 	// The gfx942 descriptor counts preloaded arguments in dwords.
-	// Zero length retains the compatibility prologue at entry.
+	// A supported nonzero request promises a KernargPrologueBytes
+	// compatibility entry. Zero length keeps the software entry.
 	KernargPreloadLength uint8
 	KernargPreloadOffset uint16
 	// KernargSegmentAlign is the alignment, in bytes and a power of two, that
