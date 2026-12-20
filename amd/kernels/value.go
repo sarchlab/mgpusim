@@ -7,10 +7,18 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
+// KernargPreload carries launch-specific user register contents outside
+// the AQL packet. A gfx942 kernarg pointer uses two of the 16 user SGPRs.
+type KernargPreload struct {
+	Dwords uint8
+	Data   [14 * 4]byte
+}
+
 // PacketValue preserves an optional dispatch packet without an object pointer.
 type PacketValue struct {
 	Present bool
 	Packet  HsaKernelDispatchPacket
+	Preload KernargPreload
 }
 
 func PacketSnapshot(p *HsaKernelDispatchPacket) PacketValue {

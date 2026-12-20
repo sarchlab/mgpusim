@@ -425,6 +425,7 @@ func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {
 	req := messaging.Msg{ID: d.cp.NewID(),
 		Src: port.AsRemote(),
 		Dst: d.state().Current.CU, Payload: protocol.MapWGReq{WorkGroup: d.state().Current.WG,
+			Preload:    d.state().Dispatching.Payload.(protocol.LaunchKernelReq).Preload,
 			PID:        d.state().Dispatching.Payload.(protocol.LaunchKernelReq).PID,
 			Wavefronts: d.state().Current.Locations}}
 
@@ -495,6 +496,7 @@ func (d *DispatcherImpl) dispatchNextWGForDie(die int) (madeProgress bool) {
 	req := messaging.Msg{ID: d.cp.NewID(),
 		Src: port.AsRemote(),
 		Dst: loc.cu, Payload: protocol.MapWGReq{WorkGroup: kernels.WorkGroupSnapshot(loc.wg),
+			Preload:    d.state().Dispatching.Payload.(protocol.LaunchKernelReq).Preload,
 			PID:        d.state().Dispatching.Payload.(protocol.LaunchKernelReq).PID,
 			Wavefronts: loc.locations}}
 

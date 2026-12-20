@@ -133,6 +133,7 @@ func (m *executionMW) launch(e *Execution) {
 			PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
 			CodeObject:    cmd.Code.Metadata(),
 			Packet:        cmd.Packets[i].Packet,
+			Preload:       cmd.Packets[i].Preload,
 			PacketAddress: uint64(cmd.PacketAddresses[i]),
 			CodeRanges:    m.codeRanges(pid, cmd.Packets[i].Packet.KernelObject, uint64(len(cmd.Code.Data))),
 		}

@@ -215,6 +215,24 @@ func TestMissReadsAheadAndHitsAfterwards(t *testing.T) {
 	}
 }
 
+func TestOverlappingStreamsUseIndependentReadAheadCapacity(t *testing.T) {
+	cfg := DefaultSpec()
+	cfg.MaxFillsInFlight, cfg.BlocksPerWave = 2, 2
+	r := newRig(t, cfg)
+	r.read(0x1000)
+	r.read(0x1020)
+	r.read(0x2000)
+	r.step(1 + cfg.MissLatency)
+	if want := []uint64{0x1000, 0x2000, 0x1040, 0x2040}; !equal(r.lowerLines(), want) {
+		t.Fatalf("an unrelated page changed the limit: %#x", r.lowerLines())
+	}
+	r.read(0x1000)
+	r.step(1)
+	if want := []uint64{0x1000, 0x2000, 0x1040, 0x2040, 0x1080, 0x10c0}; !equal(r.lowerLines(), want) {
+		t.Fatalf("second stream did not overlap: %#x", r.lowerLines())
+	}
+}
+
 // The read-ahead stops at the end of the 4 KiB page, and the in-flight limit
 // holds the lines of one page: a read in another page sends its line and its
 // own read-ahead while the first page waits, and an arrival frees a slot of

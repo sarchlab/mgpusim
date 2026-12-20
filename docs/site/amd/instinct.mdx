@@ -13,7 +13,7 @@ Select any XCD to see a shader array, then select a compute unit (CU) to see its
 
 Highlights show all copies of a component on a path. The GPU MMU and migration data mover are optional.
 
-- **Shader array** · Each CU has a private vector path. Both share instruction and scalar resources. A reorder buffer (ROB) tracks responses. The dashed lines show prefetch and store publication paths.
+- **Shader array** · Each CU has a private vector path. Both share instruction and scalar caches. The **Instruction ROB** in the diagram represents response ordering. MI300X orders replies within each wave's fetch stream at the CU. MI355X uses a shared instruction reorder buffer (ROB). The dashed lines show prefetch and store publication paths.
 - **Compute unit** · Four wave pools feed the scheduler. The texture address (TA) and texture data (TD) units handle vector memory requests and replies. [Explore instruction issue](../compute-unit/).
 
 ## Paths through the GPU

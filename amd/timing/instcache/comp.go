@@ -31,10 +31,13 @@ type Spec struct {
 	// FillLatency is the number of cycles from the arrival of a line to the
 	// responses of the requests that waited for it.
 	FillLatency int `json:"fill_latency"`
-	// MaxFillsInFlight holds back the lines read ahead in one read-ahead
-	// page while this many lines of that page are on the lower port. A line
-	// that a request waits for always goes. Zero sets no limit.
+	// MaxFillsInFlight limits read-ahead fills per page. Demand reads
+	// always go first. Zero sets no limit.
 	MaxFillsInFlight int `json:"max_fills_in_flight"`
+	// BlocksPerWave scales the limit by the minimum number of waves
+	// needed for the outstanding block requests to a page. Zero keeps
+	// a single shared limit.
+	BlocksPerWave int `json:"blocks_per_wave"`
 }
 
 // DefaultSpec describes the instruction cache of an MI300X shader array.
@@ -156,7 +159,7 @@ func (s *State) Initialize(c *Comp) {
 		panic(err)
 	}
 	if v.Freq <= 0 || v.NumReqPerCycle < 1 || v.HitLatency < 1 || v.MissLatency < 0 ||
-		v.FillLatency < 0 || v.MaxFillsInFlight < 0 {
+		v.FillLatency < 0 || v.MaxFillsInFlight < 0 || v.BlocksPerWave < 0 {
 		panic("instcache: invalid configuration")
 	}
 	if err := v.Bottom.Validate(); err != nil {

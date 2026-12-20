@@ -131,19 +131,26 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 				}
 			}
 		}
-		if co.KernargSegmentByteSize > 0 {
-			captured := prepareLocalMemory(co, args, &packet)
-			kernarg := r.stageKernargs(q, co, captured)
-			packet.KernargAddress = uint64(kernarg)
-			cmd.Owned = append(cmd.Owned, kernarg)
-		}
-		packetAddress := r.allocateLaunchMetadata(q, uint64(binary.Size(packet)), 0)
-		r.stageFirstUpload(q, packetAddress, packet)
-		cmd.Packets = append(cmd.Packets, kernels.PacketSnapshot(&packet))
-		cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
-		cmd.Owned = append(cmd.Owned, packetAddress)
+		r.stageDispatchPacket(q, &cmd, co, args, packet)
 	}
 	return cmd
+}
+
+func (r *Runtime) stageDispatchPacket(q CommandQueue, cmd *Command, co *insts.KernelCodeObject,
+	args any, packet kernels.HsaKernelDispatchPacket) {
+	var preload kernels.KernargPreload
+	if co.KernargSegmentByteSize > 0 {
+		captured := prepareLocalMemory(co, args, &packet)
+		var kernarg Ptr
+		kernarg, preload = r.stageKernargs(q, co, captured)
+		packet.KernargAddress = uint64(kernarg)
+		cmd.Owned = append(cmd.Owned, kernarg)
+	}
+	packetAddress := r.allocateLaunchMetadata(q, uint64(binary.Size(packet)), 0)
+	r.stageFirstUpload(q, packetAddress, packet)
+	cmd.Packets = append(cmd.Packets, kernels.PacketValue{Present: true, Packet: packet, Preload: preload})
+	cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
+	cmd.Owned = append(cmd.Owned, packetAddress)
 }
 
 // stageKernargs stages the kernarg segment of a launch as the kernel reads
@@ -163,7 +170,7 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 // as an allocation of the host process. The segment is built once, in a
 // zeroed buffer of its size. The size is an int from the host buffer on, as
 // the sizes of copies are, so a declared size beyond int is refused outright.
-func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args any) Ptr {
+func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args any) (Ptr, kernels.KernargPreload) {
 	n := binary.Size(args)
 	if n < 0 {
 		panic("runtime: kernel arguments cannot be encoded")
@@ -180,7 +187,24 @@ func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args
 	}
 	r.writeBytes(staging.Context, staging.Address, segment)
 	r.recordFirstUpload(q, dst, r.stageHostBuffer(q, dst, staging))
-	return dst
+	return dst, preloadKernargs(co, segment)
+}
+
+// Model the CP's register copy from the same private launch segment as
+// the upload, including hidden arguments and resolved local pointers.
+func preloadKernargs(co *insts.KernelCodeObject, segment []byte) kernels.KernargPreload {
+	var out kernels.KernargPreload
+	offset, size := int(co.KernargPreloadOffset)*4, int(co.KernargPreloadLength)*4
+	if co.Version != insts.CodeObjectV5 || size == 0 || size > len(out.Data) ||
+		offset+size > len(segment) || uint64(offset+size) > co.KernargSegmentByteSize ||
+		(co.Symbol != nil && co.Symbol.Size < 256+4) ||
+		co.KernelCodeEntryByteOffset > uint64(len(co.Data)) ||
+		uint64(len(co.Data))-co.KernelCodeEntryByteOffset < 256+4 {
+		return out
+	}
+	out.Dwords = co.KernargPreloadLength
+	copy(out.Data[:], segment[offset:offset+size])
+	return out
 }
 
 // allocateLaunchMetadata allocates a private kernarg or packet allocation of

@@ -154,7 +154,7 @@ func MakeBuilder(device Device) Builder {
 	if device.MALLMSHREntries < 0 || device.MALLDirIssueWindow < 0 {
 		panic("cdna: MALL fill capacity and issue window must be non-negative")
 	}
-	return Builder{
+	b := Builder{
 		device:            device,
 		atomicPacketWidth: 8,
 		numMemoryBank:     numIODs * stacksPerIOD * channelsPerStack,
@@ -194,6 +194,12 @@ func MakeBuilder(device Device) Builder {
 		log2MemoryBankInterleavingSize: 7,
 		memAddrOffset:                  0,
 	}
+	if device.ISA == arch.CDNA3 {
+		// A stream of packed device-scope dwordx2 reads can have eight
+		// full waves of four-lane quads in the return path.
+		b.texture.SC1ReadLimit = 128
+	}
+	return b
 }
 
 // WithAtomicPacketWidth sets the shared service admission width. Zero
@@ -782,8 +788,9 @@ func (b *Builder) buildSAs() {
 		// wavefronts on the CU too (s_branch chains cost the same at 64 to
 		// 1024 threads per block): of the CU's one block request per cycle, a
 		// branch target goes before the blocks that wavefronts read ahead.
-		WithInstBlockFetch(32, 2, 16).
+		WithInstBlockFetch(32, instructionBlocksPerWave, 16).
 		WithInstructionCache(b.instructionCacheSpec()).
+		WithDirectInstFetch(b.device.ISA == arch.CDNA3).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the
 		// scalar ALU instruction before it: one idle turn after s_cmp. The
 		// same wait holds s_setpc_b64 after the scalar ALU instructions that
@@ -824,13 +831,16 @@ func issueTimingSpec() cu.IssueTimingSpec {
 	}
 }
 
+const instructionBlocksPerWave = 2
+
 // instructionCacheSpec is the measured MI300X instruction cache (see
 // instcache.Organization) in lines of the configured size: 64 KiB in four
 // ways, indexed by the line number folded with the 4 KiB page number, reading
-// 16 lines ahead within the page. A block that hits answers 11 cycles after
-// the cache takes it and reaches the CU 16 cycles after its request, as with
-// the cache this replaces; a miss adds the read below and 10 cycles. At most
-// 10 lines of a 4 KiB page are read below at once: cold sequential code
+// 16 lines ahead within the page. A hit reaches the CU 16 cycles after
+// its request, including the two link cycles on the direct path or five
+// cycles with the shared reorder buffer. At most
+// 10 lines of a 4 KiB page per active stream are read below at once:
+// single-wave cold sequential code
 // streams at 31 to 32 ns per line on MI300X (code_fetch_latency and the first
 // pass of a sequential chase), while the first pass of a page chase takes 0.3
 // us for every fetch that misses, however many lines the fetches read ahead
@@ -838,6 +848,13 @@ func issueTimingSpec() cu.IssueTimingSpec {
 func (b *Builder) instructionCacheSpec() instcache.Spec {
 	const pageLog2 = 12
 	spec := instcache.DefaultSpec()
+	if b.device.ISA == arch.CDNA3 {
+		// Direct delivery removes three cycles of shared ROB and link
+		// latency. Preserve the measured 16-cycle hit round trip.
+		spec.HitLatency = 14
+		spec.FillLatency = 12
+		spec.BlocksPerWave = instructionBlocksPerWave
+	}
 	spec.Lines.Log2BlockSize = b.log2CacheLineSize
 	spec.Lines.NumSets = int(64 * mem.KB >> b.log2CacheLineSize / uint64(spec.Lines.NumWays))
 	spec.Lines.IndexFoldShift = pageLog2 - b.log2CacheLineSize
@@ -1448,7 +1465,7 @@ func (b *Builder) atomicWaveSpec() scalaratomic.WaveSpec {
 	// The device-wide service works on 64 B MALL sectors. The issue,
 	// same-word and fabric intervals are fitted independently from
 	// atomic_operations. See docs/mi300x-atomics.md.
-	return scalaratomic.WaveSpec{
+	spec := scalaratomic.WaveSpec{
 		Width: b.atomicPacketWidth, MaxPending: 65536, LineBytes: 1 << b.log2CacheLineSize,
 		// Calibrated posted FP32 service takes 1.25 times the integer
 		// packet demand. Round up to occupy the final channel-cycle.
@@ -1467,6 +1484,14 @@ func (b *Builder) atomicWaveSpec() scalaratomic.WaveSpec {
 		MemoryWidth: 48, IntegerCycles: 16, FloatCycles: 18, ReturnCycles: 535, IssueCycles: 16,
 		SectorCycles: 7, FloatSectorCycles: 9, ReturnSectorCycles: 30, Channels: b.numMemoryBank,
 	}
+	if b.device.ISA == arch.CDNA3 {
+		// Independent MI300X scalar service measurements at 1680 MHz.
+		// See docs/mi300x-atomics.md for the aligned-address sweep.
+		spec.DecrementGroupCycles = 27
+		spec.DecrementReturnCycles = 375
+		spec.LoadReturnCycles = 300
+	}
+	return spec
 }
 
 func (b *Builder) buildCoherentScalar() {

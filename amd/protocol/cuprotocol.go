@@ -19,6 +19,7 @@ type WfDispatchLocation struct {
 // MapWGReq is a request that dispatches a work-group to a compute unit.
 type MapWGReq struct {
 	WorkGroup  kernels.WorkGroupValue
+	Preload    kernels.KernargPreload
 	PID        vm.PID
 	Wavefronts []WfDispatchLocation
 }

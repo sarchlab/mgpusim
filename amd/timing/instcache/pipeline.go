@@ -193,14 +193,13 @@ func (m *pipeline) startFill(r *request, line uint64, set int, fetched bool, now
 
 // issue sends lines to the lower port, NumReqPerCycle a cycle: first the ones
 // that requests wait for, then the ones read ahead, each in the order they
-// were asked for. A line read ahead waits while MaxFillsInFlight lines of its
-// read-ahead page are below; a drain sends only what requests wait for.
+// were asked for. A drain sends only what requests wait for.
 func (m *pipeline) issue(now uint64) bool {
 	c := m.c
 	below := map[stream]int{}
 	for _, f := range c.State.Fills {
 		if f.LowerID != 0 {
-			below[m.streamOf(&f)]++
+			below[m.streamOf(f.PID, f.Line)]++
 		}
 	}
 	draining := m.draining()
@@ -214,8 +213,8 @@ func (m *pipeline) issue(now uint64) bool {
 			if sent == c.Spec.NumReqPerCycle || !c.Ports.Bottom.CanSend() {
 				return sent > 0
 			}
-			s := m.streamOf(f)
-			if !fetched && c.Spec.MaxFillsInFlight > 0 && below[s] >= c.Spec.MaxFillsInFlight {
+			s := m.streamOf(f.PID, f.Line)
+			if !fetched && m.atFillLimit(s, below[s]) {
 				continue
 			}
 			m.send(f)
@@ -227,6 +226,27 @@ func (m *pipeline) issue(now uint64) bool {
 	return sent > 0
 }
 
+func (m *pipeline) atFillLimit(s stream, below int) bool {
+	cfg := &m.c.Spec
+	if cfg.MaxFillsInFlight == 0 || below < cfg.MaxFillsInFlight {
+		return false
+	}
+	if cfg.BlocksPerWave == 0 {
+		return true
+	}
+	// One wave can have at most its buffer's worth of blocks pending.
+	// A second stream can overlap the first without changing read-ahead
+	// distance, issue width or the credit limit on unrelated pages.
+	blocks := 0
+	for _, r := range m.c.State.Requests {
+		if m.streamOf(r.PID, r.Line) == s {
+			blocks++
+		}
+	}
+	waves := 1 + (max(1, blocks)-1)/cfg.BlocksPerWave
+	return below/cfg.MaxFillsInFlight >= waves
+}
+
 // stream identifies the lines that share an in-flight limit: the lines of one
 // process in one read-ahead page.
 type stream struct {
@@ -234,9 +254,9 @@ type stream struct {
 	page uint64
 }
 
-func (m *pipeline) streamOf(f *fill) stream {
+func (m *pipeline) streamOf(pid vm.PID, line uint64) stream {
 	if page := m.c.Spec.Lines.ReadAheadPageBytes; page > 0 {
-		return stream{f.PID, f.Line / page}
+		return stream{pid, line / page}
 	}
 
 	return stream{}

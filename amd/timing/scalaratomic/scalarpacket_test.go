@@ -191,6 +191,144 @@ func TestNewPollCannotDelayAnEarlierBatch(t *testing.T) {
 	}
 }
 
+func TestRefreshOnlyBlocksDependentScalarPackets(t *testing.T) {
+	s, c := waveFixture(t)
+	send := func(wave uint64, op Operation, addr uint64) uint64 {
+		id := c.NewID()
+		r := WaveRequest{Wave: wave, PID: 2, Op: op, Mask: 1, Returns: op == Load,
+			Lanes: []Operand{{Address: addr, Value: 1}}}
+		c.Ports.Top.Deliver(messaging.Msg{ID: id, Src: "CU", Payload: r})
+		return id
+	}
+	first := send(1, Load, 4)
+	send(2, Store, 64)
+	send(3, Store, 128)
+	fillPollingAndIndependentSectors(t, c, first)
+
+	poll := send(4, Load, 4)
+	sameWave := send(4, Store, 64)
+	sameSector := send(5, Decrement, 64)
+	bypass := send(6, Load, 128)
+	modelingtest.Tick(c)
+	q := c.State.Waves
+	if len(q.Waiting) != 3 || q.Waiting[0].Msg.ID != poll || q.Waiting[1].Msg.ID != sameWave ||
+		q.Waiting[2].Msg.ID != sameSector || len(q.Completed) != 1 || q.Completed[0].ID != bypass {
+		t.Fatal("wrong refill arbitration")
+	}
+	send(7, Add, 128)
+	send(8, Store, 128)
+	modelingtest.Tick(c)
+	if len(c.State.Waves.Waiting) != 5 {
+		t.Fatal("scalar traffic overtook a vector packet")
+	}
+	file := filepath.Join(t.TempDir(), "bypass.zip")
+	if err := s.SaveCheckpoint(file); err != nil {
+		t.Fatal(err)
+	}
+	s, c = waveFixture(t)
+	if err := s.LoadCheckpoint(file); err != nil {
+		t.Fatal(err)
+	}
+	fillPoll(t, c, 7)
+	modelingtest.Tick(c)
+	if len(c.State.Waves.Waiting) != 0 || c.State.Waves.Lines[1].Data[0] != 0 {
+		t.Fatal("dependent update lost or reordered")
+	}
+}
+
+func fillPollingAndIndependentSectors(t *testing.T, c *Comp, first uint64) {
+	t.Helper()
+	modelingtest.Tick(c)
+	fillPoll(t, c, 0)
+	for range 2 {
+		fill, ok := c.Ports.Bottom.RetrieveOutgoing()
+		if !ok {
+			t.Fatal("missing independent fill")
+		}
+		c.Ports.Bottom.Deliver(messaging.Msg{ID: c.NewID(), RspTo: fill.ID,
+			Payload: memprotocol.DataReadyRsp{Data: make([]byte, 64)}})
+	}
+	modelingtest.Tick(c)
+	checkPoll(t, c, first, 0)
+	for c.Ports.Top.OutgoingBuf().Size() > 0 {
+		c.Ports.Top.RetrieveOutgoing()
+	}
+}
+
+func TestDecrementRegionBandwidth(t *testing.T) {
+	_, c := waveFixture(t)
+	cfg := c.Spec.Wave
+	cfg.DecrementGroupCycles = 27
+	a := access{c}
+	for _, tc := range []struct {
+		start, sectors, stride, cycles int
+	}{
+		{0, 1, 1, 16}, {0, 2, 1, 16}, {0, 3, 1, 21}, {0, 4, 1, 27},
+		{1, 4, 1, 21}, {2, 4, 1, 16}, {0, 4, 2, 16}, {0, 8, 1, 27},
+	} {
+		for i := range tc.sectors {
+			addr := uint64(tc.start+i*tc.stride) * cfg.LineBytes
+			a.reserve(WaveRequest{PID: 1, Op: Decrement, Lanes: []Operand{{Address: addr}}})
+		}
+		var end uint64
+		for i := range tc.sectors {
+			addr := uint64(tc.start+i*tc.stride) * cfg.LineBytes
+			idx := c.Resources.Directory.index[1][addr]
+			line := &c.State.Waves.Lines[idx]
+			line.Ready = make([]uint64, 16)
+			line.FilledAt = 100
+			r := WaveRequest{Op: Decrement, Lanes: []Operand{{Address: addr}}}
+			p := packetLayout{Sectors: 1}
+			p.Unique[0], p.Lines[0] = idx, idx
+			c.State.Waves.reserveLines(&cfg, 100, r, &p)
+			end = max(end, a.reserveDecrement(&cfg, line, addr, 100))
+		}
+		if end != 100+uint64(tc.cycles) {
+			t.Fatalf("%+v: service ended at %d", tc, end)
+		}
+		c.Resources.Directory.clear()
+		c.State.Waves.Lines = nil
+	}
+}
+
+func TestDecrementReservesIssueDuringFillAndOrdersPoll(t *testing.T) {
+	_, c := waveFixture(t)
+	cfg := c.Spec.Wave
+	cfg.DecrementGroupCycles = 27
+	a := access{c}
+	r := WaveRequest{PID: 1, Op: Decrement, Lanes: []Operand{{Address: 4}}}
+	a.reserve(r)
+	s := &c.State.Waves
+	line := &s.Lines[0]
+	line.Data, line.Ready = make([]byte, 64), make([]uint64, 16)
+	line.FilledAt = 100
+	p := packetLayout{Sectors: 1}
+	s.reserveLines(&cfg, 0, r, &p)
+	if end := a.reserveDecrement(&cfg, line, 4, 0); end != 116 || line.GroupFree != 27 {
+		t.Fatalf("fill and issue did not overlap correctly: %d %+v", end, line)
+	}
+	r.Op = Load
+	if ready := s.updateWords(&cfg, 1, r, &p, nil); ready != 132 {
+		t.Fatalf("poll preceded the decrement: %d", ready)
+	}
+}
+
+func TestScalarResponseDoesNotChangeVectorService(t *testing.T) {
+	cfg := WaveSpec{LineBytes: 64, ReturnCycles: 535, DecrementReturnCycles: 375, LoadReturnCycles: 300}
+	for _, tc := range []struct {
+		op         Operation
+		last, want uint64
+	}{
+		{Load, 16, 300}, {Decrement, 16, 375}, {Decrement, 700, 887},
+		{Add, 16, 535}, {Add, 700, 700},
+	} {
+		r := WaveRequest{Op: tc.op, Returns: true}
+		if got := cfg.responseCycle(r, &packetLayout{Sectors: 1}, 0, tc.last, tc.last); got != tc.want {
+			t.Fatalf("%+v: got %d", tc, got)
+		}
+	}
+}
+
 func fillPoll(t *testing.T, c *Comp, value byte) {
 	t.Helper()
 	read, ok := c.Ports.Bottom.RetrieveOutgoing()

@@ -1,6 +1,8 @@
 package cu
 
 import (
+	"testing"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -8,6 +10,45 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
+
+func TestPreloadAndSystemRegistersSurviveCheckpoint(t *testing.T) {
+	for _, words := range []uint8{0, 1, 2} {
+		spec := DefaultSpec()
+		spec.IsCDNA3 = true
+		c := checkpointCU(t, spec)
+		g := checkpointGroup(c)
+		g.raw().IDX = 21
+		g.raw().Packet.Packet.KernelObject = 4096
+		g.raw().Packet.Packet.KernargAddress = 8192
+		g.raw().CodeObject.Version = insts.CodeObjectV5
+		g.raw().CodeObject.Meta = insts.KernelCodeObjectMeta{
+			EnableSgprKernargSegmentPtr: true, MachineVersionMajor: 9, ComputePgmRsrc2: 4<<1 | 1<<7, KernargPreloadLength: 2,
+		}
+		p := kernels.KernargPreload{Dwords: words}
+		p.Data[0], p.Data[4] = 33, 77
+		g.state().Request.Payload = protocol.MapWGReq{Preload: p}
+		w := g.waves()[0]
+		c = roundTripCUState(t, c)
+		w = c.wave(w.handle)
+		c.WfDispatcher.DispatchWf(w, protocol.WfDispatchLocation{})
+		pc := uint64(4096)
+		want := []uint32{8192, 0, 0, 0, 21}
+		if words == 2 {
+			pc += 256
+			want[2], want[3] = 33, 77
+		}
+		if w.PC() != pc {
+			t.Fatalf("%d words: pc %#x, want %#x", words, w.PC(), pc)
+		}
+		for i, v := range want {
+			data := make([]byte, 4)
+			c.SRegFile.Read(RegisterAccess{Reg: insts.SReg(i), RegCount: 1, Data: data})
+			if string(data) != string(insts.Uint32ToBytes(v)) {
+				t.Fatalf("%d words: s%d=%x, want %d", words, i, data, v)
+			}
+		}
+	}
+}
 
 var _ = Describe("WfDispatcher", func() {
 	var (

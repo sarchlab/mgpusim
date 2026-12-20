@@ -22,12 +22,13 @@ type cdnaTopology struct {
 	depth    int
 	fills    int
 	window   int
+	sc1      int
 }
 
 func TestCDNATopology(t *testing.T) {
 	for _, tc := range []cdnaTopology{
-		{"mi300x", false, 304, 64 << 10, 1680 * timing.MHz, 4 * mem.GB, 580 * timing.MHz, 56, 44, 64},
-		{"mi355x", true, 256, 160 << 10, 1875 * timing.MHz, 288 * mem.GB, 976562500, 94, 512, 0},
+		{"mi300x", false, 304, 64 << 10, 1680 * timing.MHz, 4 * mem.GB, 580 * timing.MHz, 56, 44, 64, 128},
+		{"mi355x", true, 256, 160 << 10, 1875 * timing.MHz, 288 * mem.GB, 976562500, 94, 512, 0, 0},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			checkCDNATopology(t, tc)
@@ -48,8 +49,11 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 		switch m := c.(type) {
 		case *cu.Comp:
 			cores++
+			if strings.Contains(string(m.Spec.InstMem), ".L1IROB.") != tc.cdna4 {
+				t.Fatalf("%s: unexpected instruction destination %s", m.Name(), m.Spec.InstMem)
+			}
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
-				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq {
+				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq || m.Spec.Texture.SC1ReadLimit != tc.sc1 {
 				t.Fatalf("wrong resources for %s", m.Name())
 			}
 		case *writethrough.Comp:

@@ -6,6 +6,45 @@ issue policy. Other presets keep that value. The new rules affect issue
 eligibility and arbitration. They leave the emulator, ISA decoder, register
 contents, instruction count and dispatch timing boundaries unchanged.
 
+## Kernel entry and instruction fetch
+
+The MI300X timing preset assumes firmware support for
+[preloaded kernel arguments](https://llvm.org/docs/AMDGPUUsage.html#preloaded-kernel-arguments).
+In an MI300X thread trace of six hipBLASLt kernels at a 1680 MHz clock
+limit, all 2,560 sampled waves started at the instruction 256 bytes past
+the entry symbol. Each gfx942 descriptor requested eleven dwords after
+the two user SGPRs for the kernarg pointer.
+
+For that register layout, the runtime copies the descriptor's requested
+dword range from the finalized launch segment, including any zero-filled
+implicit arguments. The copy travels with the simulated dispatch. The
+64-byte AQL packet and the code image are unchanged. The CU initializes
+those SGPRs and skips the 256-byte compatibility prologue. A missing or
+incomplete range, an unsupported layout, other device presets and the
+functional emulator retain the software entry path.
+
+A shared instruction cache can return a hit while an unrelated miss is
+outstanding. For example, the observed interval from a scalar store to
+the first device-scope vector load spanned 100–132 cycles across 208
+sampled consumer waves of one reduction. A shared FIFO delayed some
+waves for hundreds of extra cycles behind misses in other streams.
+MI300X orders replies at the CU, separately for each wave and branch
+redirect. Replies for an obsolete path drain without changing the new
+instruction buffer. A cache hit still takes 16 cycles including the
+direct connection. MI355X keeps the shared instruction reorder buffer.
+
+MI300X estimates concurrent access to each read-ahead page from its
+outstanding demand blocks. Each wave has two blocks. Three outstanding
+blocks on a page therefore suggest at least two concurrent fetch streams.
+The cache allows each estimated stream to overlap a window of ten
+fills. It keeps the measured 16-line read-ahead distance, 4 KiB boundary
+and shared issue width. This is an approximation of overlap. Redirects
+can leave old requests pending, and identical sequential streams can
+share most of their lines. In code-fetch checks with 2,048–8,192
+instructions and 64–1,024 threads, extra concurrency sometimes made
+multi-wave sequential code too fast. The post-warmer hardware times
+also varied substantially across launches.
+
 ## Eligibility
 
 Each wave records absolute deadlines in `WaveState.Issue`. The CU schedules a

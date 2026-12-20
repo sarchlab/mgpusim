@@ -351,6 +351,53 @@ func TestCompletedGroupRetiresAfterFetchAheadResponse(t *testing.T) {
 	}
 }
 
+func TestBlockRepliesAreOrderedPerWaveAndEpoch(t *testing.T) {
+	spec := DefaultSpec()
+	spec.InstBlockByteSize = 4
+	c := checkpointCU(t, spec)
+	first := checkpointGroup(c).waves()[0]
+	other := checkpointGroup(c).waves()[0]
+	send := func(w *Wavefront, address uint64) uint64 {
+		req := messaging.Msg{ID: c.comp.NewID(), Payload: memprotocol.ReadReq{Address: address, AccessByteSize: 4}}
+		c.comp.State.InstFetch = append(c.comp.State.InstFetch, FetchState{
+			Req: req, WF: w.handle, Address: address, Epoch: w.execution().FetchEpoch})
+		c.startRequest(req, 0)
+		w.execution().IsFetching = true
+		return req.ID
+	}
+	reply := func(id uint64, data byte) {
+		if !c.handleFetchReturn(messaging.Msg{RspTo: id, Payload: memprotocol.DataReadyRsp{Data: []byte{data, 0, 0, 0}}}) {
+			t.Fatalf("missing fetch %d", id)
+		}
+	}
+	front, second := send(first, 0), send(first, 4)
+	reply(second, 2)
+	reply(send(other, 0), 3)
+	if len(first.execution().InstBuffer) != 0 || !bytes.Equal(other.execution().InstBuffer, []byte{3, 0, 0, 0}) {
+		t.Fatal("unrelated wave blocked or younger block retired too soon")
+	}
+	c = roundTripCUState(t, c)
+	first = c.wave(first.handle)
+	reply(front, 1)
+	if !bytes.Equal(first.execution().InstBuffer, []byte{1, 0, 0, 0, 2, 0, 0, 0}) {
+		t.Fatal("checkpoint lost reordered bytes")
+	}
+	stale := send(first, 8)
+	first.SetPC(32)
+	c.redirectFetch(first)
+	reply(send(first, 32), 4)
+	if !bytes.Equal(first.execution().InstBuffer, []byte{4, 0, 0, 0}) || !first.execution().IsFetching {
+		t.Fatal("redirect waited for obsolete fetch or released the old wave")
+	}
+	first.execution().State = wavefront.WfDraining
+	reply(stale, 5)
+	if !bytes.Equal(first.execution().InstBuffer, []byte{4, 0, 0, 0}) ||
+		first.execution().State != wavefront.WfCompleted || first.execution().IsFetching ||
+		len(c.comp.State.InstFetch) != 0 || len(c.comp.State.RequestTasks) != 0 {
+		t.Fatal("bad stale reply or leaked fetch")
+	}
+}
+
 func TestCheckpointKeepsBlockFetchState(t *testing.T) {
 	spec := DefaultSpec()
 	spec.RegisterScoreboard = true

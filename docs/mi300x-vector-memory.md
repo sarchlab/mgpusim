@@ -107,7 +107,17 @@ On the TA/TD path, each CU's vector L1 admits 352 read members. The
 256 fill MSHRs are separate. A packed dwordx4 stream can have 22 KiB
 in these slots. Each four-lane quad occupies one slot until L1 sends
 its reply, even if two quads share a single 128-byte request to L2.
-The CU and vector ROB each retain their 512-member limit.
+The CU and vector ROB each retain their 512-member limit. On MI300X,
+the texture address unit admits an SC1 read only if the complete batch
+fits within 128 occupied return slots, including earlier operations.
+This corresponds to eight waves of contiguous dwordx2 reads at four lanes
+per member. Stores and ordinary loads retain their previous limits.
+The limit models pressure on overlapping device-scope reads. In a trace
+of a reduction, the median time to issue 36 such reads in four bursts
+was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
+and the 128-slot limit raised it to 5,040. The limit can overestimate
+contention in individual bursts. The trace constrains overlap but does
+not measure a physical buffer size.
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
 request. A device-scope store updates the private L2 and publishes its
