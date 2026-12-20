@@ -653,8 +653,11 @@ the first subsequent L2 writeback of a sector from its publishing XCD as
 the duplicate of the SC1 write. An intervening ordinary write on that XCD
 is indistinguishable at this interface. If the L2 acknowledgment arrives
 first, the later SC1 acknowledgment starts a new publication. A reader
-between the acknowledgments is then charged for its copy. This
-approximation affects the eviction time only. The CP still invalidates
+between the acknowledgments is then charged for its copy. The directory
+uses the order in which the memory-side adapter processes responses.
+A delayed fill carrying older bytes can therefore count as a new copy
+if the adapter processes the SC1 acknowledgment first. These
+approximations affect eviction time only. The CP still invalidates
 every copy of every written line and waits for every writeback acknowledgment.
 
 On a 1680 MHz MI300X, 128 single-wave producers on four XCDs wrote
@@ -672,7 +675,9 @@ A control primed the readers before a synchronization and the writer
 dispatch. At 1 MiB the median writer duration rose by 2767, 1283 and
 401 ns for ordinary readers on one, two and four XCDs respectively.
 With SC1 readers the increases were 3088, 1523 and 721 ns. Both controls
-support retaining a release cost for pre-existing copies.
+support retaining a release cost for pre-existing copies. The model keeps
+the 0.665 ns per sector fitted to Altis CFD. These controls establish
+the timing difference without independently validating that rate.
 MI355X uses the same CDNA path, with the peer timing extrapolated
 from MI300X.
 

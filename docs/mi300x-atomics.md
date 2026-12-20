@@ -35,14 +35,17 @@ not prevent a non-atomic launch. SC1 loads and stores remain supported.
   old dword to an SGPR. Stores and posted decrements leave the source
   register intact.
 * A shared service merges fills of the same process virtual sector. Packets
-  execute in admission order, then lane order. Each update uses the actual
-  old dword, including for failed CAS. Arithmetic stays per lane, including
-  floating-point rounding. SC1 pair requests may proceed on disjoint
+  execute in admission order, then lane order. Each update uses the
+  buffered old dword, even for failed CAS. Arithmetic stays per lane,
+  including floating-point rounding. SC1 pair requests may proceed on disjoint
   lines. A scalar poll reads a dirty dword from the buffer. For a clean
   dword, it fetches a fresh snapshot from memory, merging polls in flight
-  and preserving dirty bytes. This covers stores that already passed the
-  CU interlock before the first poll. A sector that was only read requires
-  no writeback.
+  and preserving dirty bytes. A poll waiting at the head of the queue
+  blocks later packets, including those for unrelated sectors. Only polls
+  request a refresh. A read-modify-write on a clean dword can miss an
+  ordinary store that passed the CU interlock before reservation and
+  reached memory after the last snapshot. A sector that was only read
+  requires no writeback.
 * Fills and masked writes pass through striped address translators, the
   shared L2 TLB and MALL. A conflicting individual request, a publish
   from an ordinary CU data path, buffer exhaustion, a release or a copy
@@ -128,13 +131,20 @@ rocprofv3 kernel interval. Subtract the one-operation median from the
 eight-operation median. Divide the difference in core cycles by seven
 and by the number of waves visiting the busiest sector.
 
+For the simulation, the same gfx942 loop ran once per condition. Equal-size
+scalar moves replaced the two timestamp reads and the XCC ID read. The
+simulated span runs from the first start marker to the last end marker
+at CU issue. All 30 runs checked final words and sums of returned values.
+The marker timing is approximate. The table gives measured / simulated
+core cycles per extra operation per wave on the busiest sector.
+
 | Waves | Sectors | Dwords per sector | Scalar decrement | Scalar load | Vector add |
 |---|---|---|---|---|---|
-| 1152 | 1 | 16 | 15.94 | 33.72 | 15.92 |
-| 1152 | 8 | 1 | 26.22 | 33.85 | 26.36 |
-| 1152 | 8 | 16 | 26.35 | 33.83 | 26.28 |
-| 1024 | 16 | 16 | 26.94 | 33.60 | 27.41 |
-| 512 | 32 | 16 | 52.36 | 44.92 | 58.77 |
+| 1152 | 1 | 16 | 15.94 / 17.99 | 33.72 / 17.99 | 15.92 / 17.99 |
+| 1152 | 8 | 1 | 26.22 / 17.99 | 33.85 / 17.99 | 26.36 / 17.99 |
+| 1152 | 8 | 16 | 26.35 / 17.99 | 33.83 / 17.99 | 26.28 / 17.99 |
+| 1024 | 16 | 16 | 26.94 / 17.99 | 33.60 / 17.99 | 27.41 / 17.99 |
+| 512 | 32 | 16 | 52.36 / 44.98 | 44.92 / 44.98 | 58.77 / 47.12 |
 
 The two atomic paths track each other closely. At low contention the
 per-wave dependency latency contributes more to this ratio. The model

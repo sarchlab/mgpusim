@@ -143,7 +143,7 @@ type waveService struct {
 	Issued              map[uint64]transfer
 	Completed           replies
 	NextFill, NextWrite int
-	Refills             []int
+	Refills             []int // Each refresh keeps its poll in Waiting until the read returns.
 	Draining, Paused    bool
 	CUFree              map[messaging.RemotePort]uint64
 	FabricFree          uint64
@@ -181,7 +181,7 @@ func (a *access) tickWaves() bool {
 		return p
 	}
 	cfg := c.Spec.Wave
-	// A scalar response ends the current beat. A pending scalar
+	// An individual response ends the current beat. A pending individual
 	// transaction alone does not throttle unrelated sector transfers.
 	for range cfg.MemoryWidth {
 		progress, sector := a.receive()
