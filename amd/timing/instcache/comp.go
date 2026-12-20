@@ -137,7 +137,13 @@ type Counts struct {
 // State is the cache's lines and the work in progress.
 type State struct {
 	Directory cache.DirectoryState
-	Counts    Counts
+	// After a restart, the cache serves a resident entry immediately.
+	// It extends read-ahead once the stream requests a distinct line.
+	AwaitingEntry bool
+	EntryHit      bool
+	EntryLine     uint64
+	EntryPID      vm.PID
+	Counts        Counts
 	// Requests are the block reads in progress, oldest first.
 	Requests []request
 	// Fills are the lines being read below, in the order they were asked for.

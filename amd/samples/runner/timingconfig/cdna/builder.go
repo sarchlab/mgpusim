@@ -1300,6 +1300,7 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	spec.SubsequentKernelLaunchOverhead = kernelLaunchCycles
 	spec.ConstantKernelOverhead = kernelCompletionCycles
 	spec.KernelFloorCycles = kernelFloorCycles
+	spec.RestartInstructionStream = b.device.ISA == arch.CDNA3
 	spec.IdleExitCycles = idleExitCycles
 	spec.IdleHoldRatio = idleHoldRatio
 	spec.PerDieCursorStride = b.device.NumCUPerShaderArray

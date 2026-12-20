@@ -104,6 +104,10 @@ type Spec struct {
 	// that is not instrumented keeps the instruction caches, the L2 contents
 	// and the translations of the kernels before it.
 	//
+	// RestartInstructionStream asks an active L1I to begin a fresh
+	// read-ahead stream between non-overlapping workload dispatches.
+	RestartInstructionStream bool `json:"restart_instruction_stream"`
+
 	// InvalidateL1IOnKernelStart adds the L1 instruction caches to the
 	// kernel-start acquire, so that every kernel starts with cold instruction
 	// caches. Otherwise the acquire covers the L1 data caches only.
@@ -208,6 +212,8 @@ type State struct {
 	// buffer until the sequence finishes; it is then dispatched and the ID
 	// is cleared.
 	KernelStartReqID uint64 `json:"kernel_start_req_id"`
+	// RestartL1I records the stream boundary for the pending acquire.
+	RestartL1I bool `json:"restart_l1i"`
 	// KernelStartCode is the code image of that kernel, which the
 	// kernel-start sequence drops from the L2 caches with
 	// Spec.InvalidateL2CodeOnKernelStart.

@@ -384,10 +384,14 @@ func (m *ctrlMiddleware) kernelStartCaches() []messaging.RemotePort {
 }
 
 // kernelStartEnables returns the caches that the kernel-start sequence
-// enables again: all that it invalidated, except the L1 instruction caches
-// when they stay paused until Spec.InstructionResumeCycles after the dispatch.
+// enables again. A dispatch can restart instruction read-ahead while keeping
+// resident lines. A profiler pass can hold the instruction caches paused.
 func (m *ctrlMiddleware) kernelStartEnables() []messaging.RemotePort {
 	if !m.holdsL1I() {
+		// Enabling the still-running L1I restarts its stream while retaining the lines.
+		if m.comp.State.RestartL1I {
+			return m.l1Caches()
+		}
 		return m.kernelStartCaches()
 	}
 

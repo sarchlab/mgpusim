@@ -121,7 +121,9 @@ func (m *pipeline) take(now uint64) bool {
 		r.Task = c.TaskTracker().StartReqIn(c, msg)
 		set, way, found := c.Spec.Lines.Lookup(&c.State.Directory, r.PID, r.Line)
 		m.lookup(&r, set, way, found, now)
-		m.readAhead(&r, now)
+		if m.canReadAhead(&r) {
+			m.readAhead(&r, now)
+		}
 		c.State.Requests = append(c.State.Requests, r)
 	}
 
@@ -154,6 +156,23 @@ func (m *pipeline) lookup(r *request, set, way int, found bool, now uint64) {
 		m.wake(r.ReadyAt)
 		m.tag(r, "read-hit")
 	}
+}
+
+// canReadAhead delays the first speculative extension of a resident
+// entry line until a different line is requested. Both halves of an
+// entry line can hit before the wave issues its first scalar wait.
+// A cold demand starts its usual read-ahead immediately.
+func (m *pipeline) canReadAhead(r *request) bool {
+	s := &m.c.State
+	if s.AwaitingEntry {
+		s.AwaitingEntry = false
+		s.EntryPID, s.EntryLine, s.EntryHit = r.PID, r.Line, !r.Waiting
+	}
+	if s.EntryHit && !r.Waiting && s.EntryPID == r.PID && s.EntryLine == r.Line {
+		return false
+	}
+	s.EntryHit = false
+	return true
 }
 
 // readAhead keeps the lines after the request's line resident: it refreshes
