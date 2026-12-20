@@ -121,7 +121,9 @@ func (m *pipeline) take(now uint64) bool {
 		r.Task = c.TaskTracker().StartReqIn(c, msg)
 		set, way, found := c.Spec.Lines.Lookup(&c.State.Directory, r.PID, r.Line)
 		m.lookup(&r, set, way, found, now)
-		m.readAhead(&r, now)
+		if m.canReadAhead(&r) {
+			m.readAhead(&r, now)
+		}
 		c.State.Requests = append(c.State.Requests, r)
 	}
 
@@ -156,6 +158,23 @@ func (m *pipeline) lookup(r *request, set, way int, found bool, now uint64) {
 	}
 }
 
+// canReadAhead delays the first speculative extension of a resident
+// entry line until a different line is requested. Both halves of an
+// entry line can hit before the wave issues its first scalar wait.
+// A cold demand starts its usual read-ahead immediately.
+func (m *pipeline) canReadAhead(r *request) bool {
+	s := &m.c.State
+	if s.AwaitingEntry {
+		s.AwaitingEntry = false
+		s.EntryPID, s.EntryLine, s.EntryHit = r.PID, r.Line, !r.Waiting
+	}
+	if s.EntryHit && !r.Waiting && s.EntryPID == r.PID && s.EntryLine == r.Line {
+		return false
+	}
+	s.EntryHit = false
+	return true
+}
+
 // readAhead keeps the lines after the request's line resident: it refreshes
 // the ones that are there and starts reading the ones that are not.
 func (m *pipeline) readAhead(r *request, now uint64) {
@@ -185,23 +204,48 @@ func (m *pipeline) startFill(r *request, line uint64, set int, fetched bool, now
 	}
 	Install(&c.State.Directory, set, way, r.PID, line)
 	c.State.Directory.Sets[set].Blocks[way].IsLocked = true
-	f := fill{PID: r.PID, Line: line, Set: set, Way: way, Fetched: fetched, Parent: r.Task,
+	f := fill{PID: r.PID, Line: line, Set: set, Way: way, Window: m.fillWindow(r.Line),
+		Fetched: fetched, Parent: r.Task,
 		IssueAt: now + uint64(c.Spec.MissLatency)}
 	c.State.Fills = append(c.State.Fills, f)
 	m.wake(f.IssueAt)
 }
 
-// issue sends lines to the lower port, NumReqPerCycle a cycle: first the ones
-// that requests wait for, then the ones read ahead, each in the order they
-// were asked for. A drain sends only what requests wait for.
+// fillWindow groups requests by their starting offset within a page.
+// The demand and all its read-ahead use the same window, even when the
+// read-ahead reaches into the next group of lines.
+func (m *pipeline) fillWindow(line uint64) uint64 {
+	l := m.c.Spec.Lines
+	if m.c.Spec.SharedFillWindow == 0 || l.ReadAheadPageBytes == 0 || l.ReadAheadLines == 0 {
+		return 0
+	}
+
+	return (line % l.ReadAheadPageBytes) / l.LineBytes() / uint64(l.ReadAheadLines)
+}
+
+// issue sends up to NumReqPerCycle lines with available capacity, in
+// request order within each priority. Demand reads precede read-ahead.
+// A drain sends only what requests wait for.
 func (m *pipeline) issue(now uint64) bool {
 	c := m.c
+	if len(c.State.Fills) == 0 {
+		return false
+	}
 	below := map[stream]int{}
+	windows := map[uint64]int{}
+	outstanding := 0
 	for _, f := range c.State.Fills {
 		if f.LowerID != 0 {
 			below[m.streamOf(f.PID, f.Line)]++
+			windows[f.Window]++
+			outstanding++
 		}
 	}
+	if outstanding == len(c.State.Fills) {
+		return false
+	}
+	blocks := map[stream]int{}
+	peak := m.countBlocks(blocks)
 	draining := m.draining()
 	sent := 0
 	for _, fetched := range []bool{true, false} {
@@ -213,12 +257,16 @@ func (m *pipeline) issue(now uint64) bool {
 			if sent == c.Spec.NumReqPerCycle || !c.Ports.Bottom.CanSend() {
 				return sent > 0
 			}
+			if m.atFillLimit(c.Spec.SharedFillWindow, windows[f.Window], peak) {
+				continue
+			}
 			s := m.streamOf(f.PID, f.Line)
-			if !fetched && m.atFillLimit(s, below[s]) {
+			if !fetched && m.atFillLimit(c.Spec.MaxFillsInFlight, below[s], blocks[s]) {
 				continue
 			}
 			m.send(f)
 			below[s]++
+			windows[f.Window]++
 			sent++
 		}
 	}
@@ -226,25 +274,34 @@ func (m *pipeline) issue(now uint64) bool {
 	return sent > 0
 }
 
-func (m *pipeline) atFillLimit(s stream, below int) bool {
-	cfg := &m.c.Spec
-	if cfg.MaxFillsInFlight == 0 || below < cfg.MaxFillsInFlight {
+// countBlocks counts pending block requests by page. A wave may cross a
+// page with its earlier reads still in flight, so only the busiest page
+// determines how far to scale the shared window.
+func (m *pipeline) countBlocks(blocks map[stream]int) int {
+	if m.c.Spec.BlocksPerWave == 0 {
+		return 0
+	}
+	peak := 0
+	for _, r := range m.c.State.Requests {
+		key := m.streamOf(r.PID, r.Line)
+		blocks[key]++
+		peak = max(peak, blocks[key])
+	}
+
+	return peak
+}
+
+func (m *pipeline) atFillLimit(limit, below, blocks int) bool {
+	if limit == 0 || below < limit {
 		return false
 	}
-	if cfg.BlocksPerWave == 0 {
+	if m.c.Spec.BlocksPerWave == 0 {
 		return true
 	}
 	// One wave can have at most its buffer's worth of blocks pending.
-	// A second stream can overlap the first without changing read-ahead
-	// distance, issue width or the credit limit on unrelated pages.
-	blocks := 0
-	for _, r := range m.c.State.Requests {
-		if m.streamOf(r.PID, r.Line) == s {
-			blocks++
-		}
-	}
-	waves := 1 + (max(1, blocks)-1)/cfg.BlocksPerWave
-	return below/cfg.MaxFillsInFlight >= waves
+	waves := 1 + (max(1, blocks)-1)/m.c.Spec.BlocksPerWave
+
+	return below/limit >= waves
 }
 
 // stream identifies the lines that share an in-flight limit: the lines of one

@@ -547,3 +547,105 @@ func TestALineInFlightCanLoseItsWay(t *testing.T) {
 		t.Fatalf("counts %+v after %+v", c, before)
 	}
 }
+
+func TestSharedFillWindowAcrossPages(t *testing.T) {
+	cfg := DefaultSpec()
+	cfg.SharedFillWindow = 2
+	cfg.BlocksPerWave = 2
+	r := newRig(t, cfg)
+	r.read(0x1000)
+	r.read(0x1020)
+	r.step(cfg.MissLatency + 1)
+	// Three pending blocks in total, but no page needs a second wave.
+	r.read(0x2000)
+	r.step(5)
+	if !equal(r.lowerLines(), []uint64{0x1000, 0x1040}) {
+		t.Fatalf("a redirect bypassed the window: %#x", r.lowerLines())
+	}
+	r.answer()
+	r.step(1)
+	if !equal(r.lowerLines(), []uint64{0x1040, 0x2000}) {
+		t.Fatalf("demand lost priority: %#x", r.lowerLines())
+	}
+	r.step(cfg.FillLatency)
+	hit := r.read(0x1000)
+	r.step(1 + cfg.HitLatency)
+	if _, ok := r.done[hit]; !ok {
+		t.Fatal("a full miss window blocked a resident hit")
+	}
+}
+
+func TestSharedFillWindowOverlappingWaves(t *testing.T) {
+	cfg := DefaultSpec()
+	cfg.SharedFillWindow = 2
+	cfg.BlocksPerWave = 2
+	cfg.FillLatency = 1
+	r := newRig(t, cfg)
+	r.read(0x1000)
+	r.read(0x1020)
+	r.step(cfg.MissLatency + 1)
+	if len(r.lower) != 2 {
+		t.Fatalf("one stream issued %d fills", len(r.lower))
+	}
+	r.read(0x1000)
+	r.step(1)
+	if len(r.lower) != 4 {
+		t.Fatalf("overlapping streams issued %d fills", len(r.lower))
+	}
+
+	// The three requests finish together. Existing fills survive the
+	// contraction to one window, but no new fill can issue above it.
+	r.answer()
+	r.step(2)
+	r.answer()
+	r.step(1)
+	if want := []uint64{0x1080, 0x10c0, 0x1100}; !equal(r.lowerLines(), want) {
+		t.Fatalf("fills after the window shrank: %#x, want %#x", r.lowerLines(), want)
+	}
+}
+
+func TestReadAheadKeepsItsStartingWindowAcrossCheckpoint(t *testing.T) {
+	cfg := DefaultSpec()
+	cfg.Lines.ReadAheadLines = 2
+	cfg.SharedFillWindow = 2
+	r := newRig(t, cfg)
+	r.read(0x10c0) // line 3 and its read-ahead share a window
+	r.step(cfg.MissLatency + 1)
+	if want := []uint64{0x10c0, 0x1100}; !equal(r.lowerLines(), want) {
+		t.Fatalf("read-ahead crossed into another window: %#x", r.lowerLines())
+	}
+
+	var checkpoint bytes.Buffer
+	if err := r.c.SaveCheckpoint(&checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.LoadCheckpoint(&checkpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	r.read(0x2080) // line 2 shares the full window of line 3
+	r.read(0x3100) // line 4 starts in the next window and can proceed
+	r.step(cfg.MissLatency + 1)
+	if want := []uint64{0x10c0, 0x1100, 0x3100, 0x3140}; !equal(r.lowerLines(), want) {
+		t.Fatalf("fills after restore: %#x, want %#x", r.lowerLines(), want)
+	}
+}
+
+func TestSingleFillWindowWithoutReadAheadGroups(t *testing.T) {
+	for _, noPage := range []bool{true, false} {
+		cfg := DefaultSpec()
+		cfg.SharedFillWindow = 1
+		if noPage {
+			cfg.Lines.ReadAheadPageBytes = 0
+		} else {
+			cfg.Lines.ReadAheadLines = 0
+		}
+		r := newRig(t, cfg)
+		r.read(0x1000)
+		r.read(0x2800)
+		r.step(cfg.MissLatency + 1)
+		if !equal(r.lowerLines(), []uint64{0x1000}) {
+			t.Fatalf("expected one window for %+v, got %#x", cfg.Lines, r.lowerLines())
+		}
+	}
+}

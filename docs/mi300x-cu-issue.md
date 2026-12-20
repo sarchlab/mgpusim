@@ -38,11 +38,32 @@ direct connection. MI355X keeps the shared instruction reorder buffer.
 MI300X estimates concurrent access to each read-ahead page from its
 outstanding demand blocks. Each wave has two blocks. Three outstanding
 blocks on a page therefore suggest at least two concurrent fetch streams.
-The cache allows each estimated stream to overlap a window of ten
-fills. It keeps the measured 16-line read-ahead distance, 4 KiB boundary
-and shared issue width. This is an approximation of overlap. Redirects
-can leave old requests pending, and identical sequential streams can
-share most of their lines. In code-fetch checks with 2,048–8,192
+The cache stops issuing read-ahead when a 4 KiB page has ten fills
+in flight per estimated stream. Demand reads take priority and can
+exceed that page limit.
+
+Across pages, requests starting in the same 16-line group of page
+offsets share a window of 13 outstanding lines per estimated stream.
+For example, a demand for line 15 and its read-ahead through line 31
+use the same window as a demand for line 0 on another page. New fills
+triggered at line 16 use a different window. A demand joining an existing
+fill keeps the original window. The busiest page sets the stream count,
+so a redirect alone grants no extra capacity. The 16-line read-ahead
+distance, page boundary and issue width stay unchanged.
+
+This grouping uses the existing read-ahead distance to approximate
+contention. The timings leave the physical organization and capacity
+unknown. Using one window for every offset slowed seven previously
+accurate page chase cases enough to exceed 10% error. Grouping by the
+starting offset kept all 82 previously accurate cases below 10%.
+Across 80 MI300X instruction fetch interference cases, the mean of
+`abs(sim - hardware) / min(sim, hardware)` for dispatch duration fell
+from 10.35% to 2.69%. The model still underestimates
+the cold versus hot difference for long probes. At 192–512 iterations
+the mean difference was +0.53 µs on hardware and −0.22 µs in simulation.
+
+Redirects can leave old requests pending, and identical sequential
+streams can share most of their lines. In code-fetch checks with 2,048–8,192
 instructions and 64–1,024 threads, extra concurrency sometimes made
 multi-wave sequential code too fast. The post-warmer hardware times
 also varied substantially across launches.
