@@ -31,6 +31,12 @@ func TestObjectsAndLaunches(t *testing.T) {
 		}
 	}
 	check(Parameters{Family: Fetch, Waves: 16, InterfererState: "hot"}, 1, 1024, 16)
+	check(Parameters{Family: MemoryReturn, Mode: "wave", Path: "vector",
+		Waves: 16, InterfererState: "hot"}, 1, 1024, 16)
+	check(Parameters{Family: MemoryReturn, Mode: "group", Path: "scalar",
+		Waves: 2, InterfererState: "cold"}, 2, 64, 16)
+	check(Parameters{Family: MemoryReturn, Mode: "burst", Path: "vector",
+		Waves: 1, InterfererState: "cold", ProbeLane: 1, ProbeLoads: 14}, 1, 64, 16)
 	for _, dtype := range []string{"fp16", "bf16", "fp8"} {
 		for _, chains := range []int{1, 4} {
 			check(Parameters{Family: Matrix, Waves: 8, Instructions: 256, Dtype: dtype, Chains: chains}, 1, 512, 512*chains*4)
@@ -42,6 +48,83 @@ func TestObjectsAndLaunches(t *testing.T) {
 	}
 	for _, init := range []string{"clean", "store", "dec"} {
 		check(Parameters{Family: Polling, Blocks: 1024, Sectors: 64, Init: init, Iterations: 64}, 1024, 64, 2048)
+	}
+}
+
+func TestReturnModes(t *testing.T) {
+	p := Parameters{Family: MemoryReturn, Mode: "wave", Path: "vector",
+		Waves: 2, ProbeLane: 32, ProbeLoads: 256, InterfererState: "cold"}
+	check := func(lane, group uint32, a, b uint32) {
+		t.Helper()
+		if err := p.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		got := p.arguments(64, 128).(*returnArgs)
+		if *got != (returnArgs{64, 128, uint32(p.ProbeLoads), lane, 1, group}) {
+			t.Fatalf("bad kernargs %+v", got)
+		}
+		out := filled(16, ^uint32(0))
+		out[0], out[1] = a, b
+		data := returnData()
+		if err := p.verify(data, out); err != nil {
+			t.Fatal(err)
+		}
+		out[0]--
+		if p.verify(data, out) == nil {
+			t.Fatal("accepted incorrect interferer output")
+		}
+		out[0]++
+		out[1]--
+		if p.verify(data, out) == nil {
+			t.Fatal("accepted incorrect probe or inactive slot")
+		}
+	}
+	check(32, 0, 14016, 261112)
+	p.Mode, p.Path, p.ProbeLane = "group", "scalar", 0
+	check(0, 1, 14016, 268144)
+	p.Mode, p.Path, p.ProbeLane, p.ProbeLoads, p.Waves = "burst", "vector", 1, 14, 1
+	check(1, 0, 22747, ^uint32(0))
+}
+
+func TestReturnInputAndZeroLoadControl(t *testing.T) {
+	data := returnData()
+	for chain := range 3 {
+		offset := uint32(chain * 16 * 128)
+		for range 16 {
+			offset = data[offset/4]
+		}
+		if offset != uint32(7000+chain*16) {
+			t.Fatalf("bad chain %d endpoint %d", chain, offset)
+		}
+	}
+	p := Parameters{Family: MemoryReturn, Mode: "wave", Path: "scalar", Waves: 2, InterfererState: "hot"}
+	out := filled(16, ^uint32(0))
+	out[0], out[1] = 14000, 1016
+	if err := p.verify(data, out); err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1]++
+	if p.verify(data, out) == nil {
+		t.Fatal("accepted mutation of read-only input")
+	}
+}
+
+func TestInvalidReturnModes(t *testing.T) {
+	for _, p := range []Parameters{
+		{Mode: "wave", Path: "vector", Waves: 2, ProbeLoads: 257},
+		{Mode: "wave", Path: "scalar", Waves: 2, ProbeLane: 1},
+		{Mode: "wave", Path: "vector", Waves: 4, ProbeLane: 1},
+		{Mode: "wave", Path: "vector", Waves: 2, ProbeLane: 8},
+		{Mode: "wave", Path: "vector", Waves: 3},
+		{Mode: "group", Path: "vector", Waves: 2, ProbeLane: 1},
+		{Mode: "group", Path: "vector", Waves: 4},
+		{Mode: "burst", Path: "vector", Waves: 1, ProbeLoads: 15},
+		{Mode: "burst", Path: "scalar", Waves: 1},
+	} {
+		p.Family, p.InterfererState = MemoryReturn, "hot"
+		if p.Validate() == nil {
+			t.Fatalf("accepted invalid %+v", p)
+		}
 	}
 }
 

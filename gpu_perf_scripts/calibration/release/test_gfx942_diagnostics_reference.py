@@ -16,6 +16,7 @@ EXPECTED = {
     "scalar_atomic_service": (120, (1, 8)),
     "scalar_polling": (37, (1, 8, 64)),
     "mfma_issue": (24, (64, 256, 1024, 4096)),
+    "memory_return_interference": (32, (0, 1, 2, 4, 8, 16, 32, 64, 128, 256)),
 }
 
 
@@ -32,7 +33,10 @@ class Diagnostics(unittest.TestCase):
                 continue
             counts[name] += 1
             self.assertEqual((series["kind"], series["sample"]), ("micro", name))
-            self.assertEqual(tuple(c["x"] for c in series["cases"]), EXPECTED[name][1])
+            scaling = EXPECTED[name][1]
+            if name == "memory_return_interference" and series["parameters"]["mode"] == "burst":
+                scaling = (0, 1, 2, 3, 4, 5, 6, 8, 12, 14)
+            self.assertEqual(tuple(c["x"] for c in series["cases"]), scaling)
         self.assertEqual(counts, {name: spec[0] for name, spec in EXPECTED.items()})
 
         # Invert the actual scheduler tasks into the collector's keyed manifest.
@@ -55,18 +59,25 @@ class Diagnostics(unittest.TestCase):
             plan[case["case"]] = dict(benchmark=name, axis=series["axis"], params=params,
                                       args=case["args"], kernel=kernel, grid_x=gx, group_x=bx)
 
-        self.assertEqual(sorted(plan), list(range(probes.FIRST_CASE, probes.FIRST_CASE + 527)))
-        probes.check_plan([plan[i] for i in sorted(plan)])
+        for digest, count in ((probes.PLAN_SHA256, 527), (probes.RETURN_SHA256, 320)):
+            start = probes.FIRST_CASE[digest]
+            manifest = [plan.pop(i) for i in range(start, start + count)]
+            self.assertEqual(probes.check_plan(manifest), digest)
+            with self.assertRaises(ValueError):
+                probes.check_plan(manifest[:-1])
+        self.assertFalse(plan)
 
     def test_measured_code_objects(self):
-        with gzip.open(probes.REFERENCE, "rt") as src:
-            ref = json.load(src)
-        self.assertEqual(ref["manifest_sha256"], probes.PLAN_SHA256)
-        self.assertTrue(ref["vector_add_warmup"])
-        self.assertEqual(ref["hsaco_sha256"], {
-            name: sha256((probes.OBJECTS / f"{name}.hsaco").read_bytes()).hexdigest()
-            for name in EXPECTED
-        })
+        for path, digest in ((probes.REFERENCE, probes.PLAN_SHA256),
+                             (probes.RETURN_REFERENCE, probes.RETURN_SHA256)):
+            with gzip.open(path, "rt") as src:
+                ref = json.load(src)
+            self.assertEqual(ref["manifest_sha256"], digest)
+            self.assertTrue(ref["vector_add_warmup"])
+            self.assertEqual(ref["hsaco_sha256"], {
+                name: sha256((probes.OBJECTS / f"{name}.hsaco").read_bytes()).hexdigest()
+                for name in {series["benchmark"] for series in ref["series"]}
+            })
 
     def test_trace_validation(self):
         case = dict(benchmark="mfma_issue", axis="instructions", params=dict(instructions=64),
@@ -75,15 +86,15 @@ class Diagnostics(unittest.TestCase):
         traces = [dict(benchmark="mfma_issue", args="-instructions=64", kernel="mfma_fp8_c1",
                        grid_x=64, group_x=64, start_ns=10, end_ns=10 + i, rep=i,
                        sha256=hashes["mfma_issue"]) for i in range(1, 8)]
-        row, = probes.collect_series([case], reversed(traces), hashes)
+        row, = probes.collect_series([case], reversed(traces), hashes, 1)
         self.assertEqual(row["cases"][0]["launches"][0][-1], 4)
         for change in (dict(rep=1), dict(rep=8), dict(group_x=32), dict(grid_x=128),
                        dict(kernel="mfma_fp16_c1"), dict(end_ns=10), dict(sha256="b" * 64),
                        dict(args="-instructions=32")):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Unexpected dispatch"):
-                probes.collect_series([case], [*traces[:-1], dict(traces[-1], **change)], hashes)
+                probes.collect_series([case], [*traces[:-1], dict(traces[-1], **change)], hashes, 1)
         with self.assertRaisesRegex(ValueError, "Missing measurements"):
-            probes.collect_series([case], traces[:-1], hashes)
+            probes.collect_series([case], traces[:-1], hashes, 1)
 
     def test_platform(self):
         capture = ("HIP version: 7.17\nAMD clang version 24.0\n  version: 1.4.2\n"

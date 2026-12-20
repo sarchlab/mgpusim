@@ -106,7 +106,8 @@ BASELINE_SOURCES = {
        "mi300x-instruction-sequence.json.gz",
        "mi300x-xcd-block-handoff.json.gz",
        "mi300x-strided-tile.json.gz",
-       "mi300x-gfx942-diagnostics.json.gz"),
+       "mi300x-gfx942-diagnostics.json.gz",
+       "mi300x-memory-return.json.gz"),
 }
 
 

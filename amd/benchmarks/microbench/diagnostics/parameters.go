@@ -1,5 +1,5 @@
-// Package diagnostics runs the gfx942 instruction fetch, scalar service and
-// matrix issue probes from GPU Benchmarks. Each case launches one kernel.
+// Package diagnostics runs the gfx942 fetch, memory and matrix issue
+// probes from GPU Benchmarks. Each case launches one kernel.
 package diagnostics
 
 import (
@@ -10,26 +10,28 @@ import (
 )
 
 const (
-	Fetch   = "instruction_fetch_interference"
-	Matrix  = "mfma_issue"
-	Service = "scalar_atomic_service"
-	Polling = "scalar_polling"
+	Fetch        = "instruction_fetch_interference"
+	MemoryReturn = "memory_return_interference"
+	Matrix       = "mfma_issue"
+	Service      = "scalar_atomic_service"
+	Polling      = "scalar_polling"
 
 	waveSize  = 64
 	dataWords = 4096
 	seed      = 1 << 20
 )
 
-// Parameters mirror the native host. Fetch and Matrix each use one
-// workgroup. The scalar probes use one wave per workgroup.
+// Parameters mirror the native host of each probe.
 type Parameters struct {
 	Family string
 
-	Waves                int
-	ProbeIterations      int
-	InterfererState      string
-	Instructions, Chains int
-	Dtype                string
+	Waves                 int
+	ProbeIterations       int
+	InterfererState       string
+	ProbeLoads, ProbeLane int
+	Mode, Path            string
+	Instructions, Chains  int
+	Dtype                 string
 
 	Iterations, Blocks, Sectors         int
 	StartSector, SpacingSectors, Spread int
@@ -40,6 +42,8 @@ type Parameters struct {
 // the last sector, before constructing any dispatch or allocating buffers.
 func (p Parameters) Validate() error {
 	switch p.Family {
+	case MemoryReturn:
+		return p.validateReturn()
 	case Fetch:
 		if p.Waves < 2 || p.Waves > 16 || p.ProbeIterations < 0 || p.ProbeIterations > 65535 ||
 			(p.InterfererState != "hot" && p.InterfererState != "cold") {
@@ -92,6 +96,14 @@ type launch struct {
 
 func (p Parameters) launch() launch {
 	switch p.Family {
+	case MemoryReturn:
+		if p.Mode == "burst" {
+			return launch{"return_burst", 1, waveSize, 16}
+		}
+		if p.Mode == "group" {
+			return launch{"return_" + p.Path, 2, waveSize, 16}
+		}
+		return launch{"return_" + p.Path, 1, p.Waves * waveSize, 16}
 	case Fetch:
 		return launch{Fetch, 1, p.Waves * waveSize, p.Waves}
 	case Matrix:
@@ -125,6 +137,15 @@ func (p Parameters) scalarLayout() (start, spacing, spread int) {
 
 func (p Parameters) arguments(data, out rt.Ptr) any {
 	switch p.Family {
+	case MemoryReturn:
+		args := &returnArgs{Data: data, Out: out, Loads: uint32(p.ProbeLoads), Lane: uint32(p.ProbeLane)}
+		if p.InterfererState == "cold" {
+			args.Cold = 1
+		}
+		if p.Mode == "group" {
+			args.Group = 1
+		}
+		return args
 	case Fetch:
 		args := &instructionArgs{Out: out, Count: uint32(p.ProbeIterations)}
 		if p.InterfererState == "cold" {

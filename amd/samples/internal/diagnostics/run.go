@@ -1,4 +1,4 @@
-// Package diagnostics provides the common runner for the gfx942 instruction and scalar service probes.
+// Package diagnostics provides the common runner for the gfx942 probes.
 package diagnostics
 
 import (

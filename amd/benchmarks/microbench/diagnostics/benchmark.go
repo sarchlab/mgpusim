@@ -39,18 +39,22 @@ func NewBenchmark(r *rt.Runtime) *Benchmark {
 func (b *Benchmark) SelectGPU(gpus []int) { b.GPUs = gpus }
 func (b *Benchmark) SetUnifiedMemory()    { b.Unified = true }
 
-func (b *Benchmark) allocate(words int, value uint32) rt.Ptr {
+func (b *Benchmark) allocate(data []uint32) rt.Ptr {
 	allocate := b.runtime.AllocateMemory
 	if b.Unified {
 		allocate = b.runtime.AllocateUnifiedMemory
 	}
-	ptr := allocate(b.Context, uint64(words)*4)
+	ptr := allocate(b.Context, uint64(len(data))*4)
+	b.Upload(b.runtime, b.Queue, ptr, data)
+	return ptr
+}
+
+func filled(words int, value uint32) []uint32 {
 	data := make([]uint32, words)
 	for i := range data {
 		data[i] = value
 	}
-	b.Upload(b.runtime, b.Queue, ptr, data)
-	return ptr
+	return data
 }
 
 func (b *Benchmark) submit(l launch) error {
@@ -68,23 +72,36 @@ func (b *Benchmark) submit(l launch) error {
 
 	b.runtime.SelectGPU(b.Context, b.GPUs[0])
 	b.Queue = b.runtime.CreateCommandQueue(b.Context)
-	if b.Family == Service || b.Family == Polling {
-		b.Data = b.allocate(dataWords, b.initialWord())
+	switch b.Family {
+	case MemoryReturn:
+		b.Data = b.allocate(returnData())
+		if b.Data%128 != 0 {
+			return fmt.Errorf("memory return input must be 128-byte aligned")
+		}
+	case Service, Polling:
+		b.Data = b.allocate(filled(dataWords, b.initialWord()))
 		if b.Data%4096 != 0 {
 			return fmt.Errorf("scalar payload must start on a 4 KiB boundary")
 		}
 	}
-	b.Out = b.allocate(l.outputWords, ^uint32(0))
+	b.Out = b.allocate(filled(l.outputWords, ^uint32(0)))
 	grid := [3]uint32{uint32(l.blocks * l.threads), 1, 1}
 	group := [3]uint16{uint16(l.threads), 1, 1}
 	b.runtime.EnqueueLaunchKernel(b.Queue, co, grid, group, b.arguments(b.Data, b.Out))
 	return nil
 }
 
+func (b *Benchmark) readbackWords() int {
+	if b.Family == MemoryReturn {
+		return returnDataWords
+	}
+	return dataWords
+}
+
 func (b *Benchmark) readResults(l launch) error {
 	var data []uint32
 	if b.Data != 0 {
-		data = make([]uint32, dataWords)
+		data = make([]uint32, b.readbackWords())
 		if err := benchmarks.Read(b.runtime, b.DataReadback, data); err != nil {
 			return err
 		}
@@ -120,7 +137,7 @@ func (b *Benchmark) Step() error {
 			return nil
 		}
 		if b.Data != 0 {
-			b.DataReadback = benchmarks.Download(b.runtime, b.Queue, b.Data, dataWords*4)
+			b.DataReadback = benchmarks.Download(b.runtime, b.Queue, b.Data, b.readbackWords()*4)
 		}
 		b.OutReadback = benchmarks.Download(b.runtime, b.Queue, b.Out, l.outputWords*4)
 		b.Phase = 2

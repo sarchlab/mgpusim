@@ -7,6 +7,8 @@ import (
 
 func (p Parameters) verify(data, out []uint32) error {
 	switch p.Family {
+	case MemoryReturn:
+		return p.verifyReturn(data, out)
 	case Fetch:
 		for wave, v := range out {
 			want := 32 // 16 conditioning hops and 16 measured hops.
