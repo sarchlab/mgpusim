@@ -56,9 +56,9 @@ class ProtocolTest(unittest.TestCase):
         samples = {"big", "small"}
         for unavailable in [[], [machine(status="error")], [machine(draining=True)],
                             [machine(labels=[])], [machine(freeDiskMb=10)]]:
-            self.assertEqual(feeder.capacity(unavailable, args, samples), (0, samples))
-        self.assertEqual(feeder.capacity([machine()], args, samples), (5, {"big"}))
-        self.assertEqual(feeder.capacity([machine(usedCores=8)], args, samples), (2, {"big"}))
+            self.assertEqual(feeder.free_slots(unavailable, args, samples), (0, samples))
+        self.assertEqual(feeder.free_slots([machine()], args, samples), (3, {"big"}))
+        self.assertEqual(feeder.free_slots([machine(usedCores=8)], args, samples), (0, {"big"}))
 
     def test_production_poll_interval(self):
         args = options("--poll-seconds", "5", "--slaim-url", "https://head.test")
@@ -159,7 +159,7 @@ chmod +x "$3"
         args = options("--architecture", "arm64", "--label", "")
         ready = machine(arch="arm64", labels=[])
         other = machine(arch="x86_64")
-        self.assertEqual(feeder.capacity([ready, other], args, {"small"}), (19, set()))
+        self.assertEqual(feeder.free_slots([ready, other], args, {"small"}), (3, set()))
         with patch.dict(os.environ, SLAIM_TOKEN="personal"), patch("slaim_artifacts.source", return_value=b"src"):
             api = slaim_api.Client("https://head.test")
             for priority in (0, 5):
@@ -702,10 +702,73 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(self.leases(), 2)
         self.d.cleanup()
 
+    def test_restarted_job_refills_global_queue_despite_14_assigned_tasks(self):
+        self.args.run_key = self.key = "mgpusim-mi300x-" + uuid.uuid4().hex
+        self.args.max_in_flight = 128
+        self.args.queue_depth = 6
+        self.args.sample_memory = [("smollm2_inference", 16384)]
+        self.api = FakeAPI(self.key)
+        # Each machine has room for two small tasks, but none of the big tasks.
+        self.api.ready = [machine(usedCores=6, scheduledMemoryMb=8192) for _ in range(4)]
+        self.series = [dict(example(i+1), sample="smollm2_inference" if i < 14 else "instruction_cost")
+                       for i in range(100)]
+        report_db.transaction(lambda db: pool_db.seed(
+            db, self.key, dict(enumerate(self.series)), "test", "sha", 1))
+        self.db.execute("UPDATE mi300x.task SET lab_only=true WHERE run_key=%s AND series<14", (self.key,))
+        # Restore the journal of a legacy job with eight slots plus six spares.
+        self.api.agent = None
+        self.d = self.dispatcher()
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14)
+        self.assertTrue(all(group[0].series < 14 for group in self.d.active.values()))
+        self.api.agent = dict(enabled=True, failing=None)
+        self.d = self.dispatcher()
+        self.d.restore()
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14+6)
+        self.assertTrue(all(self.d.active[i][0].series >= 14 for i in range(14, 20)))
+
+        # Queue depth is a global task count. Already queued work counts
+        # towards 64, but neither machine pending nor free slots change it.
+        self.args.queue_depth = 64
+        for row in self.api.rows[14:]:
+            row["state"] = "queued"
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14+64)
+        for row in self.api.rows[20:]:
+            row["state"] = "queued"
+        self.d.tick()
+        self.assertEqual(self.leases(), 14+64)
+        self.succeed(14)
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14+64+1)
+        self.assertEqual(self.leases(), 14+64)
+        self.d.cleanup()
+
+    def test_eager_assignment_still_respects_configuration_cap(self):
+        self.args.queue_depth = 1
+        self.api.ready = [machine(usedCores=8)]
+        # The fake head immediately moves each appended task to pending.
+        self.d.tick()
+        self.assertEqual(self.leases(), 1)
+        self.d.tick()
+        self.assertEqual(self.leases(), 2)
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 2)
+        self.d.cleanup()
+
     def test_legacy_head_without_policy_endpoint(self):
         self.api.agent = None
+        self.args.queue_depth = 1
+        self.args.max_in_flight = 3
+        self.api.ready = [machine(usedCores=7)]
         self.assertTrue(self.d.tick())
         self.assertEqual(self.leases(), 2)
+        self.assertTrue(self.d.tick())
+        self.assertEqual(len(self.api.rows), 2)
+        self.api.rows[0]["state"] = "running"
+        self.d.tick()
+        self.assertEqual(self.leases(), 3)
         self.d.cleanup()
 
     def test_packed_claim_replays_after_ambiguous_commit(self):

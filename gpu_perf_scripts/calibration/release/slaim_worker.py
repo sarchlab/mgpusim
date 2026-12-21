@@ -44,7 +44,8 @@ def arguments(parser):
     group.add_argument("--batch-seconds", type=int, default=600)
     group.add_argument("--batch-size", type=int, default=512, help="Configurations per SLAIM task")
     group.add_argument("--collectors", type=int, default=6, help="Concurrent result harvests")
-    group.add_argument("--queue-depth", type=int, default=16, help="Spare tasks beyond free slots")
+    group.add_argument("--queue-depth", type=int, default=16,
+                       help="Global queue target in tasks (spares beyond free slots on legacy heads)")
     group.add_argument("--max-in-flight", type=int, default=128, help="Total lease cap")
     group.add_argument("--cores", type=int, default=1)
     group.add_argument("--memory-mb", type=int, default=4096)
@@ -55,7 +56,7 @@ def arguments(parser):
     group.add_argument("--state-dir", type=Path, default=Path.home()/".local/state/mgpusim")
 
 
-def capacity(machines, args, samples):
+def free_slots(machines, args, samples):
     """Estimate free slots. SLAIM makes the actual placement decisions."""
     ready = [m for m in machines if m["status"] == "ready" and not m["draining"]
              and m["os"] == "linux" and (not args.label or args.label in m["labels"])
@@ -71,10 +72,10 @@ def capacity(machines, args, samples):
     free = sum(max(0, min((m["capacity"]["cores"] - m["usedCores"]) // args.cores,
                           (m["capacity"]["memoryMb"] - m["scheduledMemoryMb"]) // smallest))
                for m in ready)
-    return int(free) + args.queue_depth, exclude
+    return int(free), exclude
 
 
-def policy_paused(api, job):
+def queue_mode(api, job):
     # On a two-level head this status and /info.agentEnabled come from
     # policy.enabled. Older heads schedule directly and lack this endpoint.
     try:
@@ -82,13 +83,14 @@ def policy_paused(api, job):
     except HTTPError as error:
         if error.code != 404:
             raise
-        return False
+        error.close()
+        return "legacy"
     enabled = status["enabled"]
     if not enabled or status.get("failing") or job.get("awaitingReply"):
         state = "waiting for placement, new claims paused" if not enabled else "placement status"
         print(f"SLAIM {state}: agentEnabled={enabled}, failing={bool(status.get('failing'))}, "
               f"sessionId={job.get('sessionId')}, awaitingReply={job.get('awaitingReply')}", flush=True)
-    return not enabled
+    return "global" if enabled else "paused"
 
 
 def unpack(payload, key, task):
@@ -297,7 +299,8 @@ class Dispatcher:
         self.inbox.forget(self.active.pop(idx))
         self.unavailable.pop(idx, None)
 
-    def collect(self, owned, excluded):
+    def collect(self, owned, excluded, mode):
+        backlog = ("queued",) if mode == "global" else ("pending", "queued", "lost")
         waiting = 0
         before = len(self.active)
         for idx, future in list(self.harvesting.items()):
@@ -314,7 +317,7 @@ class Dispatcher:
                     remote = self.api.request(f"tasks/{remote['id']}/cancel", {})
                     state = remote["state"]
                 if state in ("pending", "queued", "lost", "running"):
-                    waiting += state != "running"
+                    waiting += state in backlog
                     continue
             if state not in ("succeeded", "failed", "cancelled"):
                 raise ValueError("Unknown SLAIM task state")
@@ -352,13 +355,17 @@ class Dispatcher:
             accepting = job["acceptsTasks"]
             if self.pending or self.skips:
                 self.submit()
-        if policy_paused(self.api, job):
-            # Keep the current queues intact. Already assigned work may still run.
-            target, exclude = 0, set()
-        else:
-            target, exclude = capacity(self.api.request("machines"), self.args, self.samples)
-        waiting = self.collect(owned, exclude) if self.active else 0
-        slots = target - waiting
+        mode = queue_mode(self.api, job)
+        # A paused policy preserves existing queues, even if no nodes are ready.
+        free, target, exclude = 0, 0, set()
+        if mode != "paused":
+            free, exclude = free_slots(self.api.request("machines"), self.args, self.samples)
+            if self.samples - exclude:
+                # Machine queues can be full of large jobs that do not fit
+                # elsewhere. Keep a separate reserve for global placement.
+                target = self.args.queue_depth + (free if mode == "legacy" else 0)
+        waiting = self.collect(owned, exclude, mode) if self.active else 0
+        slots = max(0, target - waiting)
         available = self.args.max_in_flight - len(self.leases())
         count = min(available, slots*self.args.batch_size, 1024)
         if accepting and count > 0 and not self.stop.is_set():
@@ -368,7 +375,7 @@ class Dispatcher:
                 self.save()
 
             def pack(tasks):
-                idle = slots - self.args.queue_depth
+                idle = max(0, free - waiting)
                 spread = idle if len(tasks) < count or count == available else 0
                 return slaim_batch.pack(self.args, self.series, tasks, slots, spread=spread)
 

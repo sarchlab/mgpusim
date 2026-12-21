@@ -220,7 +220,7 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   --upload-url "https://$PRIVATE_IP:18746" \
   --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
   --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
-  --queue-depth 4 --max-in-flight 4096 --poll-seconds 30 \
+  --queue-depth 64 --max-in-flight 4096 --poll-seconds 30 \
   --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
 ```
 
@@ -256,21 +256,26 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
 
 #### Capacity and recovery
 
-- The dispatcher tops up waiting work to the free slots plus
-  `--queue-depth` (default 16). `--max-in-flight` caps **configurations**
-  across all outstanding batches (default 128). Size it for the number
-  of slots times the expected configurations per batch. With no eligible
-  machines the dispatcher returns waiting work and lets running work finish.
-  The default label is `mgpusim`. An empty label uses only Linux and the
-  selected architecture.
-- On two-level heads, the policy agent places globally `queued` tasks into
-  a machine's `pending` queue. When `/api/agent/status` reports
-  `enabled: false`, the dispatcher pauses new claims, keeps outstanding
-  leases alive and collects completed results. It resumes on the next poll
-  after the agent returns. A 404 indicates a legacy head with direct
-  scheduling. Check `sessionId` and `awaitingReply` in the dispatcher log
-  for a waiting job. Open its session on SLAIM to read any question.
-  A failing but enabled agent may delay placement.
+- On two-level heads, `--queue-depth` sets the target number of globally
+  `queued` tasks for this job (default 16). Once the policy agent assigns
+  a task to a machine's `pending` queue, it frees a place in that reserve.
+  For example, with a target of 64 and 60 globally queued, the dispatcher
+  can add four tasks even if many large jobs are waiting on individual
+  machines. Free slots help spread short batches without changing the target.
+- `--max-in-flight` caps leased **configurations** (default 128), including
+  those queued, assigned, running or awaiting collection. Allow room for
+  the global reserve and the batches already on machines. With placement
+  enabled but no eligible machines, the dispatcher returns waiting work
+  and lets running work finish. An empty `--label` drops the default
+  `mgpusim` label requirement and uses Linux and the selected architecture.
+- When `/api/agent/status` reports `enabled: false`, the dispatcher pauses
+  new claims, keeps outstanding leases alive and collects completed results.
+  It resumes on the next poll after the agent returns. A 404 indicates a
+  legacy head with direct scheduling. There the dispatcher targets free
+  slots plus `--queue-depth`, counting all waiting tasks toward that total.
+  Check `sessionId` and `awaitingReply` in the dispatcher log for a waiting
+  job. Open its session on SLAIM to read any question. A failing but enabled
+  agent may delay placement.
 - Set `--slaim-url` or `SLAIM_URL` to change the head. The default priority
   is omitted for compatibility. Use `--priority` from -100 to 100 only on
   heads supporting that field. Repeat `--sample-memory SAMPLE=MB` for
