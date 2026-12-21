@@ -110,6 +110,11 @@ def transaction(operation):
     return report_db.transaction(operation, deadline=time.monotonic()+180)
 
 
+def temporary_db_error(error):
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, report_db.psycopg.Error) and report_db.retryable(error))
+
+
 class Dispatcher:
     def __init__(self, args, api, series):
         self.args, self.api, self.series = args, api, series
@@ -122,6 +127,7 @@ class Dispatcher:
         self.skips = []  # marked by an earlier timeout, no compute needed
         self.path = self.digest = None
         self.stop = Event()
+        self.heartbeat_error = None
         self.journal = args.state_dir / (self.key + ".json")
 
     def save(self):
@@ -154,7 +160,12 @@ class Dispatcher:
             if tokens:
                 try:
                     transaction(lambda db: pool_db.renew_batch(db, self.key, tokens))
-                except (report_db.psycopg.Error, TimeoutError):
+                except Exception as error:
+                    if temporary_db_error(error):
+                        print("Database unavailable, retrying at next heartbeat", flush=True)
+                        continue
+                    # Propagate fatal errors to the main thread.
+                    self.heartbeat_error = error
                     self.stop.set()
                     return
 
@@ -246,8 +257,7 @@ class Dispatcher:
         return waiting
 
     def tick(self):
-        if not transaction(lambda db: db.execute(
-                "SELECT 1 FROM mi300x.pool WHERE run_key=%s AND NOT closed", (self.key,)).fetchone()):
+        if not transaction(lambda db: pool_db.pool_revision(db, self.key)):
             print("Calibration pool closed.", flush=True)
             return False
         tokens = [t.token for t in self.leases()]
@@ -285,11 +295,7 @@ class Dispatcher:
         return True
 
     def refund(self, tasks):
-        tokens = [t.token for t in tasks]
-        transaction(lambda db: db.execute("""
-            UPDATE mi300x.task SET token=NULL,lease=NULL,attempts=attempts-1
-            WHERE run_key=%s AND token=ANY(%s::uuid[]) AND outcome IS NULL
-        """, (self.key, tokens)))
+        transaction(lambda db: pool_db.abandon_batch(db, self.key, tasks, refund=True))
 
     def cleanup(self):
         if self.path:
@@ -319,11 +325,18 @@ class Dispatcher:
                     print(f"SLAIM temporarily unavailable (HTTP {error.code}), retrying", flush=True)
                 except URLError:
                     print("SLAIM connection unavailable, retrying", flush=True)
+                except (report_db.psycopg.Error, TimeoutError) as error:
+                    if not temporary_db_error(error):
+                        raise
+                    # The next tick fences every token before using its result.
+                    print("Database unavailable, retrying at next poll", flush=True)
                 self.stop.wait(self.args.poll_seconds)
         finally:
             self.stop.set()
             self.cleanup()
             thread.join(timeout=2)
+        if self.heartbeat_error is not None:
+            raise self.heartbeat_error
 
 
 def main(args):
@@ -346,6 +359,6 @@ def main(args):
         # A controller that died before the pool closed must still be able
         # to cancel its stranded job. tick() checks closure before claiming.
         revision = lab_worker.validate_checkout(args, allow_closed=dispatcher.journal.exists())
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda *_: dispatcher.stop.set())
         dispatcher.run(revision)

@@ -7,8 +7,9 @@ cache="$HOME/.cache/mgpusim-slaim"
 mkdir -p "$cache"
 archive="$cache/$SOURCE_SHA.tar.gz"
 if ! cp "$archive" "$work/src.tgz" 2>/dev/null || ! echo "$SOURCE_SHA  $work/src.tgz" | sha256sum -c - >/dev/null; then
-    curl -fsS --retry 3 --max-time 180 -H "Authorization: Bearer $SLAIM_JOB_TOKEN" \
-        -o "$work/src.tgz" "$SLAIM_URL/api/jobs/$SLAIM_JOB_ID/inputs/source.tar.gz"
+    printf 'Authorization: Bearer %s\n' "$SLAIM_JOB_TOKEN" |
+        curl -fsS --retry 3 --max-time 180 -H @- \
+            -o "$work/src.tgz" "$SLAIM_URL/api/jobs/$SLAIM_JOB_ID/inputs/source.tar.gz"
     echo "$SOURCE_SHA  $work/src.tgz" | sha256sum -c - >/dev/null
     tmp=$(mktemp "$cache/upload.XXXXXXXX")
     cp "$work/src.tgz" "$tmp" && mv "$tmp" "$archive"

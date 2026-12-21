@@ -53,6 +53,12 @@ def seed(db, key, selected, version, revision, rounds):
             copy.write_row((key, *row, sample, estimate, now if row[1] == 0 else None))
 
 
+def pool_revision(db, key, *, allow_closed=False):
+    row = db.execute("SELECT revision FROM mi300x.pool WHERE run_key=%s AND (%s OR NOT closed)",
+                     (key, allow_closed)).fetchone()
+    return row[0] if row else None
+
+
 def expire(db, key):
     # A lab lease may span multiple hosted rounds.
     db.execute("""
@@ -133,11 +139,15 @@ def heartbeat(db, key, task):
 
 
 def abandon(db, key, task, *, refund=False):
-    # A setup error stopped this worker. Release only its own claim.
+    abandon_batch(db, key, [task], refund=refund)
+
+
+def abandon_batch(db, key, tasks, *, refund=False):
+    # An ambiguous commit or a lease handoff must not affect a new owner.
     db.execute("""
         UPDATE mi300x.task SET token=NULL, lease=NULL, attempts=attempts-%s
-        WHERE run_key=%s AND token=%s AND outcome IS NULL
-    """, (int(refund), key, task.token))
+        WHERE run_key=%s AND token=ANY(%s::uuid[]) AND outcome IS NULL
+    """, (int(refund), key, [t.token for t in tasks]))
 
 
 def defer(db, key, task, *, lab_only=False):

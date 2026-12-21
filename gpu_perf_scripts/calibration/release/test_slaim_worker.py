@@ -5,6 +5,7 @@ from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tarfile
@@ -76,7 +77,14 @@ class ProtocolTest(unittest.TestCase):
                     bundle.add(script, "gpu_perf_scripts/calibration/release/" + script.name)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             spec = feeder.task_spec(args, digest, dict(example(), device="mi355x"), task)
-            (home/"curl").write_text('#!/bin/sh\ncp "$HOME/source.tar.gz" "$9"\n')
+            (home/"curl").write_text("""#!/bin/sh
+set -eu
+case "$*" in *job-only*) exit 1;; esac
+test "$6" = -H && test "$7" = @- || exit 1
+read -r header
+test "$header" = "Authorization: Bearer job-only"
+cp "$HOME/source.tar.gz" "$9"
+""")
             (home/"go").write_text("""#!/bin/sh
 set -eu
 test -z "${SLAIM_JOB_TOKEN:-}"
@@ -136,6 +144,31 @@ chmod +x "$3"
         for error in [TimeoutError(), IncompleteRead(b"")]:
             with patch.object(api.http, "open", side_effect=error), self.assertRaises(URLError):
                 api.request("machines", retry=False)
+
+    def test_temporary_heartbeat_failure_keeps_renewing(self):
+        args = options()
+        d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
+        d.active[0] = pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)
+        failures = [psycopg.OperationalError(), TimeoutError(), {d.active[0].token}]
+        with patch.object(d.stop, "wait", side_effect=[False, False, False, True]), \
+                patch("slaim_worker.transaction", side_effect=failures) as renew:
+            d.heartbeat()
+        self.assertEqual(renew.call_count, 3)
+        self.assertFalse(d.stop.is_set())
+
+    def test_fatal_heartbeat_and_tick_errors_propagate(self):
+        args = options()
+        d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
+        d.active[0] = pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)
+        with patch("slaim_worker.Thread") as thread, patch.object(d.stop, "wait", return_value=False), \
+                patch("slaim_worker.transaction", side_effect=psycopg.ProgrammingError()):
+            thread.return_value.start.side_effect = d.heartbeat
+            with self.assertRaises(psycopg.ProgrammingError):
+                d.run("sha")
+        for error in (InterruptedError(), psycopg.ProgrammingError()):
+            d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
+            with patch.object(d, "tick", side_effect=error), self.assertRaises(type(error)):
+                d.run("sha")
 
     def test_sparse_poll_and_insecure_url(self):
         with self.assertRaises(ValueError):
@@ -327,15 +360,39 @@ class DispatcherTest(unittest.TestCase):
         with patch("pathlib.Path.cwd", return_value=Path(__file__).resolve().parents[3]), \
                 patch("subprocess.check_output", side_effect=["sha", b"", "other", b"", "sha", b""]), \
                 patch("workflow.pool_reference", return_value=dict(series=self.series)), \
-                patch("slaim_api.Client", return_value=self.api), patch("signal.signal"):
+                patch("slaim_api.Client", return_value=self.api), patch("signal.signal") as install:
             with self.assertRaises(ValueError):
                 lab_worker.validate_checkout(self.args)
             with self.assertRaises(ValueError):
                 feeder.main(self.args)
             self.assertEqual(self.leases(), 2)
             feeder.main(self.args)
+            self.assertIn(signal.SIGHUP, [call.args[0] for call in install.call_args_list])
         self.assertEqual(self.api.end, "jobs/1/cancel")
         self.assertEqual(self.leases(), 0)
+
+    def test_temporary_database_outage_keeps_remote_results(self):
+        self.d.tick()
+        self.api.accepting = False
+        self.succeed(0)
+        self.succeed(1)
+        self.args.poll_seconds = 0
+        transaction = feeder.transaction
+        errors = [psycopg.OperationalError(), TimeoutError()]
+
+        def intermittent(operation):
+            if errors:
+                self.assertEqual(self.leases(), 2)
+                self.assertIsNone(self.api.end)
+                raise errors.pop()
+            return transaction(operation)
+
+        with patch("slaim_worker.transaction", side_effect=intermittent):
+            self.d.run("sha")
+        self.assertEqual(self.api.end, "jobs/1/close")
+        self.assertEqual(self.db.execute(
+            "SELECT count(*), sum(attempts) FROM mi300x.task WHERE run_key=%s "
+            "AND outcome='complete'", (self.key,)).fetchone(), (2, 2))
 
     def test_close_drains_and_collects_other_results_while_worker_unreachable(self):
         self.d.tick()

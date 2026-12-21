@@ -235,13 +235,18 @@ step. Do not run a second lab worker on a machine managed by SLAIM.
   unreachable, the controller retries the download for up to 15 minutes
   while collecting other results. It pairs dispatches from `result.json` with the
   hardware reference and writes the result under the original lease.
-- Waiting and running tasks keep their leases. After an interruption restart
+- The dispatcher renews leases every minute. During a temporary database
+  outage it retries heartbeats and polls without cancelling the SLAIM job.
+  On recovery it checks ownership before using results. Leases expire after
+  15 minutes without renewal. If an unacknowledged batch loses a lease, the
+  dispatcher cancels the job to avoid replaying work owned by another worker.
+- After an interruption restart
   with the same arguments and `--state-dir` (default
   `~/.local/state/mgpusim`). Keep this directory private. The journal records
   the job, indices and lease tokens. Retried appends use the same batch ID.
   Expired owners cannot publish. After an unclean shutdown, restart promptly
   or cancel the stranded job in SLAIM to avoid wasting compute.
-- SIGINT or SIGTERM cancels outstanding work and returns unfinished claims
+- SIGINT, SIGTERM or SIGHUP cancels outstanding work and returns unfinished claims
   without charging a retry. Closing the database pool also cancels outstanding
   tasks. Closing only the SLAIM job stops new submissions and lets existing
   tasks finish. When the pool drains normally the controller closes the job.
