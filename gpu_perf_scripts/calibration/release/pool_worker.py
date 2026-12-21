@@ -97,6 +97,23 @@ def renew(stop, key, task, deadline):
         return
 
 
+def publish(key, task, series, definition, result, outcome, seconds, log, deadline):
+    """Pair with the checked-in hardware reference and commit under the original lease."""
+    case = series["cases"][task.index]
+    fixed = [k for k in definition["params"] if k != definition["scaling_param"]]
+    points = workflow.case_points(series, case, result, non_scaling=fixed)
+    workflow.report_case(task.series, case, result, points, log)
+    if outcome == "skipped":
+        for point in points:
+            point["statuses"]["mgpusim"]["symbol"] = "↷"
+    if outcome == "complete" and any("mgpusim" in p.get("statuses", {}) for p in points):
+        outcome = "unsupported"
+    accepted = report_db.transaction(
+        lambda db: pool_db.finish(db, key, task, points, outcome, seconds), deadline=deadline)
+    if not accepted:
+        raise InterruptedError("Lease lost. Discarding stale result.")
+
+
 def process(key, task, series, definition, root, deadline, *, lab=False, slot=None):
     stop = Event()
     thread = Thread(target=renew, args=(stop, key, task, deadline), daemon=True)
@@ -116,18 +133,8 @@ def process(key, task, series, definition, root, deadline, *, lab=False, slot=No
                                       deadline=deadline)
                 print(f"Hosted timeout: series {task.series} x={case['x']} now lab-only.", flush=True)
                 return False
-            fixed = [k for k in definition["params"] if k != definition["scaling_param"]]
-            points = workflow.case_points(series, case, result, non_scaling=fixed)
-            workflow.report_case(task.series, case, result, points, directory/"stdout.log")
-            if outcome == "skipped":
-                for point in points:
-                    point["statuses"]["mgpusim"]["symbol"] = "↷"
-            if outcome == "complete" and any("mgpusim" in p.get("statuses", {}) for p in points):
-                outcome = "unsupported"
-            accepted = report_db.transaction(
-                lambda db: pool_db.finish(db, key, task, points, outcome, seconds), deadline=deadline)
-            if not accepted:
-                raise InterruptedError("Lease lost. Discarding stale result.")
+            publish(key, task, series, definition, result, outcome, seconds,
+                    directory/"stdout.log", deadline)
             return True
     finally:
         stop.set()

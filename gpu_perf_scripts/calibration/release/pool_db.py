@@ -62,21 +62,29 @@ def expire(db, key):
 
 
 def claim(key, remaining, *, oldest=False, exclude=(), lab=False):
-    token = uuid.uuid4()
+    claimed = claim_batch(key, remaining, 1, oldest=oldest, exclude=exclude, lab=lab)
+    return claimed[0] if claimed else None
+
+
+def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_limit=None):
+    """Take a bounded batch under one snapshot and keep tokens local to the caller."""
+    if count <= 0:
+        return []
+    tokens = [uuid.uuid4() for _ in range(count)]
 
     # Use a stable token across transaction retries, including lost COMMIT replies.
     def take(db):
         expire(db, key)
         saved = db.execute("""
             SELECT series,position,case_index,token,cause FROM mi300x.task
-            WHERE run_key=%s AND token=%s AND lease>now()
-        """, (key, token)).fetchone()
+            WHERE run_key=%s AND token=ANY(%s::uuid[]) AND lease>now()
+        """, (key, tokens)).fetchall()
         left = db.execute("""
             SELECT extract(epoch FROM deadline-clock_timestamp()) FROM mi300x.pool
-            WHERE run_key=%s AND NOT closed
+            WHERE run_key=%s AND NOT closed FOR SHARE
         """, (key,)).fetchone()
         if not left or (not lab and left[0] <= GUARD + MIN_START):
-            return None
+            return []
         available = remaining if lab else min(remaining, float(left[0])-GUARD)
         full = lab or available >= FULL
         if not saved:
@@ -92,16 +100,29 @@ def claim(key, remaining, *, oldest=False, exclude=(), lab=False):
                       AND (cause IS NOT NULL OR sample <> ALL(%s::text[]))
                       AND (%s OR cause IS NOT NULL OR
                            (NOT needs_full AND (estimate IS NULL OR estimate<%s)))
-                    ORDER BY {order} LIMIT 1 FOR UPDATE SKIP LOCKED
+                    ORDER BY {order} LIMIT %s FOR UPDATE SKIP LOCKED
+                ), numbered AS (
+                    SELECT *, row_number() OVER () AS n FROM next
                 )
-                UPDATE mi300x.task t SET token=%s,lease=clock_timestamp()+{LEASE},
+                UPDATE mi300x.task t SET token=(%s::uuid[])[q.n],lease=clock_timestamp()+{LEASE},
                                         attempts=attempts+1
-                FROM next n WHERE t.run_key=%s AND t.series=n.series AND t.position=n.position
+                FROM numbered q WHERE t.run_key=%s AND t.series=q.series AND t.position=q.position
                 RETURNING t.series,t.position,t.case_index,t.token,t.cause
-            """, (key, MAX_ATTEMPTS, lab, list(exclude), full, available, token, key)).fetchone()
-        return Task(*saved, remaining if lab else float(left[0]), full) if saved else None
+            """, (key, MAX_ATTEMPTS, lab, list(exclude), full, available, count, tokens, key)).fetchall()
+        return [Task(*row, remaining if lab else float(left[0]), full) for row in saved]
 
-    return report_db.transaction(take, deadline=time.monotonic()+remaining)
+    return report_db.transaction(take, deadline=time.monotonic()+min(remaining, retry_limit or remaining))
+
+
+def renew_batch(db, key, tokens):
+    """Fence both queued and running tasks. Never revive an expired lease."""
+    return {row[0] for row in db.execute(f"""
+        UPDATE mi300x.task t SET lease=clock_timestamp()+{LEASE}
+        FROM mi300x.pool p
+        WHERE p.run_key=%s AND NOT p.closed AND t.run_key=p.run_key
+          AND t.token=ANY(%s::uuid[]) AND t.lease>clock_timestamp()
+        RETURNING t.token
+    """, (key, tokens))}
 
 
 def heartbeat(db, key, task):
