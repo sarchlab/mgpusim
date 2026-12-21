@@ -22,6 +22,7 @@ type Builder = cdna.Builder
 // MakeBuilder returns an independent MI355X configuration.
 func MakeBuilder() Builder {
 	return cdna.MakeBuilder(cdna.Device{
+		NumACEs: 4, QueuesPerACE: 8,
 		ISA: arch.CDNA4,
 		// The core clock follows the normalized Tier 1/2 comparison target.
 		Freq:                1875 * timing.MHz,

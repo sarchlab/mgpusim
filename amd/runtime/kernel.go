@@ -90,6 +90,15 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 		panic("runtime: zero-argument kernel requires nil arguments")
 	}
 	queue := r.queue(q)
+	// Unified GPU launches rendezvous at the driver. A driver copy also
+	// needs the flush and fallback logic of its original command.
+	if cmd.Kind == LaunchKernel && r.devices[queue.GPU].Type == internal.DeviceTypeGPU && r.config.AQLSlots > 0 {
+		queue.NextPacket++
+		cmd.AQLIndex = queue.NextPacket
+		if opts.header == 0 {
+			opts.header = kernels.OrderedDispatchHeader(kernels.FenceScopeAgent, kernels.FenceScopeAgent)
+		}
+	}
 	h := queue.Context
 	ctx := r.context(h)
 	gpu := ctx.GPU
@@ -146,11 +155,20 @@ func (r *Runtime) stageDispatchPacket(q CommandQueue, cmd *Command, co *insts.Ke
 		packet.KernargAddress = uint64(kernarg)
 		cmd.Owned = append(cmd.Owned, kernarg)
 	}
-	packetAddress := r.allocateLaunchMetadata(q, uint64(binary.Size(packet)), 0)
-	r.stageFirstUpload(q, packetAddress, packet)
+	var packetAddress Ptr
+	if cmd.AQLIndex != 0 {
+		packet.CompletionSignal = cmd.AQLIndex
+		packetAddress = r.ringSlot(q, cmd.AQLIndex)
+		if !r.config.AQLHost {
+			r.stageUpload(q, packetAddress, packet)
+		}
+	} else {
+		packetAddress = r.allocateLaunchMetadata(q, uint64(binary.Size(packet)), 0)
+		r.stageFirstUpload(q, packetAddress, packet)
+		cmd.Owned = append(cmd.Owned, packetAddress)
+	}
 	cmd.Packets = append(cmd.Packets, kernels.PacketValue{Present: true, Packet: packet, Preload: preload})
 	cmd.PacketAddresses = append(cmd.PacketAddresses, packetAddress)
-	cmd.Owned = append(cmd.Owned, packetAddress)
 }
 
 // stageKernargs stages the kernarg segment of a launch as the kernel reads

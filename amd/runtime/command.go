@@ -19,7 +19,9 @@ const (
 // captured; copies refer to storage addresses. Ownership transfers from Runtime
 // to component State when execution starts.
 type Command struct {
-	ID       CommandID
+	ID CommandID
+	// AQLIndex is one-based, zero for a direct (non-ring) launch.
+	AQLIndex uint64
 	Kind     CommandKind
 	Src, Dst Ptr
 	// Owned lists the allocations of the runtime itself that the command

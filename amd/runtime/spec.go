@@ -15,6 +15,10 @@ type DeviceProperties struct {
 
 // RuntimeSpec owns allocation and device properties independently of Driver timing.
 type RuntimeSpec struct {
+	// AQLSlots is the number of 64-byte dispatch packets per physical GPU
+	// queue. Zero keeps command-by-command submission.
+	AQLSlots int  `json:"aql_slots,omitempty"`
+	AQLHost  bool `json:"aql_host,omitempty"`
 	// HostCopyKernelMaxBytes selects GPU dispatch for small user copies.
 	// Only gfx942 timing platforms with GPU access to host memory may enable it.
 	// Keep zero for emulation or magic copies. Bootstrap uploads always use the mover.

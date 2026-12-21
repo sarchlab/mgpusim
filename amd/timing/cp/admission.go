@@ -8,8 +8,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
 
-// A launch request stays at the head of the driver port while the Command
-// Processor admits it: it empties the TLBs (Spec.FlushTLBsOnKernelStart),
+// A launch stays at the head of the driver port or its AQL queue while
+// the Command Processor admits it: it empties the TLBs (Spec.FlushTLBsOnKernelStart),
 // translates the address of the kernel's code object (Spec.KernelObjectTLB),
 // and notes whether the request found it idle (Spec.IdleExitCycles). The
 // kernel-start sequence and the dispatch follow (cpMiddleware).

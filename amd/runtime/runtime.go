@@ -73,6 +73,9 @@ func NewRuntime(
 	if (spec.CPUPageTableBytes == 0) != (spec.GPUPageTableBytes == 0) {
 		panic("runtime: detailed translation requires CPU and GPU page table reservations")
 	}
+	if spec.AQLSlots < 0 || spec.AQLSlots > 1<<20 || spec.AQLSlots > 0 && spec.Log2PageSize < 6 {
+		panic("runtime: invalid AQL ring size or page smaller than a packet")
+	}
 	if spec.CacheLineBytes&(spec.CacheLineBytes-1) != 0 {
 		panic(fmt.Sprintf("runtime: the cache line size %d is not a power of two", spec.CacheLineBytes))
 	}

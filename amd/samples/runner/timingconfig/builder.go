@@ -56,6 +56,8 @@ type Builder struct {
 	allocator              gpuruntime.AllocatorType
 	waferMesh              waferscale.Mesh
 
+	aqlSlots, aqlPrefetch  int
+	aqlHost                bool
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
 	mi300xProfilerPass     bool
@@ -67,6 +69,7 @@ type Builder struct {
 // MakeBuilder creates a new Builder with default parameters.
 func MakeBuilder() Builder {
 	return Builder{
+		aqlSlots: 64, aqlPrefetch: 4,
 		numGPUs:                1,
 		numCUPerSA:             4,
 		numSAPerGPU:            16,
@@ -138,6 +141,17 @@ func (b Builder) WithGPUType(gpuType string) Builder {
 	return b
 }
 
+// WithAQLQueue configures CDNA dispatch queues. Each physical stream
+// has slots packets and can fetch up to prefetch packets ahead of dispatch.
+// Host rings use PCIe. Zero slots and prefetch select direct submission.
+func (b Builder) WithAQLQueue(slots, prefetch int, host bool) Builder {
+	if slots < 0 || prefetch < 0 || prefetch > slots || (slots > 0 && prefetch == 0) {
+		panic("timingconfig: invalid AQL ring or prefetch depth")
+	}
+	b.aqlSlots, b.aqlPrefetch, b.aqlHost = slots, prefetch, host
+	return b
+}
+
 // WithMI300XMemoryBytes sets the size of each MI300X or MI355X device address range.
 // The host uses an equal range for physical address routing. Zero keeps the preset.
 func (b Builder) WithMI300XMemoryBytes(size uint64) Builder {
@@ -199,6 +213,7 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	if b.cdnaFactory() != nil {
 		// The CDNA instruction cache indexes lines by page number.
 		runtimeSpec.CodeAtImageOffset = true
+		runtimeSpec.AQLSlots, runtimeSpec.AQLHost = b.aqlSlots, b.aqlHost
 		if !b.useMagicMemoryCopy {
 			runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
 		}
@@ -399,6 +414,7 @@ func (b *Builder) createGPUBuilder(
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithProfilerPass(b.mi300xProfilerPass).
+			WithAQLFetch(b.aqlPrefetch, b.aqlHost).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)

@@ -8,6 +8,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
@@ -44,9 +45,12 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 		rt.DeviceIDByPAddr(tc.dramSize) != 1 {
 		t.Fatal("runtime CU count or device address range differs from preset")
 	}
+	schedulers := make(map[int]bool)
 	cores, channels, malls := 0, 0, 0
 	for _, c := range p.sim.Components() {
 		switch m := c.(type) {
+		case *hws.Comp:
+			checkScheduler(t, m, tc, schedulers)
 		case *cu.Comp:
 			cores++
 			if strings.Contains(string(m.Spec.InstMem), ".L1IROB.") != tc.cdna4 {
@@ -75,9 +79,22 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 			}
 		}
 	}
+	if len(schedulers) != 8 {
+		t.Fatalf("got %d XCD schedulers, want 8", len(schedulers))
+	}
 	if cores != tc.cores || channels != 128 || malls != 128 {
 		t.Fatalf("%d CUs, %d HBM channels and %d MALL slices", cores, channels, malls)
 	}
+}
+
+func checkScheduler(t *testing.T, m *hws.Comp, tc cdnaTopology, schedulers map[int]bool) {
+	t.Helper()
+	s := m.Spec
+	if schedulers[s.Die] || s.NumDies != 8 || s.NumACEs != 4 || s.QueuesPerACE != 8 ||
+		len(s.CUs) != tc.cores/8 || s.Freq != tc.freq {
+		t.Fatalf("unexpected HWS topology for %s", m.Name())
+	}
+	schedulers[s.Die] = true
 }
 
 func TestCDNAPlatformOverrides(t *testing.T) {

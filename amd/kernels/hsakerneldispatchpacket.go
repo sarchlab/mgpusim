@@ -1,5 +1,8 @@
 package kernels
 
+// DispatchPacketBytes is the size and alignment of a slot in an AQL ring.
+const DispatchPacketBytes = 64
+
 // An HsaKernelDispatchPacket is an AQL packet for launching a kernel on a
 // GPU. Reserved fields retain their zero values: the runtime never writes
 // them, and JSON checkpoints omit them. Their positions preserve the AQL
@@ -10,7 +13,7 @@ type HsaKernelDispatchPacket struct {
 	WorkgroupSizeX     uint16
 	WorkgroupSizeY     uint16
 	WorkgroupSizeZ     uint16
-	reserverd0         uint16
+	_                  uint16
 	GridSizeX          uint32
 	GridSizeY          uint32
 	GridSizeZ          uint32
@@ -18,7 +21,7 @@ type HsaKernelDispatchPacket struct {
 	GroupSegmentSize   uint32
 	KernelObject       uint64
 	KernargAddress     uint64
-	reserved2          uint64
+	_                  uint64
 	CompletionSignal   uint64
 }
 

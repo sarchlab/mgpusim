@@ -18,8 +18,12 @@ type FlushReq struct {
 // Executable bytes live at Packet.KernelObject in the PID address space; only
 // launch metadata crosses the driver boundary.
 type LaunchKernelReq struct {
-	InternalCopy bool // Driver dispatch, excluded from application kernel timing.
-	PID          vm.PID
+	// A nonzero Doorbell announces a visible AQL slot. Packet is left
+	// empty until the command processor fetches the slot at PacketPA.
+	Doorbell, PacketPA uint64
+	QueueID            uint64 // Stable runtime stream identity for XCD queue placement.
+	InternalCopy       bool   // Driver dispatch, excluded from application kernel timing.
+	PID                vm.PID
 
 	Packet        kernels.HsaKernelDispatchPacket
 	Preload       kernels.KernargPreload

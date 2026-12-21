@@ -67,6 +67,9 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 		}
 		cpBuilder = cpBuilder.WithXCDDirectory(d)
 	}
+	if spec.AQLPrefetch > 0 {
+		names = append(names, "ToQueue[0]")
+	}
 	c := cpBuilder.Build("CP")
 	for _, name := range names {
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).WithSpec(twowaybuffered.Spec{IncomingCapacity: 64,

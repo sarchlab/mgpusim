@@ -38,6 +38,7 @@ type Dispatcher interface {
 // All mutable dispatch data belongs to its parent component State.
 type DispatcherImpl struct {
 	release  func(messaging.Msg, uint64) bool
+	hws      []messaging.RemotePort
 	xcdPorts []messaging.Port
 	xcdBusy  func() []int
 	sampler  *sampling.SampledEngine
@@ -121,6 +122,11 @@ func (d *DispatcherImpl) StartDispatching(req messaging.Msg) {
 	d.state().Dispatching = req
 	d.state().IsDispatching = true
 
+	if len(d.hws) > 0 {
+		d.state().XCDRequests = make([]uint64, len(d.hws))
+		d.state().WavesFrom = 0
+		d.state().WavesDone = 0
+	}
 	d.state().NumDispatchedWGs = 0
 	d.state().NumCompletedWGs = 0
 	for i := range d.state().DieCyclesLeft {
@@ -205,6 +211,8 @@ func (d *DispatcherImpl) Tick() (madeProgress bool) {
 	if d.state().IsDispatching {
 		if d.kernelCompleted() {
 			madeProgress = d.advanceCompletion() || madeProgress
+		} else if len(d.hws) > 0 {
+			madeProgress = d.submitPartitions() || madeProgress
 		} else if d.dieAware != nil {
 			madeProgress = d.tickPerDie() || madeProgress
 		} else {
@@ -224,11 +232,13 @@ func (d *DispatcherImpl) Tick() (madeProgress bool) {
 	return madeProgress
 }
 
-func (d *DispatcherImpl) collectSamplingData(
+// CollectSamplingData matches only the retiring work-group's waves in a batched response.
+func CollectSamplingData(
+	sampler *sampling.SampledEngine,
 	locations []protocol.WfDispatchLocation,
 	times []protocol.WavefrontTiming,
 ) {
-	if d.sampler == nil || d.sampler.IfDisable() {
+	if sampler == nil || sampler.IfDisable() {
 		return
 	}
 	for _, l := range locations {
@@ -239,7 +249,7 @@ func (d *DispatcherImpl) collectSamplingData(
 				break
 			}
 		}
-		d.sampler.Collect(issue, finish)
+		sampler.Collect(issue, finish)
 	}
 }
 
@@ -264,6 +274,12 @@ func (d *DispatcherImpl) processCompletionPort(port messaging.Port) bool {
 		}
 
 		switch msg.Payload.(type) {
+		case protocol.XCDDone:
+			if !d.finishPartition(msg) {
+				return madeProgress
+			}
+			port.RetrieveIncoming()
+			madeProgress = true
 		case protocol.WGCompletionMsg:
 
 			count := 0
@@ -272,7 +288,7 @@ func (d *DispatcherImpl) processCompletionPort(port messaging.Port) bool {
 				if ok {
 					count++
 					///sampling
-					d.collectSamplingData(location.Locations, msg.Payload.(protocol.WGCompletionMsg).Timings)
+					CollectSamplingData(d.sampler, location.Locations, msg.Payload.(protocol.WGCompletionMsg).Timings)
 				}
 			}
 

@@ -30,6 +30,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
@@ -69,6 +70,8 @@ const (
 // Device holds the hardware parameters supplied by each CDNA preset.
 // Cache sizes and DRAMSize are in bytes. L2CacheSize is per XCD.
 type Device struct {
+	NumACEs             int
+	QueuesPerACE        int
 	ISA                 arch.Type
 	Freq                timing.Freq
 	NumCUPerShaderArray int
@@ -88,6 +91,8 @@ type Device struct {
 
 // Builder assembles one CDNA GPU for timing simulation.
 type Builder struct {
+	aqlPrefetch       int
+	aqlHost           bool
 	device            Device
 	atomicPacketWidth int
 	coherentScalar    *scalaratomic.Comp
@@ -118,6 +123,7 @@ type Builder struct {
 
 	gpu                *gpubuilder.GPU
 	cp                 *cp.Comp
+	schedulers         []*hws.Comp
 	rdmaEngine         *rdma.Comp
 	hostMover          *datamover.Comp
 	dataMover          *datamover.Comp
@@ -297,6 +303,13 @@ func (b Builder) WithNumShaderArray(numShaderArray int) Builder {
 // WithL2CacheSize sets the total capacity of each XCD's private L2.
 func (b Builder) WithL2CacheSize(size uint64) Builder {
 	b.device.L2CacheSize = size
+	return b
+}
+
+// WithAQLFetch sets the read-ahead window per queue and selects PCIe
+// or the local HBM connection for packet reads.
+func (b Builder) WithAQLFetch(prefetch int, host bool) Builder {
+	b.aqlPrefetch, b.aqlHost = prefetch, host
 	return b
 }
 
@@ -498,6 +511,9 @@ func (b *Builder) populateGPU() {
 		CacheLineBytes: uint64(1) << max(b.log2CacheLineSize, b.log2DataCacheLineSize),
 	}
 
+	if b.aqlPrefetch > 0 && b.aqlHost {
+		b.gpu.QueuePort = b.cp.Ports.ToQueue[0]
+	}
 	if b.dataMover != nil {
 		b.gpu.DataMoverPort = b.dataMover.Ports.Outside
 	}
@@ -543,7 +559,11 @@ func (b *Builder) connectCPWithCUs() {
 	for xcd, port := range b.cp.Ports.XCDDispatch {
 		link := directconnection.NewConnection(fmt.Sprintf("%s.XCD[%d].Dispatch", b.name, xcd),
 			b.simulation, b.device.Freq)
-		link.BindPort(port)
+		scheduler := b.schedulers[xcd]
+		control := directconnection.NewConnection(fmt.Sprintf("%s.XCD[%d].Launch", b.name, xcd), b.simulation, b.device.Freq)
+		control.BindPort(port)
+		control.BindPort(scheduler.Ports.ToCP)
+		link.BindPort(scheduler.Ports.ToCUs)
 		for _, sa := range b.sas[xcd*arraysPerXCD : (xcd+1)*arraysPerXCD] {
 			for _, cuComp := range sa.CUs {
 				link.BindPort(cuComp.Ports.Top)
@@ -667,6 +687,9 @@ func (b *Builder) connectMALLAndDRAM() {
 	// direct connection lets the host mover address channels on every die.
 	conn := directconnection.NewConnection(b.name+".MALLToHBM", b.simulation, b.device.Freq)
 	conn.BindPort(b.hostMover.Ports.Inside)
+	if b.aqlPrefetch > 0 && !b.aqlHost {
+		conn.BindPort(b.cp.Ports.ToQueue[0])
+	}
 	for channel, mall := range b.malls {
 		conn.BindPort(mall.Ports.Bottom)
 		conn.BindPort(b.drams[channel].Ports.Top)
@@ -1319,6 +1342,16 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	}
 }
 
+func (b *Builder) setQueueMemory(spec *cp.Spec) {
+	if b.aqlPrefetch > 0 {
+		spec.AQLPrefetch = b.aqlPrefetch
+		spec.QueueMemory = b.hostMover.Spec.Inside
+		if b.aqlHost {
+			spec.QueueMemory = b.hostMover.Spec.Outside
+		}
+	}
+}
+
 func (b *Builder) buildCP() {
 	spec := cp.DefaultSpec()
 	if b.coherentScalar.Spec.Wave.Width != 0 {
@@ -1348,6 +1381,7 @@ func (b *Builder) buildCP() {
 	spec.Driver = b.driverPort
 	spec.MALLCaches = b.mallControlPorts()
 	spec.HostMover = b.hostMover.Ports.Top.AsRemote()
+	b.setQueueMemory(&spec)
 	spec.RDMA = b.rdmaEngine.Ports.Ctrl.AsRemote()
 	b.setComputePeers(&spec)
 	ats, tlbs := gpubuilder.MigrationPeers(b.sas, b.l2TLBs)
@@ -1360,6 +1394,7 @@ func (b *Builder) buildCP() {
 		spec.DataMover = b.dataMover.Ports.Top.AsRemote()
 	}
 
+	b.buildSchedulers(&spec)
 	b.cp = cp.MakeBuilder().WithSampler(b.sampler).WithXCDDirectory(b.writeDirectory).
 		WithSimulation(b.simulation).
 		WithSpec(spec).
@@ -1367,6 +1402,9 @@ func (b *Builder) buildCP() {
 		Build(b.name + ".CommandProcessor")
 
 	b.buildPort(b.cp, "ToDriver", cpPortBufSize)
+	if b.aqlPrefetch > 0 {
+		b.buildPort(b.cp, "ToQueue[0]", cpPortBufSize)
+	}
 	b.buildPort(b.cp, "ToHostMover", cpPortBufSize)
 	b.buildPort(b.cp, "ToCUs", cpPortBufSize)
 	for die := range spec.NumDies {
@@ -1436,6 +1474,27 @@ func (b *Builder) mallControlPorts() []messaging.RemotePort {
 		ports = append(ports, mall.Ports.Control.AsRemote())
 	}
 	return ports
+}
+
+func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
+	n := len(cpSpec.CUs) / NumXCD
+	for die := range NumXCD {
+		spec := hws.DefaultSpec()
+		spec.Die, spec.NumDies = die, NumXCD
+		spec.NumACEs, spec.QueuesPerACE = b.device.NumACEs, b.device.QueuesPerACE
+		spec.Freq = b.device.Freq
+		spec.CUs = cpSpec.CUs[die*n : (die+1)*n]
+		spec.CursorStride = cpSpec.PerDieCursorStride
+		spec.MinWGCycles = cpSpec.MinWorkGroupDispatchCycles
+		spec.WaveCycles = cpSpec.WavefrontDispatchCycles
+		spec.WavesPerPeriod = cpSpec.WavefrontsPerDispatchPeriod
+		scheduler := modeling.MakeBuilder[*hws.Comp](spec).WithSimulation(b.simulation).
+			WithResources(hws.Resources{Sampler: b.sampler}).Build(fmt.Sprintf("%s.XCD[%d].HWS", b.name, die))
+		port := b.buildPort(scheduler, "ToCP", cpPortBufSize)
+		b.buildPort(scheduler, "ToCUs", cpPortBufSize)
+		cpSpec.HWS = append(cpSpec.HWS, port.AsRemote())
+		b.schedulers = append(b.schedulers, scheduler)
+	}
 }
 
 func (b *Builder) setComputePeers(spec *cp.Spec) {
