@@ -8,6 +8,7 @@ import pool_db
 import pool_plan
 from pool_worker import worker
 import report_db
+import slaim_worker
 import workflow
 
 
@@ -17,17 +18,22 @@ def slots(active, rounds, current):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("plan", "worker", "gate", "finalize", "lab-worker"))
+    parser.add_argument("command", choices=("plan", "worker", "gate", "finalize", "lab-worker", "slaim-worker"))
     parser.add_argument("--device", choices=("mi300x", "mi355x"))
     lab_worker.arguments(parser)
+    slaim_worker.arguments(parser)
     parser.add_argument("--rounds", type=int, choices=range(1, 9), default=8)
     parser.add_argument("--round", type=int, default=0)
     parser.add_argument("--slot", type=int)
     parser.add_argument("--started", type=int)
     args = parser.parse_args()
+    if args.poll_seconds is None:
+        args.poll_seconds = 30 if args.command == "slaim-worker" else 2
     env = os.environ
     if args.command != "plan" and args.device is not None:
         parser.error("--device is only used when planning a pool")
+    if args.command == "slaim-worker":
+        return slaim_worker.main(args)
     if args.command == "lab-worker":
         return lab_worker.main(args)
     if args.command == "plan":
