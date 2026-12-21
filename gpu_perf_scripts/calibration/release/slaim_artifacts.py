@@ -1,0 +1,76 @@
+"""Pin the simulated code to the pool revision while upgrading the controller."""
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+import workflow
+
+RELEASE = Path(__file__).resolve().parent
+ROOT = RELEASE.parents[2]
+
+
+def checkout(args):
+    root = args.simulation_root.resolve() if args.simulation_root else ROOT
+    if args.prebuilt_runtime and not args.architecture:
+        raise ValueError("--prebuilt-runtime requires --architecture")
+    if root != ROOT:
+        if not args.prebuilt_runtime:
+            raise ValueError("--simulation-root requires prebuilt delivery")
+        if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+            raise ValueError("Use a clean dispatcher checkout")
+        references = ([RELEASE.parent / "mi355x/reference.json.gz"]
+                      if args.run_key.startswith("mgpusim-mi355x-") else workflow.REFERENCES)
+        for ref in references:
+            if ref.read_bytes() != (root / ref.relative_to(ROOT)).read_bytes():
+                raise ValueError(f"Reference mismatch for {ref.name}")
+    return root
+
+
+def source(revision, args):
+    if args.prebuilt_runtime:
+        # No hardware readings or simulator sources in the prebuilt delivery.
+        files = subprocess.check_output([
+            "git", "ls-files", "gpu_perf_scripts/calibration/release/*.py",
+            "gpu_perf_scripts/calibration/release/pool_fixture.sh",
+            "amd/benchmarks/hipblaslt/extract.py", "amd/benchmarks/hipblaslt/solutions.json.gz",
+            "amd/benchmarks/aiter/*/kernels.json",
+        ], cwd=ROOT, text=True).splitlines()
+        return subprocess.check_output(["git", "archive", "--format=tar.gz", "HEAD",
+                                        *(f for f in files if "/test" not in f)], cwd=ROOT)
+    return subprocess.check_output([
+        "git", "archive", "--format=tar.gz", revision, "go.mod", "go.sum", "internal",
+        "amd/*.*", "gpu_perf_scripts/calibration",
+    ], cwd=ROOT)
+
+
+def build(args, revision, sample):
+    if not re.fullmatch("[A-Za-z0-9_]+", sample):
+        raise ValueError("Invalid sample name")
+    root = args.simulation_root or ROOT
+    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip() != revision
+            or subprocess.check_output(["git", "status", "--porcelain"], cwd=root)):
+        raise ValueError("Simulator checkout changed")
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "USER") if k in os.environ}
+    env.update(GOWORK="off", CGO_ENABLED="0", GOOS="linux", GOMAXPROCS="3",
+               GOARCH={"arm64": "arm64", "x86_64": "amd64"}[args.architecture])
+    with TemporaryDirectory() as tmp:
+        binary = Path(tmp)/"sample"
+        subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,
+                        "./amd/samples/" + sample], env=env, cwd=root, check=True, timeout=600)
+        return gzip.compress(binary.read_bytes(), compresslevel=2, mtime=0)
+
+
+def send(api, path, name, data):
+    api.request(f"{path}/inputs/{name}", data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def tier5():
+    with gzip.open(RELEASE / "mi300x-tier5.json.gz") as source:
+        meta = json.load(source)
+    return json.dumps({k: meta[k] for k in ("weights_revision", "archive_sha256")})

@@ -14,7 +14,8 @@ MAX_ATTEMPTS = 3
 GUARD = 5 * 60
 FULL = 340 * 60
 MIN_START = 60
-Task = namedtuple("Task", "series position index token cause seconds_left full_budget")
+Task = namedtuple("Task", "series position index token cause seconds_left full_budget estimate",
+                  defaults=[None])
 LEASE = "interval '15 minutes'"
 
 
@@ -72,7 +73,7 @@ def claim(key, remaining, *, oldest=False, exclude=(), lab=False):
     return claimed[0] if claimed else None
 
 
-def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_limit=None):
+def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_limit=None, pack=None):
     """Take a bounded batch under one snapshot and keep tokens local to the caller."""
     if count <= 0:
         return []
@@ -82,7 +83,7 @@ def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_l
     def take(db):
         expire(db, key)
         saved = db.execute("""
-            SELECT series,position,case_index,token,cause FROM mi300x.task
+            SELECT series,position,case_index,token,cause,estimate FROM mi300x.task
             WHERE run_key=%s AND token=ANY(%s::uuid[]) AND lease>now()
         """, (key, tokens)).fetchall()
         left = db.execute("""
@@ -93,31 +94,61 @@ def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_l
             return []
         available = remaining if lab else min(remaining, float(left[0])-GUARD)
         full = lab or available >= FULL
-        if not saved:
-            order = "ready_at" if oldest else "breadth, needs_full DESC, estimate, ready_at"
-            if lab:
-                order = "lab_only DESC, " + order
-            saved = db.execute(f"""
-                WITH next AS (
-                    SELECT series,position FROM mi300x.task
-                    WHERE run_key=%s AND ready_at IS NOT NULL AND lease IS NULL
-                      AND outcome IS NULL AND attempts<%s
-                      AND (%s OR NOT lab_only)
-                      AND (cause IS NOT NULL OR sample <> ALL(%s::text[]))
-                      AND (%s OR cause IS NOT NULL OR
-                           (NOT needs_full AND (estimate IS NULL OR estimate<%s)))
-                    ORDER BY {order} LIMIT %s FOR UPDATE SKIP LOCKED
-                ), numbered AS (
-                    SELECT *, row_number() OVER () AS n FROM next
-                )
-                UPDATE mi300x.task t SET token=(%s::uuid[])[q.n],lease=clock_timestamp()+{LEASE},
-                                        attempts=attempts+1
-                FROM numbered q WHERE t.run_key=%s AND t.series=q.series AND t.position=q.position
-                RETURNING t.series,t.position,t.case_index,t.token,t.cause
-            """, (key, MAX_ATTEMPTS, lab, list(exclude), full, available, count, tokens, key)).fetchall()
-        return [Task(*row, remaining if lab else float(left[0]), full) for row in saved]
+        if saved:
+            by_token = {row[3]: Task(*row[:-1], remaining if lab else float(left[0]), full, row[-1])
+                        for row in saved}
+            tasks = [by_token[token] for token in tokens if token in by_token]
+            return pack(tasks) if pack else tasks
+        order = "ready_at" if oldest else "breadth, needs_full DESC, estimate, ready_at"
+        if lab:
+            order = "lab_only DESC, " + order
+        query = f"""
+            SELECT series,position,case_index,cause,estimate FROM mi300x.task
+            WHERE run_key=%s AND ready_at IS NOT NULL AND lease IS NULL
+              AND outcome IS NULL AND attempts<%s
+              AND (%s OR NOT lab_only)
+              AND (cause IS NOT NULL OR sample <> ALL(%s::text[]))
+              AND (%s OR cause IS NOT NULL OR
+                   (NOT needs_full AND (estimate IS NULL OR estimate<%s)))
+            ORDER BY {order} LIMIT %s FOR UPDATE SKIP LOCKED
+        """
+        params = (key, MAX_ATTEMPTS, lab, list(exclude), full, available, count)
+        if pack:
+            # Look ahead while locked, but charge and lease only configurations
+            # that actually fit this dispatch. Never hoard the rest of a queue.
+            tasks = [Task(s, pos, idx, token, cause, remaining, full, estimate)
+                     for (s, pos, idx, cause, estimate), token in zip(db.execute(query, params), tokens)]
+            groups = pack(tasks)
+            selected = [task for group in groups for task in group]
+            if selected:
+                db.execute(f"""
+                    UPDATE mi300x.task t SET token=q.token,lease=clock_timestamp()+{LEASE},
+                                            attempts=attempts+1
+                    FROM unnest(%s::integer[],%s::integer[],%s::uuid[]) q(series,position,token)
+                    WHERE t.run_key=%s AND t.series=q.series AND t.position=q.position
+                """, ([t.series for t in selected], [t.position for t in selected],
+                      [t.token for t in selected], key))
+            return groups
+        # Keep the single-round-trip claim used by hosted and direct workers.
+        saved = db.execute(f"""
+            WITH next AS ({query}), numbered AS (
+                SELECT *, row_number() OVER () AS n FROM next
+            )
+            UPDATE mi300x.task t SET token=(%s::uuid[])[q.n],lease=clock_timestamp()+{LEASE},
+                                    attempts=attempts+1
+            FROM numbered q WHERE t.run_key=%s AND t.series=q.series AND t.position=q.position
+            RETURNING t.series,t.position,t.case_index,t.token,t.cause,t.estimate
+        """, (*params, tokens, key)).fetchall()
+        return [Task(*row[:-1], remaining if lab else float(left[0]), full, row[-1]) for row in saved]
 
     return report_db.transaction(take, deadline=time.monotonic()+min(remaining, retry_limit or remaining))
+
+
+def owned_batch(db, key, tokens):
+    return {row[0] for row in db.execute("""
+        SELECT token FROM mi300x.task WHERE run_key=%s
+          AND token=ANY(%s::uuid[]) AND lease>clock_timestamp()
+    """, (key, tokens))}
 
 
 def renew_batch(db, key, tokens):
@@ -187,6 +218,42 @@ def finish(db, key, task, points, outcome, seconds):
         WHERE run_key=%s AND series=%s AND position=%s
     """, (key, task.series, task.position+1))
     return True
+
+
+def finish_batch(db, key, records):
+    """Publish one bounded chunk. Keep the existing timeout/pruning path."""
+    if not db.execute("""
+        SELECT 1 FROM mi300x.pool WHERE run_key=%s AND NOT closed FOR SHARE
+    """, (key,)).fetchone():
+        return
+    normal = []
+    for record in records:
+        if record[2] == "timeout":
+            finish(db, key, *record)
+        else:
+            normal.append(record)
+    if not normal:
+        return
+    # Recheck after acquiring locks. Ignore previous commits and new owners.
+    live = {token for token, owned in db.execute("""
+        SELECT token, lease>clock_timestamp() FROM mi300x.task
+        WHERE run_key=%s AND token=ANY(%s::uuid[]) AND outcome IS NULL
+        ORDER BY series,position FOR UPDATE
+    """, (key, [t.token for t, *_ in normal])) if owned}
+    accepted = [r for r in normal if r[0].token in live]
+    if not accepted:
+        return
+    tasks, points, outcomes, seconds = zip(*accepted)
+    db.execute("SELECT cr.put_points(%s,%s)", (key, Json([p for group in points for p in group])))
+    db.execute("""
+        WITH done AS (
+            UPDATE mi300x.task t SET lease=NULL,outcome=r.outcome,seconds=r.seconds
+            FROM unnest(%s::uuid[],%s::text[],%s::real[]) r(token,outcome,seconds)
+            WHERE t.run_key=%s AND t.token=r.token RETURNING t.series,t.position
+        )
+        UPDATE mi300x.task t SET ready_at=now() FROM done
+        WHERE t.run_key=%s AND t.series=done.series AND t.position=done.position+1
+    """, ([t.token for t in tasks], list(outcomes), list(seconds), key, key))
 
 
 def summary(db, key, final=False):

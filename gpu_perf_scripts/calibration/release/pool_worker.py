@@ -97,19 +97,24 @@ def renew(stop, key, task, deadline):
         return
 
 
-def publish(key, task, series, definition, result, outcome, seconds, log, deadline):
-    """Pair with the checked-in hardware reference and commit under the original lease."""
+def paired_record(task, series, definition, result, outcome, seconds, log=None):
+    """Pair with the checked-in hardware reference before opening the write transaction."""
     case = series["cases"][task.index]
     fixed = [k for k in definition["params"] if k != definition["scaling_param"]]
     points = workflow.case_points(series, case, result, non_scaling=fixed)
-    workflow.report_case(task.series, case, result, points, log)
+    if log is not None:
+        workflow.report_case(task.series, case, result, points, log)
     if outcome == "skipped":
         for point in points:
             point["statuses"]["mgpusim"]["symbol"] = "↷"
     if outcome == "complete" and any("mgpusim" in p.get("statuses", {}) for p in points):
         outcome = "unsupported"
-    accepted = report_db.transaction(
-        lambda db: pool_db.finish(db, key, task, points, outcome, seconds), deadline=deadline)
+    return task, points, outcome, seconds
+
+
+def publish(key, task, series, definition, result, outcome, seconds, log, deadline):
+    record = paired_record(task, series, definition, result, outcome, seconds, log)
+    accepted = report_db.transaction(lambda db: pool_db.finish(db, key, *record), deadline=deadline)
     if not accepted:
         raise InterruptedError("Lease lost. Discarding stale result.")
 

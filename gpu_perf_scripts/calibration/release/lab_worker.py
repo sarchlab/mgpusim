@@ -29,13 +29,13 @@ def arguments(parser):
                        help="Explicitly disable cgroup protection on unsupported hosts")
 
 
-def validate_checkout(args, *, allow_closed=False):
+def validate_checkout(args, *, allow_closed=False, root=None):
     if not args.run_key:
         raise ValueError("Supply --run-key or RUN_KEY")
     if Path.cwd() != Path(__file__).resolve().parents[3]:
         raise ValueError("Start the worker at the MGPUSim repository root")
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    if subprocess.check_output(["git", "status", "--porcelain"]):
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=root):
         raise ValueError("Use a clean checkout of the calibration revision")
     revision = report_db.transaction(
         lambda db: pool_db.pool_revision(db, args.run_key, allow_closed=allow_closed))

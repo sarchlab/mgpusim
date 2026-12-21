@@ -1,13 +1,13 @@
 """Small client for the SLAIM open-job API. Only the dispatcher has a personal token."""
-import hashlib
 from http.client import HTTPException
 import json
 import os
-import subprocess
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+import slaim_artifacts
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -27,6 +27,7 @@ class Client:
         if not self.token:
             raise ValueError("Set SLAIM_TOKEN on the dispatcher")
         self.http = build_opener(NoRedirect())
+        self.http.addheaders = [("User-Agent", "MGPUSim-Calibration/5.8.0")]
 
     def request(self, path, data=None, *, retry=True):
         upload = isinstance(data, bytes)
@@ -53,22 +54,38 @@ class Client:
                     raise URLError(exc) from exc
                 time.sleep(delay)
 
+    def probe(self, path, header):
+        """Verify the node's job-scoped bearer, never our personal token."""
+        req = Request(self.base + path + "/inputs/probe", headers={"Authorization": header})
+        try:
+            with self.http.open(req, timeout=10) as response:
+                return response.read(2) == b"1"
+        except (OSError, HTTPException):
+            return False
+
     def start(self, key, revision, args):
-        # Include embedded kernels and fixtures, omit old extensionless sample executables.
-        archive = subprocess.check_output([
-            "git", "archive", "--format=tar.gz", revision, "go.mod", "go.sum", "internal",
-            "amd/*.*", "gpu_perf_scripts/calibration",
-        ])
-        digest = hashlib.sha256(archive).hexdigest()
-        job = self.request("jobs", {
-            "name": key, "open": True, "hold": True, "priority": args.priority,
-            "constraints": {"os": "linux", "labels": [args.label]},
+        archive = slaim_artifacts.source(revision, args)
+        constraints = {"os": "linux", "labels": [args.label] if args.label else []}
+        if args.architecture:
+            constraints["arch"] = args.architecture
+        spec = {
+            "name": key, "open": True, "hold": True,
+            "constraints": constraints,
             "resources": {"cores": args.cores, "memoryMb": args.memory_mb, "diskMb": args.disk_mb},
-        }, retry=False)
+        }
+        if args.priority:
+            # Older SLAIM heads supported priority. New heads reject that key.
+            spec["priority"] = args.priority
+        job = self.request("jobs", spec, retry=False)
         path = f"jobs/{job['id']}"
         print(f"SLAIM job {job['id']} for {key} at {revision}", flush=True)
         try:
-            self.request(path + "/inputs/source.tar.gz", archive)
+            digest = {"SOURCE_SHA": slaim_artifacts.send(self, path, "source.tar.gz", archive)}
+            if args.prebuilt_runtime:
+                digest["TOOL_SHA"] = slaim_artifacts.send(
+                    self, path, "runtime.tar", args.prebuilt_runtime.read_bytes())
+            if args.upload_url:
+                self.request(path + "/inputs/probe", b"1")
             self.request(path + "/start", {})
         except BaseException:
             self.request(path + "/cancel", {})
