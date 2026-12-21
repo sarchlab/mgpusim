@@ -74,8 +74,10 @@ func runAQLStreams(t *testing.T, p migrationPlatform, slots int, host bool) {
 	code := insts.LoadKernelCodeObjectFromBytes(image, "empty_kernel")
 	ctx := r.Init()
 	events := make(map[rt.CommandQueue]rt.Event)
+	scopes := make(map[rt.CommandQueue]kernels.FenceScope)
 	for _, scope := range []kernels.FenceScope{kernels.FenceScopeAgent, kernels.FenceScopeSystem} {
 		q := r.CreateCommandQueue(ctx)
+		scopes[q] = scope
 		// The second stream also exposes the slot through the dispatch
 		// SGPRs. Its next device upload must handle cache maintenance.
 		code.EnableSgprDispatchPtr = scope == kernels.FenceScopeSystem
@@ -100,11 +102,11 @@ func runAQLStreams(t *testing.T, p migrationPlatform, slots int, host bool) {
 		if err != nil || r.Unfinished()[q-1] != 0 {
 			t.Fatalf("queue %d unfinished: %v %v", q, r.Unfinished(), err)
 		}
-		checkAQLStream(t, log.launches[uint64(q)], at, slots)
+		checkAQLStream(t, log.launches[uint64(q)], at, slots, scopes[q])
 	}
 }
 
-func checkAQLStream(t *testing.T, launches []tasks.Task, at timing.VTimeInPicoSec, slots int) {
+func checkAQLStream(t *testing.T, launches []tasks.Task, at timing.VTimeInPicoSec, slots int, want kernels.FenceScope) {
 	t.Helper()
 	if len(launches) != 6 {
 		t.Fatalf("got %d kernel dispatches", len(launches))
@@ -119,7 +121,7 @@ func checkAQLStream(t *testing.T, launches []tasks.Task, at timing.VTimeInPicoSe
 			t.Fatalf("wrong launch %d packet %+v", i, req.Packet)
 		}
 		scope, ok := req.Packet.ReleaseFence()
-		if !ok || scope != kernels.FenceScope(req.QueueID) {
+		if !ok || scope != want {
 			t.Fatal("missing fence scope")
 		}
 		if slots == 0 {

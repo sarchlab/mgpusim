@@ -80,7 +80,8 @@ func (m *executionMW) blocked(q gpuruntime.CommandQueue) bool {
 	if launches+uploads == 0 {
 		return false
 	}
-	if launches >= r.AQLSlots() {
+	// Direct submission allows no overlap, even between private uploads.
+	if r.AQLSlots() == 0 || launches >= r.AQLSlots() {
 		return true
 	}
 	cmd, ok := r.PeekCommand(q)
@@ -242,6 +243,7 @@ func (m *executionMW) requestsDone(i int) {
 			return
 		}
 		e.WaitsForFlush = false
+		m.comp.Resources.Runtime.CompletePacketFlush(e.Queue, e.Command)
 		m.startPreparedCopy(e)
 		return
 	}

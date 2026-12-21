@@ -126,7 +126,8 @@ func (m *cpMiddleware) receivePacket(port messaging.Port) bool {
 		return false
 	}
 	c := m.comp
-	for _, q := range c.State.Queues {
+	for i := range c.State.Queues {
+		q := &c.State.Queues[i]
 		for j := range min(len(q.Pending), c.Spec.AQLPrefetch) {
 			e := &q.Pending[j]
 			if e.Read == 0 || e.Read != rsp.RspTo {

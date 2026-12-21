@@ -21,6 +21,10 @@ limits the number of concurrent launches.
 
 * Queue IDs stripe across ACEs, then slots. A busy slot stalls the head
   of the local launch link. There is no queue migration or preemption.
+* Each slot keeps the CU placement cursor for its next launch. Unlike
+  the CP's per-dispatcher cursor, this preserves placement across launches
+  of a stream even if the dispatcher changes. Streams that map to the same
+  slot share its cursor.
 * ACEs and their resident slots take turns. The HWS searches for a
   work-group that fits a local CU and reserves its resources before issue.
 * All ACEs on one XCD share the original per-XCD issue limit.
@@ -61,6 +65,15 @@ to compare with direct submission.
    use the dispatch pointer. A subsequent ordered launch can start before
    the reply reaches the CPU. Checkpoints preserve outstanding reads,
    prefetched bytes, ring indices and dispatch state.
+
+A kernel with the dispatch pointer enabled may cache its own packet and
+the neighboring slots in the same cache line. On a device ring the next
+upload to each affected slot waits for the stream to drain and requests
+cache maintenance. Each slot is cleared separately after all GPUs reply,
+since a shorter sector may still be cached elsewhere. All slots of a
+recycled device allocation start dirty. Host rings inherit `WriteHost`
+semantics. Host reads by a CU route through RDMA, bypassing the local L2
+and MALL, and launch invalidation covers L1 data caches.
 
 The runtime produces ordered kernel dispatches. General HSA signal objects
 and arbitrary user-written AQL packets are outside this interface. Unified

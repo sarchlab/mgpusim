@@ -117,7 +117,7 @@ func (m *scheduler) accept() bool {
 	if slot.Request != 0 {
 		return false
 	}
-	n := (launch.Grid.NumWG + c.Spec.NumDies - 1 - c.Spec.Die) / c.Spec.NumDies
+	n := dispatching.PartitionCount(launch.Grid.NumWG, c.Spec.NumDies, c.Spec.Die)
 	if n <= 0 {
 		panic("hws: empty partition")
 	}

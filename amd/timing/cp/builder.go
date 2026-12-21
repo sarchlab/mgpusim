@@ -91,7 +91,14 @@ func (b Builder) Build(name string) *Comp {
 
 func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
 	var dispatchers []dispatching.Dispatcher
-	cuResourcePool := resource.Bind(comp.Spec.CUs, func() *[]resource.CUState { return &comp.State.CUResources })
+	// With HWS the CP only counts CUs to partition the grid. The local
+	// schedulers own all reservations, including across concurrent launches.
+	cuResourcePool := resource.Bind(comp.Spec.CUs, func() *[]resource.CUState {
+		if len(comp.Spec.HWS) > 0 {
+			panic("cp: only the HWS may access local CU reservations")
+		}
+		return &comp.State.CUResources
+	})
 	alg := comp.Spec.Alg
 	if alg == "" {
 		alg = "round-robin"

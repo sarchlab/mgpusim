@@ -15,7 +15,7 @@ type CommandID uint64
 type Event uint64
 
 type buffer struct {
-	QueueRing bool
+	QueueRing CommandQueue
 	Address   Ptr
 	Size      uint64
 	Dirty     bool
@@ -38,6 +38,7 @@ type contextData struct {
 }
 type queueData struct {
 	Ring       Ptr
+	DirtySlots []bool
 	NextPacket uint64
 	Context    Context
 	GPU        int

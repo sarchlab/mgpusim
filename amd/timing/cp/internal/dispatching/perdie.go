@@ -42,7 +42,7 @@ func (a *perDieAlgorithm) StartNewKernel(info kernels.KernelLaunchInfo) {
 	}
 	for die := range state.Partitions {
 		state.Partitions[die] = PartitionState{
-			Count:   (state.NumWG + a.numDies - 1 - die) / a.numDies,
+			Count:   PartitionCount(state.NumWG, a.numDies, die),
 			FirstCU: die * state.CUsPerDie,
 			Grid:    gb.Snapshot(),
 		}
@@ -50,6 +50,12 @@ func (a *perDieAlgorithm) StartNewKernel(info kernels.KernelLaunchInfo) {
 			state.Partitions[die].NextCU = state.DieNextCU[die]
 		}
 	}
+}
+
+// PartitionCount returns the number of work-groups assigned to one XCD
+// when successive groups of the selected grid stripe across dies.
+func PartitionCount(groups, dies, die int) int {
+	return (groups + dies - 1 - die) / dies
 }
 
 // NumWG returns the total number of work-groups across all dies.
