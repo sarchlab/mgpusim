@@ -29,7 +29,7 @@ def arguments(parser):
                        help="Explicitly disable cgroup protection on unsupported hosts")
 
 
-def validate_checkout(args):
+def validate_checkout(args, *, allow_closed=False):
     if not args.run_key:
         raise ValueError("Supply --run-key or RUN_KEY")
     if Path.cwd() != Path(__file__).resolve().parents[3]:
@@ -38,8 +38,8 @@ def validate_checkout(args):
     if subprocess.check_output(["git", "status", "--porcelain"]):
         raise ValueError("Use a clean checkout of the calibration revision")
     row = report_db.transaction(lambda db: db.execute(
-        "SELECT revision FROM mi300x.pool WHERE run_key=%s AND NOT closed",
-        (args.run_key,)).fetchone())
+        "SELECT revision FROM mi300x.pool WHERE run_key=%s AND (%s OR NOT closed)",
+        (args.run_key, allow_closed)).fetchone())
     if row != (head,):
         raise ValueError("Expected an open calibration pool at the checked-out commit")
     return head

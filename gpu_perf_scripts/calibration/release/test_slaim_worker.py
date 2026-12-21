@@ -1,6 +1,7 @@
 """Offline SLAIM protocol checks and disposable-Postgres dispatcher tests."""
 from argparse import ArgumentParser
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -8,8 +9,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 import uuid
 
 import psycopg
@@ -18,6 +21,7 @@ import lab_worker
 import pool_db
 import report_db
 import slaim_api
+import slaim_task
 import slaim_worker as feeder
 from test_pool import ADMIN, INGEST, example
 
@@ -109,6 +113,30 @@ chmod +x "$3"
             with self.assertRaises(ValueError):
                 feeder.unpack(dict(payload, **bad), "run", task)
 
+    def test_malformed_result_is_not_a_simulation_outcome(self):
+        task = pool_db.Task(1, 0, 2, uuid.uuid4(), None, 86400, True)
+        for result in [dict(status="failed"), dict(status="complete"),
+                       dict(status="complete", launches=[[]]),
+                       dict(status="complete", launches=[["kernel", 1, 1, 1, 1, 1, 1, "bad"]])]:
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                feeder.unpack(dict(run="run", series=1, index=2, seconds=10, result=result),
+                              "run", task)
+
+    def test_interrupted_simulator_fails_the_remote_task(self):
+        case = dict(sample="test", args=["-c", "import os; os.kill(os.getpid(), 9)"], device="mi300x")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MGPUSIM_CASE=json.dumps(case)), \
+                patch("pool_worker.prepare", return_value=(Path(sys.executable), {})), \
+                patch("workflow.COMMON", []), self.assertRaises(subprocess.CalledProcessError) as error:
+            slaim_task.run(Path(tmp), "run", 1, 0, 30)
+        self.assertEqual(error.exception.returncode, -9)
+
+    def test_transport_errors_can_be_retried_by_the_controller(self):
+        with patch.dict(os.environ, SLAIM_TOKEN="local"):
+            api = slaim_api.Client("https://head.test")
+        for error in [TimeoutError(), IncompleteRead(b"")]:
+            with patch.object(api.http, "open", side_effect=error), self.assertRaises(URLError):
+                api.request("machines", retry=False)
+
     def test_sparse_poll_and_insecure_url(self):
         with self.assertRaises(ValueError):
             slaim_api.Client("http://remote.test")
@@ -129,17 +157,21 @@ class FakeAPI:
         self.rows = []
         self.ready = [machine()]
         self.end = None
+        self.accepting = True
 
     def start(self, *args):
         return "jobs/1", "digest"
 
-    def request(self, path, data=None):
+    def request(self, path, data=None, *, retry=True):
         if path == "machines":
             return self.ready
         if path == "jobs/1":
-            return dict(acceptsTasks=True, name=self.key)
+            return dict(acceptsTasks=self.accepting, cancelled=False, name=self.key)
         if path == "jobs/1/tasks":
             if data["batchId"] not in self.batches:
+                if not self.accepting:
+                    with HTTPError(path, 409, "closed", {}, None) as error:
+                        raise error
                 self.batches[data["batchId"]] = dict(firstIndex=len(self.rows), count=len(data["tasks"]))
                 for _ in data["tasks"]:
                     self.rows.append(dict(state="pending", id=len(self.rows)+1))
@@ -152,6 +184,8 @@ class FakeAPI:
             if path.endswith("/cancel"):
                 row["state"] = "cancelled"
                 return row
+            if isinstance(row["output"], Exception):
+                raise row["output"]
             return row["output"]
         raise AssertionError(path)
 
@@ -285,3 +319,67 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(self.api.end, "jobs/1/cancel")
         self.assertEqual(self.leases(), 0)
         self.assertFalse(pool_db.claim_batch(self.key, 86400, 2, lab=True))
+
+    def test_recover_closed_pool_only_with_journal_and_same_revision(self):
+        self.d.tick()
+        self.db.execute("UPDATE mi300x.pool SET closed=true WHERE run_key=%s", (self.key,))
+        self.args.poll_seconds = 30
+        with patch("pathlib.Path.cwd", return_value=Path(__file__).resolve().parents[3]), \
+                patch("subprocess.check_output", side_effect=["sha", b"", "other", b"", "sha", b""]), \
+                patch("workflow.pool_reference", return_value=dict(series=self.series)), \
+                patch("slaim_api.Client", return_value=self.api), patch("signal.signal"):
+            with self.assertRaises(ValueError):
+                lab_worker.validate_checkout(self.args)
+            with self.assertRaises(ValueError):
+                feeder.main(self.args)
+            self.assertEqual(self.leases(), 2)
+            feeder.main(self.args)
+        self.assertEqual(self.api.end, "jobs/1/cancel")
+        self.assertEqual(self.leases(), 0)
+
+    def test_close_drains_and_collects_other_results_while_worker_unreachable(self):
+        self.d.tick()
+        self.api.accepting = False
+        self.succeed(0)
+        self.succeed(1)
+        output = self.api.rows[0]["output"]
+        self.api.rows[0]["output"] = HTTPError("node", 502, "offline", {}, None)
+        self.addCleanup(self.api.rows[0]["output"].close)
+        self.assertTrue(self.d.tick())
+        self.assertEqual(list(self.d.active), [0])
+        self.assertEqual(self.leases(), 1)
+        self.api.rows[0]["output"] = output
+        self.assertFalse(self.d.tick())
+        self.d.cleanup()
+        self.assertEqual(self.api.end, "jobs/1/close")
+        self.assertEqual(len(self.api.rows), 2)
+        self.assertEqual(self.leases(), 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM mi300x.task WHERE run_key=%s "
+                                         "AND outcome='complete'", (self.key,)).fetchone()[0], 2)
+
+    def test_unreachable_output_has_a_deadline(self):
+        self.d.tick()
+        self.api.accepting = False
+        self.succeed(0)
+        self.api.rows[0]["output"] = URLError("offline")
+        self.d.unavailable[0] = time.monotonic() - 901
+        self.d.tick()
+        self.assertEqual(list(self.d.active), [1])
+        self.assertEqual(self.leases(), 1)
+        self.d.cleanup()
+
+    def test_close_before_append_refunds_only_refused_batch(self):
+        self.d.tick()
+        self.api.rows[0]["state"] = "running"
+        self.succeed(1)
+        original = self.d.submit
+        def close_then_submit():
+            self.api.accepting = False
+            original()
+        with patch.object(self.d, "submit", side_effect=close_then_submit):
+            self.assertTrue(self.d.tick())
+        self.assertEqual(list(self.d.active), [0])
+        self.assertEqual(self.leases(), 1)
+        self.assertEqual(self.db.execute("SELECT sum(attempts) FROM mi300x.task WHERE run_key=%s",
+                                         (self.key,)).fetchone()[0], 2)
+        self.d.cleanup()

@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -43,10 +43,14 @@ class Client:
                         raise ValueError("Oversized SLAIM response")
                     return json.loads(raw)
             except (OSError, HTTPException) as exc:
-                if isinstance(exc, HTTPError) and exc.code < 500 and exc.code != 429:
-                    raise
-                if not retry or not delay:
-                    raise
+                if isinstance(exc, HTTPError):
+                    exc.close()
+                    if not retry or not delay or (exc.code < 500 and exc.code != 429):
+                        raise
+                elif not retry or not delay:
+                    # Normalize read timeouts and broken connections without
+                    # making the dispatcher swallow database or file errors.
+                    raise URLError(exc) from exc
                 time.sleep(delay)
 
     def start(self, key, revision, args):

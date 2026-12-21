@@ -230,8 +230,10 @@ step. Do not run a second lab worker on a machine managed by SLAIM.
   under `~/.cache/mgpusim-slaim` and checks its digest before extracting it.
   Each task builds and runs one configuration in its own directory.
   Setup has a separate one-hour budget. Only a full simulation timeout
-  triggers pruning. SLAIM failures and missing outputs consume a crash
-  attempt. The controller fetches `result.json`, pairs dispatches with the
+  triggers pruning. SLAIM failures, interrupted simulators and missing or
+  malformed outputs consume a crash attempt. If the output node becomes
+  unreachable, the controller retries the download for up to 15 minutes
+  while collecting other results. It pairs dispatches from `result.json` with the
   hardware reference and writes the result under the original lease.
 - Waiting and running tasks keep their leases. After an interruption restart
   with the same arguments and `--state-dir` (default
@@ -240,8 +242,9 @@ step. Do not run a second lab worker on a machine managed by SLAIM.
   Expired owners cannot publish. After an unclean shutdown, restart promptly
   or cancel the stranded job in SLAIM to avoid wasting compute.
 - SIGINT or SIGTERM cancels outstanding work and returns unfinished claims
-  without charging a retry. Closing the database pool stops dispatch as well.
-  When the pool drains normally the controller closes the SLAIM job.
+  without charging a retry. Closing the database pool also cancels outstanding
+  tasks. Closing only the SLAIM job stops new submissions and lets existing
+  tasks finish. When the pool drains normally the controller closes the job.
 
 ### Benchmark names
 

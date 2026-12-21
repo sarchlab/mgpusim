@@ -18,7 +18,7 @@ def run(root, key, series_id, index, budget):
                                       case["sample"], case, time.monotonic() + 3600)
     start = time.monotonic()
     result = workflow.run_case(binary, case, root/"output", budget, env=env,
-                               recover_prefix=False, device=case["device"])
+                               recover_prefix=False, device=case["device"], raise_on_interrupt=True)
     return {"run": key, "series": series_id, "index": index,
             "seconds": time.monotonic()-start, "result": result}
 
