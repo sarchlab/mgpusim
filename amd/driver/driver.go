@@ -26,7 +26,7 @@ func (m *executionMW) Tick() bool {
 	r := c.Resources.Runtime
 	for i := range r.QueueCount() {
 		q := gpuruntime.CommandQueue(i + 1)
-		if m.active(q) {
+		if m.blocked(q) {
 			continue
 		}
 		m.markers(q)
@@ -54,14 +54,45 @@ func (m *executionMW) Tick() bool {
 	}
 	return progress
 }
-func (m *executionMW) active(q gpuruntime.CommandQueue) bool {
-	for _, e := range m.comp.State.Executing {
-		if e.Queue == q {
+
+// A queue may prepare private, clean runtime uploads while earlier work
+// runs. Dispatch still waits for the writes to complete. Copies visible to
+// the caller, dirty allocations, and events always drain the stream first.
+// Hold the credit through kernel completion, even after the CP has fetched
+// the packet, since a kernel may read the slot via its dispatch pointer.
+func (m *executionMW) blocked(q gpuruntime.CommandQueue) bool {
+	r := m.comp.Resources.Runtime
+	launches, uploads := 0, 0
+	for i := range m.comp.State.Executing {
+		e := &m.comp.State.Executing[i]
+		if e.Queue != q {
+			continue
+		}
+		switch {
+		case e.Command.AQLIndex != 0:
+			launches++
+		case e.Command.Internal && !e.WaitsForMigration && !e.WaitsForFlush:
+			uploads++
+		default:
 			return true
 		}
 	}
-	return false
+	if launches+uploads == 0 {
+		return false
+	}
+	if launches >= r.AQLSlots() {
+		return true
+	}
+	cmd, ok := r.PeekCommand(q)
+	if !ok {
+		return true
+	}
+	if cmd.Internal && cmd.Kind == gpuruntime.CopyH2D {
+		return r.NeedsFlush(r.QueueContext(q), cmd.Dst, uint64(cmd.ByteSize))
+	}
+	return cmd.AQLIndex == 0 || uploads != 0
 }
+
 func (m *executionMW) markers(q gpuruntime.CommandQueue) {
 	r := m.comp.Resources.Runtime
 	r.CompleteEvents(q, m.comp.CurrentTime())
@@ -105,6 +136,9 @@ func (m *executionMW) request(e *Execution, gpu int, payload any) {
 
 // requestTrafficBytes is the size of a host copy descriptor on the network.
 func requestTrafficBytes(payload any) int {
+	if req, ok := payload.(protocol.LaunchKernelReq); ok && req.Doorbell != 0 {
+		return 8
+	}
 	if _, ok := payload.(protocol.HostCopyReq); ok {
 		return protocol.HostCopyReqBytes
 	}
@@ -136,6 +170,16 @@ func (m *executionMW) launch(e *Execution) {
 			Preload:       cmd.Packets[i].Preload,
 			PacketAddress: uint64(cmd.PacketAddresses[i]),
 			CodeRanges:    m.codeRanges(pid, cmd.Packets[i].Packet.KernelObject, uint64(len(cmd.Code.Data))),
+		}
+		if cmd.AQLIndex != 0 {
+			r.PublishPacket(e.Queue, *cmd)
+			page, ok := c.Resources.PageTable.Find(pid, req.PacketAddress)
+			if !ok {
+				panic("driver: missing AQL ring mapping")
+			}
+			req.PacketPA = page.PAddr + (req.PacketAddress - page.VAddr)
+			req.Doorbell = cmd.AQLIndex
+			req.Packet = kernels.HsaKernelDispatchPacket{}
 		}
 		if len(cmd.GPUs) > 1 {
 			end := min(totalWG, first+((totalWG-1)/uint64(totalCU)+1)*uint64(r.DeviceCUCount(gpu)))
@@ -217,7 +261,9 @@ func (m *executionMW) finish(i int) {
 	delete(c.State.CommandTasks, uint64(e.Command.ID))
 	c.Resources.Runtime.CompleteCommand(e.Queue, e.Command, c.CurrentTime())
 	c.State.Executing = append(c.State.Executing[:i], c.State.Executing[i+1:]...)
-	m.markers(e.Queue)
+	if !m.blocked(e.Queue) {
+		m.markers(e.Queue)
+	}
 }
 
 func (m *executionMW) Handle(timing.Event) bool { return m.Tick() }

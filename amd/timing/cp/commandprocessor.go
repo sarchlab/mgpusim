@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -14,6 +15,8 @@ import (
 
 // Spec contains the immutable configuration of the Command Processor.
 type Spec struct {
+	AQLPrefetch int               `json:"aql_prefetch"`
+	QueueMemory mem.AddressMapper `json:"queue_memory"`
 	// AtomicControl releases device-wide atomic updates at the L2 fence.
 	AtomicControl messaging.RemotePort `json:"atomic_control"`
 	// WritebackL2OnKernelCompletion models the device-scoped release of a
@@ -184,6 +187,8 @@ const (
 
 // State contains the mutable runtime data of the Command Processor.
 type State struct {
+	Queues               []aqlQueue
+	NextQueue, NextFetch int
 	// XCDIssueCycles is the time until each local work-group dispatcher can
 	// issue again. Concurrent kernels share the same physical issue links.
 	XCDIssueCycles []int
@@ -300,9 +305,10 @@ type Resources struct {
 	Sampler      *sampling.SampledEngine
 }
 type Ports struct {
-	ToDriver    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
-	ToHostMover messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
-	ToCUs       messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToQueue     []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	ToDriver    messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToHostMover messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
+	ToCUs       messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	// XCDDispatch is populated for systems with independent XCD dispatch links.
 	XCDDispatch []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	ToCaches    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
@@ -351,6 +357,14 @@ type CUConfig = resource.CUConfig
 func DescribeCU(c CUInterfaceForCP) CUConfig { return resource.DescribeCU(c) }
 
 func (s *State) Initialize(c *Comp) {
+	if c.Spec.AQLPrefetch < 0 || c.Spec.AQLPrefetch > 0 && len(c.Ports.ToQueue) != 1 {
+		panic("cp: invalid AQL queue configuration")
+	}
+	if c.Spec.AQLPrefetch > 0 {
+		if err := c.Spec.QueueMemory.Validate(); err != nil {
+			panic(err)
+		}
+	}
 	if c.Spec.WritebackL2OnKernelCompletion {
 		directory := c.Resources.XCDDirectory
 		if directory == nil {

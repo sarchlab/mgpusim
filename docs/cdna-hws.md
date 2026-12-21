@@ -27,6 +27,50 @@ limits the number of concurrent launches.
   The minimum interval in cycles is the larger of `MinWGCycles` and
   `ceil(waves × WaveCycles / WavesPerPeriod)`. Other XCDs issue independently.
 
-These slots track admitted launches. The driver still submits launch
-metadata to the CP. The model does not yet fetch AQL packets from a
-memory-backed ring. CP progress counters update at partition boundaries.
+CP progress counters update at partition boundaries. The HWS slots track
+admitted launches independently of the command processor's packet window.
+
+## Dispatch queues
+
+A physical CDNA command queue uses a ring of 64 dispatch packets in GPU
+memory by default. The CP can read up to four packets ahead per queue.
+These are configurable simulator parameters. For a 32-slot ring in host
+memory with two outstanding packet reads per queue, use
+`timingconfig.MakeBuilder().WithAQLQueue(32, 2, true)`. Set the last
+argument to `false` for device memory. Use `WithAQLQueue(0, 0, false)`
+to compare with direct submission.
+
+1. The runtime snapshots each dispatch and stages its code and kernel
+   arguments on the target GPU. The driver can issue private uploads
+   while an earlier kernel runs. Dirty destinations still require cache
+   maintenance. User copies and event markers drain prior work in order.
+2. Each ring slot holds one 64-byte AQL dispatch packet. For a GPU ring
+   the host copy engine writes the packet to HBM. For a host ring the
+   runtime writes CPU memory without charging CPU store time. The driver
+   sends an eight-byte doorbell only after the packet and its inputs are
+   visible. The queue ID, mapped slot address, executable metadata and
+   register preload information accompany the notification as simulator
+   metadata. The doorbell carries no grid or argument pointer.
+3. The CP reads packet bytes from HBM or over PCIe and decodes the launch.
+   Queues take turns fetching. Reads can finish out of order, but each
+   queue dispatches in order through its previous release fence. A pending
+   read on one queue allows another ready queue to proceed.
+4. The packet's completion signal is a queue-local sequence number. The
+   launch reply signals completion to the driver and frees the slot for
+   reuse. Keeping it live through completion also protects kernels that
+   use the dispatch pointer. A subsequent ordered launch can start before
+   the reply reaches the CPU. Checkpoints preserve outstanding reads,
+   prefetched bytes, ring indices and dispatch state.
+
+The runtime produces ordered kernel dispatches. General HSA signal objects
+and arbitrary user-written AQL packets are outside this interface. Unified
+GPU launches, driver copy kernels, non-CDNA devices and functional emulation
+retain direct submission.
+
+## Interpreting times
+
+CP dispatch tracking starts at actual admission, after the packet read.
+For a series, compare the span from first dispatch to last completion as
+well as individual kernel durations. A prefetched launch can arrive before
+the idle threshold in `cp/admission.go`. It can then avoid the existing
+idle exit delay, so short kernels can change duration as well as spacing.

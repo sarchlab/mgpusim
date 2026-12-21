@@ -31,6 +31,7 @@ func (m *cpMiddleware) Tick() bool {
 
 	madeProgress = m.tickDispatchers() || madeProgress
 	madeProgress = m.processReqFromDriver() || madeProgress
+	madeProgress = m.stepQueues() || madeProgress
 	madeProgress = m.processRspFromHostMover() || madeProgress
 
 	return madeProgress
@@ -86,13 +87,20 @@ func (m *cpMiddleware) processReqFromDriver() bool {
 
 	switch msg.Payload.(type) {
 	case protocol.LaunchKernelReq:
-		req := msg
-
-		return m.processLaunchKernelReq(req)
+		if msg.Payload.(protocol.LaunchKernelReq).Doorbell != 0 {
+			return m.doorbell(msg)
+		}
+		if id := m.comp.State.Admission.ReqID; id != 0 && id != msg.ID {
+			return false
+		}
+		return m.processLaunchKernelReq(msg)
 	case protocol.FlushReq:
-		req := msg
-
-		return m.processFlushReq(req)
+		// A queued admission, like a launch held at this port, retains
+		// the cache-control sequence through dispatcher hand-off.
+		if m.comp.State.Admission.ReqID != 0 {
+			return false
+		}
+		return m.processFlushReq(msg)
 	case protocol.HostCopyReq:
 		req := msg
 
@@ -218,6 +226,10 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	state.LastDispatchWasCopy = req.Payload.(protocol.LaunchKernelReq).InternalCopy
 	state.Admission = admissionState{}
 	d.StartDispatching(req)
+
+	if req.Payload.(protocol.LaunchKernelReq).Doorbell != 0 {
+		return true
+	}
 
 	// A dispatcher was free, so the kernel launch is admitted now. If it had to
 	// wait in the incoming buffer for a free dispatcher, this marks the

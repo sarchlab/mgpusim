@@ -73,7 +73,7 @@ func (r *Runtime) markRangeDirty(pid vm.PID, addr, size uint64) {
 // written any published allocation in the address space of its context.
 func (r *Runtime) MarkBuffersDirty(ctx Context) {
 	r.sharedBuffers(r.context(ctx).PID, func(owner *contextData, b *buffer) {
-		if owner.PendingMetadata[b.Address] == 0 {
+		if !b.QueueRing && owner.PendingMetadata[b.Address] == 0 {
 			b.Dirty = true
 		}
 	})
