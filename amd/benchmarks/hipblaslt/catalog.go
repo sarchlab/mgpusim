@@ -16,7 +16,7 @@ import (
 // A solution describes a particular hipBLASLt algorithm, not a recording
 // of GPU memory. Each pointer slot in Args is empty until launch time.
 type solution struct {
-	depthU int // unroll depth of the selected Tensile kernel
+	tileM, tileN, depthU int
 	Parameters
 	WorkspaceBytes    uint64 `json:"workspace_bytes"`
 	SynchronizerBytes uint64 `json:"synchronizer_bytes"`
@@ -53,8 +53,10 @@ var catalog = sync.OnceValues(func() (map[Parameters]*solution, error) {
 		}
 		// The pinned TensileLite symbols encode MT{MacroTile0}x{MacroTile1}x{DepthU}.
 		_, tile, ok := strings.Cut(s.Kernel, "_MT")
-		var x, y int
-		if _, err := fmt.Sscanf(tile, "%dx%dx%d_", &x, &y, &s.depthU); !ok || err != nil || min(x, y, s.depthU) <= 0 {
+		// The column-major Tensile launch computes the transpose of our
+		// row-major output, so its first tile axis is our N axis.
+		if _, err := fmt.Sscanf(tile, "%dx%dx%d_", &s.tileN, &s.tileM, &s.depthU); !ok || err != nil ||
+			min(s.tileM, s.tileN, s.depthU) <= 0 {
 			return nil, fmt.Errorf("missing Tensile macro tile for %+v", s.Parameters)
 		}
 		lookup[s.Parameters] = s
