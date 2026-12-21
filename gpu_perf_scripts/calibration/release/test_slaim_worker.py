@@ -203,6 +203,21 @@ chmod +x "$3"
             changed.write_bytes(b"different")
             with self.assertRaisesRegex(ValueError, "Reference mismatch"):
                 slaim_artifacts.checkout(args)
+            changed.unlink()
+            for item in slaim_artifacts.workflow.REFERENCES:
+                (Path(tmp)/item.relative_to(slaim_artifacts.ROOT)).symlink_to(item)
+            for item in ("gpu_perf_scripts/calibration/release/prepare_gfx942.py",
+                         "amd/benchmarks/hipblaslt/extract.py",
+                         "amd/benchmarks/hipblaslt/solutions.json.gz"):
+                dest = Path(tmp)/item
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"different")
+                with self.assertRaisesRegex(ValueError, item):
+                    slaim_artifacts.checkout(args)
+                dest.unlink()
+                dest.symlink_to(slaim_artifacts.ROOT/item)
+            with self.assertRaisesRegex(ValueError, "aiter/"):
+                slaim_artifacts.checkout(args)
 
     def test_pack_uses_history_and_preserves_ready_order(self):
         args = options("--batch-size", "3")
@@ -214,6 +229,18 @@ chmod +x "$3"
         self.assertEqual([[t.series for t in g] for g in groups],
                          [[0, 2], [1], [3, 4, 5], [6], [7], [8]])
         self.assertEqual(slaim_batch.pack(args, series, tasks, 1), [[tasks[0], tasks[2]]])
+
+    def test_bad_upload_pem_fails_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pem = Path(tmp)/"bundle.pem"
+            pem.write_text("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+                           "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n")
+            args = options("--state-dir", tmp, "--upload-url", "https://127.0.0.1:12345",
+                           "--upload-cert", str(pem), "--upload-key", str(pem))
+            d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
+            with patch.object(d, "tick") as tick, self.assertRaisesRegex(ValueError, "one public"):
+                d.run("sha")
+            tick.assert_not_called()
 
     def test_live_tls_upload_is_job_scoped_and_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,15 +374,21 @@ class FakeAPI:
         self.ready = [machine()]
         self.end = None
         self.accepting = True
+        self.agent = dict(enabled=True, failing=None)
+        self.job = {}
 
     def start(self, *args):
         return "jobs/1", {"SOURCE_SHA": "digest"}
 
     def request(self, path, data=None, *, retry=True):
+        if path == "agent/status":
+            if self.agent is None:
+                raise HTTPError(path, 404, "legacy head", {}, None)
+            return self.agent
         if path == "machines":
             return self.ready
         if path == "jobs/1":
-            return dict(acceptsTasks=self.accepting, cancelled=False, name=self.key)
+            return dict(acceptsTasks=self.accepting, cancelled=False, name=self.key, **self.job)
         if path == "jobs/1/tasks":
             if data["batchId"] not in self.batches:
                 if not self.accepting:
@@ -372,14 +405,14 @@ class FakeAPI:
             row = self.rows[int(path.split("/")[1])-1]
             if path.endswith("/cancel"):
                 row["state"] = "cancelled"
-                return row
+                return dict(row)
             if isinstance(row["output"], Exception):
                 raise row["output"]
             return row["output"]
         raise AssertionError(path)
 
     def tasks(self, path, active):
-        return {i: self.rows[i] for i in active}
+        return {i: dict(self.rows[i]) for i in active}
 
 
 @unittest.skipUnless(INGEST and ADMIN, "needs disposable report database with pool.sql")
@@ -596,6 +629,102 @@ class DispatcherTest(unittest.TestCase):
         self.assertIn(1, self.d.active)
         self.d.cleanup()
         self.assertEqual(self.leases(), len(other))
+
+    def test_cancel_assigned_with_no_file_refunds_all_attempts(self):
+        self.d.tick()
+        self.api.ready = []
+        for row, state in zip(self.api.rows, ("pending", "queued")):
+            error = HTTPError("node", 404, "never started", {}, None)
+            self.addCleanup(error.close)
+            row.update(state=state, machine="assigned", output=error)
+        self.d.tick()
+        self.assertEqual(self.leases(), 0)
+        self.assertEqual(list(self.outcomes().values()), [(None, 0)]*3)
+        self.d.cleanup()
+
+    def test_cancel_running_batch_recovers_prefix_and_refunds_others(self):
+        group = self.batch()
+        self.api.rows[0].update(state="running", machine="assigned")
+        del self.api.rows[0]["output"]["rows"][1:]
+        self.db.execute("UPDATE mi300x.task SET lease=now() WHERE run_key=%s AND token=%s",
+                        (self.key, group[2].token))
+        replacement = pool_db.claim(self.key, 86400, lab=True)
+        self.assertEqual(replacement.series, group[2].series)
+        self.assertFalse(self.d.tick())
+        states = self.outcomes()
+        self.assertEqual([states[t.series] for t in group],
+                         [("complete", 1), (None, 0), (None, 2)])
+        self.assertEqual(self.leases(), 1)
+        self.d.cleanup()
+
+    def test_cancel_still_running_waits_for_next_poll(self):
+        self.d.tick()
+        self.api.ready = []
+        original = self.api.request
+        def transitioning(path, *args, **kwargs):
+            if path.endswith("/cancel"):
+                return dict(id=1, state="running", machine="assigned")
+            return original(path, *args, **kwargs)
+        with patch.object(self.api, "request", side_effect=transitioning):
+            self.assertTrue(self.d.tick())
+            self.assertEqual(self.leases(), 2)
+        self.d.tick()
+        self.assertEqual(self.leases(), 0)
+        self.d.cleanup()
+
+    def test_disabled_policy_preserves_queues_and_collects_results(self):
+        self.api.agent = dict(enabled=False, failing=None)
+        self.assertTrue(self.d.tick())
+        self.assertIsNone(self.d.path)
+        self.assertEqual(self.leases(), 0)
+        self.api.agent["enabled"] = True
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 2)
+        self.api.rows[0]["state"] = "running"
+        self.api.rows[1]["state"] = "queued"
+        self.api.agent["enabled"] = False
+        self.api.job.update(sessionId=888, awaitingReply=True, intent="private job text")
+        self.api.ready = []
+        with patch("builtins.print") as output:
+            self.assertTrue(self.d.tick())
+        self.assertIn("sessionId=888", str(output.call_args_list))
+        self.assertIn("awaitingReply=True", str(output.call_args_list))
+        self.assertNotIn("private job text", str(output.call_args_list))
+        self.assertEqual(self.leases(), 2)
+        self.succeed(0)
+        self.api.ready = [machine()]
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 1)
+        self.assertEqual(len(self.api.rows), 2)
+        self.api.agent["enabled"] = True
+        self.api.job["awaitingReply"] = False
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 2)
+        self.d.cleanup()
+
+    def test_legacy_head_without_policy_endpoint(self):
+        self.api.agent = None
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 2)
+        self.d.cleanup()
+
+    def test_packed_claim_replays_after_ambiguous_commit(self):
+        tokens = [uuid.uuid4() for _ in range(3)]
+        self.args.batch_size = 2
+        self.db.execute("UPDATE mi300x.task SET estimate=20 WHERE run_key=%s", (self.key,))
+        def claim():
+            return pool_db.claim_batch(
+                self.key, 1800, 3, lab=False,
+                pack=lambda tasks: slaim_batch.pack(self.args, self.series, tasks, 1))
+        with patch("pool_db.uuid.uuid4", side_effect=tokens*2):
+            first = claim()
+            replay = claim()
+        self.assertEqual([[t.token for t in g] for g in first], [tokens[:2]])
+        self.assertEqual([[t.token for t in g] for g in replay], [tokens[:2]])
+        self.assertTrue(all(t.seconds_left > 1800 for g in first for t in g))
+        self.assertEqual(self.leases(), 2)
+        self.assertEqual(sorted(attempts for _, attempts in self.outcomes().values()), [0, 1, 1])
+        self.d.refund(first[0])
 
     def test_capacity_loss_refunds_waiting_but_preserves_running(self):
         self.d.tick()

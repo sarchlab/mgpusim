@@ -207,7 +207,9 @@ be visible to other SLAIM users.
 For a Linux ARM64 cluster, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. This
 lets a newer dispatcher run an older release. It checks that the hardware
-reference files match in both trees. The controller builds each sample
+references match in both trees. For MI300X it also compares the gfx942
+archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
+Tier 5 reference. The controller builds each sample
 once per job and supplies the executable, fixture catalogs and Python
 helpers as checksummed inputs.
 
@@ -238,9 +240,12 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   Keep the certificate valid through the run and restrict inbound connections
   to the trusted cluster.
 - Each worker posts its entire result to the private HTTPS listener. The
-  dispatcher verifies SLAIM's injected job-only bearer against a one-byte
-  input for its own job. All nodes within that job share this trust. Each
-  batch has a distinct public ID and an ordered list of configurations.
+  dispatcher accepts only SLAIM's injected `slaim_job_` bearer and checks it
+  against a one-byte input for its own job. This requires the head to deny
+  job B's bearer access to job A's inputs. Personal tokens may read those
+  files but are rejected by the listener. All nodes in one job share this
+  trust. Each batch has a distinct public ID and an ordered list of
+  configurations.
   Retrying an identical upload is safe. The worker removes the job token
   before invoking fixture helpers or the simulator. Database leases, database
   credentials and the personal SLAIM token stay on the controller.
@@ -257,8 +262,15 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   of slots times the expected configurations per batch. With no eligible
   machines the dispatcher returns waiting work and lets running work finish.
   The default label is `mgpusim`. An empty label uses only Linux and the
-  selected architecture. On heads with a global queue, `queued` tasks may
-  need a policy agent to place them in a machine's `pending` queue.
+  selected architecture.
+- On two-level heads, the policy agent places globally `queued` tasks into
+  a machine's `pending` queue. When `/api/agent/status` reports
+  `enabled: false`, the dispatcher pauses new claims, keeps outstanding
+  leases alive and collects completed results. It resumes on the next poll
+  after the agent returns. A 404 indicates a legacy head with direct
+  scheduling. Check `sessionId` and `awaitingReply` in the dispatcher log
+  for a waiting job. Open its session on SLAIM to read any question.
+  A failing but enabled agent may delay placement.
 - Set `--slaim-url` or `SLAIM_URL` to change the head. The default priority
   is omitted for compatibility. Use `--priority` from -100 to 100 only on
   heads supporting that field. Repeat `--sample-memory SAMPLE=MB` for

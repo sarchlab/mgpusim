@@ -25,9 +25,17 @@ def checkout(args):
             raise ValueError("Use a clean dispatcher checkout")
         references = ([RELEASE.parent / "mi355x/reference.json.gz"]
                       if args.run_key.startswith("mgpusim-mi355x-") else workflow.REFERENCES)
+        if not args.run_key.startswith("mgpusim-mi355x-"):
+            # The binary embeds release catalogs while helpers consume copies
+            # from the dispatcher archive. They must agree before we claim.
+            references = [*references, RELEASE / "prepare_gfx942.py",
+                          ROOT / "amd/benchmarks/hipblaslt/extract.py",
+                          ROOT / "amd/benchmarks/hipblaslt/solutions.json.gz",
+                          *(ROOT / "amd/benchmarks/aiter").glob("*/kernels.json")]
         for ref in references:
-            if ref.read_bytes() != (root / ref.relative_to(ROOT)).read_bytes():
-                raise ValueError(f"Reference mismatch for {ref.name}")
+            pinned = root / ref.relative_to(ROOT)
+            if not pinned.is_file() or ref.read_bytes() != pinned.read_bytes():
+                raise ValueError(f"Reference mismatch for {ref.relative_to(ROOT)}")
     return root
 
 

@@ -86,7 +86,7 @@ class Inbox:
         self.api = api
         self.expected = set()
         self.lock = Lock()
-        self.job = self.verified = None
+        self.job = self.verified = self.certificate = None
 
     def authorized(self, header):
         # SLAIM job inputs are readable by other users. Never put a secret
@@ -121,6 +121,11 @@ class Inbox:
                 or url.path or url.query or url.fragment or ip.is_unspecified or ip.is_multicast
                 or not (ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10"))):
             raise ValueError("Use a private HTTPS IPv4 address and port")
+        # Validate a dedicated public certificate before opening any claims.
+        pem = args.upload_cert.read_text().strip()
+        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----[a-zA-Z0-9+/=\s]+-----END CERTIFICATE-----", pem):
+            raise ValueError("Use one public PEM certificate for --upload-cert")
+        self.certificate = ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(pem))
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(args.upload_cert, args.upload_key)
         with Server((str(ip), url.port), Handler) as server:

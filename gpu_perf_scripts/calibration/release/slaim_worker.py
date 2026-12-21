@@ -74,6 +74,23 @@ def capacity(machines, args, samples):
     return int(free) + args.queue_depth, exclude
 
 
+def policy_paused(api, job):
+    # On a two-level head this status and /info.agentEnabled come from
+    # policy.enabled. Older heads schedule directly and lack this endpoint.
+    try:
+        status = api.request("agent/status")
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        return False
+    enabled = status["enabled"]
+    if not enabled or status.get("failing") or job.get("awaitingReply"):
+        state = "waiting for placement, new claims paused" if not enabled else "placement status"
+        print(f"SLAIM {state}: agentEnabled={enabled}, failing={bool(status.get('failing'))}, "
+              f"sessionId={job.get('sessionId')}, awaitingReply={job.get('awaitingReply')}", flush=True)
+    return not enabled
+
+
 def unpack(payload, key, task):
     if (type(payload["series"]) is not int or type(payload["index"]) is not int or
             (payload["run"], payload["series"], payload["index"]) != (key, task.series, task.index)):
@@ -196,7 +213,7 @@ class Dispatcher:
                     self.binaries[sample] = slaim_artifacts.send(self.api, self.path, sample + ".gz", data)
                 digest["BIN_SHA"] = self.binaries[sample]
             self.inbox.expected.add(slaim_upload.identity(group))
-            tasks.append(slaim_batch.task_spec(self.args, digest, self.series, group))
+            tasks.append(slaim_batch.task_spec(self.args, digest, self.series, group, self.inbox.certificate))
         # Never put a lease token in the remote command, batch ID or environment.
         try:
             batch = self.api.request(self.path + "/tasks", {
@@ -254,7 +271,8 @@ class Dispatcher:
             if code is not None and code < 500 and code not in (404, 429):
                 raise
             now = time.monotonic()
-            if code != 404 and now - self.unavailable.setdefault(idx, now) < 15 * 60:
+            if (remote["state"] != "cancelled" and code != 404
+                    and now - self.unavailable.setdefault(idx, now) < 15 * 60):
                 return False
             charge = True
             print(f"SLAIM task {task_id} output unavailable", flush=True)
@@ -293,9 +311,10 @@ class Dispatcher:
             if queued or state == "running":
                 stale = any(t.token not in owned for t in group)
                 if stale or (queued and self.series[group[0].series]["sample"] in excluded):
-                    state = self.api.request(f"tasks/{remote['id']}/cancel", {})["state"]
-                else:
-                    waiting += queued
+                    remote = self.api.request(f"tasks/{remote['id']}/cancel", {})
+                    state = remote["state"]
+                if state in ("pending", "queued", "lost", "running"):
+                    waiting += state != "running"
                     continue
             if state not in ("succeeded", "failed", "cancelled"):
                 raise ValueError("Unknown SLAIM task state")
@@ -325,6 +344,7 @@ class Dispatcher:
             raise InterruptedError("Unacknowledged batch lost its lease")
         self.skips = [t for t in self.skips if t.token in owned]
         accepting = True
+        job = {}
         if self.path:
             job = self.api.request(self.path)
             if job["cancelled"]:
@@ -332,7 +352,11 @@ class Dispatcher:
             accepting = job["acceptsTasks"]
             if self.pending or self.skips:
                 self.submit()
-        target, exclude = capacity(self.api.request("machines"), self.args, self.samples)
+        if policy_paused(self.api, job):
+            # Keep the current queues intact. Already assigned work may still run.
+            target, exclude = 0, set()
+        else:
+            target, exclude = capacity(self.api.request("machines"), self.args, self.samples)
         waiting = self.collect(owned, exclude) if self.active else 0
         slots = target - waiting
         available = self.args.max_in_flight - len(self.leases())
@@ -408,7 +432,7 @@ class Dispatcher:
                     print("Database unavailable, retrying at next poll", flush=True)
                 self.stop.wait(self.args.poll_seconds)
         finally:
-            self.executor.shutdown(wait=True)
+            self.executor.shutdown(wait=True, cancel_futures=True)
             self.stop.set()
             self.cleanup()
             thread.join(timeout=2)

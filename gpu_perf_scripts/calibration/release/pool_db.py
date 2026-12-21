@@ -74,7 +74,11 @@ def claim(key, remaining, *, oldest=False, exclude=(), lab=False):
 
 
 def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_limit=None, pack=None):
-    """Take a bounded batch under one snapshot and keep tokens local to the caller."""
+    """Take a bounded batch under one snapshot and keep tokens local.
+
+    An optional pure packer groups a subset of candidates. Replaying that
+    subset after a lost commit reply must preserve every leased task.
+    """
     if count <= 0:
         return []
     tokens = [uuid.uuid4() for _ in range(count)]
@@ -94,8 +98,9 @@ def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_l
             return []
         available = remaining if lab else min(remaining, float(left[0])-GUARD)
         full = lab or available >= FULL
+        seconds_left = remaining if lab else float(left[0])
         if saved:
-            by_token = {row[3]: Task(*row[:-1], remaining if lab else float(left[0]), full, row[-1])
+            by_token = {row[3]: Task(*row[:-1], seconds_left, full, row[-1])
                         for row in saved}
             tasks = [by_token[token] for token in tokens if token in by_token]
             return pack(tasks) if pack else tasks
@@ -116,7 +121,7 @@ def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_l
         if pack:
             # Look ahead while locked, but charge and lease only configurations
             # that actually fit this dispatch. Never hoard the rest of a queue.
-            tasks = [Task(s, pos, idx, token, cause, remaining, full, estimate)
+            tasks = [Task(s, pos, idx, token, cause, seconds_left, full, estimate)
                      for (s, pos, idx, cause, estimate), token in zip(db.execute(query, params), tokens)]
             groups = pack(tasks)
             selected = [task for group in groups for task in group]
@@ -139,7 +144,7 @@ def claim_batch(key, remaining, count, *, lab, oldest=False, exclude=(), retry_l
             FROM numbered q WHERE t.run_key=%s AND t.series=q.series AND t.position=q.position
             RETURNING t.series,t.position,t.case_index,t.token,t.cause,t.estimate
         """, (*params, tokens, key)).fetchall()
-        return [Task(*row[:-1], remaining if lab else float(left[0]), full, row[-1]) for row in saved]
+        return [Task(*row[:-1], seconds_left, full, row[-1]) for row in saved]
 
     return report_db.transaction(take, deadline=time.monotonic()+min(remaining, retry_limit or remaining))
 

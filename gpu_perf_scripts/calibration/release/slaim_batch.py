@@ -5,7 +5,6 @@ import math
 from pathlib import Path
 import re
 import shlex
-import ssl
 import zlib
 
 import slaim_artifacts
@@ -67,7 +66,7 @@ def pack(args, series, tasks, slots, *, spread=0):
     return groups
 
 
-def task_spec(args, digest, series, tasks):
+def task_spec(args, digest, series, tasks, certificate=None):
     # Keep the sample visible as a distinct program in SLAIM's memory history.
     sample = series[tasks[0].series]["sample"]
     if not re.fullmatch("[A-Za-z0-9_]+", sample):
@@ -79,10 +78,8 @@ def task_spec(args, digest, series, tasks):
     env = dict(digest, SAMPLE=sample, GOMAXPROCS=str(args.cores), MGPUSIM_BATCH=encoded)
     if args.prebuilt_runtime and sample in ("smollm2_inference", "tinystories_inference"):
         env["MGPUSIM_TIER5_META"] = slaim_artifacts.tier5()
-    if args.upload_url:
-        # Re-encode just the certificate. Never copy other PEM blocks into a task.
-        cert = ssl.PEM_cert_to_DER_cert(args.upload_cert.read_text().strip())
-        env.update(UPLOAD_URL=args.upload_url, UPLOAD_CERT=ssl.DER_cert_to_PEM_cert(cert))
+    if certificate:
+        env.update(UPLOAD_URL=args.upload_url, UPLOAD_CERT=certificate)
     command = shlex.join([f"run_{sample}", args.run_key, slaim_upload.identity(tasks),
                           str(args.batch_seconds)])
     script = Path(__file__).with_name("slaim_run.sh").read_text()
