@@ -57,6 +57,7 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 				t.Fatalf("%s: unexpected instruction destination %s", m.Name(), m.Spec.InstMem)
 			}
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
+				m.Spec.Texture.HoldGlobalBase != (tc.model == "mi300x") ||
 				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq || m.Spec.Texture.SC1ReadLimit != tc.sc1 {
 				t.Fatalf("wrong resources for %s", m.Name())
 			}

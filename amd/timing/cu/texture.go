@@ -39,6 +39,9 @@ type TextureSpec struct {
 	// WideQuads issues a load or store of two to four dwords per lane in
 	// groups of four consecutive lanes, also when the lanes are contiguous.
 	WideQuads bool `json:"wide_quads"`
+	// HoldGlobalBase delays a scalar ALU overwrite of a GLOBAL address pair
+	// until this wave's last address batch enters TA.
+	HoldGlobalBase bool `json:"hold_global_base"`
 	// DescendingGroups gives the highest interleaved lane group priority
 	// within each SIMD16 slice. Contiguous quads keep their lane order.
 	DescendingGroups bool `json:"descending_groups"`
@@ -190,6 +193,7 @@ type textureState struct {
 	AddressStallTime                  timing.VTimeInPicoSec
 	Wave                              waveHandle     // decoded wave waiting to generate addresses
 	Pending                           []textureBatch // unsent suffix of one wave
+	PendingBase                       insts.RegType  // first SGPR of Pending's address pair, or InvalidRegType
 	TA, TD                            queueing.FastPipeline[textureBatch]
 	Offered                           textureBatch          // on the ROB link, out of TA's last stage
 	OfferHeld                         bool                  // the link has not accepted Offered yet
@@ -250,8 +254,9 @@ func (u *textureUnit) prepare() bool {
 		return false
 	}
 	w := u.cu.wave(s.Wave)
-	if w.Inst().FormatType == insts.FLAT && isCDNAALU(u.cu.comp.Resources.ALU.ArchName()) &&
-		w.Inst().Segment == 0 && flatTargetsLDS(w) {
+	inst := w.Inst()
+	if inst.FormatType == insts.FLAT && isCDNAALU(u.cu.comp.Resources.ALU.ArchName()) &&
+		inst.Segment == 0 && flatTargetsLDS(w) {
 		if !u.cu.LDSUnit.CanAcceptWave() {
 			return false
 		}
@@ -274,10 +279,13 @@ func (u *textureUnit) prepare() bool {
 		u.cu.completeInstruction(w, w.InstID())
 	} else {
 		w.execution().OutstandingVectorMemAccess++
-		if w.Inst().FormatType == insts.FLAT {
+		if inst.FormatType == insts.FLAT {
 			w.execution().OutstandingScalarMemAccess++
 		}
 		s.Pending[len(s.Pending)-1].Last = true
+		if u.cu.comp.Spec.Texture.HoldGlobalBase {
+			s.PendingBase = globalBase(inst)
+		}
 	}
 	u.cu.UpdatePCAndSetReady(w)
 	s.Wave = 0
@@ -302,6 +310,9 @@ func (u *textureUnit) enterTA() bool {
 	s.TA.Push(b)
 	s.Pending[0] = textureBatch{}
 	s.Pending = s.Pending[1:]
+	if b.Last {
+		s.PendingBase = insts.InvalidRegType
+	}
 	return true
 }
 

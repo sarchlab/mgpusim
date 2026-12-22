@@ -90,6 +90,8 @@ type Device struct {
 
 	// Enable only when vector L1s observe all stores to private data lines.
 	TrackPublishedStores bool
+	// Hold the GLOBAL scalar address pair while TA accepts its batches.
+	HoldGlobalBase bool
 }
 
 // Builder assembles one CDNA GPU for timing simulation.
@@ -208,6 +210,7 @@ func MakeBuilder(device Device) Builder {
 		// Full aligned 64-byte device-scope quads use ordinary return slots.
 		// Aligned global_load_dwordx2 uses the ordered path instead.
 		b.texture.SC1ReadLimit = 128
+		b.texture.HoldGlobalBase = device.HoldGlobalBase
 	}
 	return b
 }

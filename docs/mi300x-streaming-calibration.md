@@ -122,6 +122,54 @@ and can repeat a dirty writeback, as discussed under [counter
 comparisons](#counter-comparisons). The 16 points are a targeted subset
 of the 1,080 bandwidth configurations.
 
+## GLOBAL scalar address reuse
+
+The streaming kernels update the address in `s[20:21]` immediately after
+each GLOBAL instruction. The MI300X [wide-access counters](mi300x-vector-memory.md#wide-accesses)
+show 16 accesses and 41 TA busy cycles per packed wide load. They do not
+measure when the address registers become available for reuse.
+
+Two diagnostic builds based on `2dab791` compared holding the pair until
+the last group enters TA and holding it through the later handoff to the
+ROB. Both delayed only scalar ALU instructions overwriting a live pair in
+the same wave. These are verified one-pass dispatches in microseconds.
+Hardware values are the medians of seven MI300X traces. The stores use
+2 MiB and the loads use 8 MiB.
+
+| Case | Operation | Policy | WG | Burst | Hardware | TA input | ROB handoff |
+|---|---|---|---:|---:|---:|---:|---:|
+| 2001633 | Write | Default | 1 | 8 | 1812.445 | 1407.124 | 1827.472 |
+| 2000016 | Write | Default | 1 | 32 | 1253.907 | 1253.754 | 1396.350 |
+| 2001678 | Write | Device | 1 | 8 | 2455.163 | 2078.965 | 2241.792 |
+| 2000823 | Write | Device | 1 | 32 | 1421.435 | 1540.994 | 1726.575 |
+| 2001720 | Write | Default | 8 | 8 | 260.596 | 212.012 | 230.796 |
+| 2000007 | Write | Default | 8 | 32 | 184.261 | 173.535 | 175.971 |
+| 2001699 | Write | Device | 8 | 8 | 335.523 | 245.582 | 281.966 |
+| 2000820 | Write | Device | 8 | 32 | 224.274 | 195.882 | 212.997 |
+| 2001867 | Read | Device | 1 | 8 | 1945.822 | 1752.355 | 2225.139 |
+| 2000037 | Read | Device | 1 | 32 | 1279.604 | 1281.276 | 1513.050 |
+
+The [model](mi300x-vector-memory.md#global-scalar-address-reuse) releases
+the pair at TA input, where the unit can accept another instruction.
+Holding the pair longer improves the short stores but adds about 232 µs
+to the long-burst single-workgroup read. With eight workgroups and
+burst 8, the TA input model takes 81% of the measured time for default
+stores and 73% for device-scope stores.
+Cold reads also remain too fast. With 32 workgroups, 192 MiB and the
+default policy, the TA input diagnostic took 104.439 µs against 164.455
+for burst 8 (case 2002686) and 88.739 µs against 132.701 for burst 32
+(case 2001465). Both outputs passed verification.
+
+The independent `sustained_memory` four-wave store controls use
+precomputed scalar bases. Both builds reported zero conflicting writers
+and matched the unmodified timing of `2dab791` for cases 1400924,
+1400927, 1400940 and 1400943. At 512 instructions the simulated times
+were 21.682 and 21.579 µs for bursts 8 and 32, against 21.489 and
+21.208 µs measured. Four packed `wide_memory` store controls (1400460,
+1400463, 1400484 and 1400487) also had unchanged timing. These controls
+check independent issue. They cannot isolate source lifetime from
+differences in scheduling and memory contention in the streaming loops.
+
 ## Single-CU read window at the MALL capacity boundary
 
 For one workgroup of four waves reading with SC1 and burst 32,

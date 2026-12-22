@@ -381,6 +381,24 @@ and the model. The address stall portion is 34.8 cycles on MI300X and
 48.0 in the model. These slopes subtract the one-round count from the
 512-round count and divide by 511 and the wave count.
 
+### GLOBAL scalar address reuse
+
+On MI300X, `HoldGlobalBase` models a GLOBAL load or store using its scalar
+address pair until its last batch enters TA. For example, a packed wave of
+`global_store_dwordx4` using `s[20:21]` supplies 16 groups. A following
+`s_add_u32 s20, s20, 0x400` in the same wave can issue on the turn when
+the last group enters TA or on a later eligible turn. Backpressure can
+delay that last group. A smaller active mask can shorten the interval.
+The functional addresses are still computed together before the first
+group enters TA.
+
+This restriction covers scalar ALU destinations overlapping either
+register. Other waves, unrelated registers, VGPR-only addresses and
+operations on the separate ordered service keep their previous timing.
+MI355X leaves this rule disabled. See the
+[address reuse measurements](mi300x-streaming-calibration.md#global-scalar-address-reuse)
+for the timing hypothesis and controls.
+
 ### Wide accesses
 
 `global_load_dwordx2` to `dwordx4` and the matching stores move two to four

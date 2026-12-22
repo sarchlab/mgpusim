@@ -10,6 +10,20 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
+// globalBase follows readFlatAddr's decoded addressing mode. OFF and plain
+// FLAT use a VGPR pair. Ordered operations never reach the TA input.
+func globalBase(i *insts.Inst) insts.RegType {
+	if i.FormatType != insts.FLAT || i.Segment != 2 || (!isFLATLoad(i) && !isFLATStore(i)) ||
+		i.Addr == nil || i.Addr.RegCount != 1 || i.SAddr == nil {
+		return insts.InvalidRegType
+	}
+	n := i.SAddr.IntValue
+	if n < 0 || n >= insts.S101-insts.S0 {
+		return insts.InvalidRegType
+	}
+	return insts.S0 + insts.RegType(n)
+}
+
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
 // Other patterns group lanes i, i+4, i+8 and i+12. A temporal dword
 // load can still coalesce runs within individual lines of the slice.

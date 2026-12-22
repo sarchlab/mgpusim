@@ -39,6 +39,7 @@ func MakeBuilder() Builder {
 		// Page tables use reserved frames. Scalar and atomic stores and
 		// incoming RDMA bypass the private L2s.
 		TrackPublishedStores: true,
+		HoldGlobalBase:       true,
 		// Calibrated against vector pointer chasing with 8–32 MiB working sets.
 		MALLCacheSize:   256 * mem.MB,
 		MALLBankLatency: 185,
