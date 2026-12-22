@@ -77,7 +77,8 @@ type TextureSpec struct {
 	// NTReadReturnPipeline applies the vector read response delay to bypasses.
 	NTReadReturnPipeline bool `json:"nt_read_return_pipeline"`
 	// SC1ReadLimit bounds occupied return slots after admitting a
-	// device-scope read. Zero keeps the ordinary CU limit.
+	// device-scope read other than a full, aligned 64-byte quad.
+	// Zero keeps the ordinary CU limit for all reads.
 	SC1ReadLimit   int `json:"sc1_read_limit"`
 	TDLatency      int `json:"td_latency"`
 	BatchWidth     int `json:"batch_width"`     // maximum cache-line requests in an envelope
@@ -167,6 +168,7 @@ type textureBatch struct {
 	NonTemporal    bool
 	SC1            bool
 	Quad           bool // four consecutive lanes of a multi-dword access
+	PackedSC1Read  bool // a full aligned quad uses the ordinary return window
 	StoreReply     bool // acknowledgement of a store that completes through one TD reply
 	FirstRead      bool // first real read batch of this instruction
 	ReadDepth      int  // on its last real read batch only
@@ -432,7 +434,7 @@ func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 	s := u.state()
 	var wait tasks.MilestoneKind
 	limit := u.cu.InFlightVectorMemAccessLimit
-	if n := u.cu.comp.Spec.Texture.SC1ReadLimit; n > 0 && b.SC1 && len(b.Members) > 0 {
+	if n := u.cu.comp.Spec.Texture.SC1ReadLimit; n > 0 && b.SC1 && !b.PackedSC1Read && len(b.Members) > 0 {
 		if _, read := b.Members[0].Message.Payload.(memprotocol.ReadReq); read {
 			limit = min(limit, n)
 		}

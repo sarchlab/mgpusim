@@ -40,10 +40,12 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}
+			packed := quads && op.Inst().SC1 && fullReadQuad(members)
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
 				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Quad: quads,
-					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1})
+					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1,
+					PackedSC1Read: packed})
 				members = members[n:]
 			}
 		}
@@ -75,6 +77,25 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	return batches
+}
+
+// A complete quad returns four consecutive dwords to each of four lanes.
+// Check the actual footprint before splitting the group into TA batches.
+// A repeated address or a missing BUFFER component leaves a hole.
+func fullReadQuad(members []textureMember) bool {
+	if len(members) != 1 {
+		return false
+	}
+	dests := members[0].Destinations
+	if len(dests) != 16 || dests[0].LineOffset%64 != 0 {
+		return false
+	}
+	for i, d := range dests {
+		if d.Bytes != 4 || d.LineOffset != dests[0].LineOffset+4*i {
+			return false
+		}
+	}
+	return true
 }
 
 // mergeReadRuns collects consecutive dwords of a line in one SIMD16 slice.

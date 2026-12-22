@@ -464,6 +464,87 @@ func TestPackedSC1BufferLoadUsesTextureWindow(t *testing.T) {
 	}
 }
 
+func TestPackedSC1GlobalLoadUsesOrdinaryReturnWindow(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	spec.Log2VectorCachelineSize = 7
+	spec.InFlightVectorMemAccessLimit = 8
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 16,
+		WideQuads: true, L1ReadBanks: 8, SC1ReadLimit: 4}
+	f := configuredTextureFixture(t, spec, false)
+	c := f.u.cu
+	w := checkpointGroup(c).waves()[0]
+	// global_load_dwordx4 v[4:7], v[0:1], off sc1
+	w.setTestInst(lifecycleInstruction(t, c, []byte{0, 0x80, 0x5c, 0xde, 0, 0, 0x7f, 4}))
+	w.execution().State = wavefront.WfRunning
+	w.SetEXEC(^uint64(0))
+	id := w.InstID()
+	c.beginInstruction(w, id)
+	for lane := range 64 {
+		w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(lane*16))
+	}
+	f.u.AcceptWave(w)
+	for cycle := range 10 {
+		f.at(cycle)
+		f.u.Run()
+	}
+	head, ok := f.u.state().TA.Peek()
+	if !ok || len(f.p.sent) != 8 || f.u.state().InFlight != 8 ||
+		f.u.issueWait(head) != tasks.MilestoneKindHardwareResource {
+		t.Fatalf("want a stall after eight packed SC1 quads, sent %d", len(f.p.sent))
+	}
+	for _, msg := range f.p.sent {
+		if !vectorbatch.IsQuad(msg) || vectorbatch.ScopeInst(msg) != id {
+			t.Fatal("packed read lost its quad or device scope")
+		}
+	}
+}
+
+func TestSC1ReadWindowDependsOnQuadCoverage(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3 = true
+	spec.Log2VectorCachelineSize = 7
+	spec.InFlightVectorMemAccessLimit = 8
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 16,
+		WideQuads: true, SC1ReadLimit: 4}
+	for _, tc := range []struct {
+		name           string
+		opcode         byte
+		mask           uint64
+		offset, stride int
+		wait           bool
+	}{
+		{"aligned", 23, 15, 64, 16, false},
+		{"masked", 23, 13, 0, 16, true},
+		{"misaligned", 23, 15, 16, 16, true},
+		{"split word", 23, 15, 65, 16, true},
+		{"broadcast", 23, 15, 0, 0, true},
+		{"strided", 23, 15, 0, 32, true},
+		{"packed pairs", 21, 15, 0, 8, true},
+		{"one dword per lane", 20, 0xffff, 0, 4, true},
+		{"store", 31, 15, 0, 32, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := configuredTextureFixture(t, spec, false)
+			w := f.wave(tc.opcode, tc.mask, tc.offset, tc.stride)
+			w.Inst().SC1 = true
+			batches := f.u.plan(w)
+			if len(batches) != 1 {
+				t.Fatalf("expected one batch, got %d", len(batches))
+			}
+			f.u.state().InFlight = spec.Texture.SC1ReadLimit
+			b := batches[0]
+			if wait := f.u.issueWait(b); (wait == tasks.MilestoneKindHardwareResource) != tc.wait {
+				t.Fatalf("TA wait %q at the SC1 limit, want credit stall=%t", wait, tc.wait)
+			}
+			b.SC1 = false
+			if f.u.issueWait(b) != "" {
+				t.Fatal("ordinary access stalled at the SC1 limit")
+			}
+		})
+	}
+}
+
 func TestSC1AdmissionHonorsFullBatchAndOrder(t *testing.T) {
 	spec := DefaultSpec()
 	spec.InFlightVectorMemAccessLimit = 8

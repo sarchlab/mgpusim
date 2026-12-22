@@ -107,13 +107,19 @@ On the TA/TD path, each CU's vector L1 admits 352 read members. The
 256 fill MSHRs are separate. A packed dwordx4 stream can have 22 KiB
 in these slots. Each four-lane quad occupies one slot until L1 sends
 its reply, even if two quads share a single 128-byte request to L2.
-The CU and vector ROB each retain their 512-member limit. On MI300X,
-the texture address unit admits an SC1 read only if the complete batch
-fits within 128 occupied return slots, including earlier operations.
-This corresponds to eight waves of packed `buffer_load_dwordx2` (MUBUF)
-reads at four lanes per member. Stores and ordinary loads retain their
-previous limits. Aligned device-scope `global_load_dwordx2` uses the
-ordered service, which bypasses the texture path.
+The CU and vector ROB each retain their 512-member limit.
+
+On MI300X, a device-scope read quad uses these ordinary limits when
+four consecutive lanes each read four dwords in order from one aligned
+64-byte region. TA checks the actual requested bytes before splitting
+the quad into batches. It retains the SC1 tag and counts the batch
+against the same occupied return slots as other operations.
+For other SC1 reads through TA, the complete batch must fit within
+128 occupied slots, including earlier operations. This corresponds to
+eight waves of packed `buffer_load_dwordx2` (MUBUF) reads at four
+lanes per member. Stores and ordinary loads retain their previous
+limits. Aligned device-scope `global_load_dwordx2` uses the ordered
+service, which bypasses the texture path.
 
 The limit is an effective estimate of pressure on overlapping
 device-scope reads. In a trace of a reduction, the median time to issue
@@ -122,6 +128,18 @@ was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
 and the 128-slot limit raised it to 5,040. The limit can overestimate
 contention in individual bursts. The trace constrains overlap but does
 not measure a physical buffer size.
+
+The [streaming measurements](mi300x-streaming-calibration.md#single-cu-read-window-at-the-mall-capacity-boundary)
+show much greater overlap for full `global_load_dwordx4` quads. In a
+v5.8.0 comparison with one workgroup, four waves, burst 32 and one pass,
+the 8 MiB SC1 read took 1.280 ms on hardware. With the extra 128-slot
+limit it took 3.473 ms in simulation. Removing only that limit gave
+1.278 ms. At 2 MiB, the corresponding times were 1.258, 1.482 and
+1.258 ms. The ordinary read and SC1 write controls at 8 MiB were
+unchanged. Using quad coverage to distinguish these cases is a modeling
+assumption. The two experiments also differ in instruction family and
+do not isolate the effect of alignment or partial lane masks.
+
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
 request. A device-scope store updates the private L2 and publishes its
