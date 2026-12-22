@@ -25,6 +25,20 @@ func (r *Runtime) EnqueueLaunchKernel(
 	return r.enqueue(q, r.prepareDispatch(q, Command{Kind: LaunchKernel}, co, grid, group, args, dispatchOptions{}))
 }
 
+// EnqueueEventTimedKernel captures a kernel bracketed by timing events
+// whose stop event the host synchronizes before continuing on this stream.
+// Platforms without host event timing handle it like EnqueueLaunchKernel.
+func (r *Runtime) EnqueueEventTimedKernel(
+	q CommandQueue,
+	co *insts.KernelCodeObject,
+	grid [3]uint32,
+	group [3]uint16,
+	args any,
+) CommandID {
+	cmd := Command{Kind: LaunchKernel, EventSync: true}
+	return r.enqueue(q, r.prepareDispatch(q, cmd, co, grid, group, args, dispatchOptions{}))
+}
+
 // EnqueueLaunchKernelWithReleaseFence stages an ordered AQL dispatch with
 // system acquire and the requested release field. Timing platforms decide
 // which fence behavior they model. On MI300X, FenceScopeNone is intended for

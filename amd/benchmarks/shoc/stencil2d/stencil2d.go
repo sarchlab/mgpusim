@@ -332,7 +332,7 @@ func (b *Benchmark) launchNativeStencil() {
 	launch := benchmarks.NewGFX942LaunchDimensions(grid, group)
 	for i := 0; i < b.NumIteration; i++ {
 		args := v11KernelArgs{In: b.CurrData, Out: b.NewData, N: int32(b.NumRows), Launch: launch}
-		b.rt.EnqueueLaunchKernel(b.Queue, b.stencilKernel, grid, group, &args)
+		b.rt.EnqueueEventTimedKernel(b.Queue, b.stencilKernel, grid, group, &args)
 		b.CurrData, b.NewData = b.NewData, b.CurrData
 	}
 }

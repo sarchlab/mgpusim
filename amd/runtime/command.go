@@ -24,6 +24,8 @@ type Command struct {
 	AQLIndex uint64
 	Kind     CommandKind
 	Src, Dst Ptr
+	// EventSync records a host wait on the stop event of a timed kernel.
+	EventSync bool
 	// Owned lists the allocations of the runtime itself that the command
 	// releases when it completes: the host staging of an upload, and the
 	// kernel arguments and packets of a launch, on every GPU it ran on.

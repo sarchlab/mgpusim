@@ -150,6 +150,18 @@ type Spec struct {
 	IdleExitCycles int `json:"idle_exit_cycles"`
 	IdleHoldRatio  int `json:"idle_hold_ratio"`
 
+	// IdleAtDispatch samples the idle state for a workload after the start
+	// sequence, at the beginning of the tracked dispatch. Otherwise sample
+	// it when the request reaches admission.
+	IdleAtDispatch bool `json:"idle_at_dispatch"`
+	// LongIdleExitCycles replaces IdleExitCycles after LongIdleAfter since
+	// the last waves. Zero disables this second level.
+	LongIdleAfter      timing.VTimeInPicoSec `json:"long_idle_after"`
+	LongIdleExitCycles int                   `json:"long_idle_exit_cycles"`
+	// SystemFenceCycles charges a system-scope dispatch once, using the
+	// packet acquire as its indicator. Cache release semantics are separate.
+	SystemFenceCycles int `json:"system_fence_cycles"`
+
 	// KernelObjectTLB is the Top port of the TLB through which the Command
 	// Processor translates the address of a kernel's code object before it
 	// admits the kernel, as device DeviceID. Empty means no translation.
@@ -356,6 +368,17 @@ type CUConfig = resource.CUConfig
 // DescribeCU copies a CU's dispatch wiring and capacities before CP Build.
 func DescribeCU(c CUInterfaceForCP) CUConfig { return resource.DescribeCU(c) }
 
+func (s *Spec) validateKernelTiming() {
+	if s.KernelFloorCycles < 0 || s.IdleExitCycles < 0 || s.IdleHoldRatio < 0 ||
+		s.LongIdleExitCycles < 0 || s.SystemFenceCycles < 0 ||
+		s.InstructionResumeCycles < 0 || s.PerDieCursorStride < 0 {
+		panic("cp: kernel timing settings must be non-negative")
+	}
+	if s.LongIdleExitCycles > 0 && (s.LongIdleAfter == 0 || s.IdleExitCycles == 0) {
+		panic("cp: LongIdleExitCycles needs positive LongIdleAfter and IdleExitCycles")
+	}
+}
+
 func (s *State) Initialize(c *Comp) {
 	if c.Spec.AQLPrefetch < 0 || c.Spec.AQLPrefetch > 0 && len(c.Ports.ToQueue) != 1 {
 		panic("cp: invalid AQL queue configuration")
@@ -383,10 +406,7 @@ func (s *State) Initialize(c *Comp) {
 	if (c.Spec.KernelObjectTLB != "") != (len(c.Ports.ToKernelObjectTLB) == 1) {
 		panic("cp: the kernel-object translation needs Spec.KernelObjectTLB and one ToKernelObjectTLB port")
 	}
-	if c.Spec.KernelFloorCycles < 0 || c.Spec.IdleExitCycles < 0 || c.Spec.IdleHoldRatio < 0 ||
-		c.Spec.InstructionResumeCycles < 0 || c.Spec.PerDieCursorStride < 0 {
-		panic("cp: kernel timing settings must be non-negative")
-	}
+	c.Spec.validateKernelTiming()
 	if c.Spec.Alg == "per-die" && (c.Spec.NumDies < 1 ||
 		len(c.Spec.CUs) < c.Spec.NumDies || len(c.Spec.CUs)%c.Spec.NumDies != 0) {
 		panic("cp: per-die dispatch requires equal nonempty CU partitions")

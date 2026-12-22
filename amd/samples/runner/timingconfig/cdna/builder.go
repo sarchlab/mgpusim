@@ -1326,6 +1326,17 @@ func (b *Builder) setKernelBoundary(spec *cp.Spec) {
 	spec.RestartInstructionStream = b.device.ISA == arch.CDNA3
 	spec.IdleExitCycles = idleExitCycles
 	spec.IdleHoldRatio = idleHoldRatio
+	if b.device.ISA == arch.CDNA3 {
+		// Prefetch can make an ordered packet ready during the previous
+		// dispatch. Its measured start is after translation and L1 control.
+		spec.IdleAtDispatch = true
+		// Midpoint of the 460–640 ns exit range after 17 us (above).
+		spec.LongIdleAfter = 17_000_000
+		spec.LongIdleExitCycles = 924
+		// Paired HIP agent/agent and system/system dispatches differ
+		// by about 640 ns. This is a dispatch cost, not a second release.
+		spec.SystemFenceCycles = 1075
+	}
 	spec.PerDieCursorStride = b.device.NumCUPerShaderArray
 	// Model cold translations when an application takes over from
 	// driver copy kernels, leaving ordinary kernel-to-kernel reuse intact.

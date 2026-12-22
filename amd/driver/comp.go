@@ -46,6 +46,10 @@ type Spec struct {
 
 	GPUs []messaging.RemotePort `json:"gpus"`
 
+	// EventSyncDelay is host turnaround after an event-timed launch, before
+	// submitting more work to that queue. Zero disables host wait modeling.
+	EventSyncDelay timing.VTimeInPicoSec `json:"event_sync_delay"`
+
 	// MaxHostCopyPiecesPerGPU limits the host copy pieces that are sent to a
 	// GPU and not answered yet; the others wait here. A command processor
 	// keeps a copy that no data mover can take in its FIFO. If that FIFO
@@ -89,10 +93,19 @@ type Execution struct {
 	PendingPieces []hostCopyPiece
 }
 
+// eventWait defers queue submission until a host-side event wait ends.
+// Scheduled distinguishes queues that already have work to resume from
+// those that will see the next submission in a later host phase.
+type eventWait struct {
+	Until     timing.VTimeInPicoSec
+	Scheduled bool
+}
+
 // State contains only simulated execution state, never host continuation data.
 type State struct {
 	Executing      []Execution
 	RequestsToSend []messaging.Msg
+	EventWaits     map[gpuruntime.CommandQueue]eventWait
 	// HostCopiesInFlight counts the unanswered host copy pieces by GPU port.
 	HostCopiesInFlight         map[messaging.RemotePort]int
 	CommandTasks, RequestTasks map[uint64]uint64
@@ -103,6 +116,7 @@ type State struct {
 }
 
 func (s *State) Initialize(c *Comp) {
+	s.EventWaits = make(map[gpuruntime.CommandQueue]eventWait)
 	s.CommandTasks = make(map[uint64]uint64)
 	s.RequestTasks = make(map[uint64]uint64)
 	s.HostCopiesInFlight = make(map[messaging.RemotePort]int)

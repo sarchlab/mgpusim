@@ -40,6 +40,7 @@ func TestCDNATopology(t *testing.T) {
 func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	t.Helper()
 	p := buildMigrationPlatform(t, tc.model, func(b Builder) Builder { return b.WithNumGPUs(1) })
+	checkLaunchTiming(t, p, !tc.cdna4)
 	rt := p.driver.Resources.Runtime
 	if rt.DeviceCUCount(1) != tc.cores || rt.DeviceIDByPAddr(tc.dramSize-1) != 0 ||
 		rt.DeviceIDByPAddr(tc.dramSize) != 1 {
@@ -84,6 +85,15 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	}
 	if cores != tc.cores || channels != 128 || malls != 128 {
 		t.Fatalf("%d CUs, %d HBM channels and %d MALL slices", cores, channels, malls)
+	}
+}
+
+func checkLaunchTiming(t *testing.T, p migrationPlatform, enabled bool) {
+	t.Helper()
+	spec := p.cps["GPU[1].CommandProcessor"].Spec
+	if (p.driver.Spec.EventSyncDelay > 0) != enabled || spec.IdleAtDispatch != enabled ||
+		(spec.LongIdleExitCycles > 0) != enabled || (spec.SystemFenceCycles > 0) != enabled {
+		t.Fatal("unexpected MI300X launch timing configuration")
 	}
 }
 

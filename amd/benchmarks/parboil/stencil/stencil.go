@@ -160,7 +160,7 @@ func (b *Benchmark) exec() {
 			Launch: launch,
 		}
 
-		b.rt.EnqueueLaunchKernel(
+		b.rt.EnqueueEventTimedKernel(
 			b.Queue,
 			b.hsaco,
 			grid,

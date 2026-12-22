@@ -204,6 +204,11 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	network := b.createInterDeviceNetwork()
 	b.buildCPUMemory(network)
 	spec := driver.DefaultSpec()
+	if b.gpuType == "mi300x" {
+		// Applications that synchronize on each HIP stop event have ~22 us
+		// between traced dispatches. Staging and control model ~3 us of it.
+		spec.EventSyncDelay = 19_000_000
+	}
 	runtimeSpec := gpuruntime.DefaultRuntimeSpec()
 	legacy := b.configureTranslation(pageTable, network, &spec, &runtimeSpec)
 	b.createRDMAAddressMapper()

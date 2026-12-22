@@ -461,10 +461,11 @@ modes with release scopes none, agent and system. Each native packet sets
 the barrier bit and system acquire. The raw-input archive includes the
 submitted header and queue index in addition to the profiler timestamps.
 
-The simulator keeps its existing kernel-start acquire path. Explicit none
-skips the post-dispatch private-L2 release, while agent and system both use
-the same modeled private-L2 release. Their comparison tests that proxy.
-The simulator has no distinct system-scope release path. The none setting is
+The MI300X model charges the system-scope dispatch cost once for each of
+these packets. Explicit none skips the post-dispatch private-L2 release,
+while agent and system use the same modeled private-L2 release. The model
+does not reproduce the separate HSA completion signals on the direct queue.
+See [MI300X launch timing](../../../docs/cdna-hws.md#mi300x-launch-timing). The none setting is
 for store-free diagnostics, as dirty writes can remain unpublished to other
 XCDs until a later release or flush. An omitted `-release-fence` keeps the
 existing packet and completion behavior.
@@ -488,8 +489,9 @@ The separate historical direct-AQL and HIP relaunch references remain available.
 Run the simulation sample with `-launch-sequence=AAA|ABA|BAA` and
 `-fence-scope=agent|system`. The sequence sets the number of launches;
 `launch_count` is only a parameter of the historical reference. MGPUSim encodes
-both AQL fence fields. Its MI300X timing model currently uses the same cache
-release path for agent and system scopes.
+both AQL fence fields. Its MI300X timing model uses the system acquire
+field to identify the dispatch cost measured when both scopes change.
+Agent and system still use the same cache release path.
 
 From a GPU Benchmarks checkout on the ROCm collection host:
 
