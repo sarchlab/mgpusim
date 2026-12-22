@@ -22,6 +22,10 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	size, words := textureAccessShape(op.Inst())
 	addrs, mask, zeros := u.addresses.readLaneAddresses(op)
 	quads := words > 1 && u.cu.comp.Spec.Texture.WideQuads
+	// For gfx942 loads and stores SC1 is the high scope bit. The decoder
+	// stores SC0 in GlobalLevelCoherent. Only 10 (device) has evidence
+	// for a wider return window. Keep 11 (system) under the SC1 limit.
+	deviceScope := op.Inst().SC1 && !op.Inst().GlobalLevelCoherent
 	var batches []textureBatch
 	for base := 0; base < 64; base += 16 {
 		groups, step := 4, 4
@@ -40,12 +44,12 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}
-			packed := quads && op.Inst().SC1 && fullReadQuad(members)
+			packed := quads && deviceScope && fullReadQuad(members)
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
 				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Quad: quads,
 					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1,
-					PackedSC1Read: packed})
+					DeviceRead64B: packed})
 				members = members[n:]
 			}
 		}

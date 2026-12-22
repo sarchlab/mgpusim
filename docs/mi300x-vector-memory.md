@@ -109,36 +109,47 @@ in these slots. Each four-lane quad occupies one slot until L1 sends
 its reply, even if two quads share a single 128-byte request to L2.
 The CU and vector ROB each retain their 512-member limit.
 
-On MI300X, a device-scope read quad uses these ordinary limits when
+For gfx942 vector loads and stores, SC1 is the high bit of the scope.
+`SC[1:0]=10` denotes device scope and `11` denotes system scope.
+The decoder calls the low bit `GlobalLevelCoherent` for both MUBUF and
+FLAT/GLOBAL. The [MI300 ISA, Tables 48 and 49](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=82)
+lists the same L2 bypass policy for both scopes on a multi-L2 GPU.
+It specifies no return queue depths.
+
+On MI300X, a device-scope read quad uses the ordinary limits when
 four consecutive lanes each read four dwords in order from one aligned
 64-byte region. TA checks the actual requested bytes before splitting
 the quad into batches. It retains the SC1 tag and counts the batch
 against the same occupied return slots as other operations.
-For other SC1 reads through TA, the complete batch must fit within
-128 occupied slots, including earlier operations. This corresponds to
-eight waves of packed `buffer_load_dwordx2` (MUBUF) reads at four
-lanes per member. Stores and ordinary loads retain their previous
-limits. Aligned device-scope `global_load_dwordx2` uses the ordered
-service, which bypasses the texture path.
+For all system-scope reads and other device-scope reads through TA,
+the complete batch must fit within 128 occupied slots, including
+earlier operations. This corresponds to eight waves of packed
+`buffer_load_dwordx2` (MUBUF) reads at four lanes per member. Stores
+and ordinary loads retain their previous limits. Aligned device-scope
+`global_load_dwordx2` uses the ordered service, which bypasses the
+texture path. MI355X does not enable the 128-slot limit.
 
-The limit is an effective estimate of pressure on overlapping
-device-scope reads. In a trace of a reduction, the median time to issue
-36 SC1 `buffer_load_dwordx2` instructions in four bursts
-was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
-and the 128-slot limit raised it to 5,040. The limit can overestimate
-contention in individual bursts. The trace constrains overlap but does
-not measure a physical buffer size.
+The 128-slot limit estimates pressure on overlapping reads. In a
+[split-K reduction](https://github.com/sarchlab/mgpusim/pull/507),
+the median time to issue 36 system-scope `buffer_load_dwordx2`
+instructions (`sc0 sc1`) in four bursts was 3,684 cycles. The
+unrestricted simulation took about 3,000 cycles and the 128-slot limit
+raised it to 5,040. The limit can overestimate contention in individual
+bursts. The trace constrains overlap but does not measure a physical
+buffer size.
 
 The [streaming measurements](mi300x-streaming-calibration.md#single-cu-read-window-at-the-mall-capacity-boundary)
-show much greater overlap for full `global_load_dwordx4` quads. In a
-v5.8.0 comparison with one workgroup, four waves, burst 32 and one pass,
-the 8 MiB SC1 read took 1.280 ms on hardware. With the extra 128-slot
+show much greater overlap for full device-scope `global_load_dwordx4`
+quads (`sc1` alone). In a v5.8.0 comparison with one workgroup, four
+waves, burst 32 and one pass, the 8 MiB SC1 read took 1.280 ms on
+hardware. With the extra 128-slot
 limit it took 3.473 ms in simulation. Removing only that limit gave
 1.278 ms. At 2 MiB, the corresponding times were 1.258, 1.482 and
 1.258 ms. The ordinary read and SC1 write controls at 8 MiB were
-unchanged. Using quad coverage to distinguish these cases is a modeling
-assumption. The two experiments also differ in instruction family and
-do not isolate the effect of alignment or partial lane masks.
+unchanged. The two experiments differ in scope, instruction family
+and access width. They do not isolate the effects of these variables,
+alignment or lane masks. The model therefore relaxes admission only
+for full, aligned device-scope quads.
 
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line

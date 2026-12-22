@@ -444,7 +444,7 @@ func TestPackedSC1BufferLoadUsesTextureWindow(t *testing.T) {
 	for lane := range 64 {
 		w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(lane*8))
 	}
-	if w.Inst().FormatType != insts.MUBUF || !w.Inst().SC1 || c.orderedGlobal(w) {
+	if w.Inst().FormatType != insts.MUBUF || !w.Inst().SC1 || !w.Inst().GlobalLevelCoherent || c.orderedGlobal(w) {
 		t.Fatal("aligned BUFFER pair must use TA even with the ordered global path enabled")
 	}
 	f.u.AcceptWave(w)
@@ -464,39 +464,58 @@ func TestPackedSC1BufferLoadUsesTextureWindow(t *testing.T) {
 	}
 }
 
-func TestPackedSC1GlobalLoadUsesOrdinaryReturnWindow(t *testing.T) {
+func TestPackedSC1ReadWindowByScope(t *testing.T) {
 	spec := DefaultSpec()
 	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
 	spec.Log2VectorCachelineSize = 7
 	spec.InFlightVectorMemAccessLimit = 8
 	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4, WritebackWidth: 16,
 		WideQuads: true, L1ReadBanks: 8, SC1ReadLimit: 4}
-	f := configuredTextureFixture(t, spec, false)
-	c := f.u.cu
-	w := checkpointGroup(c).waves()[0]
-	// global_load_dwordx4 v[4:7], v[0:1], off sc1
-	w.setTestInst(lifecycleInstruction(t, c, []byte{0, 0x80, 0x5c, 0xde, 0, 0, 0x7f, 4}))
-	w.execution().State = wavefront.WfRunning
-	w.SetEXEC(^uint64(0))
-	id := w.InstID()
-	c.beginInstruction(w, id)
-	for lane := range 64 {
-		w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(lane*16))
-	}
-	f.u.AcceptWave(w)
-	for cycle := range 10 {
-		f.at(cycle)
-		f.u.Run()
-	}
-	head, ok := f.u.state().TA.Peek()
-	if !ok || len(f.p.sent) != 8 || f.u.state().InFlight != 8 ||
-		f.u.issueWait(head) != tasks.MilestoneKindHardwareResource {
-		t.Fatalf("want a stall after eight packed SC1 quads, sent %d", len(f.p.sent))
-	}
-	for _, msg := range f.p.sent {
-		if !vectorbatch.IsQuad(msg) || vectorbatch.ScopeInst(msg) != id {
-			t.Fatal("packed read lost its quad or device scope")
-		}
+	for _, tc := range []struct {
+		name string
+		code []byte
+		want int
+	}{
+		// global_load_dwordx4 v[4:7], v[0:1], off, with SC1 and optional SC0.
+		{"global device", []byte{0, 0x80, 0x5c, 0xde, 0, 0, 0x7f, 4}, 8},
+		{"global system", []byte{0, 0x80, 0x5d, 0xde, 0, 0, 0x7f, 4}, 4},
+		// buffer_load_dwordx4 v[46:49], v11, s[72:75], s31 offen.
+		{"buffer device", []byte{0, 0x90, 0x5c, 0xe0, 0x0b, 0x2e, 0x12, 0x1f}, 8},
+		{"buffer system", []byte{0, 0xd0, 0x5c, 0xe0, 0x0b, 0x2e, 0x12, 0x1f}, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := configuredTextureFixture(t, spec, false)
+			c := f.u.cu
+			w := checkpointGroup(c).waves()[0]
+			w.setTestInst(lifecycleInstruction(t, c, tc.code))
+			w.execution().State = wavefront.WfRunning
+			w.SetEXEC(^uint64(0))
+			id := w.InstID()
+			c.beginInstruction(w, id)
+			if w.Inst().FormatType == insts.MUBUF {
+				var descriptor [16]byte
+				binary.LittleEndian.PutUint32(descriptor[8:], 1024)
+				w.emulation().WriteOperandBytes(w.Inst().Base, 0, descriptor[:])
+			}
+			for lane := range 64 {
+				w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(lane*16))
+			}
+			f.u.AcceptWave(w)
+			for cycle := range 10 {
+				f.at(cycle)
+				f.u.Run()
+			}
+			head, ok := f.u.state().TA.Peek()
+			if !ok || len(f.p.sent) != tc.want || f.u.state().InFlight != tc.want ||
+				f.u.issueWait(head) != tasks.MilestoneKindHardwareResource {
+				t.Fatalf("want a stall after %d packed SC1 quads, sent %d", tc.want, len(f.p.sent))
+			}
+			for _, msg := range f.p.sent {
+				if !vectorbatch.IsQuad(msg) || vectorbatch.ScopeInst(msg) != id {
+					t.Fatal("packed read lost its quad or SC1 instruction ID")
+				}
+			}
+		})
 	}
 }
 

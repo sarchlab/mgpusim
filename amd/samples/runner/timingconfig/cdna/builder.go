@@ -201,8 +201,8 @@ func MakeBuilder(device Device) Builder {
 		memAddrOffset:                  0,
 	}
 	if device.ISA == arch.CDNA3 {
-		// Eight waves of SC1 buffer_load_dwordx2 use 128 four-lane quads.
-		// Full aligned 64-byte quads retain the ordinary return window.
+		// Estimate overlap from eight waves of buffer_load_dwordx2 sc0 sc1.
+		// Full aligned 64-byte device-scope quads use ordinary return slots.
 		// Aligned global_load_dwordx2 uses the ordered path instead.
 		b.texture.SC1ReadLimit = 128
 	}
