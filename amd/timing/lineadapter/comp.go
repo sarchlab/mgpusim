@@ -156,7 +156,8 @@ func (m *forwarder) Tick() bool {
 	// Retire one local writeback per tick. A following private writeback
 	// gets its turn next tick. Fills and publications may use the lower
 	// link in parallel with the local acknowledgement.
-	if m.retirePublished() {
+	retired := m.retirePublished()
+	if retired {
 		progress = true
 		if _, _, private := m.privateWriteback(); private {
 			return true
@@ -164,6 +165,11 @@ func (m *forwarder) Tick() bool {
 	}
 	for ; issued < m.c.Spec.Width && m.issue(); issued++ {
 		progress = true
+		// The last fragment exposes a new FIFO head. It can still use
+		// this tick's local reply slot if it was free before issue.
+		if !retired && m.c.State.NextOffset == 0 && m.retirePublished() {
+			return true
+		}
 	}
 	return progress
 }

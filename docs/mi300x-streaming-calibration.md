@@ -410,6 +410,33 @@ allocation policy. The [MI300X model](mi300x-vector-memory.md#published-store-wr
 also checks full coverage, scope, ownership, intervening writes and
 completion order. Mixed or ambiguous writes retain the original path.
 
+### Local replies alongside lower transfers
+
+In case 2000964, the baseline at `2dab791` retired 1,044,242 private
+writebacks locally and forwarded 2,800. On 669,293 interface ticks a
+local reply exposed another private writeback and no lower transfer
+took place. These counts span all channels and include release. They
+do not show whether another transfer was ready behind the writeback.
+
+The interface can use its one local reply slot before or after issuing
+a lower fragment. Two consecutive private writebacks between full
+publications can then retire on the last beat of one publication and
+the first beat of the next. Both keep their FIFO positions.
+
+SLAIM job #38 tested this change on `2dab791`, before the GLOBAL scalar
+address change in `06f64d7`. All three device-scope writes used burst
+32 and passed output verification. Times are in µs. The last column
+counts local replies issued after the preceding request's last fragment.
+
+| Case | WG | MiB | Passes | MI300X | Baseline | Both positions | Replies after issue |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2000964 | 304 | 64 | 1 | 25.939 | 38.532 | 34.519 | 352,214 |
+| 2001424 | 224 | 48 | 2 | 57.051 | 89.736 | 88.078 | 804,545 |
+| 2000966 | 304 | 64 | 4 | 99.668 | 152.484 | 149.454 | 1,574,754 |
+
+Case 2001424 still took 1.544 times the measured duration. The timing
+improvement alone cannot establish how hardware schedules local replies.
+
 ### Remaining timing errors
 
 At 304 WG, 2 MiB, burst 32, the simulated SC1 read took 14,258.580

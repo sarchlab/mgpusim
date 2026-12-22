@@ -697,8 +697,12 @@ writeback without sending either 64 B sector again. The private L2
 still allocates, updates and evicts its copy. The L2 receives its
 usual reply and the release directory records both sectors. Each
 interface can retire one such writeback per tick alongside a lower
-transfer. If the reply port is full, regular forwarding buffers the
-request and waits for reply credit at completion.
+transfer. The writeback can be at the FIFO head at the start of issue
+or become the head when the preceding request sends its last fragment.
+In either position it needs reply credit and must pass the same ordering
+and ownership checks. If the reply port is full, regular forwarding
+buffers the request when a lower slot is available and waits for reply
+credit at completion.
 
 For this to be safe, every vector L1 reports both gathered and direct
 writes to the directory before sending them. A packed full overwrite
