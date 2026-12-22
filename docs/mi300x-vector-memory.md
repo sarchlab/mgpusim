@@ -706,22 +706,36 @@ credit at completion.
 
 For this to be safe, every vector L1 reports both gathered and direct
 writes to the directory before sending them. A packed full overwrite
-can start a publication for a previously untouched physical line.
-Another store before retirement, including a partial write or an
-ordinary store from the same CU, disables the optimization on that line
-until the next full fence. The writeback must come from the correct
-slice of the sole writing XCD. Both sectors must still identify that
-XCD as publisher, with no writes waiting for either sector or in flight
-at the interface. The match consumes the publication. An ordinary
-writeback, an external write or a range invalidation also disqualifies
-an outstanding match. A full fence or cache clear resets the history
-and advances the epoch, so a late reply cannot confirm a new store.
+can start a publication on an untouched physical line or replace a
+confirmed publication from the same vector L1 Through port. This
+immediately removes the previous version's eligibility. The directory
+records the private and shared request IDs. Each 64 B sector must
+acknowledge the same shared parent exactly once, including in combined
+transfers. The L1 matches both replies and confirms the private request
+ID in the same fence epoch. Both sectors must still identify the same
+Through port on the sole writing XCD.
+
+Any overlapping store, partial update, ordinary store, change of source,
+external write or range invalidation disqualifies the line until a full
+fence. A real private writeback blocks it as soon as the first fragment
+enters regular forwarding. Akita v5.7.3's private L2 holds an evicted
+physical line in `EvictingList` until the writeback reply. Its directory
+checks this before allowing requests to bypass, so a later local store
+cannot complete ahead of an older queued eviction of the same line.
+Maintenance drains separately. A local reply consumes the publication
+only at the correct private slice, with neither sector waiting nor in
+flight at the interface. It preserves the readers of each sector for
+release. A full fence or cache clear resets the history and advances
+the epoch, so a late reply cannot confirm a new store.
 
 The history uses two bits per 128 B line in sparse 4 KiB regions.
-The region count is bounded by the total number of private L2 lines.
-New regions beyond that bound use regular forwarding until the next
-fence. This is a simulator storage limit. Checkpoints include the
-history, epoch and pending packet's epoch. Custom devices default to
+Request IDs and the sector mask are kept only while waiting for replies.
+Confirmed sectors use the existing publication entry to identify the
+Through port and its XCD. The count of regions and the count of pending
+lines are each bounded by the total number of private L2 lines. Overflow
+uses regular forwarding until the next fence. These are simulator storage
+limits. Checkpoints include the history, epochs and pending IDs and verify
+the mapping of port numbers to publishers. Custom devices default to
 regular forwarding. The preset relies on page tables occupying reserved
 physical frames, scalar and atomic writes and incoming RDMA using the
 shared path, and host transfers using the existing range maintenance.

@@ -22,10 +22,11 @@ func withPublishedLines(t *testing.T) combining {
 		d.AddWriter(0, "L1.Through")
 		d.TrackPublishedStores()
 		for _, addr := range []uint64{0, 128} {
-			epoch := d.BeginStore(memprotocol.WriteReq{Address: addr, Data: make([]byte, 128)}, true)
-			d.Record("L1.Through", addr)
-			d.Record("L1.Through", addr+64)
-			d.ConfirmStore(addr, epoch)
+			local, shared := s.NewID(), s.NewID()
+			epoch := d.BeginStore(memprotocol.WriteReq{Address: addr, Data: make([]byte, 128)}, "L1.Through", local, shared)
+			d.RecordReply("L1.Through", addr, shared)
+			d.RecordReply("L1.Through", addr+64, shared)
+			d.ConfirmStore(addr, epoch, local)
 		}
 		return Resources{XCDDirectory: d}
 	})
@@ -173,6 +174,35 @@ func TestBlockedLocalWritebackUsesOrdinaryBuffering(t *testing.T) {
 	a.answer(lo)
 	if !slices.Equal(a.answered(), []uint64{id}) {
 		t.Fatal("missing buffered acknowledgement")
+	}
+	a.mustBeIdle()
+}
+
+// The old private eviction becomes visible before either lower sector
+// replies. A racing confirmation cannot make that eviction eligible again.
+func TestRealEvictionBlocksPublicationAtAdmission(t *testing.T) {
+	a := withPublishedLines(t)
+	d := a.c.Resources.XCDDirectory
+	w := memprotocol.WriteReq{Data: make([]byte, 128)}
+	local, shared := a.c.NewID(), a.c.NewID()
+	epoch := d.BeginStore(w, "L1.Through", local, shared)
+	if epoch == 0 {
+		t.Fatal("failed to start a second version")
+	}
+	d.RecordReply("L1.Through", 0, shared)
+	d.RecordReply("L1.Through", 64, shared)
+	eviction := a.request("L2.Bottom", w)
+	lo, _ := a.lower()
+	d.ConfirmStore(0, epoch, local)
+	if d.RetirePublished("L2.Bottom", w) || len(a.answered()) != 0 {
+		t.Fatal("admitted eviction still eligible")
+	}
+	modelingtest.Tick(a.c)
+	hi, _ := a.lower()
+	a.answer(hi)
+	a.answer(lo)
+	if !slices.Equal(a.answered(), []uint64{eviction}) {
+		t.Fatal("lost lower acknowledgement")
 	}
 	a.mustBeIdle()
 }

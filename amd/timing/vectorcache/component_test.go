@@ -575,8 +575,8 @@ func TestOnlyDeviceStoreCanRetireAfterBothAcknowledgements(t *testing.T) {
 			id := r.send(r.c.Ports.Top, gathered, 0)
 			local, shared := r.take(r.c.Ports.Bottom), r.take(r.c.Ports.Through[0])
 			d := r.c.Resources.XCDDirectory
-			d.Record(shared.Src, 0)
-			d.Record(shared.Src, 64)
+			d.RecordReply(shared.Src, 0, shared.ID)
+			d.RecordReply(shared.Src, 64, shared.ID)
 			r.send(r.c.Ports.Through[0], memprotocol.WriteDoneRsp{}, shared.ID)
 			r.step(4)
 			if d.RetirePublished("L2.Bottom", w) {
@@ -665,5 +665,44 @@ func TestThroughCreditSurvivesLocalCompletion(t *testing.T) {
 	r.step(3)
 	if r.c.State.ThroughInFlight != 0 {
 		t.Fatal("publication credit leaked")
+	}
+}
+
+func TestRepeatedDeviceStoreWaitsForBothReplies(t *testing.T) {
+	for _, sharedFirst := range []bool{true, false} {
+		r := newCacheRig(t, 4, true)
+		d := r.c.Resources.XCDDirectory
+		w := memprotocol.WriteReq{Data: make([]byte, 128)}
+		for _, n := range []uint64{10, 20} {
+			w.Data[0] = byte(n)
+			id := r.send(r.c.Ports.Top, vectorcacheprotocol.SectorWriteReq{Write: w, ScopeInst: n,
+				Sectors: []vectorcacheprotocol.StoreSector{
+					{ID: n + 1, Store: n, StoreMembers: 1, Members: 1, DeviceScope: true},
+					{ID: n + 2, Store: n, StoreMembers: 1, Members: 1, DeviceScope: true, Offset: 64},
+				}}, 0)
+			local, shared := r.take(r.c.Ports.Bottom), r.take(r.c.Ports.Through[0])
+			ack := func(through bool) {
+				if through {
+					d.RecordReply(shared.Src, 0, shared.ID)
+					d.RecordReply(shared.Src, 64, shared.ID)
+					r.send(r.c.Ports.Through[0], memprotocol.WriteDoneRsp{}, shared.ID)
+				} else {
+					r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, local.ID)
+				}
+			}
+			ack(sharedFirst)
+			r.step(4)
+			r.empty(r.c.Ports.Top)
+			if d.RetirePublished("L2.Bottom", w) {
+				t.Fatal("eligible after one reply")
+			}
+			ack(!sharedFirst)
+			if r.take(r.c.Ports.Top).RspTo != id {
+				t.Fatal("wrong store completion")
+			}
+		}
+		if !d.RetirePublished("L2.Bottom", w) {
+			t.Fatal("missing newest confirmed version")
+		}
 	}
 }

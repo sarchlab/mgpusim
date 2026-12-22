@@ -437,6 +437,35 @@ counts local replies issued after the preceding request's last fragment.
 Case 2001424 still took 1.544 times the measured duration. The timing
 improvement alone cannot establish how hardware schedules local replies.
 
+### Successive full overwrites from one source
+
+In SLAIM job #42 the same case took 87.015180 µs on `e3de7af`, or
+1.52522 times the measured duration. A second store could overwrite a
+fully published line before the private L2 evicted it. The model then
+forwarded that line again, even when the same vector L1 had published
+every byte of the replacement and received both replies.
+
+Job #40 tested this case on `06f64d7` with the reply scheduling of
+`e3de7af` and allowed a new publication from the same Through port.
+All three outputs verified. Times are in µs. The last two columns
+count replacement publications that received both replies and those
+subsequently consumed by a local writeback reply.
+
+| Case | MI300X | Diagnostic | Sim / measured | Confirmed | Retired locally |
+|---|---:|---:|---:|---:|---:|
+| 2000964 | 25.939 | 34.107185 | 1.31490 | 607 | 607 |
+| 2001424 | 57.051 | 84.080045 | 1.47377 | 144,016 | 137,900 |
+| 2000966 | 99.668 | 149.482445 | 1.49980 | 127,767 | 82,919 |
+
+In case 2001424, admission of a real private eviction blocked 25,095
+of 169,111 replacements. Of the 144,016 confirmed, a further overwrite
+superseded 6,116. Case 2000966 was only 19.555 ns below 1.5 times the
+measured duration. The diagnostic kept request IDs through retirement.
+The [compact implementation](mi300x-vector-memory.md#published-store-writebacks)
+discards them at confirmation and keeps the source in the existing
+sector entry. It relies on Akita assigning unique request IDs within
+a simulation. These measurements cover the diagnostic only.
+
 ### Remaining timing errors
 
 At 304 WG, 2 MiB, burst 32, the simulated SC1 read took 14,258.580

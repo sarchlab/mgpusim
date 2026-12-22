@@ -266,8 +266,15 @@ func (m *pipeline) sendSector(w *sectorWrite) {
 	msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst,
 		Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
 	w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
+	if w.WriteThrough {
+		w.ThroughID = c.NewID()
+	}
 	if d := c.Resources.XCDDirectory; d != nil {
-		w.StoreEpoch = d.BeginStore(w.Write, w.WriteThrough && w.DeviceScope)
+		if w.WriteThrough && w.DeviceScope {
+			w.StoreEpoch = d.BeginStore(w.Write, c.Ports.Through[0].AsRemote(), w.OutID, w.ThroughID)
+		} else {
+			d.BlockStore(w.Write.Address)
+		}
 	}
 	c.Ports.Bottom.Send(msg)
 	if w.WriteThrough {
@@ -313,7 +320,7 @@ func (m *pipeline) receiveSector(msg messaging.Msg) bool {
 			return true
 		}
 		if w.StoreEpoch != 0 {
-			c.Resources.XCDDirectory.ConfirmStore(w.Write.Address, w.StoreEpoch)
+			c.Resources.XCDDirectory.ConfirmStore(w.Write.Address, w.StoreEpoch, w.OutID)
 		}
 		for j := range c.State.Active {
 			t := &c.State.Active[j]

@@ -354,7 +354,7 @@ func (m *pipeline) sendLower(t *transaction) bool {
 	if t.Write {
 		w := t.writeRequest()
 		if d := c.Resources.XCDDirectory; d != nil {
-			d.BeginStore(w, false)
+			d.BlockStore(w.Address)
 		}
 		msg.Payload = w
 		msg.TrafficBytes += int(t.Size)

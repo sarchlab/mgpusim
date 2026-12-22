@@ -267,6 +267,10 @@ func (m *forwarder) admit(req messaging.Msg, piece any, address uint64, total in
 	}
 	if _, ok := piece.(memprotocol.ReadReq); ok {
 		p.Data = make([]byte, total)
+	} else if d := c.Resources.XCDDirectory; d != nil && d.TracksSlice(req.Src) {
+		// Keep a racing publication ineligible while this eviction is
+		// in flight, including the gap before its first lower reply.
+		d.BlockStore(address)
 	}
 	s.Parents[req.ID] = p
 }
@@ -474,7 +478,7 @@ func (m *forwarder) respond() bool {
 	}
 	if directory := c.Resources.XCDDirectory; directory != nil {
 		if f.Written {
-			directory.Record(p.Src, f.Address)
+			directory.RecordReply(p.Src, f.Address, f.ParentID)
 		} else if p.Data != nil {
 			directory.RecordFill(p.Src, f.Address)
 		}
@@ -504,7 +508,7 @@ func (m *forwarder) respondCombined(rsp messaging.Msg, group combinedGroup) bool
 		return false
 	}
 	if directory := c.Resources.XCDDirectory; directory != nil && f.Written {
-		directory.Record(p.Src, f.Address)
+		directory.RecordReply(p.Src, f.Address, f.ParentID)
 	}
 	if !group.Answered {
 		// The write ends before the first request it was traced under.

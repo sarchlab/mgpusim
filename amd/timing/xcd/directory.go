@@ -26,6 +26,7 @@ type Directory struct {
 	lineBytes   uint64
 	sectorBytes uint64
 	writers     map[messaging.RemotePort]writerPort
+	publishers  []publisher
 	control     []mem.AddressMapper
 	modified    map[uint64]uint64
 	sectors     map[uint64]uint64
@@ -39,14 +40,20 @@ const externalWriter = uint64(1) << 63
 
 type writerPort struct {
 	die     int
-	through bool
+	source  uint64 // one-based index in publishers, zero for a private L2
 	control messaging.RemotePort
 }
 
+type publisher struct {
+	Port messaging.RemotePort `json:"port"`
+	Die  int                  `json:"die"`
+}
+
 // Only write-through stores publish a sector independently of its L2
-// writeback. Readers marks dies that first acquired the line afterwards.
+// writeback. Writer identifies the exact Through port until the matching
+// XCD writes back. Readers marks dies that first acquired the line afterwards.
 type publication struct {
-	Writer  uint64 `json:"writer"`
+	Writer  uint64 `json:"publisher,omitempty"`
 	Readers uint64 `json:"readers"`
 }
 
@@ -118,7 +125,19 @@ func (d *Directory) addWriter(die int, port messaging.RemotePort, through bool, 
 	if die < 0 || die >= len(d.control) || port == "" {
 		panic("invalid XCD writer")
 	}
-	d.writers[port] = writerPort{die, through, control}
+	w := writerPort{die: die, control: control}
+	if through {
+		d.publishers = append(d.publishers, publisher{port, die})
+		w.source = uint64(len(d.publishers))
+	}
+	d.writers[port] = w
+}
+
+func (d *Directory) writerMask(source uint64) uint64 {
+	if source == 0 || source > uint64(len(d.publishers)) {
+		return 0
+	}
+	return uint64(1) << d.publishers[source-1].Die
 }
 
 // ValidateControlPorts checks that the CP can release every registered slice
@@ -159,11 +178,17 @@ func (d *Directory) line(address uint64) uint64 { return address / d.lineBytes *
 // evictions at the next fence by the written sectors of that line. The lines
 // to invalidate do not depend on it.
 func (d *Directory) Record(src messaging.RemotePort, address uint64) {
+	d.RecordReply(src, address, 0)
+}
+
+// RecordReply associates a sector ACK with its original request at the
+// shared interface, even when several writes shared one lower transfer.
+func (d *Directory) RecordReply(src messaging.RemotePort, address, parent uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	// An actual writeback (including one that raced a publication), a
 	// peer, or an unregistered writer rules out a local acknowledgement.
-	if d.stores.limit > 0 && (!d.writers[src].through || d.stores.state(address) != pending) {
+	if d.stores.limit > 0 && !d.stores.ackSector(address, d.writers[src].source, parent) {
 		d.stores.set(address, blocked)
 	}
 	d.recordSector(src, address)
@@ -182,12 +207,12 @@ func (d *Directory) recordSector(src messaging.RemotePort, address uint64) {
 	d.modified[line] |= writer
 	d.sectors[line] |= uint64(1) << ((address - line) / d.sectorBytes)
 	sector := address / d.sectorBytes
-	if port.through {
-		d.published[sector] = publication{Writer: writer}
+	if port.source != 0 {
+		d.published[sector] = publication{Writer: port.source}
 	} else if p, ok := d.published[sector]; ok {
 		// SC1 also dirties the local L2. Its matching writeback is the
 		// second ACK of the same publication. Any other write supersedes it.
-		if p.Writer == writer {
+		if d.writerMask(p.Writer) == writer {
 			p.Writer = 0
 			d.published[sector] = p
 		} else {
@@ -325,19 +350,22 @@ func (d *Directory) Cleared() {
 // Holders lists each XCD's lines in fill order; the first Earlier of them
 // were held before the kernel in progress started.
 type checkpoint struct {
-	Modified   map[uint64]uint64      `json:"modified"`
-	Sectors    map[uint64]uint64      `json:"sectors"`
-	Published  map[uint64]publication `json:"published,omitempty"`
-	StorePages map[uint64]uint64      `json:"store_pages,omitempty"`
-	StoreEpoch uint64                 `json:"store_epoch,omitempty"`
-	Holders    [][]uint64             `json:"holders"`
-	Earlier    []int                  `json:"earlier"`
+	Modified   map[uint64]uint64       `json:"modified"`
+	Sectors    map[uint64]uint64       `json:"sectors"`
+	Published  map[uint64]publication  `json:"published,omitempty"`
+	Publishers []publisher             `json:"publishers,omitempty"`
+	Pending    map[uint64]pendingStore `json:"pending_stores,omitempty"`
+	StorePages map[uint64]uint64       `json:"store_pages,omitempty"`
+	StoreEpoch uint64                  `json:"store_epoch,omitempty"`
+	Holders    [][]uint64              `json:"holders"`
+	Earlier    []int                   `json:"earlier"`
 }
 
 func (d *Directory) SaveCheckpoint(w io.Writer) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	state := checkpoint{Modified: d.modified, Sectors: d.sectors, Published: d.published}
+	state.Publishers, state.Pending = d.publishers, d.stores.waiting
 	state.StorePages, state.StoreEpoch = d.stores.pages, d.stores.epoch
 	for die := range d.holders {
 		lines, earlier := d.holders[die].lines()
@@ -357,17 +385,13 @@ func (d *Directory) LoadCheckpoint(r io.Reader) error {
 	if len(state.Holders) != len(d.holders) || len(state.Earlier) != len(d.holders) {
 		return fmt.Errorf("checkpoint has %d XCD presence sets, expected %d", len(state.Holders), len(d.holders))
 	}
-	d.modified, d.sectors = state.Modified, state.Sectors
-	if d.stores.limit > 0 {
-		if len(state.StorePages) > d.stores.limit {
-			return fmt.Errorf("checkpoint exceeds the store history capacity of %d pages", d.stores.limit)
-		}
-		d.stores.epoch = state.StoreEpoch
-		d.stores.pages = state.StorePages
-		if d.stores.pages == nil {
-			d.stores.pages = make(map[uint64]uint64)
-		}
+	if !slices.Equal(d.publishers, state.Publishers) {
+		return fmt.Errorf("checkpoint has different XCD publishers")
 	}
+	if err := d.restoreStores(&state); err != nil {
+		return err
+	}
+	d.modified, d.sectors = state.Modified, state.Sectors
 	d.published = state.Published
 	if d.published == nil {
 		d.published = make(map[uint64]publication)
