@@ -13,12 +13,16 @@ from workflow import REFERENCES, read_reference, series_ids
 
 
 def prepare(series, baseline, folder, env, output):
-    revision, digest = baseline["weights_revision"], baseline["archive_sha256"]
-    if not re.fullmatch("[0-9a-f]{40}", revision) or not re.fullmatch("[0-9a-f]{64}", digest):
-        raise ValueError("Invalid GPU Benchmarks revision or Tier 5 archive digest")
     ids = [case["case"] - FIRST_CASE for case in series["cases"]]
     if series not in baseline["series"] or not ids or min(ids) < 0:
         raise ValueError("Expected one measured inference series")
+    fetch(ids, baseline, folder, env, output)
+
+
+def fetch(ids, baseline, folder, env, output):
+    revision, digest = baseline["weights_revision"], baseline["archive_sha256"]
+    if not re.fullmatch("[0-9a-f]{40}", revision) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("Invalid GPU Benchmarks revision or Tier 5 archive digest")
     dest = extract(folder, f"{RELEASES}/tier5-kernels-v2", "tier5-10.2-gfx942.tar.gz", digest)
     with env.open("a") as f:
         print(f"TIER5_BUNDLE={dest}", file=f)
@@ -31,6 +35,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("series", type=series_ids)
     idx, = parser.parse_args().series
+    if "MGPUSIM_TIER5_META" in os.environ:
+        # Prebuilt nodes receive just the pinned artifact IDs and selected case.
+        fetch([int(os.environ["MGPUSIM_TIER5_ID"])], json.loads(os.environ["MGPUSIM_TIER5_META"]),
+              Path(os.environ["RUNNER_TEMP"]), Path(os.environ["GITHUB_ENV"]),
+              Path(os.environ["GITHUB_OUTPUT"]))
+        raise SystemExit(0)
     selected = read_reference(REFERENCES)["series"][idx]
     with gzip.open(Path(__file__).with_name("mi300x-tier5.json.gz")) as source:
         data = json.load(source)

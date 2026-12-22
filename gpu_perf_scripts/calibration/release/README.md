@@ -192,49 +192,112 @@ simulator output.
 
 ### Dispatch through SLAIM
 
-Run one dispatcher per device pool on a trusted controller after the Actions
-plan has opened the run. The controller needs a clean checkout of that exact
-commit, Python 3.12 with psycopg 3, Git and `c++filt`. Supply
-`CALIBRATION_REPORT_DSN` (ingest role) and `SLAIM_TOKEN` privately to this
-process only. Check that the [SLAIM head](https://slaim.huscarl.space/llms.txt)
-has ready Linux nodes with the chosen label before relying on them for
-capacity. Use a label reserved for nodes approved for calibration.
+Run one dispatcher per device pool after the Actions plan opens the run.
+Use the physical run key printed by the plan, such as
+`mgpusim-mi300x-v5.8.0`. Hosted and direct lab workers can keep using the
+same pool. Do not also start a direct worker on a SLAIM-managed node.
+
+Start at the root of a clean MGPUSim checkout with Python 3.12 or newer,
+psycopg 3, Git and `c++filt`. Supply the ingest role's
+`CALIBRATION_REPORT_DSN` and a personal `SLAIM_TOKEN` only to the dispatcher.
+The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
+Use only trusted nodes. Job inputs, commands and environment settings may
+be visible to other SLAIM users.
+
+For a Linux ARM64 cluster, install Go on the controller and point
+`--simulation-root` to a clean checkout of the exact pool revision. This
+lets a newer dispatcher run an older release. It checks that the hardware
+references match in both trees. For MI300X it also compares the gfx942
+archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
+Tier 5 reference. The controller builds each sample
+once per job and supplies the executable, fixture catalogs and Python
+helpers as checksummed inputs.
 
 ```bash
 python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
-  --run-key "$RUN_KEY" --label mgpusim \
-  --queue-depth 16 --max-in-flight 128 --poll-seconds 30 \
-  --cores 1 --memory-mb 4096 --disk-mb 2048 --timeout-hours 24
+  --run-key "$RUN_KEY" --simulation-root "$RELEASE_CHECKOUT" \
+  --prebuilt-runtime "$RUNTIME_TAR" --architecture arm64 --label '' \
+  --upload-url "https://$PRIVATE_IP:18746" \
+  --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
+  --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
+  --queue-depth 64 --max-in-flight 4096 --poll-seconds 30 \
+  --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
 ```
 
-Use the physical key printed by the plan, such as `mgpusim-mi355x-v5.8.0`.
-Hosted workers and SLAIM can share that pool. No database migration or change
-to the release trigger is required. Launching the dispatcher is a separate
-step. Do not run a second lab worker on a machine managed by SLAIM.
+- Prepare a trusted, redistributable runtime tar with `python.tar.gz`
+  (a relocatable Linux Python containing `python/bin/python3` and
+  `python/bin/python`) and matching unpackable `wheels/*.whl` for psycopg,
+  psycopg-binary, typing-extensions, PyYAML and zstandard. Match the ABI and
+  architecture. The nodes need a shell, Bash, curl, tar, gzip, sha256sum,
+  mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
+  uses Git, venv and pip. Allow the pinned fixture downloads. The node
+  verifies cached inputs in `~/.cache/mgpusim-slaim` before extraction.
+- Bind to a private IPv4 address reachable by the workers. Use a dedicated
+  self-signed certificate with that IP in its subject alternative names
+  and keep its private key on the controller. For example, set
+  `umask 077` and run
+  `openssl req -x509 -newkey rsa:2048 -nodes -days 8 -subj /CN=mgpusim -addext "subjectAltName=IP:$PRIVATE_IP" -keyout "$KEY_PEM" -out "$CERT_PEM"`.
+  Keep the certificate valid through the run and restrict inbound connections
+  to the trusted cluster.
+- Each worker posts its entire result to the private HTTPS listener. The
+  dispatcher accepts only SLAIM's injected `slaim_job_` bearer and checks it
+  against a one-byte input for its own job. This requires the head to deny
+  job B's bearer access to job A's inputs. Personal tokens may read those
+  files but are rejected by the listener. All nodes in one job share this
+  trust. Each batch has a distinct public ID and an ordered list of
+  configurations.
+  Retrying an identical upload is safe. The worker removes the job token
+  before invoking fixture helpers or the simulator. Database leases, database
+  credentials and the personal SLAIM token stay on the controller.
+- For nodes with Go and the lab Python dependencies installed, omit
+  `--prebuilt-runtime`, `--architecture` and `--simulation-root` to build
+  from a Git archive of the checked-out pool revision on each node. Omit
+  all three `--upload-*` options for file collection only.
 
-- Every poll, the dispatcher estimates free slots from labelled nodes and
-  tops up **waiting** tasks to the free slot count plus `--queue-depth`.
-  Running, waiting and unacknowledged claims together cannot exceed
-  `--max-in-flight` per dispatcher. With no eligible nodes, new claims stop
-  and waiting tasks that no longer fit go back to the pool. Running simulations
-  can finish. SLAIM decides actual placement and concurrency.
-- The example shows the defaults. Set `--slaim-url` or `SLAIM_URL` to change
-  the head. Set `--priority` from -100 to 100 (default 0). Use
-  `--sample-memory smollm2_inference=8192` for a per-sample estimate and
-  repeat for other samples. These are scheduling requests, not hard limits.
-  Poll intervals range from 30 to 300 seconds.
-- The controller uploads one Git archive per open job. Nodes need the same
-  Python and fixture tools as a Linux lab worker on their noninteractive
-  PATH, including `python`, `python3`, Go, `sha256sum`, `mktemp` and access
-  to the pinned fixture and module downloads. The node caches the archive
-  under `~/.cache/mgpusim-slaim` and checks its digest before extracting it.
-  Each task builds and runs one configuration in its own directory.
-  Setup has a separate one-hour budget. Only a full simulation timeout
-  triggers pruning. SLAIM failures, interrupted simulators and missing or
-  malformed outputs consume a crash attempt. If the output node becomes
-  unreachable, the controller retries the download for up to 15 minutes
-  while collecting other results. It pairs dispatches from `result.json` with the
-  hardware reference and writes the result under the original lease.
+#### Capacity and recovery
+
+- On two-level heads, `--queue-depth` sets the target number of globally
+  `queued` tasks for this job (default 16). Once the policy agent assigns
+  a task to a machine's `pending` queue, it frees a place in that reserve.
+  For example, with a target of 64 and 60 globally queued, the dispatcher
+  can add four tasks even if many large jobs are waiting on individual
+  machines. Free slots help spread short batches without changing the target.
+- `--max-in-flight` caps leased **configurations** (default 128), including
+  those queued, assigned, running or awaiting collection. Allow room for
+  the global reserve and the batches already on machines. With placement
+  enabled but no eligible machines, the dispatcher returns waiting work
+  and lets running work finish. An empty `--label` drops the default
+  `mgpusim` label requirement and uses Linux and the selected architecture.
+- When `/api/agent/status` reports `enabled: false`, the dispatcher pauses
+  new claims, keeps outstanding leases alive and collects completed results.
+  It resumes on the next poll after the agent returns. A 404 indicates a
+  legacy head with direct scheduling. There the dispatcher targets free
+  slots plus `--queue-depth`, counting all waiting tasks toward that total.
+  Check `sessionId` and `awaitingReply` in the dispatcher log for a waiting
+  job. Open its session on SLAIM to read any question. A failing but enabled
+  agent may delay placement.
+- Set `--slaim-url` or `SLAIM_URL` to change the head. The default priority
+  is omitted for compatibility. Use `--priority` from -100 to 100 only on
+  heads supporting that field. Repeat `--sample-memory SAMPLE=MB` for
+  sample-specific scheduling estimates. These are requests, not hard limits.
+  Poll every 30–300 seconds. Only loopback test heads allow faster polling.
+- Each task runs ready configurations of one sample sequentially in separate
+  directories. The dispatcher sums historical estimates up to 600 seconds
+  by default. Long and unknown configurations run alone. A short final batch
+  can split across idle slots. The worker stops between cases at the target
+  and returns unstarted work without charging a retry. Each simulation gets
+  its own 24-hour limit by default. Setup has a separate one-hour limit.
+  Only a full simulation timeout triggers pruning.
+- The worker checkpoints complete cases in `result.json` after each
+  simulation. If the upload fails, the dispatcher retrieves that file
+  through SLAIM. It retries unreachable nodes for up to 15 minutes.
+  A failed task can still publish its valid prefix. A crash or malformed
+  result charges only the first incomplete configuration. Cancellation
+  returns the remaining work without a charge.
+- Collectors (six by default, set with `--collectors`) validate results,
+  pair dispatches with the hardware reference and publish up to 64
+  configurations or 500 launch points per transaction. A single large
+  configuration stays atomic. Refilling continues during collection.
 - The dispatcher renews leases every minute. During a temporary database
   outage it retries heartbeats and polls without cancelling the SLAIM job.
   On recovery it checks ownership before using results. Leases expire after

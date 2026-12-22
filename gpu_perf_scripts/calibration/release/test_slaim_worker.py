@@ -1,20 +1,27 @@
 """Offline SLAIM protocol checks and disposable-Postgres dispatcher tests."""
 from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+import base64
+import gzip
 import hashlib
+import io
 from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from threading import Event
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 import uuid
+import zlib
 
 import psycopg
 
@@ -23,6 +30,9 @@ import pool_db
 import report_db
 import slaim_api
 import slaim_task
+import slaim_artifacts
+import slaim_batch
+import slaim_upload
 import slaim_worker as feeder
 from test_pool import ADMIN, INGEST, example
 
@@ -46,19 +56,24 @@ class ProtocolTest(unittest.TestCase):
         samples = {"big", "small"}
         for unavailable in [[], [machine(status="error")], [machine(draining=True)],
                             [machine(labels=[])], [machine(freeDiskMb=10)]]:
-            self.assertEqual(feeder.capacity(unavailable, args, samples), (0, samples))
-        self.assertEqual(feeder.capacity([machine()], args, samples), (5, {"big"}))
-        self.assertEqual(feeder.capacity([machine(usedCores=8)], args, samples), (2, {"big"}))
+            self.assertEqual(feeder.free_slots(unavailable, args, samples), (0, samples))
+        self.assertEqual(feeder.free_slots([machine()], args, samples), (3, {"big"}))
+        self.assertEqual(feeder.free_slots([machine(usedCores=8)], args, samples), (0, {"big"}))
+
+    def test_production_poll_interval(self):
+        args = options("--poll-seconds", "5", "--slaim-url", "https://head.test")
+        with self.assertRaisesRegex(ValueError, "30"):
+            feeder.main(args)
 
     def test_remote_never_receives_private_credentials_or_reference(self):
         args = options("--sample-memory", "instruction_cost=8192")
         task = pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)
         series = dict(example(), device="mi355x")
         with patch.dict(os.environ, SLAIM_TOKEN="personal-secret", CALIBRATION_REPORT_DSN="private-dsn"):
-            spec = feeder.task_spec(args, "abc", series, task)
+            spec = slaim_batch.task_spec(args, {"SOURCE_SHA": "abc"}, [series], [task])
         for secret in ("personal-secret", "private-dsn", "launches", str(task.token)):
             self.assertNotIn(secret, json.dumps(spec))
-        self.assertEqual(json.loads(spec["env"]["MGPUSIM_CASE"])["device"], "mi355x")
+        self.assertEqual(json.loads(zlib.decompress(base64.b64decode(spec["env"]["MGPUSIM_BATCH"])))[0]["device"], "mi355x")
         self.assertEqual(spec["resources"]["memoryMb"], 8192)
         subprocess.run(["sh", "-n"], input=spec["command"], text=True, check=True)
 
@@ -76,27 +91,30 @@ class ProtocolTest(unittest.TestCase):
                 for script in Path(__file__).parent.glob("*.py"):
                     bundle.add(script, "gpu_perf_scripts/calibration/release/" + script.name)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            spec = feeder.task_spec(args, digest, dict(example(), device="mi355x"), task)
+            spec = slaim_batch.task_spec(args, {"SOURCE_SHA": digest}, [dict(example(), device="mi355x")], [task])
             (home/"curl").write_text("""#!/bin/sh
 set -eu
 case "$*" in *job-only*) exit 1;; esac
 test "$6" = -H && test "$7" = @- || exit 1
 read -r header
 test "$header" = "Authorization: Bearer job-only"
-cp "$HOME/source.tar.gz" "$9"
+test "$9" = MGPUSim-Calibration/5.8.0
+cp "$HOME/${12##*/}" "${11}"
 """)
+            sample = """#!/usr/bin/env python3
+import os, sys, sqlite3
+assert 'SLAIM_JOB_TOKEN' not in os.environ
+assert sys.argv[1:3] == ['-arch=cdna4','-gpu=mi355x']
+with sqlite3.connect('timing.sqlite3') as db:
+    db.execute('CREATE TABLE mgpusim_kernel_dispatches (Location, Kernel, GridX, GridY, GridZ, GroupX, GroupY, GroupZ, StartPS, EndPS, TaskID)')
+    db.execute("INSERT INTO mgpusim_kernel_dispatches VALUES (0,'kernel',1,1,1,1,1,1,0,123000,1)")
+"""
             (home/"go").write_text("""#!/bin/sh
 set -eu
 test -z "${SLAIM_JOB_TOKEN:-}"
 test -z "${CALIBRATION_REPORT_DSN:-}"
 cat > "$3" <<'PROGRAM'
-#!/usr/bin/env python3
-import sys, sqlite3
-assert sys.argv[1:3] == ['-arch=cdna4','-gpu=mi355x']
-with sqlite3.connect('timing.sqlite3') as db:
-    db.execute('CREATE TABLE mgpusim_kernel_dispatches (Location, Kernel, GridX, GridY, GridZ, GroupX, GroupY, GroupZ, StartPS, EndPS, TaskID)')
-    db.execute("INSERT INTO mgpusim_kernel_dispatches VALUES (0,'kernel',1,1,1,1,1,1,0,123000,1)")
-PROGRAM
+""" + sample + """PROGRAM
 chmod +x "$3"
 """)
             for name in ("go", "curl"):
@@ -106,9 +124,174 @@ chmod +x "$3"
             subprocess.run(["sh", "-c", spec["command"]], env=env, cwd=taskdir, check=True)
             self.assertEqual([p.name for p in taskdir.iterdir()], ["result.json"])
             data = json.loads((taskdir/"result.json").read_text())
-            result, state, _ = feeder.unpack(data, args.run_key, task)
+            result, state, _ = feeder.unpack(data["rows"][0], args.run_key, task)
             self.assertEqual(state, "complete")
             self.assertEqual(result["launches"][0][-1], 123)
+
+            # Same shell in prebuilt mode. Mock the Linux interpreter and
+            # executable, but exercise real cache, extraction and reuse.
+            runtime = home/"runtime.tar"
+            (home/"python/bin").mkdir(parents=True)
+            shim = home/"python/bin/python3"
+            shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+            shim.chmod(0o700)
+            with tarfile.open(home/"python.tar.gz", "w:gz") as file:
+                file.add(home/"python", "python")
+            with tarfile.open(runtime, "w") as file:
+                file.add(home/"python.tar.gz", "python.tar.gz")
+            binary = home/"instruction_cost.gz"
+            binary.write_bytes(gzip.compress(sample.encode()))
+            (home/"go").write_text("#!/bin/sh\nexit 22\n")
+            args.prebuilt_runtime = runtime
+            digests = dict(SOURCE_SHA=digest, TOOL_SHA=hashlib.sha256(runtime.read_bytes()).hexdigest(),
+                           BIN_SHA=hashlib.sha256(binary.read_bytes()).hexdigest())
+            tasks = [task, task._replace(series=1, token=uuid.uuid4())]
+            spec = slaim_batch.task_spec(args, digests, [dict(example(), device="mi355x")]*2, tasks)
+            prebuilt = home/"prebuilt"
+            prebuilt.mkdir()
+            subprocess.run(["sh", "-c", spec["command"]], env=dict(env, **spec["env"]), cwd=prebuilt, check=True)
+            data = json.loads((prebuilt/"result.json").read_bytes())
+            self.assertEqual(len(data["rows"]), 2)
+            self.assertEqual([feeder.unpack(row, args.run_key, t)[1] for row, t in zip(data["rows"], tasks)],
+                             ["complete", "complete"])
+
+    def test_capacity_and_job_spec_for_prebuilt(self):
+        args = options("--architecture", "arm64", "--label", "")
+        ready = machine(arch="arm64", labels=[])
+        other = machine(arch="x86_64")
+        self.assertEqual(feeder.free_slots([ready, other], args, {"small"}), (3, set()))
+        with patch.dict(os.environ, SLAIM_TOKEN="personal"), patch("slaim_artifacts.source", return_value=b"src"):
+            api = slaim_api.Client("https://head.test")
+            for priority in (0, 5):
+                args.priority = priority
+                with patch.object(api, "request", return_value={"id": 1}) as request:
+                    api.start("run", "sha", args)
+                spec = request.call_args_list[0].args[1]
+                self.assertEqual(spec["constraints"], dict(os="linux", arch="arm64", labels=[]))
+                self.assertEqual(spec.get("priority"), priority or None)
+                self.assertNotIn("personal", str(request.call_args_list))
+
+    def test_prebuilt_archive_includes_fixture_catalogs_without_reference_data(self):
+        args = options("--prebuilt-runtime", "runtime.tar", "--architecture", "arm64")
+        data = slaim_artifacts.source("HEAD", args)
+        root = slaim_artifacts.ROOT
+        scripts = "gpu_perf_scripts/calibration/release/"
+        hip = "amd/benchmarks/hipblaslt/"
+        aiter = [str(f.relative_to(root)) for f in (root/"amd/benchmarks/aiter").glob("*/kernels.json")]
+        self.assertTrue(aiter)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
+            files = {p.name for p in bundle if p.isfile()}
+            for name in (*aiter, hip+"extract.py", hip+"solutions.json.gz",
+                         scripts+"pool_fixture.sh", scripts+"prepare_gfx942.py",
+                         scripts+"prepare_tier5.py", scripts+"slaim_task.py"):
+                self.assertIn(name, files)
+            for name in (*aiter, hip+"solutions.json.gz"):
+                self.assertEqual(bundle.extractfile(name).read(), (root/name).read_bytes())
+            self.assertTrue(all(name.endswith((".py", ".sh")) for name in files
+                                if name.startswith(scripts)))
+            self.assertFalse(any(name.endswith((".go", ".hsaco", ".sqlite3")) for name in files))
+
+    def test_different_release_requires_identical_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output", return_value=b""):
+            args = options("--architecture", "arm64", "--simulation-root", tmp)
+            with self.assertRaisesRegex(ValueError, "prebuilt"):
+                slaim_artifacts.checkout(args)
+            args.prebuilt_runtime = Path(tmp) / "runtime.tar"
+            ref = slaim_artifacts.workflow.REFERENCES[0]
+            changed = Path(tmp)/ref.relative_to(slaim_artifacts.ROOT)
+            changed.parent.mkdir(parents=True)
+            changed.write_bytes(b"different")
+            with self.assertRaisesRegex(ValueError, "Reference mismatch"):
+                slaim_artifacts.checkout(args)
+            changed.unlink()
+            for item in slaim_artifacts.workflow.REFERENCES:
+                (Path(tmp)/item.relative_to(slaim_artifacts.ROOT)).symlink_to(item)
+            for item in ("gpu_perf_scripts/calibration/release/prepare_gfx942.py",
+                         "amd/benchmarks/hipblaslt/extract.py",
+                         "amd/benchmarks/hipblaslt/solutions.json.gz"):
+                dest = Path(tmp)/item
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"different")
+                with self.assertRaisesRegex(ValueError, item):
+                    slaim_artifacts.checkout(args)
+                dest.unlink()
+                dest.symlink_to(slaim_artifacts.ROOT/item)
+            with self.assertRaisesRegex(ValueError, "aiter/"):
+                slaim_artifacts.checkout(args)
+
+    def test_pack_uses_history_and_preserves_ready_order(self):
+        args = options("--batch-size", "3")
+        series = [example() for _ in range(9)]
+        series[1]["sample"] = "other"
+        tasks = [pool_db.Task(i, 0, 0, uuid.uuid4(), None, 86400, True, estimate)
+                 for i, estimate in enumerate([200, 2, 400, 1, 2, 3, 4, None, 610])]
+        groups = slaim_batch.pack(args, series, tasks, 8)
+        self.assertEqual([[t.series for t in g] for g in groups],
+                         [[0, 2], [1], [3, 4, 5], [6], [7], [8]])
+        self.assertEqual(slaim_batch.pack(args, series, tasks, 1), [[tasks[0], tasks[2]]])
+
+    def test_bad_upload_pem_fails_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pem = Path(tmp)/"bundle.pem"
+            pem.write_text("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+                           "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n")
+            args = options("--state-dir", tmp, "--upload-url", "https://127.0.0.1:12345",
+                           "--upload-cert", str(pem), "--upload-key", str(pem))
+            d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
+            with patch.object(d, "tick") as tick, self.assertRaisesRegex(ValueError, "one public"):
+                d.run("sha")
+            tick.assert_not_called()
+
+    def test_live_tls_upload_is_job_scoped_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cert, key = folder/"cert.pem", folder/"key.pem"
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-subj", "/CN=local", "-addext", "subjectAltName=IP:127.0.0.1",
+                            "-keyout", key, "-out", cert], stderr=subprocess.PIPE, check=True)
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                url = f"https://127.0.0.1:{sock.getsockname()[1]}"
+            args = options("--state-dir", tmp, "--upload-url", url,
+                           "--upload-cert", str(cert), "--upload-key", str(key))
+            job_token = "slaim_job_" + "d"*32
+            api = unittest.mock.Mock()
+            api.probe.side_effect = lambda job, header: (job == "jobs/1" and header == "Bearer " + job_token)
+            inbox = slaim_upload.Inbox(args, api)
+            inbox.job = "jobs/1"
+            batch = "a"*64
+            inbox.expected.add(batch)
+            def upload(token, scope=batch, value=1):
+                body = json.dumps(dict(batch=scope, rows=[value])).encode()
+                return slaim_task.upload(url, cert.read_text(), token, scope, body)
+            with inbox.listen(), patch("slaim_task.time.sleep"):
+                self.assertFalse(upload("slaim_pat_" + "d"*32))
+                self.assertFalse(upload("slaim_job_" + "f"*32))
+                self.assertFalse(upload(job_token, "b"*64))
+                self.assertFalse(inbox.file(batch).exists())
+                self.assertTrue(upload(job_token))
+                self.assertTrue(upload(job_token))
+                self.assertFalse(upload(job_token, value=2))
+                self.assertEqual(json.loads(inbox.file(batch).read_bytes())["rows"], [1])
+                self.assertEqual(inbox.file(batch).stat().st_mode & 0o777, 0o600)
+
+    def test_interrupt_sends_confirmed_prefix_without_sharing_job_token(self):
+        cases = [dict(sample="empty", series=i, index=1, budget=86400,
+                      device="mi300x", args=[]) for i in range(3)]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                os.environ, SLAIM_JOB_TOKEN="job", UPLOAD_URL="https://local", UPLOAD_CERT="cert"):
+            folder = Path(tmp)
+            output = folder/"result.json"
+            done = dict(status="complete", launches=[["kernel", 1, 1, 1, 1, 1, 1, 123]])
+            with patch("pool_worker.prepare", return_value=(folder/"sample", {})), \
+                    patch("workflow.run_case", side_effect=[done, InterruptedError()]) as run, \
+                    patch("slaim_task.upload") as upload, self.assertRaises(InterruptedError):
+                slaim_task.execute(folder, "key", "batch", cases, 600, output)
+            self.assertNotIn("SLAIM_JOB_TOKEN", os.environ)
+            self.assertEqual([c.args[3] for c in run.call_args_list], [86400, 86400])
+            self.assertNotEqual(run.call_args_list[0].args[2], run.call_args_list[1].args[2])
+            self.assertEqual(upload.call_args.args[-1], output.read_bytes())
+            self.assertEqual(len(json.loads(output.read_bytes())["rows"]), 1)
 
     def test_timeout_and_identity(self):
         task = pool_db.Task(1, 0, 2, uuid.uuid4(), None, 86400, True)
@@ -132,10 +315,10 @@ chmod +x "$3"
 
     def test_interrupted_simulator_fails_the_remote_task(self):
         case = dict(sample="test", args=["-c", "import os; os.kill(os.getpid(), 9)"], device="mi300x")
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MGPUSIM_CASE=json.dumps(case)), \
+        with tempfile.TemporaryDirectory() as tmp, \
                 patch("pool_worker.prepare", return_value=(Path(sys.executable), {})), \
                 patch("workflow.COMMON", []), self.assertRaises(subprocess.CalledProcessError) as error:
-            slaim_task.run(Path(tmp), "run", 1, 0, 30)
+            slaim_task.run(Path(tmp), "run", dict(case, series=1, index=0, budget=30))
         self.assertEqual(error.exception.returncode, -9)
 
     def test_transport_errors_can_be_retried_by_the_controller(self):
@@ -148,8 +331,8 @@ chmod +x "$3"
     def test_temporary_heartbeat_failure_keeps_renewing(self):
         args = options()
         d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
-        d.active[0] = pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)
-        failures = [psycopg.OperationalError(), TimeoutError(), {d.active[0].token}]
+        d.active[0] = [pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)]
+        failures = [psycopg.OperationalError(), TimeoutError(), {d.active[0][0].token}]
         with patch.object(d.stop, "wait", side_effect=[False, False, False, True]), \
                 patch("slaim_worker.transaction", side_effect=failures) as renew:
             d.heartbeat()
@@ -159,7 +342,7 @@ chmod +x "$3"
     def test_fatal_heartbeat_and_tick_errors_propagate(self):
         args = options()
         d = feeder.Dispatcher(args, FakeAPI(args.run_key), [example()])
-        d.active[0] = pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)
+        d.active[0] = [pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)]
         with patch("slaim_worker.Thread") as thread, patch.object(d.stop, "wait", return_value=False), \
                 patch("slaim_worker.transaction", side_effect=psycopg.ProgrammingError()):
             thread.return_value.start.side_effect = d.heartbeat
@@ -191,15 +374,21 @@ class FakeAPI:
         self.ready = [machine()]
         self.end = None
         self.accepting = True
+        self.agent = dict(enabled=True, failing=None)
+        self.job = {}
 
     def start(self, *args):
-        return "jobs/1", "digest"
+        return "jobs/1", {"SOURCE_SHA": "digest"}
 
     def request(self, path, data=None, *, retry=True):
+        if path == "agent/status":
+            if self.agent is None:
+                raise HTTPError(path, 404, "legacy head", {}, None)
+            return self.agent
         if path == "machines":
             return self.ready
         if path == "jobs/1":
-            return dict(acceptsTasks=self.accepting, cancelled=False, name=self.key)
+            return dict(acceptsTasks=self.accepting, cancelled=False, name=self.key, **self.job)
         if path == "jobs/1/tasks":
             if data["batchId"] not in self.batches:
                 if not self.accepting:
@@ -216,14 +405,14 @@ class FakeAPI:
             row = self.rows[int(path.split("/")[1])-1]
             if path.endswith("/cancel"):
                 row["state"] = "cancelled"
-                return row
+                return dict(row)
             if isinstance(row["output"], Exception):
                 raise row["output"]
             return row["output"]
         raise AssertionError(path)
 
     def tasks(self, path, active):
-        return {i: self.rows[i] for i in active}
+        return {i: dict(self.rows[i]) for i in active}
 
 
 @unittest.skipUnless(INGEST and ADMIN, "needs disposable report database with pool.sql")
@@ -242,6 +431,7 @@ class DispatcherTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         report_db.transaction(lambda db: pool_db.seed(
             db, self.key, dict(enumerate(self.series)), "test", "sha", 1))
+        self.args.batch_size = 1
         self.d = self.dispatcher()
 
     def dispatcher(self):
@@ -254,10 +444,134 @@ class DispatcherTest(unittest.TestCase):
                                (self.key,)).fetchone()[0]
 
     def succeed(self, idx):
-        t = self.d.active[idx]
-        self.api.rows[idx].update(state="succeeded", output=dict(
-            run=self.key, series=t.series, index=t.index, seconds=20,
-            result=dict(status="complete", launches=[["kernel", 1, 1, 1, 1, 1, 1, 123]])))
+        group = self.d.active[idx]
+        rows = [dict(run=self.key, series=t.series, index=t.index, seconds=20,
+                     result=dict(status="complete", launches=[["kernel", 1, 1, 1, 1, 1, 1, 123]]))
+                for t in group]
+        self.api.rows[idx].update(state="succeeded",
+                                  output=dict(batch=slaim_upload.identity(group), rows=rows))
+
+    def batch(self):
+        self.args.batch_size = self.args.max_in_flight = 3
+        self.api.ready = [machine(usedCores=7)]
+        self.db.execute("UPDATE mi300x.task SET estimate=100 WHERE run_key=%s", (self.key,))
+        self.d.tick()
+        self.assertEqual(len(self.d.active[0]), 3)
+        self.succeed(0)
+        self.api.accepting = False
+        return self.d.active[0]
+
+    def outcomes(self):
+        return dict((s, (state, attempts)) for s, state, attempts in self.db.execute(
+            "SELECT series,outcome,attempts FROM mi300x.task WHERE run_key=%s AND position=0",
+            (self.key,)))
+
+    def test_direct_batch_resumes_without_slaim_file_download(self):
+        group = self.batch()
+        batch = slaim_upload.identity(group)
+        file = self.d.inbox.file(batch)
+        file.write_text(json.dumps(self.api.rows[0].pop("output")))
+        self.d = self.dispatcher()
+        self.d.restore()
+        self.assertFalse(self.d.tick())
+        self.assertFalse(file.exists())
+        self.assertEqual(list(self.outcomes().values()), [("complete", 1)]*3)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM mi300x.task WHERE run_key=%s "
+                                         "AND position=1 AND ready_at IS NOT NULL", (self.key,)).fetchone()[0], 3)
+        self.d.cleanup()
+
+    def test_failed_batch_confirms_prefix_and_refunds_unstarted_work(self):
+        group = self.batch()
+        self.api.rows[0]["state"] = "failed"
+        del self.api.rows[0]["output"]["rows"][1:]
+        self.assertFalse(self.d.tick())
+        states = self.outcomes()
+        self.assertEqual([states[t.series] for t in group],
+                         [("complete", 1), (None, 1), (None, 0)])
+        self.assertEqual(self.leases(), 0)
+        self.d.cleanup()
+
+    def test_stopped_at_target_refunds_entire_tail(self):
+        group = self.batch()
+        del self.api.rows[0]["output"]["rows"][1:]
+        self.assertFalse(self.d.tick())
+        states = self.outcomes()
+        self.assertEqual([states[t.series] for t in group],
+                         [("complete", 1), (None, 0), (None, 0)])
+        self.d.cleanup()
+
+    def test_duplicate_cannot_advance_a_different_series(self):
+        group = self.batch()
+        rows = self.api.rows[0]["output"]["rows"]
+        rows[1] = rows[0]
+        self.assertFalse(self.d.tick())
+        states = self.outcomes()
+        self.assertEqual([states[t.series] for t in group],
+                         [("complete", 1), (None, 1), (None, 0)])
+        self.d.cleanup()
+
+    def test_batch_fences_stale_leases_and_survives_lost_commit_reply(self):
+        group = self.batch()
+        self.db.execute("UPDATE mi300x.task SET lease=now() WHERE run_key=%s AND token=%s",
+                        (self.key, group[1].token))
+        replacement = pool_db.claim(self.key, 86400, lab=True)
+        self.assertEqual(replacement.series, group[1].series)
+        with patch.object(self.d, "forget", side_effect=OSError("lost response")), self.assertRaises(OSError):
+            self.d.tick()
+        self.d = self.dispatcher()
+        self.d.restore()
+        self.assertFalse(self.d.tick())
+        states = self.outcomes()
+        self.assertEqual([states[t.series] for t in group],
+                         [("complete", 1), (None, 2), ("complete", 1)])
+        self.assertEqual(self.leases(), 1)
+        self.d.cleanup()
+
+    def test_few_remaining_points_use_spare_slots(self):
+        self.args.batch_size = self.args.max_in_flight = 3
+        self.db.execute("UPDATE mi300x.task SET estimate=150 WHERE run_key=%s", (self.key,))
+        self.d.tick()
+        self.assertEqual(len(self.d.active), 3)
+        self.d.cleanup()
+
+    def test_lease_cap_does_not_split_tiny_batches(self):
+        self.args.batch_size = self.args.max_in_flight = 3
+        self.db.execute("UPDATE mi300x.task SET estimate=10 WHERE run_key=%s", (self.key,))
+        self.d.tick()
+        self.assertEqual(len(self.d.active[0]), 3)
+        self.d.cleanup()
+
+    def test_failed_build_releases_leases_without_spending_attempts(self):
+        self.args.prebuilt_runtime = Path("runtime.tar")
+        with patch("slaim_artifacts.build", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.d.run("sha")
+        self.assertEqual(self.api.end, "jobs/1/cancel")
+        self.assertEqual(self.leases(), 0)
+        self.assertEqual(list(self.outcomes().values()), [(None, 0)]*3)
+
+    def test_slow_download_does_not_prevent_refill(self):
+        self.d.tick()
+        self.succeed(0)
+        self.api.rows[1]["state"] = "queued"
+        self.args.max_in_flight = 3
+        entered, release = Event(), Event()
+        request = self.api.request
+
+        def blocking(path, *args, **kwargs):
+            if path.startswith("tasks/1/files"):
+                entered.set()
+                release.wait(10)
+            return request(path, *args, **kwargs)
+
+        with patch.object(self.api, "request", side_effect=blocking), ThreadPoolExecutor(2) as executor:
+            self.d.executor = executor
+            try:
+                self.assertTrue(self.d.tick())
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(len(self.api.rows), 3)
+            finally:
+                release.set()
+        self.d.cleanup()
 
     def test_refill_drain_and_resume(self):
         self.api.ready = []
@@ -305,7 +619,7 @@ class DispatcherTest(unittest.TestCase):
 
     def test_lost_lease_cannot_consume_other_workers_result(self):
         self.d.tick()
-        old = self.d.active[0]
+        old = self.d.active[0][0]
         self.db.execute("UPDATE mi300x.task SET lease=now() WHERE run_key=%s AND token=%s",
                         (self.key, old.token))
         other = pool_db.claim_batch(self.key, 86400, 5, lab=True)
@@ -315,6 +629,165 @@ class DispatcherTest(unittest.TestCase):
         self.assertIn(1, self.d.active)
         self.d.cleanup()
         self.assertEqual(self.leases(), len(other))
+
+    def test_cancel_assigned_with_no_file_refunds_all_attempts(self):
+        self.d.tick()
+        self.api.ready = []
+        for row, state in zip(self.api.rows, ("pending", "queued")):
+            error = HTTPError("node", 404, "never started", {}, None)
+            self.addCleanup(error.close)
+            row.update(state=state, machine="assigned", output=error)
+        self.d.tick()
+        self.assertEqual(self.leases(), 0)
+        self.assertEqual(list(self.outcomes().values()), [(None, 0)]*3)
+        self.d.cleanup()
+
+    def test_cancel_running_batch_recovers_prefix_and_refunds_others(self):
+        group = self.batch()
+        self.api.rows[0].update(state="running", machine="assigned")
+        del self.api.rows[0]["output"]["rows"][1:]
+        self.db.execute("UPDATE mi300x.task SET lease=now() WHERE run_key=%s AND token=%s",
+                        (self.key, group[2].token))
+        replacement = pool_db.claim(self.key, 86400, lab=True)
+        self.assertEqual(replacement.series, group[2].series)
+        self.assertFalse(self.d.tick())
+        states = self.outcomes()
+        self.assertEqual([states[t.series] for t in group],
+                         [("complete", 1), (None, 0), (None, 2)])
+        self.assertEqual(self.leases(), 1)
+        self.d.cleanup()
+
+    def test_cancel_still_running_waits_for_next_poll(self):
+        self.d.tick()
+        self.api.ready = []
+        original = self.api.request
+        def transitioning(path, *args, **kwargs):
+            if path.endswith("/cancel"):
+                return dict(id=1, state="running", machine="assigned")
+            return original(path, *args, **kwargs)
+        with patch.object(self.api, "request", side_effect=transitioning):
+            self.assertTrue(self.d.tick())
+            self.assertEqual(self.leases(), 2)
+        self.d.tick()
+        self.assertEqual(self.leases(), 0)
+        self.d.cleanup()
+
+    def test_disabled_policy_preserves_queues_and_collects_results(self):
+        self.api.agent = dict(enabled=False, failing=None)
+        self.assertTrue(self.d.tick())
+        self.assertIsNone(self.d.path)
+        self.assertEqual(self.leases(), 0)
+        self.api.agent["enabled"] = True
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 2)
+        self.api.rows[0]["state"] = "running"
+        self.api.rows[1]["state"] = "queued"
+        self.api.agent["enabled"] = False
+        self.api.job.update(sessionId=888, awaitingReply=True, intent="private job text")
+        self.api.ready = []
+        with patch("builtins.print") as output:
+            self.assertTrue(self.d.tick())
+        self.assertIn("sessionId=888", str(output.call_args_list))
+        self.assertIn("awaitingReply=True", str(output.call_args_list))
+        self.assertNotIn("private job text", str(output.call_args_list))
+        self.assertEqual(self.leases(), 2)
+        self.succeed(0)
+        self.api.ready = [machine()]
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 1)
+        self.assertEqual(len(self.api.rows), 2)
+        self.api.agent["enabled"] = True
+        self.api.job["awaitingReply"] = False
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 2)
+        self.d.cleanup()
+
+    def test_restarted_job_refills_global_queue_despite_14_assigned_tasks(self):
+        self.args.run_key = self.key = "mgpusim-mi300x-" + uuid.uuid4().hex
+        self.args.max_in_flight = 128
+        self.args.queue_depth = 6
+        self.args.sample_memory = [("smollm2_inference", 16384)]
+        self.api = FakeAPI(self.key)
+        # Each machine has room for two small tasks, but none of the big tasks.
+        self.api.ready = [machine(usedCores=6, scheduledMemoryMb=8192) for _ in range(4)]
+        self.series = [dict(example(i+1), sample="smollm2_inference" if i < 14 else "instruction_cost")
+                       for i in range(100)]
+        report_db.transaction(lambda db: pool_db.seed(
+            db, self.key, dict(enumerate(self.series)), "test", "sha", 1))
+        self.db.execute("UPDATE mi300x.task SET lab_only=true WHERE run_key=%s AND series<14", (self.key,))
+        # Restore the journal of a legacy job with eight slots plus six spares.
+        self.api.agent = None
+        self.d = self.dispatcher()
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14)
+        self.assertTrue(all(group[0].series < 14 for group in self.d.active.values()))
+        self.api.agent = dict(enabled=True, failing=None)
+        self.d = self.dispatcher()
+        self.d.restore()
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14+6)
+        self.assertTrue(all(self.d.active[i][0].series >= 14 for i in range(14, 20)))
+
+        # Queue depth is a global task count. Already queued work counts
+        # towards 64, but neither machine pending nor free slots change it.
+        self.args.queue_depth = 64
+        for row in self.api.rows[14:]:
+            row["state"] = "queued"
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14+64)
+        for row in self.api.rows[20:]:
+            row["state"] = "queued"
+        self.d.tick()
+        self.assertEqual(self.leases(), 14+64)
+        self.succeed(14)
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 14+64+1)
+        self.assertEqual(self.leases(), 14+64)
+        self.d.cleanup()
+
+    def test_eager_assignment_still_respects_configuration_cap(self):
+        self.args.queue_depth = 1
+        self.api.ready = [machine(usedCores=8)]
+        # The fake head immediately moves each appended task to pending.
+        self.d.tick()
+        self.assertEqual(self.leases(), 1)
+        self.d.tick()
+        self.assertEqual(self.leases(), 2)
+        self.d.tick()
+        self.assertEqual(len(self.api.rows), 2)
+        self.d.cleanup()
+
+    def test_legacy_head_without_policy_endpoint(self):
+        self.api.agent = None
+        self.args.queue_depth = 1
+        self.args.max_in_flight = 3
+        self.api.ready = [machine(usedCores=7)]
+        self.assertTrue(self.d.tick())
+        self.assertEqual(self.leases(), 2)
+        self.assertTrue(self.d.tick())
+        self.assertEqual(len(self.api.rows), 2)
+        self.api.rows[0]["state"] = "running"
+        self.d.tick()
+        self.assertEqual(self.leases(), 3)
+        self.d.cleanup()
+
+    def test_packed_claim_replays_after_ambiguous_commit(self):
+        tokens = [uuid.uuid4() for _ in range(3)]
+        self.args.batch_size = 2
+        self.db.execute("UPDATE mi300x.task SET estimate=20 WHERE run_key=%s", (self.key,))
+        def claim():
+            return pool_db.claim_batch(
+                self.key, 1800, 3, lab=False,
+                pack=lambda tasks: slaim_batch.pack(self.args, self.series, tasks, 1))
+        with patch("pool_db.uuid.uuid4", side_effect=tokens*2):
+            first = claim()
+            replay = claim()
+        self.assertEqual([[t.token for t in g] for g in first], [tokens[:2]])
+        self.assertEqual([[t.token for t in g] for g in replay], [tokens[:2]])
+        self.assertTrue(all(t.seconds_left > 1800 for g in first for t in g))
+        self.assertEqual(self.leases(), 2)
+        self.assertEqual(sorted(attempts for _, attempts in self.outcomes().values()), [0, 1, 1])
+        self.d.refund(first[0])
 
     def test_capacity_loss_refunds_waiting_but_preserves_running(self):
         self.d.tick()
@@ -331,9 +804,9 @@ class DispatcherTest(unittest.TestCase):
 
     def test_stale_result_does_not_advance_series(self):
         self.d.tick()
-        task = self.d.active[0]
+        task = self.d.active[0][0]
         self.succeed(0)
-        self.api.rows[0]["output"]["run"] = "other"
+        self.api.rows[0]["output"]["rows"][0]["run"] = "other"
         self.api.ready = []
         self.d.tick()
         self.assertEqual(self.db.execute(
@@ -345,7 +818,7 @@ class DispatcherTest(unittest.TestCase):
         task = pool_db.claim(self.key, 86400)
         report_db.transaction(lambda db: pool_db.defer(db, self.key, task, lab_only=True))
         self.d.tick()
-        self.assertIn(task.series, [t.series for t in self.d.active.values()])
+        self.assertIn(task.series, [t.series for group in self.d.active.values() for t in group])
         self.db.execute("UPDATE mi300x.pool SET closed=true WHERE run_key=%s", (self.key,))
         self.assertFalse(self.d.tick())
         self.d.cleanup()

@@ -1,14 +1,15 @@
 """Feed one open SLAIM job from one calibration pool, without sharing DB access."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
 from pathlib import Path
 import re
-import shlex
 import signal
 from threading import Event, Thread
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 import time
 import uuid
 
@@ -17,6 +18,9 @@ import pool_db
 import pool_worker
 import report_db
 import slaim_api
+import slaim_artifacts
+import slaim_batch
+import slaim_upload
 import workflow
 
 
@@ -30,8 +34,18 @@ def memory_setting(text):
 def arguments(parser):
     group = parser.add_argument_group("slaim-worker")
     group.add_argument("--slaim-url", default=os.getenv("SLAIM_URL", "https://slaim.huscarl.space"))
-    group.add_argument("--label", default="mgpusim", help="Required Linux machine label")
-    group.add_argument("--queue-depth", type=int, default=16, help="Spare tasks beyond free slots")
+    group.add_argument("--label", default="mgpusim", help="Use an empty string to omit labels")
+    group.add_argument("--architecture", choices=("arm64", "x86_64"))
+    group.add_argument("--simulation-root", type=Path)
+    group.add_argument("--prebuilt-runtime", type=Path, help="Linux Python and wheels tar archive")
+    group.add_argument("--upload-url", help="Private HTTPS listener, e.g. https://10.0.0.1:8443")
+    group.add_argument("--upload-cert", type=Path)
+    group.add_argument("--upload-key", type=Path)
+    group.add_argument("--batch-seconds", type=int, default=600)
+    group.add_argument("--batch-size", type=int, default=512, help="Configurations per SLAIM task")
+    group.add_argument("--collectors", type=int, default=6, help="Concurrent result harvests")
+    group.add_argument("--queue-depth", type=int, default=16,
+                       help="Global queue target in tasks (spares beyond free slots on legacy heads)")
     group.add_argument("--max-in-flight", type=int, default=128, help="Total lease cap")
     group.add_argument("--cores", type=int, default=1)
     group.add_argument("--memory-mb", type=int, default=4096)
@@ -42,10 +56,11 @@ def arguments(parser):
     group.add_argument("--state-dir", type=Path, default=Path.home()/".local/state/mgpusim")
 
 
-def capacity(machines, args, samples):
+def free_slots(machines, args, samples):
     """Estimate free slots. SLAIM makes the actual placement decisions."""
     ready = [m for m in machines if m["status"] == "ready" and not m["draining"]
-             and m["os"] == "linux" and args.label in m["labels"]
+             and m["os"] == "linux" and (not args.label or args.label in m["labels"])
+             and (not args.architecture or m["arch"] == args.architecture)
              and m["capacity"]["cores"] >= args.cores
              and (m["freeDiskMb"] or 0) >= args.disk_mb]
     largest = max((m["capacity"]["memoryMb"] for m in ready), default=0)
@@ -57,29 +72,30 @@ def capacity(machines, args, samples):
     free = sum(max(0, min((m["capacity"]["cores"] - m["usedCores"]) // args.cores,
                           (m["capacity"]["memoryMb"] - m["scheduledMemoryMb"]) // smallest))
                for m in ready)
-    return int(free) + args.queue_depth, exclude
+    return int(free), exclude
 
 
-def task_spec(args, digest, series, task):
-    # Keep the sample visible as a distinct program in SLAIM's memory history.
-    sample = series["sample"]
-    case = series["cases"][task.index]
-    if not re.fullmatch("[A-Za-z0-9_]+", sample):
-        raise ValueError("Invalid sample name")
-    script = Path(__file__).with_name("slaim_run.sh").read_text()
-    command = shlex.join([f"run_{sample}", args.run_key, str(task.series), str(task.index),
-                          str(task.seconds_left)])
-    script += f'run_{sample}() {{ python3 gpu_perf_scripts/calibration/release/slaim_task.py "$@"; }}; {command}'
-    config = {"sample": sample, "case": case.get("case"), "args": case["args"],
-              "device": series.get("device", "mi300x")}
-    env = {"SOURCE_SHA": digest, "GOMAXPROCS": str(args.cores),
-           "MGPUSIM_CASE": json.dumps(config, separators=(",", ":"))}
-    return dict(command=script, env=env,
-                resources={"memoryMb": dict(args.sample_memory).get(sample, args.memory_mb)})
+def queue_mode(api, job):
+    # On a two-level head this status and /info.agentEnabled come from
+    # policy.enabled. Older heads schedule directly and lack this endpoint.
+    try:
+        status = api.request("agent/status")
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        error.close()
+        return "legacy"
+    enabled = status["enabled"]
+    if not enabled or status.get("failing") or job.get("awaitingReply"):
+        state = "waiting for placement, new claims paused" if not enabled else "placement status"
+        print(f"SLAIM {state}: agentEnabled={enabled}, failing={bool(status.get('failing'))}, "
+              f"sessionId={job.get('sessionId')}, awaitingReply={job.get('awaitingReply')}", flush=True)
+    return "global" if enabled else "paused"
 
 
 def unpack(payload, key, task):
-    if (payload["run"], payload["series"], payload["index"]) != (key, task.series, task.index):
+    if (type(payload["series"]) is not int or type(payload["index"]) is not int or
+            (payload["run"], payload["series"], payload["index"]) != (key, task.series, task.index)):
         raise ValueError("SLAIM output belongs to another configuration")
     seconds, result = payload["seconds"], payload["result"]
     status = result["status"]
@@ -101,7 +117,7 @@ def unpack(payload, key, task):
         if (not isinstance(row, list) or len(row) != 8
                 or not isinstance(row[0], str) or not row[0].isprintable() or not row[0]
                 or any(type(n) is not int for n in row[1:7])
-                or type(row[-1]) not in (int, float) or not math.isfinite(row[-1])):
+                or type(row[-1]) not in (int, float) or not math.isfinite(row[-1]) or row[-1] < 0):
             raise ValueError("Invalid dispatch trace")
     return result, status, seconds
 
@@ -121,7 +137,12 @@ class Dispatcher:
         self.key = args.run_key
         self.definitions = workflow.benchmark_definitions(series)
         self.samples = {s["sample"] for s in series}
-        self.active = {}  # SLAIM task index -> private database lease
+        self.active = {}  # SLAIM task index -> ordered list of private leases
+        self.binaries = {}
+        self.restored = False
+        self.inbox = slaim_upload.Inbox(args, api)
+        self.executor = None
+        self.harvesting = {}
         self.unavailable = {}  # task index -> first failed result download
         self.pending = []  # not acknowledged by SLAIM yet
         self.skips = []  # marked by an earlier timeout, no compute needed
@@ -135,7 +156,8 @@ class Dispatcher:
         tmp = self.journal.with_suffix(".tmp")
         with open(tmp, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
             json.dump(dict(url=self.api.base, path=self.path, digest=self.digest,
-                           active=self.active, pending=self.pending, skips=self.skips), stream, default=str)
+                           active=self.active, pending=self.pending, skips=self.skips,
+                           binaries=self.binaries), stream, default=str)
         tmp.replace(self.journal)
 
     def restore(self):
@@ -147,12 +169,17 @@ class Dispatcher:
         self.path, self.digest = data["path"], data["digest"]
         if self.api.request(self.path)["name"] != self.key:
             raise ValueError("SLAIM job does not match pool")
-        self.active = {int(i): task(row) for i, row in data["active"].items()}
-        self.pending = [task(row) for row in data["pending"]]
+        self.binaries = data["binaries"]
+        self.active = {int(i): list(map(task, rows)) for i, rows in data["active"].items()}
+        self.pending = [list(map(task, rows)) for rows in data["pending"]]
+        self.inbox.job = self.path
+        self.inbox.expected.update(map(slaim_upload.identity, self.active.values()))
         self.skips = [task(row) for row in data["skips"]]
+        self.restored = True
 
     def leases(self):
-        return [*self.active.values(), *self.pending, *self.skips]
+        batches = [*self.active.values(), *self.pending]
+        return [task for group in batches for task in group] + self.skips
 
     def heartbeat(self):
         while not self.stop.wait(60):
@@ -170,19 +197,29 @@ class Dispatcher:
                     return
 
     def submit(self):
-        while self.skips:
-            task = self.skips[-1]
-            self.publish(task, {"status": "unsupported", "reason": task.cause}, "skipped", 0)
-            self.skips.pop()
+        if self.skips:
+            self.publish((t, ({"status": "unsupported", "reason": t.cause}, "skipped", 0))
+                         for t in self.skips)
+            self.skips = []
         if not self.pending:
             self.save()
             return
-        tasks = [task_spec(self.args, self.digest, self.series[t.series], t)
-                 for t in self.pending]
+        tasks = []
+        for group in self.pending:
+            digest = dict(self.digest)
+            if self.args.prebuilt_runtime:
+                sample = self.series[group[0].series]["sample"]
+                if sample not in self.binaries:
+                    print(f"Building Linux {self.args.architecture} sample {sample}", flush=True)
+                    data = slaim_artifacts.build(self.args, self.revision, sample)
+                    self.binaries[sample] = slaim_artifacts.send(self.api, self.path, sample + ".gz", data)
+                digest["BIN_SHA"] = self.binaries[sample]
+            self.inbox.expected.add(slaim_upload.identity(group))
+            tasks.append(slaim_batch.task_spec(self.args, digest, self.series, group, self.inbox.certificate))
         # Never put a lease token in the remote command, batch ID or environment.
         try:
             batch = self.api.request(self.path + "/tasks", {
-                "batchId": str(uuid.uuid5(uuid.NAMESPACE_URL, str(self.pending[0].token))),
+                "batchId": slaim_upload.identity(self.pending[0]),
                 "tasks": tasks,
             })["batch"]
         except HTTPError as error:
@@ -190,7 +227,9 @@ class Dispatcher:
             # refused append when the job really stopped accepting new tasks.
             if error.code != 409 or self.api.request(self.path)["acceptsTasks"]:
                 raise
-            self.refund(self.pending)
+            self.refund([t for group in self.pending for t in group])
+            for group in self.pending:
+                self.inbox.forget(group)
             self.pending = []
             self.save()
             return
@@ -200,59 +239,97 @@ class Dispatcher:
         self.pending = []
         self.save()
 
-    def publish(self, task, result, outcome, seconds):
-        row = self.series[task.series]
-        pool_worker.publish(self.key, task, row, self.definitions[row["benchmark"]],
-                            result, outcome, seconds, Path(os.devnull), time.monotonic()+180)
+    def publish(self, results):
+        records, points = [], 0
+        for task, args in results:
+            row = self.series[task.series]
+            record = pool_worker.paired_record(task, row, self.definitions[row["benchmark"]], *args)
+            if records and (len(records) >= 64 or points + len(record[1]) > 500):
+                transaction(lambda db: pool_db.finish_batch(db, self.key, records))
+                records, points = [], 0
+            records.append(record)
+            points += len(record[1])
+        if records:
+            transaction(lambda db: pool_db.finish_batch(db, self.key, records))
 
-    def collect(self, owned, excluded):
-        rows = self.api.tasks(self.path, self.active)
+    def harvest(self, idx, remote, group):
+        task_id = remote["id"]
+        batch = slaim_upload.identity(group)
+        file = self.inbox.file(batch)
+        confirmed = []
+        charge = remote["state"] == "failed"
+        try:
+            payload = (json.loads(file.read_bytes()) if file.exists() else
+                       self.api.request(f"tasks/{task_id}/files/result.json", retry=False))
+            rows = payload["rows"]
+            if payload["batch"] != batch or not isinstance(rows, list) or len(rows) > len(group):
+                raise ValueError("Invalid batch")
+            for task, row in zip(group, rows):
+                confirmed.append((task, unpack(row, self.key, task)))
+            if not rows:
+                raise ValueError("Empty result")
+        except URLError as error:
+            code = getattr(error, "code", None)
+            if code is not None and code < 500 and code not in (404, 429):
+                raise
+            now = time.monotonic()
+            if (remote["state"] != "cancelled" and code != 404
+                    and now - self.unavailable.setdefault(idx, now) < 15 * 60):
+                return False
+            charge = True
+            print(f"SLAIM task {task_id} output unavailable", flush=True)
+        except (KeyError, ValueError, TypeError, OverflowError, RecursionError):
+            charge = True
+            print(f"SLAIM task {task_id} invalid output", flush=True)
+        self.publish(confirmed)
+        tail = group[len(confirmed):]
+        if tail:
+            # A failed attempt applies only to the first incomplete case.
+            # Stop-between-cases and cancellation cost no crash attempt.
+            if charge and remote["state"] != "cancelled":
+                transaction(lambda db: pool_db.abandon(db, self.key, tail[0]))
+                tail = tail[1:]
+            if tail:
+                self.refund(tail)
+        print(f"SLAIM task {task_id}: {len(confirmed)}/{len(group)} validated"
+              f" via {'upload' if file.exists() else 'SLAIM'}", flush=True)
+        return True
+
+    def forget(self, idx):
+        self.inbox.forget(self.active.pop(idx))
+        self.unavailable.pop(idx, None)
+
+    def collect(self, owned, excluded, mode):
+        backlog = ("queued",) if mode == "global" else ("pending", "queued", "lost")
         waiting = 0
+        before = len(self.active)
+        for idx, future in list(self.harvesting.items()):
+            if future.done() and self.harvesting.pop(idx).result():
+                self.forget(idx)
+        indices = {idx: group for idx, group in self.active.items() if idx not in self.harvesting}
+        rows = self.api.tasks(self.path, indices) if indices else {}
         for idx, remote in rows.items():
-            task, state = self.active[idx], remote["state"]
-            if task.token not in owned:
-                # A previous process may have committed just before a crash, or
-                # a new worker may now hold this configuration. Never touch its lease.
-                if state in ("pending", "lost", "running"):
-                    self.api.request(f"tasks/{remote['id']}/cancel", {})
-                del self.active[idx]
-                self.unavailable.pop(idx, None)
-                continue
-            if state in ("pending", "lost") and self.series[task.series]["sample"] in excluded:
-                # Do not reserve work indefinitely after the last matching node leaves.
-                # A task that finished in the meantime must still be collected.
-                state = self.api.request(f"tasks/{remote['id']}/cancel", {})["state"]
-            if state in ("pending", "lost", "running"):
-                waiting += state != "running"
-                continue
-            if state == "succeeded":
-                try:
-                    output = self.api.request(f"tasks/{remote['id']}/files/result.json", retry=False)
-                    result = unpack(output, self.key, task)
-                except URLError as error:
-                    code = getattr(error, "code", None)
-                    if code is not None and code < 500 and code not in (404, 429):
-                        raise
-                    # Outputs remain on the worker. Allow a temporarily
-                    # unreachable node to recover without blocking its peers.
-                    now = time.monotonic()
-                    if code != 404 and now - self.unavailable.setdefault(idx, now) < 15 * 60:
-                        continue
-                    print(f"SLAIM task {remote['id']} result unavailable, returning claim", flush=True)
-                    transaction(lambda db: pool_db.abandon(db, self.key, task))
-                except (KeyError, ValueError, TypeError, OverflowError) as error:
-                    print(f"SLAIM task {remote['id']} invalid output: {error}", flush=True)
-                    transaction(lambda db: pool_db.abandon(db, self.key, task))
-                else:
-                    self.publish(task, *result)
-            elif state in ("failed", "cancelled"):
-                print(f"SLAIM task {remote['id']} {state}, returning its claim", flush=True)
-                transaction(lambda db: pool_db.abandon(db, self.key, task, refund=state == "cancelled"))
-            else:
+            group, state = self.active[idx], remote["state"]
+            queued = state in ("pending", "queued", "lost")
+            if queued or state == "running":
+                stale = any(t.token not in owned for t in group)
+                if stale or (queued and self.series[group[0].series]["sample"] in excluded):
+                    remote = self.api.request(f"tasks/{remote['id']}/cancel", {})
+                    state = remote["state"]
+                if state in ("pending", "queued", "lost", "running"):
+                    waiting += state in backlog
+                    continue
+            if state not in ("succeeded", "failed", "cancelled"):
                 raise ValueError("Unknown SLAIM task state")
-            del self.active[idx]
-            self.unavailable.pop(idx, None)
-        if len(rows) != len(self.active):
+            if (state == "cancelled" and not remote.get("machine")
+                    and not self.inbox.file(slaim_upload.identity(group)).exists()):
+                self.refund(group)
+                self.forget(idx)
+            elif self.executor:
+                self.harvesting[idx] = self.executor.submit(self.harvest, idx, remote, group)
+            elif self.harvest(idx, remote, group):
+                self.forget(idx)
+        if before != len(self.active):
             self.save()
         return waiting
 
@@ -261,13 +338,16 @@ class Dispatcher:
             print("Calibration pool closed.", flush=True)
             return False
         tokens = [t.token for t in self.leases()]
-        owned = transaction(lambda db: pool_db.renew_batch(db, self.key, tokens)) if tokens else set()
-        if any(t.token not in owned for t in self.pending):
+        check = pool_db.renew_batch if self.restored else pool_db.owned_batch
+        owned = transaction(lambda db: check(db, self.key, tokens)) if tokens else set()
+        self.restored = False
+        if any(t.token not in owned for group in self.pending for t in group):
             # The ambiguous POST may already have started tasks. Cancel its job
             # before releasing any claims, never replay an expired batch.
             raise InterruptedError("Unacknowledged batch lost its lease")
         self.skips = [t for t in self.skips if t.token in owned]
         accepting = True
+        job = {}
         if self.path:
             job = self.api.request(self.path)
             if job["cancelled"]:
@@ -275,21 +355,40 @@ class Dispatcher:
             accepting = job["acceptsTasks"]
             if self.pending or self.skips:
                 self.submit()
-        target, exclude = capacity(self.api.request("machines"), self.args, self.samples)
-        waiting = self.collect(owned, exclude) if self.active else 0
-        count = min(self.args.max_in_flight-len(self.active), target-waiting)
+        mode = queue_mode(self.api, job)
+        # A paused policy preserves existing queues, even if no nodes are ready.
+        free, target, exclude = 0, 0, set()
+        if mode != "paused":
+            free, exclude = free_slots(self.api.request("machines"), self.args, self.samples)
+            if self.samples - exclude:
+                # Machine queues can be full of large jobs that do not fit
+                # elsewhere. Keep a separate reserve for global placement.
+                target = self.args.queue_depth + (free if mode == "legacy" else 0)
+        waiting = self.collect(owned, exclude, mode) if self.active else 0
+        slots = max(0, target - waiting)
+        available = self.args.max_in_flight - len(self.leases())
+        count = min(available, slots*self.args.batch_size, 1024)
         if accepting and count > 0 and not self.stop.is_set():
             if not self.path:
                 self.path, self.digest = self.api.start(self.key, self.revision, self.args)
+                self.inbox.job = self.path
                 self.save()
-            claims = pool_db.claim_batch(self.key, self.args.timeout_hours*3600, count,
-                                         lab=True, exclude=exclude, retry_limit=180)
-            self.pending = [t for t in claims if not t.cause]
-            self.skips = [t for t in claims if t.cause]
+
+            def pack(tasks):
+                idle = max(0, free - waiting)
+                spread = idle if len(tasks) < count or count == available else 0
+                return slaim_batch.pack(self.args, self.series, tasks, slots, spread=spread)
+
+            claims = pool_db.claim_batch(
+                self.key, self.args.timeout_hours*3600, count, lab=True, exclude=exclude,
+                retry_limit=180, pack=pack)
+            self.pending = [group for group in claims if not group[0].cause]
+            self.skips = [group[0] for group in claims if group[0].cause]
             if claims:
                 self.save()
                 self.submit()
-            print(f"{self.key}: {len(self.active)} outstanding, {len(claims)} newly claimed", flush=True)
+            print(f"{self.key}: {len(self.active)} SLAIM tasks, {len(self.leases())} leases,"
+                  f" {sum(map(len, claims))} newly claimed", flush=True)
         if not self.active:
             return not lab_worker.drained(self.key) and accepting
         return True
@@ -302,13 +401,21 @@ class Dispatcher:
             outstanding = self.leases()
             if outstanding:
                 # Cancel first. If SLAIM is unreachable keep the journal for recovery.
+                print(f"Cancelling {self.path}, returning {len(outstanding)} outstanding leases", flush=True)
                 self.api.request(self.path + "/cancel", {})
                 self.refund(outstanding)
             else:
                 self.api.request(self.path + "/close", {})
+            for group in [*self.active.values(), *self.pending]:
+                self.inbox.forget(group)
             self.journal.unlink(missing_ok=True)
 
     def run(self, revision):
+        with self.inbox.listen():
+            self.executor = ThreadPoolExecutor(max_workers=self.args.collectors)
+            self.loop(revision)
+
+    def loop(self, revision):
         self.revision = revision
         if self.journal.exists():
             self.restore()
@@ -332,6 +439,7 @@ class Dispatcher:
                     print("Database unavailable, retrying at next poll", flush=True)
                 self.stop.wait(self.args.poll_seconds)
         finally:
+            self.executor.shutdown(wait=True, cancel_futures=True)
             self.stop.set()
             self.cleanup()
             thread.join(timeout=2)
@@ -343,10 +451,13 @@ def main(args):
     import fcntl
     if not workflow.RUN_KEY.fullmatch(args.run_key or ""):
         raise ValueError("Supply a valid --run-key or RUN_KEY")
+    local = urlsplit(args.slaim_url).hostname in ("127.0.0.1", "::1", "localhost")
+    minimum = 1 if local else 30
     if (min(args.timeout_hours, args.queue_depth, args.max_in_flight, args.cores,
-            args.memory_mb, args.disk_mb) <= 0 or not 30 <= args.poll_seconds <= 300
-            or not -100 <= args.priority <= 100 or not args.label):
-        raise ValueError("Require positive limits, a label, poll 30–300 s and priority -100 to 100")
+            args.memory_mb, args.disk_mb, args.batch_size, args.batch_seconds,
+            args.collectors) <= 0 or not minimum <= args.poll_seconds <= 300
+            or not -100 <= args.priority <= 100):
+        raise ValueError(f"Require positive limits, poll {minimum}–300 s and priority -100 to 100")
     api = slaim_api.Client(args.slaim_url)
     series = workflow.pool_reference(args.run_key)["series"]
     dispatcher = Dispatcher(args, api, series)
@@ -358,7 +469,8 @@ def main(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # A controller that died before the pool closed must still be able
         # to cancel its stranded job. tick() checks closure before claiming.
-        revision = lab_worker.validate_checkout(args, allow_closed=dispatcher.journal.exists())
+        root = slaim_artifacts.checkout(args)
+        revision = lab_worker.validate_checkout(args, allow_closed=dispatcher.journal.exists(), root=root)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda *_: dispatcher.stop.set())
         dispatcher.run(revision)
