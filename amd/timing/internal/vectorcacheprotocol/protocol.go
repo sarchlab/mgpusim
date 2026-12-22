@@ -36,6 +36,7 @@ type StoreSector struct {
 	Store        uint64
 	StoreMembers int
 	Lanes        int
+	DeviceScope  bool // SC1 set and SC0 clear
 }
 
 type SectorWriteReq struct {

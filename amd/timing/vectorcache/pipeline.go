@@ -352,7 +352,11 @@ func (m *pipeline) sendLower(t *transaction) bool {
 	}
 	msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: c.Spec.Bottom.Find(t.Line), TrafficBytes: 12}
 	if t.Write {
-		msg.Payload = t.writeRequest()
+		w := t.writeRequest()
+		if d := c.Resources.XCDDirectory; d != nil {
+			d.BeginStore(w, false)
+		}
+		msg.Payload = w
 		msg.TrafficBytes += int(t.Size)
 	} else if t.NT && t.ScopeInst == 0 {
 		msg.Payload = memprotocol.ReadReq{PID: t.PID, Address: t.Address, AccessByteSize: t.Size, NonTemporal: true}

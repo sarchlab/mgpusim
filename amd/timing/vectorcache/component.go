@@ -13,6 +13,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 type Spec struct {
@@ -55,7 +56,10 @@ func DefaultSpec() Spec {
 		SetIndexing: cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: 1}}
 }
 
-type Resources struct{ Storage *mem.Storage }
+type Resources struct {
+	Storage      *mem.Storage
+	XCDDirectory *xcd.Directory
+}
 type Ports struct {
 	Through []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
 

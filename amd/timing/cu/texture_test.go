@@ -519,6 +519,18 @@ func TestPackedSC1ReadWindowByScope(t *testing.T) {
 	}
 }
 
+func TestStoreSectorsPreserveDeviceScope(t *testing.T) {
+	for _, sc0 := range []bool{false, true} {
+		f := newTextureFixture(t, 7)
+		w := f.wave(31, 255, 0, 16)
+		w.Inst().SC1, w.Inst().GlobalLevelCoherent = true, sc0
+		b := f.u.plan(w)[0]
+		if !b.SC1 || len(b.Members[0].Sectors) == 0 || b.Members[0].Sectors[0].DeviceScope == sc0 {
+			t.Fatalf("incorrect scope for store with SC1 set, SC0=%t", sc0)
+		}
+	}
+}
+
 func TestSC1ReadWindowDependsOnQuadCoverage(t *testing.T) {
 	spec := DefaultSpec()
 	spec.IsCDNA3 = true

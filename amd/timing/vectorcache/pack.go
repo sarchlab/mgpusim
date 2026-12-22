@@ -18,7 +18,7 @@ func (m *pipeline) packStoreLine(i int) int {
 
 	const sector = vectorcacheprotocol.StoreSectorBytes
 	a, b := &s.SectorWrites[i], &s.SectorWrites[i+1]
-	if a.Store == 0 || a.Store != b.Store || a.WriteThrough != b.WriteThrough ||
+	if a.Store == 0 || a.Store != b.Store || a.WriteThrough != b.WriteThrough || a.DeviceScope != b.DeviceScope ||
 		!b.Ready || b.OutID != 0 || a.Write.PID != b.Write.PID ||
 		a.Write.Address%(2*sector) != 0 || a.Write.Address+sector != b.Write.Address ||
 		!a.fullSector() || !b.fullSector() || m.hasOlderUnsentSector(i+1) {

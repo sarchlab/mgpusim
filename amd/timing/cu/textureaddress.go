@@ -56,7 +56,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	if !u.addresses.isLoadInst(op.Inst()) {
-		u.planStoreSectors(batches)
+		u.planStoreSectors(batches, deviceScope(op.Inst()))
 		for i := range batches {
 			batches[i].StoreReply = u.cu.comp.Spec.Texture.StoreReply
 		}
@@ -83,10 +83,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 // Check the actual footprint before splitting the group into TA batches.
 // A repeated address or a missing BUFFER component leaves a hole.
 func fullDeviceReadQuad(inst *insts.Inst, quads bool, members []textureMember) bool {
-	// For gfx942 loads and stores SC1 is the high scope bit. The decoder
-	// stores SC0 in GlobalLevelCoherent. Only 10 (device) has evidence
-	// for a wider return window. Keep 11 (system) under the SC1 limit.
-	if !quads || !inst.SC1 || inst.GlobalLevelCoherent || len(members) != 1 {
+	if !quads || !deviceScope(inst) || len(members) != 1 {
 		return false
 	}
 	dests := members[0].Destinations
@@ -100,6 +97,11 @@ func fullDeviceReadQuad(inst *insts.Inst, quads bool, members []textureMember) b
 	}
 	return true
 }
+
+// For gfx942 loads and stores SC1 is the high scope bit. The decoder
+// stores SC0 in GlobalLevelCoherent. Only 10 (device) has evidence for
+// a wider read window and single publication. Keep 11 (system) unchanged.
+func deviceScope(inst *insts.Inst) bool { return inst.SC1 && !inst.GlobalLevelCoherent }
 
 // mergeReadRuns collects consecutive dwords of a line in one SIMD16 slice.
 // The last contributing group sends the request. Other lines retain
@@ -288,7 +290,7 @@ func (m *textureMember) lanesStartingIn(off, end int) int {
 
 // Keep all the original TA batches and cache-line members. Sectors describe
 // which of their bytes contribute to each lower write.
-func (u *textureUnit) planStoreSectors(batches []textureBatch) {
+func (u *textureUnit) planStoreSectors(batches []textureBatch, device bool) {
 	type sectorPlan struct {
 		id             uint64
 		members, lanes int
@@ -311,7 +313,8 @@ func (u *textureUnit) planStoreSectors(batches []textureBatch) {
 				}
 				plan.members++
 				plan.lanes += member.lanesStartingIn(off, end)
-				member.Sectors = append(member.Sectors, vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off})
+				member.Sectors = append(member.Sectors,
+					vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off, DeviceScope: device})
 			}
 		}
 	}

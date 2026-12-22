@@ -15,6 +15,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/modeling/modelingtest"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 func TestModelingContract(t *testing.T) { modelingtest.CheckTicking(t, (*Comp)(nil), DefaultSpec()) }
@@ -45,9 +46,14 @@ func newCacheRig(t *testing.T, ways int, through bool) *rig {
 		}
 	})
 	cfg := DefaultSpec()
+	var directory *xcd.Directory
 	cfg.Bottom.Destinations = []messaging.RemotePort{"L2.Top"}
 	ports := []string{"Top", "Bottom", "Control"}
 	if through {
+		directory = xcd.NewDirectory(s, "Directory", 1, 128, 128).WithPresence(64, 64)
+		directory.AddSlice(0, "L2.Bottom", "L2.Control")
+		directory.AddWriter(0, "L1.Through[0]")
+		directory.TrackPublishedStores()
 		cfg.PackStoreLines = true
 		cfg.ThroughEntries = 1
 		cfg.ThroughMemory.Destinations = []messaging.RemotePort{"Shared.Top"}
@@ -59,7 +65,7 @@ func newCacheRig(t *testing.T, ways int, through bool) *rig {
 	cfg.NumSets = 4
 	cfg.NumWays = ways
 	c := modeling.MakeBuilder[*Comp](cfg).WithSimulation(s).
-		WithResources(Resources{Storage: mem.MakeStorageBuilder().WithSimulation(s).
+		WithResources(Resources{XCDDirectory: directory, Storage: mem.MakeStorageBuilder().WithSimulation(s).
 			WithCapacity(cfg.ByteSize()).Build("L1.Storage")}).Build("L1")
 	link := direct.NewConnection("Link", s, cfg.Freq)
 	for _, n := range ports {
@@ -545,6 +551,53 @@ func TestScopedWriteWaitsForBothCopiesAcrossRestore(t *testing.T) {
 		}
 		next.empty(next.c.Ports.Bottom)
 		next.empty(next.c.Ports.Through[0])
+	}
+}
+
+func TestOnlyDeviceStoreCanRetireAfterBothAcknowledgements(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		device, ungrouped, ordinary bool
+	}{
+		{"device", true, false, false},
+		{"system", false, false, false},
+		{"ungrouped", true, true, false},
+		{"packed ordinary", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCacheRig(t, 4, true)
+			w := memprotocol.WriteReq{Data: make([]byte, 128)}
+			gathered := vectorcacheprotocol.SectorWriteReq{Write: w, ScopeInst: 7,
+				Sectors: []vectorcacheprotocol.StoreSector{
+					{ID: 3, Store: 8, StoreMembers: 1, Members: 1, DeviceScope: tc.device},
+					{ID: 4, Store: 8, StoreMembers: 1, Members: 1, Offset: 64, DeviceScope: tc.device},
+				}}
+			id := r.send(r.c.Ports.Top, gathered, 0)
+			local, shared := r.take(r.c.Ports.Bottom), r.take(r.c.Ports.Through[0])
+			d := r.c.Resources.XCDDirectory
+			d.Record(shared.Src, 0)
+			d.Record(shared.Src, 64)
+			r.send(r.c.Ports.Through[0], memprotocol.WriteDoneRsp{}, shared.ID)
+			r.step(4)
+			if d.RetirePublished("L2.Bottom", w) {
+				t.Fatal("publication without a local reply")
+			}
+			r.send(r.c.Ports.Bottom, memprotocol.WriteDoneRsp{}, local.ID)
+			if r.take(r.c.Ports.Top).RspTo != id {
+				t.Fatal("missing store completion")
+			}
+			if tc.ungrouped {
+				r.send(r.c.Ports.Top, w, 0)
+				r.take(r.c.Ports.Bottom)
+			} else if tc.ordinary {
+				gathered.ScopeInst = 0
+				r.send(r.c.Ports.Top, gathered, 0)
+				r.take(r.c.Ports.Bottom)
+			}
+			if d.RetirePublished("L2.Bottom", w) != (tc.device && !tc.ungrouped && !tc.ordinary) {
+				t.Fatal("wrong publication eligibility")
+			}
+		})
 	}
 }
 

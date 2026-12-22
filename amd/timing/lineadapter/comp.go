@@ -153,10 +153,57 @@ func (m *forwarder) Tick() bool {
 	for ; issued < m.c.Spec.Width && m.sendCombined(); issued++ {
 		progress = true
 	}
+	// Retire one local writeback per tick. A following private writeback
+	// gets its turn next tick. Fills and publications may use the lower
+	// link in parallel with the local acknowledgement.
+	if m.retirePublished() {
+		progress = true
+		if _, _, private := m.privateWriteback(); private {
+			return true
+		}
+	}
 	for ; issued < m.c.Spec.Width && m.issue(); issued++ {
 		progress = true
 	}
 	return progress
+}
+
+func (m *forwarder) privateWriteback() (messaging.Msg, memprotocol.WriteReq, bool) {
+	req, ok := m.c.Ports.Top.PeekIncoming()
+	w, write := req.Payload.(memprotocol.WriteReq)
+	return req, w, ok && write && m.c.Resources.XCDDirectory.TracksSlice(req.Src)
+}
+
+func (m *forwarder) retirePublished() bool {
+	c, s := m.c, &m.c.State
+	d := c.Resources.XCDDirectory
+	// When the reply port is full, preserve the normal forwarding path.
+	// It has independent buffering and checks reply credit at completion.
+	if d == nil || !c.Spec.CombineWrites || c.Spec.LowerLineBytes != 64 ||
+		c.Spec.Width != 1 || s.NextOffset != 0 || !c.Ports.Top.CanSend() {
+		return false
+	}
+	req, w, ok := m.privateWriteback()
+	if !ok {
+		return false
+	}
+	for _, addr := range []uint64{w.Address, w.Address + 64} {
+		if _, busy := s.WriteInFlight[addr]; busy {
+			return false
+		}
+		if _, waiting := s.Waiting[addr]; waiting {
+			return false
+		}
+	}
+	if !d.RetirePublished(req.Src, w) {
+		return false
+	}
+	task := c.TaskTracker().StartReqIn(c, req)
+	c.Ports.Top.RetrieveIncoming()
+	c.Ports.Top.Send(messaging.Msg{ID: c.NewID(), RspTo: req.ID, Src: c.Ports.Top.AsRemote(), Dst: req.Src,
+		Payload: memprotocol.WriteDoneRsp{}, TrafficBytes: 4})
+	c.TaskTracker().EndReqIn(task)
+	return true
 }
 
 func (m *forwarder) issue() bool {

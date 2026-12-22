@@ -153,12 +153,12 @@ for full, aligned device-scope quads.
 
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
-request. A device-scope store updates the private L2 and publishes its
+request. An SC1 store updates the private L2 and publishes its
 bytes to the shared memory path. Both must acknowledge before the CU
 receives the store reply. Each vector L1 can have up to 80 shared writes
 awaiting acknowledgement. A shared reply frees a slot even if the private
-update is pending. The local update can still dirty a line, so
-eviction or release may publish the data again. See the
+update is pending. A dirty line can still publish twice unless the
+interface can [identify the copy](#published-store-writebacks). See the
 [streaming calibration](mi300x-streaming-calibration.md) for measurements
 and remaining limitations.
 
@@ -667,8 +667,45 @@ acknowledges a writeback to its L2 only after the MALL has acknowledged every
 write that carries the bytes of that writeback. The release therefore still
 waits for all dirty data, and the record of the XCDs that wrote and hold a
 line is the same as without combining. A fill waits behind a write to its
-MALL line that has not left the interface. A line that a single XCD writes
-back passes as before.
+MALL line that has not left the interface.
+
+### Published store writebacks
+
+On the standard MI300X preset, a full, aligned 128 B device-scope
+store can leave two copies of the same update. The vector L1 sends one
+to the private L2 and one through the shared interface. After both
+acknowledgements, the shared interface can retire a matching private
+writeback without sending either 64 B sector again. The private L2
+still allocates, updates and evicts its copy. The L2 receives its
+usual reply and the release directory records both sectors. Each
+interface can retire one such writeback per tick alongside a lower
+transfer. If the reply port is full, regular forwarding buffers the
+request and waits for reply credit at completion.
+
+For this to be safe, every vector L1 reports both gathered and direct
+writes to the directory before sending them. A packed full overwrite
+can start a publication for a previously untouched physical line.
+Another store before retirement, including a partial write or an
+ordinary store from the same CU, disables the optimization on that line
+until the next full fence. The writeback must come from the correct
+slice of the sole writing XCD. Both sectors must still identify that
+XCD as publisher, with no writes waiting for either sector or in flight
+at the interface. The match consumes the publication. An ordinary
+writeback, an external write or a range invalidation also disqualifies
+an outstanding match. A full fence or cache clear resets the history
+and advances the epoch, so a late reply cannot confirm a new store.
+
+The history uses two bits per 128 B line in sparse 4 KiB regions.
+The region count is bounded by the total number of private L2 lines.
+New regions beyond that bound use regular forwarding until the next
+fence. This is a simulator storage limit. Checkpoints include the
+history, epoch and pending packet's epoch. Custom devices default to
+regular forwarding. The preset relies on page tables occupying reserved
+physical frames, scalar and atomic writes and incoming RDMA using the
+shared path, and host transfers using the existing range maintenance.
+See the [isolated traffic comparison](mi300x-streaming-calibration.md#repeated-publication-of-scoped-stores).
+
+### Private copy eviction costs
 
 Evicting the copies takes time. From the start of the release, each XCD
 writes back and evicts its copies one 64-byte sector after another. A written

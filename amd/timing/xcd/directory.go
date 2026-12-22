@@ -30,6 +30,7 @@ type Directory struct {
 	modified    map[uint64]uint64
 	sectors     map[uint64]uint64
 	published   map[uint64]publication
+	stores      storeHistory
 	holders     []presence
 	external    bool
 }
@@ -39,6 +40,7 @@ const externalWriter = uint64(1) << 63
 type writerPort struct {
 	die     int
 	through bool
+	control messaging.RemotePort
 }
 
 // Only write-through stores publish a sector independently of its L2
@@ -102,21 +104,21 @@ func (d *Directory) Name() string { return d.name }
 
 // AddSlice registers private L2 slices in address-interleave order within each XCD.
 func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
-	d.addWriter(die, writePort, false)
+	d.addWriter(die, writePort, false, control)
 	d.control[die].Destinations = append(d.control[die].Destinations, control)
 }
 
 // AddWriter registers an SC1 write-through port. Its XCD's private L2
 // receives the same update and can write the sector back a second time.
 func (d *Directory) AddWriter(die int, port messaging.RemotePort) {
-	d.addWriter(die, port, true)
+	d.addWriter(die, port, true, "")
 }
 
-func (d *Directory) addWriter(die int, port messaging.RemotePort, through bool) {
+func (d *Directory) addWriter(die int, port messaging.RemotePort, through bool, control messaging.RemotePort) {
 	if die < 0 || die >= len(d.control) || port == "" {
 		panic("invalid XCD writer")
 	}
-	d.writers[port] = writerPort{die, through}
+	d.writers[port] = writerPort{die, through, control}
 }
 
 // ValidateControlPorts checks that the CP can release every registered slice
@@ -159,6 +161,15 @@ func (d *Directory) line(address uint64) uint64 { return address / d.lineBytes *
 func (d *Directory) Record(src messaging.RemotePort, address uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// An actual writeback (including one that raced a publication), a
+	// peer, or an unregistered writer rules out a local acknowledgement.
+	if d.stores.limit > 0 && (!d.writers[src].through || d.stores.state(address) != pending) {
+		d.stores.set(address, blocked)
+	}
+	d.recordSector(src, address)
+}
+
+func (d *Directory) recordSector(src messaging.RemotePort, address uint64) {
 	line := d.line(address)
 	writer := externalWriter
 	port, local := d.writers[src]
@@ -264,6 +275,7 @@ func (d *Directory) Take() Release {
 	clear(d.modified)
 	clear(d.sectors)
 	clear(d.published)
+	d.stores.reset()
 	d.external = false
 	return release
 }
@@ -287,6 +299,9 @@ func (d *Directory) Invalidated(start, end uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for line := d.line(start); line < end; line += d.lineBytes {
+		if d.stores.state(line) != untouched {
+			d.stores.set(line, blocked)
+		}
 		for die := range d.holders {
 			d.holders[die].remove(line)
 		}
@@ -300,6 +315,7 @@ func (d *Directory) Cleared() {
 	clear(d.modified)
 	clear(d.sectors)
 	clear(d.published)
+	d.stores.reset()
 	for die := range d.holders {
 		d.holders[die].reset()
 	}
@@ -309,17 +325,20 @@ func (d *Directory) Cleared() {
 // Holders lists each XCD's lines in fill order; the first Earlier of them
 // were held before the kernel in progress started.
 type checkpoint struct {
-	Modified  map[uint64]uint64      `json:"modified"`
-	Sectors   map[uint64]uint64      `json:"sectors"`
-	Published map[uint64]publication `json:"published,omitempty"`
-	Holders   [][]uint64             `json:"holders"`
-	Earlier   []int                  `json:"earlier"`
+	Modified   map[uint64]uint64      `json:"modified"`
+	Sectors    map[uint64]uint64      `json:"sectors"`
+	Published  map[uint64]publication `json:"published,omitempty"`
+	StorePages map[uint64]uint64      `json:"store_pages,omitempty"`
+	StoreEpoch uint64                 `json:"store_epoch,omitempty"`
+	Holders    [][]uint64             `json:"holders"`
+	Earlier    []int                  `json:"earlier"`
 }
 
 func (d *Directory) SaveCheckpoint(w io.Writer) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	state := checkpoint{Modified: d.modified, Sectors: d.sectors, Published: d.published}
+	state.StorePages, state.StoreEpoch = d.stores.pages, d.stores.epoch
 	for die := range d.holders {
 		lines, earlier := d.holders[die].lines()
 		state.Holders = append(state.Holders, lines)
@@ -339,6 +358,16 @@ func (d *Directory) LoadCheckpoint(r io.Reader) error {
 		return fmt.Errorf("checkpoint has %d XCD presence sets, expected %d", len(state.Holders), len(d.holders))
 	}
 	d.modified, d.sectors = state.Modified, state.Sectors
+	if d.stores.limit > 0 {
+		if len(state.StorePages) > d.stores.limit {
+			return fmt.Errorf("checkpoint exceeds the store history capacity of %d pages", d.stores.limit)
+		}
+		d.stores.epoch = state.StoreEpoch
+		d.stores.pages = state.StorePages
+		if d.stores.pages == nil {
+			d.stores.pages = make(map[uint64]uint64)
+		}
+	}
 	d.published = state.Published
 	if d.published == nil {
 		d.published = make(map[uint64]publication)

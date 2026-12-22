@@ -346,6 +346,22 @@ order earlier dirty evictions, update a masked subset and preserve
 unrelated bytes. A general solution needs ordering at the private cache
 and a clean update or a non-allocating path on a miss.
 
+### Repeated publication of scoped stores
+
+A one-pass 64 MiB device-scope write with 96 workgroups and a wait
+every 32 stores took 34.559 µs on hardware. In a diagnostic comparison
+at `ccf93a2`, both simulations verified their output. The baseline
+took 57.820 µs and sent 4,194,560 writes to MALL. Keeping private L2
+allocation and both acknowledgements while retiring 2,097,152 repeated
+64 B sectors at the interface reduced the count to 2,097,408 and the
+duration to 33.034 µs. Counts include setup and release.
+
+That experiment used a single store policy and disjoint data. It
+isolates the cost of repeated traffic and cannot establish the hardware
+allocation policy. The [MI300X model](mi300x-vector-memory.md#published-store-writebacks)
+also checks full coverage, scope, ownership, intervening writes and
+completion order. Mixed or ambiguous writes retain the original path.
+
 ### Remaining timing errors
 
 At 304 WG, 2 MiB, burst 32, the simulated SC1 read took 14,258.580

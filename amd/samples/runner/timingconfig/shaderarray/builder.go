@@ -27,6 +27,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorrob"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectortlb"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 // Port buffer sizes. The CU port sizes mirror the v4 CU builder; the other
@@ -139,6 +140,7 @@ type Builder struct {
 	l1vStoreTarget            messaging.RemotePort
 	l1vThroughMemory          mem.AddressMapper
 	l1vThroughEntries         int
+	l1vDirectory              *xcd.Directory
 	l1vTagBanks               cache.TagBanks
 	l1vTagWindow              int
 	l1vTagCapacity            int
@@ -369,6 +371,12 @@ func (b Builder) WithL1VTagBanks(banks cache.TagBanks, window, capacity int) Bui
 // WithL1VThroughMemory connects device-scope stores to shared memory.
 func (b Builder) WithL1VThroughMemory(dst mem.AddressMapper, entries int) Builder {
 	b.l1vThroughMemory, b.l1vThroughEntries = dst, entries
+	return b
+}
+
+// WithL1VDirectory records every physical vector store before it reaches L2.
+func (b Builder) WithL1VDirectory(d *xcd.Directory) Builder {
+	b.l1vDirectory = d
 	return b
 }
 
@@ -1077,7 +1085,7 @@ func (b *Builder) buildTextureCache(name string, spec writethroughcache.Spec) *v
 	}
 	storage := mem.MakeStorageBuilder().WithSimulation(b.simulation).WithCapacity(cfg.ByteSize()).Build(name + ".Storage")
 	l1 := modeling.MakeBuilder[*vectorcache.Comp](cfg).WithSimulation(b.simulation).
-		WithResources(vectorcache.Resources{Storage: storage}).Build(name)
+		WithResources(vectorcache.Resources{Storage: storage, XCDDirectory: b.l1vDirectory}).Build(name)
 	for _, p := range []string{"Top", "Bottom", "Control"} {
 		b.buildPort(l1, p, cfg.NumReqPerCycle)
 	}

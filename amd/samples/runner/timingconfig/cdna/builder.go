@@ -87,6 +87,9 @@ type Device struct {
 	DRAMSize            uint64
 	HBMFreq             timing.Freq
 	HBMPipelineDepth    int
+
+	// Enable only when vector L1s observe all stores to private data lines.
+	TrackPublishedStores bool
 }
 
 // Builder assembles one CDNA GPU for timing simulation.
@@ -476,6 +479,14 @@ func (b *Builder) configureMemoryRouting() {
 		WithPresence(1<<b.log2CacheLineSize, int(b.device.L2CacheSize>>b.log2DataCacheLineSize))
 
 	b.writeDirectory.SetSliceXORMasks(sliceMasks)
+	if b.trackPublishedStores() {
+		b.writeDirectory.TrackPublishedStores()
+	}
+}
+
+func (b *Builder) trackPublishedStores() bool {
+	return b.device.TrackPublishedStores && b.device.ISA == arch.CDNA3 && b.pairedL2() &&
+		b.log2CacheLineSize == 6 && b.texture != (cu.TextureSpec{})
 }
 
 // buildPort creates a port instance for a declared port and assigns it to
@@ -897,6 +908,9 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
 			// corresponds to about 80 full lines. The depth is inferred.
 			WithL1VThroughMemory(b.sharedMemory, 80)
+		if b.trackPublishedStores() {
+			array = array.WithL1VDirectory(b.writeDirectory)
+		}
 	}
 	sa := array.Build(saName)
 	for _, l1 := range sa.TextureCaches {

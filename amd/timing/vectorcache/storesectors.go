@@ -15,6 +15,8 @@ type sectorWrite struct {
 	Group, OutID, Task, ParentTask uint64
 	ThroughID, ThroughTask         uint64
 	WriteThrough, LocalDone        bool
+	DeviceScope                    bool
+	StoreEpoch                     uint64
 	Store                          uint64 // the instruction this packet gathers for
 	Write                          memprotocol.WriteReq
 	Members                        []uint64
@@ -127,6 +129,7 @@ func (m *pipeline) openSector(t *transaction, sector vectorcacheprotocol.StoreSe
 	}
 	s.SectorWrites = append(s.SectorWrites, sectorWrite{Group: sector.ID, Store: sector.Store, ParentTask: t.InTask,
 		Follows: follows, WriteThrough: t.ScopeInst != 0 && m.localThrough(addr),
+		DeviceScope: sector.DeviceScope,
 		Write: memprotocol.WriteReq{
 			Address: addr, PID: t.PID, Data: make([]byte, end-lo), DirtyMask: make([]bool, end-lo),
 		}})
@@ -263,6 +266,9 @@ func (m *pipeline) sendSector(w *sectorWrite) {
 	msg := messaging.Msg{ID: c.NewID(), Src: c.Ports.Bottom.AsRemote(), Dst: dst,
 		Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
 	w.OutID, w.Task = msg.ID, c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
+	if d := c.Resources.XCDDirectory; d != nil {
+		w.StoreEpoch = d.BeginStore(w.Write, w.WriteThrough && w.DeviceScope)
+	}
 	c.Ports.Bottom.Send(msg)
 	if w.WriteThrough {
 		m.sendThrough(w)
@@ -305,6 +311,9 @@ func (m *pipeline) receiveSector(msg messaging.Msg) bool {
 		}
 		if !w.LocalDone || w.ThroughID != 0 {
 			return true
+		}
+		if w.StoreEpoch != 0 {
+			c.Resources.XCDDirectory.ConfirmStore(w.Write.Address, w.StoreEpoch)
 		}
 		for j := range c.State.Active {
 			t := &c.State.Active[j]
