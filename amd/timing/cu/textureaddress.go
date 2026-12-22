@@ -22,10 +22,6 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	size, words := textureAccessShape(op.Inst())
 	addrs, mask, zeros := u.addresses.readLaneAddresses(op)
 	quads := words > 1 && u.cu.comp.Spec.Texture.WideQuads
-	// For gfx942 loads and stores SC1 is the high scope bit. The decoder
-	// stores SC0 in GlobalLevelCoherent. Only 10 (device) has evidence
-	// for a wider return window. Keep 11 (system) under the SC1 limit.
-	deviceScope := op.Inst().SC1 && !op.Inst().GlobalLevelCoherent
 	var batches []textureBatch
 	for base := 0; base < 64; base += 16 {
 		groups, step := 4, 4
@@ -44,7 +40,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}
-			packed := quads && deviceScope && fullReadQuad(members)
+			packed := fullDeviceReadQuad(op.Inst(), quads, members)
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
 				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Quad: quads,
@@ -86,8 +82,11 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 // A complete quad returns four consecutive dwords to each of four lanes.
 // Check the actual footprint before splitting the group into TA batches.
 // A repeated address or a missing BUFFER component leaves a hole.
-func fullReadQuad(members []textureMember) bool {
-	if len(members) != 1 {
+func fullDeviceReadQuad(inst *insts.Inst, quads bool, members []textureMember) bool {
+	// For gfx942 loads and stores SC1 is the high scope bit. The decoder
+	// stores SC0 in GlobalLevelCoherent. Only 10 (device) has evidence
+	// for a wider return window. Keep 11 (system) under the SC1 limit.
+	if !quads || !inst.SC1 || inst.GlobalLevelCoherent || len(members) != 1 {
 		return false
 	}
 	dests := members[0].Destinations
