@@ -52,6 +52,8 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
                     continue
                 for series_id in job["series"].split():
                     series = reference["series"][int(series_id)]
+                    if series["benchmark"] != BENCHMARK:
+                        continue
                     for case in series["cases"]:
                         parameters = series["parameters"]
                         if "launch_sequence" in parameters:

@@ -522,6 +522,59 @@ python3 build_empty_kernel_relaunch_reference.py \
   --executable-sha256 "$HIP_EXECUTABLE_SHA256" --code-object-sha256 "$GFX942_OBJECT_SHA256"
 ```
 
+### Single-wave empty launch sequence
+
+The default MI300X calibration includes `empty_wave_sequence` as a separate
+microbenchmark. Each configuration launches one 64-thread workgroup 16,384
+times on the same queue. In `each` mode the host waits after each launch.
+In `end` mode it waits once at the end. The
+[hardware benchmark](https://github.com/sarchlab/gpu_benchmarks/tree/85d80138bdfda773a4552320a42ae76980b64ad3/tier1/empty_wave_sequence/hip)
+uses HIP events to bracket the work. MGPUSim reuses the `empty_kernel`
+sample and drains the queue at the corresponding boundaries. Both gfx942
+entry points execute just `s_endpgm` (`BF810000`). Only this benchmark pairs
+the hardware symbol `empty_wave` with the simulated `empty_kernel`.
+
+Run both modes from the MGPUSim root. Each output directory gets its own
+dispatch database.
+
+```sh
+out=$(mktemp -d)
+go build -o "$out/empty_kernel" ./amd/samples/empty_kernel
+for mode in each end; do
+    mkdir "$out/$mode"
+    (cd "$out/$mode" && ../empty_kernel -arch=cdna3 -gpu=mi300x -timing \
+        -kernel-only-tracing -verify -disable-rtm -report-kernel-dispatches \
+        -metric-file-name=timing -num-blocks=1 -block-size=64 \
+        -launch-count=16384 -sync-mode="$mode")
+done
+echo "$out"
+```
+
+The hardware data came from an MI300X VF with 1,680 MHz GFX limits,
+ROCm 10.2 and `rocprofv3` 1.4.2 `--kernel-trace`. Seven fresh processes per
+mode ran the vector-add warmer before the sequence. Simulation omits that
+warmer and the HIP event packets. The kernel has no output buffer. Trace
+validation checks the entry point, number of dispatches, geometry and
+ordering. A mismatch invalidates the entire simulated sequence.
+
+The report records the median device duration in nanoseconds at each
+one-based launch index across the seven processes. It excludes host time,
+event intervals and inter-dispatch gaps. A delay that moves between runs
+can disappear in these medians. Use the per-run CSV to study periodicity,
+keeping `duration_ns` and signed `gap_ns` separate.
+
+The CSV contains the hardware extractor's rows in mode order (`each`, then
+`end`), repetition order (1–7) and launch order (1–16,384). The lineage file
+records the source revision and SHA-256 hashes of the executable, compressed
+CSV and 14 original kernel traces in the same repetition order. To rebuild
+the reference from this directory, run
+
+```sh
+python3 build_empty_wave_sequence_reference.py \
+  mi300x-empty-wave-sequence-dispatches.csv.gz \
+  mi300x-empty-wave-sequence-lineage.json.gz mi300x-empty-wave-sequence.json.gz
+```
+
 ### LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
@@ -571,12 +624,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 65,616 configurations and 932,954 dispatch
-points across 14,372 series.
+The default v1.2 plan covers 65,618 configurations and 965,722 dispatch
+points across 14,374 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 39 | 13,829 | 58,412 | 64,044 |
+| Micro | 40 | 13,831 | 58,414 | 96,812 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),

@@ -107,7 +107,8 @@ BASELINE_SOURCES = {
        "mi300x-xcd-block-handoff.json.gz",
        "mi300x-strided-tile.json.gz",
        "mi300x-gfx942-diagnostics.json.gz",
-       "mi300x-memory-return.json.gz"),
+       "mi300x-memory-return.json.gz",
+       "mi300x-empty-wave-sequence.json.gz"),
 }
 
 
@@ -392,6 +393,8 @@ def same_kernel(hardware, simulated):
 # Names verified against each measured workload. ROCprof retains C++ namespaces
 # for CFD/LBM and records the historical global strided-load symbol.
 KERNEL_ALIASES = {
+    # Both gfx942 entry points contain just s_endpgm.
+    "empty_wave_sequence": {"empty_kernel": "empty_wave"},
     "strided_read": {"strided_access": "byte_load_coalescing"},
     "altis_cfd": {
         "compute_step_factor_kernel": "cfd_device::compute_step_factor_kernel",
@@ -562,7 +565,11 @@ def case_points(series, case, result, *, non_scaling=()):
                             prefix=incremental and state == "timeout")
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
-    ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
+    ordered = (
+        bench == "empty_wave_sequence"
+        or (bench == "empty_kernel" and "launch_sequence" in fixed)
+        or (incremental and state != "timeout")
+    )
     if ordered and any(value is None for value in paired):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field
