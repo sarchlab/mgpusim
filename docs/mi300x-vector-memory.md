@@ -107,29 +107,58 @@ On the TA/TD path, each CU's vector L1 admits 352 read members. The
 256 fill MSHRs are separate. A packed dwordx4 stream can have 22 KiB
 in these slots. Each four-lane quad occupies one slot until L1 sends
 its reply, even if two quads share a single 128-byte request to L2.
-The CU and vector ROB each retain their 512-member limit. On MI300X,
-the texture address unit admits an SC1 read only if the complete batch
-fits within 128 occupied return slots, including earlier operations.
-This corresponds to eight waves of packed `buffer_load_dwordx2` (MUBUF)
-reads at four lanes per member. Stores and ordinary loads retain their
-previous limits. Aligned device-scope `global_load_dwordx2` uses the
-ordered service, which bypasses the texture path.
+The CU and vector ROB each retain their 512-member limit.
 
-The limit is an effective estimate of pressure on overlapping
-device-scope reads. In a trace of a reduction, the median time to issue
-36 SC1 `buffer_load_dwordx2` instructions in four bursts
-was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
-and the 128-slot limit raised it to 5,040. The limit can overestimate
-contention in individual bursts. The trace constrains overlap but does
-not measure a physical buffer size.
+For gfx942 vector loads and stores, SC1 is the high bit of the scope.
+`SC[1:0]=10` denotes device scope and `11` denotes system scope.
+The decoder calls the low bit `GlobalLevelCoherent` for both MUBUF and
+FLAT/GLOBAL. The [MI300 ISA, Tables 48 and 49](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf#page=82)
+lists the same L2 bypass policy for both scopes on a multi-L2 GPU.
+It specifies no return queue depths.
+
+On MI300X, a device-scope read quad uses the ordinary limits when
+four consecutive lanes each read four dwords in order from one aligned
+64-byte region. TA checks the actual requested bytes before splitting
+the quad into batches. It retains the SC1 tag and counts the batch
+against the same occupied return slots as other operations.
+For all system-scope reads and other device-scope reads through TA,
+the complete batch must fit within 128 occupied slots, including
+earlier operations. This corresponds to eight waves of packed
+`buffer_load_dwordx2` (MUBUF) reads at four lanes per member. Stores
+and ordinary loads retain their previous limits. Aligned device-scope
+`global_load_dwordx2` uses the ordered service, which bypasses the
+texture path. MI355X does not enable the 128-slot limit.
+
+The 128-slot limit estimates pressure on overlapping reads. In a
+[split-K reduction](https://github.com/sarchlab/mgpusim/pull/507),
+the median time to issue 36 system-scope `buffer_load_dwordx2`
+instructions (`sc0 sc1`) in four bursts was 3,684 cycles. The
+unrestricted simulation took about 3,000 cycles and the 128-slot limit
+raised it to 5,040. The limit can overestimate contention in individual
+bursts. The trace constrains overlap but does not measure a physical
+buffer size.
+
+The [streaming measurements](mi300x-streaming-calibration.md#single-cu-read-window-at-the-mall-capacity-boundary)
+show much greater overlap for full device-scope `global_load_dwordx4`
+quads (`sc1` alone). In a v5.8.0 comparison with one workgroup, four
+waves, burst 32 and one pass, the 8 MiB SC1 read took 1.280 ms on
+hardware. With the extra 128-slot
+limit it took 3.473 ms in simulation. Removing only that limit gave
+1.278 ms. At 2 MiB, the corresponding times were 1.258, 1.482 and
+1.258 ms. The ordinary read and SC1 write controls at 8 MiB were
+unchanged. The two experiments differ in scope, instruction family
+and access width. They do not isolate the effects of these variables,
+alignment or lane masks. The model therefore relaxes admission only
+for full, aligned device-scope quads.
+
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
-request. A device-scope store updates the private L2 and publishes its
+request. An SC1 store updates the private L2 and publishes its
 bytes to the shared memory path. Both must acknowledge before the CU
 receives the store reply. Each vector L1 can have up to 80 shared writes
 awaiting acknowledgement. A shared reply frees a slot even if the private
-update is pending. The local update can still dirty a line, so
-eviction or release may publish the data again. See the
+update is pending. A dirty line can still publish twice unless the
+interface can [identify the copy](#published-store-writebacks). See the
 [streaming calibration](mi300x-streaming-calibration.md) for measurements
 and remaining limitations.
 
@@ -351,6 +380,24 @@ stride, TA busy time is 64.0 cycles per wave per round on both MI300X
 and the model. The address stall portion is 34.8 cycles on MI300X and
 48.0 in the model. These slopes subtract the one-round count from the
 512-round count and divide by 511 and the wave count.
+
+### GLOBAL scalar address reuse
+
+On MI300X, `HoldGlobalBase` models a GLOBAL load or store using its scalar
+address pair until its last batch enters TA. For example, a packed wave of
+`global_store_dwordx4` using `s[20:21]` supplies 16 groups. A following
+`s_add_u32 s20, s20, 0x400` in the same wave can issue on the turn when
+the last group enters TA or on a later eligible turn. Backpressure can
+delay that last group. A smaller active mask can shorten the interval.
+The functional addresses are still computed together before the first
+group enters TA.
+
+This restriction covers scalar ALU destinations overlapping either
+register. Other waves, unrelated registers, VGPR-only addresses and
+operations on the separate ordered service keep their previous timing.
+MI355X leaves this rule disabled. See the
+[address reuse measurements](mi300x-streaming-calibration.md#global-scalar-address-reuse)
+for the timing hypothesis and controls.
 
 ### Wide accesses
 
@@ -638,8 +685,63 @@ acknowledges a writeback to its L2 only after the MALL has acknowledged every
 write that carries the bytes of that writeback. The release therefore still
 waits for all dirty data, and the record of the XCDs that wrote and hold a
 line is the same as without combining. A fill waits behind a write to its
-MALL line that has not left the interface. A line that a single XCD writes
-back passes as before.
+MALL line that has not left the interface.
+
+### Published store writebacks
+
+On the standard MI300X preset, a full, aligned 128 B device-scope
+store can leave two copies of the same update. The vector L1 sends one
+to the private L2 and one through the shared interface. After both
+acknowledgements, the shared interface can retire a matching private
+writeback without sending either 64 B sector again. The private L2
+still allocates, updates and evicts its copy. The L2 receives its
+usual reply and the release directory records both sectors. Each
+interface can retire one such writeback per tick alongside a lower
+transfer. The writeback can be at the FIFO head at the start of issue
+or become the head when the preceding request sends its last fragment.
+In either position it needs reply credit and must pass the same ordering
+and ownership checks. If the reply port is full, regular forwarding
+buffers the request when a lower slot is available and waits for reply
+credit at completion.
+
+For this to be safe, every vector L1 reports both gathered and direct
+writes to the directory before sending them. A packed full overwrite
+can start a publication on an untouched physical line or replace a
+confirmed publication from the same vector L1 Through port. This
+immediately removes the previous version's eligibility. The directory
+records the private and shared request IDs. Each 64 B sector must
+acknowledge the same shared parent exactly once, including in combined
+transfers. The L1 matches both replies and confirms the private request
+ID in the same fence epoch. Both sectors must still identify the same
+Through port on the sole writing XCD.
+
+Any overlapping store, partial update, ordinary store, change of source,
+external write or range invalidation disqualifies the line until a full
+fence. A real private writeback blocks it as soon as the first fragment
+enters regular forwarding. Akita v5.7.3's private L2 holds an evicted
+physical line in `EvictingList` until the writeback reply. Its directory
+checks this before allowing requests to bypass, so a later local store
+cannot complete ahead of an older queued eviction of the same line.
+Maintenance drains separately. A local reply consumes the publication
+only at the correct private slice, with neither sector waiting nor in
+flight at the interface. It preserves the readers of each sector for
+release. A full fence or cache clear resets the history and advances
+the epoch, so a late reply cannot confirm a new store.
+
+The history uses two bits per 128 B line in sparse 4 KiB regions.
+Request IDs and the sector mask are kept only while waiting for replies.
+Confirmed sectors use the existing publication entry to identify the
+Through port and its XCD. The count of regions and the count of pending
+lines are each bounded by the total number of private L2 lines. Overflow
+uses regular forwarding until the next fence. These are simulator storage
+limits. Checkpoints include the history, epochs and pending IDs and verify
+the mapping of port numbers to publishers. Custom devices default to
+regular forwarding. The preset relies on page tables occupying reserved
+physical frames, scalar and atomic writes and incoming RDMA using the
+shared path, and host transfers using the existing range maintenance.
+See the [isolated traffic comparison](mi300x-streaming-calibration.md#repeated-publication-of-scoped-stores).
+
+### Private copy eviction costs
 
 Evicting the copies takes time. From the start of the release, each XCD
 writes back and evicts its copies one 64-byte sector after another. A written

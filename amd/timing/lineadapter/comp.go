@@ -153,10 +153,63 @@ func (m *forwarder) Tick() bool {
 	for ; issued < m.c.Spec.Width && m.sendCombined(); issued++ {
 		progress = true
 	}
+	// Retire one local writeback per tick. A following private writeback
+	// gets its turn next tick. Fills and publications may use the lower
+	// link in parallel with the local acknowledgement.
+	retired := m.retirePublished()
+	if retired {
+		progress = true
+		if _, _, private := m.privateWriteback(); private {
+			return true
+		}
+	}
 	for ; issued < m.c.Spec.Width && m.issue(); issued++ {
 		progress = true
+		// The last fragment exposes a new FIFO head. It can still use
+		// this tick's local reply slot if it was free before issue.
+		if !retired && m.c.State.NextOffset == 0 && m.retirePublished() {
+			return true
+		}
 	}
 	return progress
+}
+
+func (m *forwarder) privateWriteback() (messaging.Msg, memprotocol.WriteReq, bool) {
+	req, ok := m.c.Ports.Top.PeekIncoming()
+	w, write := req.Payload.(memprotocol.WriteReq)
+	return req, w, ok && write && m.c.Resources.XCDDirectory.TracksSlice(req.Src)
+}
+
+func (m *forwarder) retirePublished() bool {
+	c, s := m.c, &m.c.State
+	d := c.Resources.XCDDirectory
+	// When the reply port is full, preserve the normal forwarding path.
+	// It has independent buffering and checks reply credit at completion.
+	if d == nil || !c.Spec.CombineWrites || c.Spec.LowerLineBytes != 64 ||
+		c.Spec.Width != 1 || s.NextOffset != 0 || !c.Ports.Top.CanSend() {
+		return false
+	}
+	req, w, ok := m.privateWriteback()
+	if !ok {
+		return false
+	}
+	for _, addr := range []uint64{w.Address, w.Address + 64} {
+		if _, busy := s.WriteInFlight[addr]; busy {
+			return false
+		}
+		if _, waiting := s.Waiting[addr]; waiting {
+			return false
+		}
+	}
+	if !d.RetirePublished(req.Src, w) {
+		return false
+	}
+	task := c.TaskTracker().StartReqIn(c, req)
+	c.Ports.Top.RetrieveIncoming()
+	c.Ports.Top.Send(messaging.Msg{ID: c.NewID(), RspTo: req.ID, Src: c.Ports.Top.AsRemote(), Dst: req.Src,
+		Payload: memprotocol.WriteDoneRsp{}, TrafficBytes: 4})
+	c.TaskTracker().EndReqIn(task)
+	return true
 }
 
 func (m *forwarder) issue() bool {
@@ -214,6 +267,10 @@ func (m *forwarder) admit(req messaging.Msg, piece any, address uint64, total in
 	}
 	if _, ok := piece.(memprotocol.ReadReq); ok {
 		p.Data = make([]byte, total)
+	} else if d := c.Resources.XCDDirectory; d != nil && d.TracksSlice(req.Src) {
+		// Keep a racing publication ineligible while this eviction is
+		// in flight, including the gap before its first lower reply.
+		d.BlockStore(address)
 	}
 	s.Parents[req.ID] = p
 }
@@ -421,7 +478,7 @@ func (m *forwarder) respond() bool {
 	}
 	if directory := c.Resources.XCDDirectory; directory != nil {
 		if f.Written {
-			directory.Record(p.Src, f.Address)
+			directory.RecordReply(p.Src, f.Address, f.ParentID)
 		} else if p.Data != nil {
 			directory.RecordFill(p.Src, f.Address)
 		}
@@ -451,7 +508,7 @@ func (m *forwarder) respondCombined(rsp messaging.Msg, group combinedGroup) bool
 		return false
 	}
 	if directory := c.Resources.XCDDirectory; directory != nil && f.Written {
-		directory.Record(p.Src, f.Address)
+		directory.RecordReply(p.Src, f.Address, f.ParentID)
 	}
 	if !group.Answered {
 		// The write ends before the first request it was traced under.

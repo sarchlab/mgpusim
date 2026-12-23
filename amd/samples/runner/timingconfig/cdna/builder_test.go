@@ -19,3 +19,22 @@ func TestIndependentScalarSectorsOnlyOnMI300X(t *testing.T) {
 func testBuilder() Builder {
 	return MakeBuilder(Device{ISA: arch.CDNA3, L2CacheSize: 4 * mem.MB})
 }
+
+func TestPublishedStoresRequireExplicitMI300XGeometry(t *testing.T) {
+	b := testBuilder()
+	if b.trackPublishedStores() {
+		t.Fatal("custom device must opt in")
+	}
+	b.device.TrackPublishedStores = true
+	if !b.trackPublishedStores() {
+		t.Fatal("standard MI300X geometry must support publication tracking")
+	}
+	b.device.ISA = arch.CDNA4
+	if b.trackPublishedStores() {
+		t.Fatal("unvalidated CDNA4 configuration")
+	}
+	b.device.ISA, b.log2MemoryBankInterleavingSize = arch.CDNA3, 6
+	if b.trackPublishedStores() {
+		t.Fatal("both sectors must share one MALL interface")
+	}
+}

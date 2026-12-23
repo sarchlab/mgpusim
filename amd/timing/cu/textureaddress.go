@@ -10,6 +10,20 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
+// globalBase follows readFlatAddr's decoded addressing mode. OFF and plain
+// FLAT use a VGPR pair. Ordered operations never reach the TA input.
+func globalBase(i *insts.Inst) insts.RegType {
+	if i.FormatType != insts.FLAT || i.Segment != 2 || (!isFLATLoad(i) && !isFLATStore(i)) ||
+		i.Addr == nil || i.Addr.RegCount != 1 || i.SAddr == nil {
+		return insts.InvalidRegType
+	}
+	n := i.SAddr.IntValue
+	if n < 0 || n >= insts.S101-insts.S0 {
+		return insts.InvalidRegType
+	}
+	return insts.S0 + insts.RegType(n)
+}
+
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
 // Other patterns group lanes i, i+4, i+8 and i+12. A temporal dword
 // load can still coalesce runs within individual lines of the slice.
@@ -40,10 +54,12 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}
+			packed := fullDeviceReadQuad(op.Inst(), quads, members)
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
 				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Quad: quads,
-					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1})
+					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1,
+					DeviceRead64B: packed})
 				members = members[n:]
 			}
 		}
@@ -54,7 +70,7 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	if !u.addresses.isLoadInst(op.Inst()) {
-		u.planStoreSectors(batches)
+		u.planStoreSectors(batches, deviceScope(op.Inst()))
 		for i := range batches {
 			batches[i].StoreReply = u.cu.comp.Spec.Texture.StoreReply
 		}
@@ -76,6 +92,30 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	}
 	return batches
 }
+
+// A complete quad returns four consecutive dwords to each of four lanes.
+// Check the actual footprint before splitting the group into TA batches.
+// A repeated address or a missing BUFFER component leaves a hole.
+func fullDeviceReadQuad(inst *insts.Inst, quads bool, members []textureMember) bool {
+	if !quads || !deviceScope(inst) || len(members) != 1 {
+		return false
+	}
+	dests := members[0].Destinations
+	if len(dests) != 16 || dests[0].LineOffset%64 != 0 {
+		return false
+	}
+	for i, d := range dests {
+		if d.Bytes != 4 || d.LineOffset != dests[0].LineOffset+4*i {
+			return false
+		}
+	}
+	return true
+}
+
+// For gfx942 loads and stores SC1 is the high scope bit. The decoder
+// stores SC0 in GlobalLevelCoherent. Only 10 (device) has evidence for
+// a wider read window and single publication. Keep 11 (system) unchanged.
+func deviceScope(inst *insts.Inst) bool { return inst.SC1 && !inst.GlobalLevelCoherent }
 
 // mergeReadRuns collects consecutive dwords of a line in one SIMD16 slice.
 // The last contributing group sends the request. Other lines retain
@@ -264,7 +304,7 @@ func (m *textureMember) lanesStartingIn(off, end int) int {
 
 // Keep all the original TA batches and cache-line members. Sectors describe
 // which of their bytes contribute to each lower write.
-func (u *textureUnit) planStoreSectors(batches []textureBatch) {
+func (u *textureUnit) planStoreSectors(batches []textureBatch, device bool) {
 	type sectorPlan struct {
 		id             uint64
 		members, lanes int
@@ -287,7 +327,8 @@ func (u *textureUnit) planStoreSectors(batches []textureBatch) {
 				}
 				plan.members++
 				plan.lanes += member.lanesStartingIn(off, end)
-				member.Sectors = append(member.Sectors, vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off})
+				member.Sectors = append(member.Sectors,
+					vectorcacheprotocol.StoreSector{ID: plan.id, Offset: off, DeviceScope: device})
 			}
 		}
 	}

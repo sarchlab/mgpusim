@@ -39,6 +39,9 @@ type TextureSpec struct {
 	// WideQuads issues a load or store of two to four dwords per lane in
 	// groups of four consecutive lanes, also when the lanes are contiguous.
 	WideQuads bool `json:"wide_quads"`
+	// HoldGlobalBase delays a scalar ALU overwrite of a GLOBAL address pair
+	// until this wave's last address batch enters TA.
+	HoldGlobalBase bool `json:"hold_global_base"`
 	// DescendingGroups gives the highest interleaved lane group priority
 	// within each SIMD16 slice. Contiguous quads keep their lane order.
 	DescendingGroups bool `json:"descending_groups"`
@@ -76,8 +79,9 @@ type TextureSpec struct {
 	SetPortTemporalMiss bool `json:"set_port_temporal_miss"`
 	// NTReadReturnPipeline applies the vector read response delay to bypasses.
 	NTReadReturnPipeline bool `json:"nt_read_return_pipeline"`
-	// SC1ReadLimit bounds occupied return slots after admitting a
-	// device-scope read. Zero keeps the ordinary CU limit.
+	// SC1ReadLimit bounds occupied return slots after admitting a read
+	// with SC1 set, except for full, aligned 64-byte device-scope quads.
+	// Zero keeps the ordinary CU limit for all reads.
 	SC1ReadLimit   int `json:"sc1_read_limit"`
 	TDLatency      int `json:"td_latency"`
 	BatchWidth     int `json:"batch_width"`     // maximum cache-line requests in an envelope
@@ -167,6 +171,7 @@ type textureBatch struct {
 	NonTemporal    bool
 	SC1            bool
 	Quad           bool // four consecutive lanes of a multi-dword access
+	DeviceRead64B  bool // full aligned device-scope quad using the ordinary return window
 	StoreReply     bool // acknowledgement of a store that completes through one TD reply
 	FirstRead      bool // first real read batch of this instruction
 	ReadDepth      int  // on its last real read batch only
@@ -188,6 +193,7 @@ type textureState struct {
 	AddressStallTime                  timing.VTimeInPicoSec
 	Wave                              waveHandle     // decoded wave waiting to generate addresses
 	Pending                           []textureBatch // unsent suffix of one wave
+	PendingBase                       insts.RegType  // first SGPR of Pending's address pair, or InvalidRegType
 	TA, TD                            queueing.FastPipeline[textureBatch]
 	Offered                           textureBatch          // on the ROB link, out of TA's last stage
 	OfferHeld                         bool                  // the link has not accepted Offered yet
@@ -248,8 +254,9 @@ func (u *textureUnit) prepare() bool {
 		return false
 	}
 	w := u.cu.wave(s.Wave)
-	if w.Inst().FormatType == insts.FLAT && isCDNAALU(u.cu.comp.Resources.ALU.ArchName()) &&
-		w.Inst().Segment == 0 && flatTargetsLDS(w) {
+	inst := w.Inst()
+	if inst.FormatType == insts.FLAT && isCDNAALU(u.cu.comp.Resources.ALU.ArchName()) &&
+		inst.Segment == 0 && flatTargetsLDS(w) {
 		if !u.cu.LDSUnit.CanAcceptWave() {
 			return false
 		}
@@ -272,10 +279,13 @@ func (u *textureUnit) prepare() bool {
 		u.cu.completeInstruction(w, w.InstID())
 	} else {
 		w.execution().OutstandingVectorMemAccess++
-		if w.Inst().FormatType == insts.FLAT {
+		if inst.FormatType == insts.FLAT {
 			w.execution().OutstandingScalarMemAccess++
 		}
 		s.Pending[len(s.Pending)-1].Last = true
+		if u.cu.comp.Spec.Texture.HoldGlobalBase {
+			s.PendingBase = globalBase(inst)
+		}
 	}
 	u.cu.UpdatePCAndSetReady(w)
 	s.Wave = 0
@@ -300,6 +310,9 @@ func (u *textureUnit) enterTA() bool {
 	s.TA.Push(b)
 	s.Pending[0] = textureBatch{}
 	s.Pending = s.Pending[1:]
+	if b.Last {
+		s.PendingBase = insts.InvalidRegType
+	}
 	return true
 }
 
@@ -432,7 +445,7 @@ func (u *textureUnit) issueWait(b textureBatch) tasks.MilestoneKind {
 	s := u.state()
 	var wait tasks.MilestoneKind
 	limit := u.cu.InFlightVectorMemAccessLimit
-	if n := u.cu.comp.Spec.Texture.SC1ReadLimit; n > 0 && b.SC1 && len(b.Members) > 0 {
+	if n := u.cu.comp.Spec.Texture.SC1ReadLimit; n > 0 && b.SC1 && !b.DeviceRead64B && len(b.Members) > 0 {
 		if _, read := b.Members[0].Message.Payload.(memprotocol.ReadReq); read {
 			limit = min(limit, n)
 		}

@@ -36,6 +36,10 @@ func MakeBuilder() Builder {
 		L2CacheSize:   4 * mem.MB,
 		L2Freq:        1470 * timing.MHz,
 		L2BankLatency: 88,
+		// Page tables use reserved frames. Scalar and atomic stores and
+		// incoming RDMA bypass the private L2s.
+		TrackPublishedStores: true,
+		HoldGlobalBase:       true,
 		// Calibrated against vector pointer chasing with 8–32 MiB working sets.
 		MALLCacheSize:   256 * mem.MB,
 		MALLBankLatency: 185,

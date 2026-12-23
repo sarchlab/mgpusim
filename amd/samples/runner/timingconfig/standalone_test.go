@@ -397,6 +397,7 @@ func expectedMI300XTexture() cu.TextureSpec {
 		StoreBufferEntries: 256, StoreSectorInterval: 1, StoreAcksPerCycle: 2,
 		SetPortStoreCycles: 4, SetPortReadCycles: 2,
 		SetPortTemporalMiss: true, NTReadReturnPipeline: true, SC1ReadLimit: 128,
+		HoldGlobalBase: true,
 	}
 }
 

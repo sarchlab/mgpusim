@@ -23,9 +23,8 @@ func (m *pipeline) throughReady() bool {
 func (m *pipeline) sendThrough(w *sectorWrite) {
 	c := m.c
 	p := c.Ports.Through[0]
-	msg := messaging.Msg{ID: c.NewID(), Src: p.AsRemote(), Dst: c.Spec.ThroughMemory.Find(w.Write.Address),
+	msg := messaging.Msg{ID: w.ThroughID, Src: p.AsRemote(), Dst: c.Spec.ThroughMemory.Find(w.Write.Address),
 		Payload: w.Write, TrafficBytes: 12 + len(w.Write.Data)}
-	w.ThroughID = msg.ID
 	c.State.ThroughInFlight++
 	w.ThroughTask = c.TaskTracker().StartReqOut(c, msg, w.ParentTask)
 	p.Send(msg)

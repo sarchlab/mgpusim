@@ -124,6 +124,21 @@ func (cu *ComputeUnit) resumeAfterWait(w *Wavefront, i *insts.Inst) {
 	}
 }
 
+func overwritesBase(dst *insts.Operand, base insts.RegType) bool {
+	if dst == nil || dst.OperandType != insts.RegOperand || dst.Register == nil || !dst.Register.IsSReg() {
+		return false
+	}
+	first := dst.Register.RegType
+	return first < base+2 && first+insts.RegType(max(dst.RegCount, 1)) > base
+}
+
+// The CU snapshots all operands in prepare. For issue timing, model the
+// scalar address as a source until the last group actually enters TA.
+func (s *textureState) holdsGlobalBase(w waveHandle, i *insts.Inst) bool {
+	return s.PendingBase != insts.InvalidRegType && len(s.Pending) > 0 && s.Pending[0].Wave == w &&
+		isScalarALU(i) && (overwritesBase(i.Dst, s.PendingBase) || overwritesBase(i.SDst, s.PendingBase))
+}
+
 // issueDelayed applies to arbitration, vector-memory fairness and wakeups.
 // Arm a wakeup even when no other wave can make progress.
 func (cu *ComputeUnit) issueDelayed(w *Wavefront, i *insts.Inst) bool {
@@ -143,7 +158,9 @@ func (cu *ComputeUnit) issueDelayed(w *Wavefront, i *insts.Inst) bool {
 		wait = max(wait, s.Fallthrough)
 	}
 	if wait <= now {
-		return false
+		// TA admission runs before issue. Its last successful push wakes
+		// this wave through normal issue rotation, including after a stall.
+		return cu.comp.State.Texture.holdsGlobalBase(w.handle, i)
 	}
 	cu.comp.TickAt(wait)
 	return true

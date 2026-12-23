@@ -122,6 +122,54 @@ and can repeat a dirty writeback, as discussed under [counter
 comparisons](#counter-comparisons). The 16 points are a targeted subset
 of the 1,080 bandwidth configurations.
 
+## GLOBAL scalar address reuse
+
+The streaming kernels update the address in `s[20:21]` immediately after
+each GLOBAL instruction. The MI300X [wide-access counters](mi300x-vector-memory.md#wide-accesses)
+show 16 accesses and 41 TA busy cycles per packed wide load. They do not
+measure when the address registers become available for reuse.
+
+Two diagnostic builds based on `2dab791` compared holding the pair until
+the last group enters TA and holding it through the later handoff to the
+ROB. Both delayed only scalar ALU instructions overwriting a live pair in
+the same wave. These are verified one-pass dispatches in microseconds.
+Hardware values are the medians of seven MI300X traces. The stores use
+2 MiB and the loads use 8 MiB.
+
+| Case | Operation | Policy | WG | Burst | Hardware | TA input | ROB handoff |
+|---|---|---|---:|---:|---:|---:|---:|
+| 2001633 | Write | Default | 1 | 8 | 1812.445 | 1407.124 | 1827.472 |
+| 2000016 | Write | Default | 1 | 32 | 1253.907 | 1253.754 | 1396.350 |
+| 2001678 | Write | Device | 1 | 8 | 2455.163 | 2078.965 | 2241.792 |
+| 2000823 | Write | Device | 1 | 32 | 1421.435 | 1540.994 | 1726.575 |
+| 2001720 | Write | Default | 8 | 8 | 260.596 | 212.012 | 230.796 |
+| 2000007 | Write | Default | 8 | 32 | 184.261 | 173.535 | 175.971 |
+| 2001699 | Write | Device | 8 | 8 | 335.523 | 245.582 | 281.966 |
+| 2000820 | Write | Device | 8 | 32 | 224.274 | 195.882 | 212.997 |
+| 2001867 | Read | Device | 1 | 8 | 1945.822 | 1752.355 | 2225.139 |
+| 2000037 | Read | Device | 1 | 32 | 1279.604 | 1281.276 | 1513.050 |
+
+The [model](mi300x-vector-memory.md#global-scalar-address-reuse) releases
+the pair at TA input, where the unit can accept another instruction.
+Holding the pair longer improves the short stores but adds about 232 µs
+to the long-burst single-workgroup read. With eight workgroups and
+burst 8, the TA input model takes 81% of the measured time for default
+stores and 73% for device-scope stores.
+Cold reads also remain too fast. With 32 workgroups, 192 MiB and the
+default policy, the TA input diagnostic took 104.439 µs against 164.455
+for burst 8 (case 2002686) and 88.739 µs against 132.701 for burst 32
+(case 2001465). Both outputs passed verification.
+
+The independent `sustained_memory` four-wave store controls use
+precomputed scalar bases. Both builds reported zero conflicting writers
+and matched the unmodified timing of `2dab791` for cases 1400924,
+1400927, 1400940 and 1400943. At 512 instructions the simulated times
+were 21.682 and 21.579 µs for bursts 8 and 32, against 21.489 and
+21.208 µs measured. Four packed `wide_memory` store controls (1400460,
+1400463, 1400484 and 1400487) also had unchanged timing. These controls
+check independent issue. They cannot isolate source lifetime from
+differences in scheduling and memory contention in the streaming loops.
+
 ## Single-CU read window at the MALL capacity boundary
 
 For one workgroup of four waves reading with SC1 and burst 32,
@@ -345,6 +393,78 @@ Akita's filtered invalidate discards dirty bytes. It cannot by itself
 order earlier dirty evictions, update a masked subset and preserve
 unrelated bytes. A general solution needs ordering at the private cache
 and a clean update or a non-allocating path on a miss.
+
+### Repeated publication of scoped stores
+
+A one-pass 64 MiB device-scope write with 96 workgroups and a wait
+every 32 stores took 34.559 µs on hardware. In a diagnostic comparison
+at `ccf93a2`, both simulations verified their output. The baseline
+took 57.820 µs and sent 4,194,560 writes to MALL. Keeping private L2
+allocation and both acknowledgements while retiring 2,097,152 repeated
+64 B sectors at the interface reduced the count to 2,097,408 and the
+duration to 33.034 µs. Counts include setup and release.
+
+That experiment used a single store policy and disjoint data. It
+isolates the cost of repeated traffic and cannot establish the hardware
+allocation policy. The [MI300X model](mi300x-vector-memory.md#published-store-writebacks)
+also checks full coverage, scope, ownership, intervening writes and
+completion order. Mixed or ambiguous writes retain the original path.
+
+### Local replies alongside lower transfers
+
+In case 2000964, the baseline at `2dab791` retired 1,044,242 private
+writebacks locally and forwarded 2,800. On 669,293 interface ticks a
+local reply exposed another private writeback and no lower transfer
+took place. These counts span all channels and include release. They
+do not show whether another transfer was ready behind the writeback.
+
+The interface can use its one local reply slot before or after issuing
+a lower fragment. Two consecutive private writebacks between full
+publications can then retire on the last beat of one publication and
+the first beat of the next. Both keep their FIFO positions.
+
+SLAIM job #38 tested this change on `2dab791`, before the GLOBAL scalar
+address change in `06f64d7`. All three device-scope writes used burst
+32 and passed output verification. Times are in µs. The last column
+counts local replies issued after the preceding request's last fragment.
+
+| Case | WG | MiB | Passes | MI300X | Baseline | Both positions | Replies after issue |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2000964 | 304 | 64 | 1 | 25.939 | 38.532 | 34.519 | 352,214 |
+| 2001424 | 224 | 48 | 2 | 57.051 | 89.736 | 88.078 | 804,545 |
+| 2000966 | 304 | 64 | 4 | 99.668 | 152.484 | 149.454 | 1,574,754 |
+
+Case 2001424 still took 1.544 times the measured duration. The timing
+improvement alone cannot establish how hardware schedules local replies.
+
+### Successive full overwrites from one source
+
+In SLAIM job #42 the same case took 87.015180 µs on `e3de7af`, or
+1.52522 times the measured duration. A second store could overwrite a
+fully published line before the private L2 evicted it. The model then
+forwarded that line again, even when the same vector L1 had published
+every byte of the replacement and received both replies.
+
+Job #40 tested this case on `06f64d7` with the reply scheduling of
+`e3de7af` and allowed a new publication from the same Through port.
+All three outputs verified. Times are in µs. The last two columns
+count replacement publications that received both replies and those
+subsequently consumed by a local writeback reply.
+
+| Case | MI300X | Diagnostic | Sim / measured | Confirmed | Retired locally |
+|---|---:|---:|---:|---:|---:|
+| 2000964 | 25.939 | 34.107185 | 1.31490 | 607 | 607 |
+| 2001424 | 57.051 | 84.080045 | 1.47377 | 144,016 | 137,900 |
+| 2000966 | 99.668 | 149.482445 | 1.49980 | 127,767 | 82,919 |
+
+In case 2001424, admission of a real private eviction blocked 25,095
+of 169,111 replacements. Of the 144,016 confirmed, a further overwrite
+superseded 6,116. Case 2000966 was only 19.555 ns below 1.5 times the
+measured duration. The diagnostic kept request IDs through retirement.
+The [compact implementation](mi300x-vector-memory.md#published-store-writebacks)
+discards them at confirmation and keeps the source in the existing
+sector entry. It relies on Akita assigning unique request IDs within
+a simulation. These measurements cover the diagnostic only.
 
 ### Remaining timing errors
 

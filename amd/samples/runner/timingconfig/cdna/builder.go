@@ -87,6 +87,11 @@ type Device struct {
 	DRAMSize            uint64
 	HBMFreq             timing.Freq
 	HBMPipelineDepth    int
+
+	// Enable only when vector L1s observe all stores to private data lines.
+	TrackPublishedStores bool
+	// Hold the GLOBAL scalar address pair while TA accepts its batches.
+	HoldGlobalBase bool
 }
 
 // Builder assembles one CDNA GPU for timing simulation.
@@ -201,10 +206,11 @@ func MakeBuilder(device Device) Builder {
 		memAddrOffset:                  0,
 	}
 	if device.ISA == arch.CDNA3 {
-		// Effective return window for SC1 reads through TA. Eight full
-		// waves of packed buffer_load_dwordx2 use 128 four-lane quads.
+		// Estimate overlap from eight waves of buffer_load_dwordx2 sc0 sc1.
+		// Full aligned 64-byte device-scope quads use ordinary return slots.
 		// Aligned global_load_dwordx2 uses the ordered path instead.
 		b.texture.SC1ReadLimit = 128
+		b.texture.HoldGlobalBase = device.HoldGlobalBase
 	}
 	return b
 }
@@ -476,6 +482,14 @@ func (b *Builder) configureMemoryRouting() {
 		WithPresence(1<<b.log2CacheLineSize, int(b.device.L2CacheSize>>b.log2DataCacheLineSize))
 
 	b.writeDirectory.SetSliceXORMasks(sliceMasks)
+	if b.trackPublishedStores() {
+		b.writeDirectory.TrackPublishedStores()
+	}
+}
+
+func (b *Builder) trackPublishedStores() bool {
+	return b.device.TrackPublishedStores && b.device.ISA == arch.CDNA3 && b.pairedL2() &&
+		b.log2CacheLineSize == 6 && b.texture != (cu.TextureSpec{})
 }
 
 // buildPort creates a port instance for a declared port and assigns it to
@@ -897,6 +911,9 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
 			// corresponds to about 80 full lines. The depth is inferred.
 			WithL1VThroughMemory(b.sharedMemory, 80)
+		if b.trackPublishedStores() {
+			array = array.WithL1VDirectory(b.writeDirectory)
+		}
 	}
 	sa := array.Build(saName)
 	for _, l1 := range sa.TextureCaches {
