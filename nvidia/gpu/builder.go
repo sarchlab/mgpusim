@@ -138,10 +138,16 @@ func (b Builder) WithDriverRemotePort(remote messaging.RemotePort) Builder {
 // Build creates a GPU with the given name. The GPU controller exposes a
 // "ToDriver" port.
 func (b Builder) Build(name string) *GPUController {
+	parts := max(b.cfg.L2Partitions, 1)
+	if b.cfg.NumMemoryBanks <= 0 || b.cfg.NumMemoryBanks%parts != 0 {
+		panic(fmt.Sprintf(
+			"GPU: %d L2 banks must divide evenly across %d partitions",
+			b.cfg.NumMemoryBanks, parts))
+	}
+
 	g := b.buildController(name)
 
 	drams := b.buildDRAMs(name)
-	parts := max(b.cfg.L2Partitions, 1)
 	line := uint64(1) << b.cfg.Log2CacheLineSize
 
 	// Every bank's lower level: the home banks (or, with one partition, the
