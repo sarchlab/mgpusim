@@ -58,6 +58,9 @@ func TestExtractInstGlobalLines(t *testing.T) {
 		{"00a0 ffffffff 1 R4 LDG.E 1 R4 4 1 0x7fb0fc430e00 4096 0", 32},
 		{"00f0 0000000f 0 STG.E.64 2 R6 R9 8 2 0x7fb0fc461c00 8 8 8 0", 1},
 		{"00f0 00000003 0 STG.E 2 R6 R9 4 0 0x7fb0fc461c00 0x7fb0fc471c00 0", 2},
+		{"00a0 00000000 1 R4 LDG.E 1 R4 4 1 0x1000 4 0", 0},
+		{"00a0 00000000 1 R4 LDG.E 1 R4 4 2 0x0 0", 0},
+		{"00f0 00000007 0 STG.E 2 R6 R9 4 0 0x1000 0x80001000 0x80001080 0", 3},
 		{"0030 ffffffff 1 R6 IMAD 2 R6 R3 0 0", 0},
 	}
 	for _, c := range cases {

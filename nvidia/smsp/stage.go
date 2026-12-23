@@ -228,6 +228,16 @@ func issueOnly(op string, unit ExecUnitKind, cycles int) InstructionPipelineTemp
 	}}
 }
 
+// accessesMemory reports whether the instruction reads or writes global,
+// shared or local memory. Without active threads (the trace mask includes the
+// predicate, so a predicated-off load has mask 0) such an instruction only
+// takes its issue slot: it sends no request and books no shared-memory bank.
+func (t InstructionPipelineTemplate) accessesMemory() bool {
+	return slices.ContainsFunc(t.Stages, func(st StageDef) bool {
+		return isMemoryPipeStage(st.Name) || st.Name == sharedMemStageName || st.Name == localMemStageName
+	})
+}
+
 // Memory stages take two steps: sending the request and receiving the
 // response.
 func memRead(op string) InstructionPipelineTemplate {

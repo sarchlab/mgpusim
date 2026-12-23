@@ -87,6 +87,7 @@ func (s *Store) Add(kernel *KernelTrace) uint64 {
 				i.SrcRegs = slices.Clone(i.SrcRegs)
 				i.DestRegs = slices.Clone(i.DestRegs)
 				i.MemAddressSuffix2 = slices.Clone(i.MemAddressSuffix2)
+				i.MemAddresses = slices.Clone(i.MemAddresses)
 				if i.TMA != nil {
 					tma := *i.TMA
 					tma.Ranges = slices.Clone(tma.Ranges)

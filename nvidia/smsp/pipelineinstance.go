@@ -43,6 +43,9 @@ type PipelineInstance struct {
 
 func NewPipelineInstance(inst *trace.InstructionTrace, warp *SMSPWarpUnit) *PipelineInstance {
 	tpl := getPipelineStages(inst.OpCode.String())
+	if inst.Mask == 0 && tpl.accessesMemory() {
+		tpl = issueOnly(tpl.Opcode, UnitLdSt, 1)
+	}
 
 	stages := make([]Stage, len(tpl.Stages))
 	for i, s := range tpl.Stages {

@@ -10,7 +10,7 @@ import (
 
 func storeTestKernel() *KernelTrace {
 	inst := InstructionTrace{OpCode: "IADD3", SrcRegs: []Register{{"R1"}}, DestRegs: []Register{{"R2"}},
-		MemAddressSuffix2: []int32{4}}
+		MemAddressSuffix2: []int32{4}, MemAddresses: []uint64{8}}
 	warp := WarpTrace{Instructions: []InstructionTrace{inst}}
 	return &KernelTrace{ID: "same-file", Threadblocks: []ThreadblockTrace{{Warps: []WarpTrace{warp}}}}
 }
@@ -24,10 +24,11 @@ func TestStoreSubmissionIsolationLifetimeAndRewind(t *testing.T) {
 	input.Threadblocks[0].Warps[0].Instructions[0].SrcRegs[0].Name = "changed"
 	input.Threadblocks[0].Warps[0].Instructions[0].DestRegs[0].Name = "changed"
 	input.Threadblocks[0].Warps[0].Instructions[0].MemAddressSuffix2[0] = 99
+	input.Threadblocks[0].Warps[0].Instructions[0].MemAddresses[0] = 99
 	input.Threadblocks[0].Warps[0].Instructions[0].OpCode = "changed"
 	got := s.Warp(ref).Instructions[0]
 	if got.OpCode != "IADD3" || got.SrcRegs[0].Name != "R1" || got.DestRegs[0].Name != "R2" ||
-		got.MemAddressSuffix2[0] != 4 {
+		got.MemAddressSuffix2[0] != 4 || got.MemAddresses[0] != 8 {
 		t.Fatal("submission aliases caller trace")
 	}
 	var saved bytes.Buffer

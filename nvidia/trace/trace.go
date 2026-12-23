@@ -96,7 +96,11 @@ type InstructionTrace struct {
 	MemAddress        uint64
 	MemAddressSuffix1 int
 	MemAddressSuffix2 []int32
-	Immediate         uint64
+	// MemAddresses holds the address of every active thread when a step
+	// between two of them does not fit MemAddressSuffix2, and is nil
+	// otherwise. LaneAddresses handles both.
+	MemAddresses []uint64
+	Immediate    uint64
 	// SharedWavefronts is the number of shared-memory bank cycles of a
 	// shared-memory access (LDS, STS, LDSM, ATOMS): the largest number of
 	// distinct 4-byte words that its threads touch in one of the 32 banks.

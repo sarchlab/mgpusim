@@ -50,6 +50,27 @@ func TestL2PartitionsInvalidConfigPanics(t *testing.T) {
 	}
 }
 
+func TestUnsupportedLineSizePanics(t *testing.T) {
+	s := sim.MakeBuilder().Build()
+	t.Cleanup(func() {
+		if err := s.Terminate(); err != nil {
+			t.Errorf("terminate simulation: %v", err)
+		}
+	})
+
+	device := platform.H100()
+	device.GPU.Log2CacheLineSize = 6
+
+	defer func() {
+		want := "GPU: 64-byte cache lines are not supported, only 128-byte lines"
+		if got := recover(); got != want {
+			t.Fatalf("panic = %v, want %q", got, want)
+		}
+	}()
+
+	platform.Build(s, device)
+}
+
 func TestH100L2PartitionConnectivity(t *testing.T) {
 	s := sim.MakeBuilder().Build()
 	t.Cleanup(func() {

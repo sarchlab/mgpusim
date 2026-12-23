@@ -328,26 +328,15 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 // sharedAccessAddresses returns the address of every active thread of a
 // memory instruction, in lane order, from its address field.
 func sharedAccessAddresses(inst *InstructionTrace, elems []string) []uint64 {
-	active := max(bits.OnesCount64(inst.Mask), 1)
+	if inst.AddressCompress != 0 {
+		return LaneAddresses(inst)
+	}
+
+	active := bits.OnesCount64(inst.Mask)
 	addrs := make([]uint64, 0, active)
 
-	switch inst.AddressCompress {
-	case 0:
-		for _, a := range elems[2:min(2+active, len(elems))] {
-			addrs = append(addrs, mustParseHex(a))
-		}
-	case 1:
-		for i := range active {
-			addrs = append(addrs, uint64(int64(inst.MemAddress)+int64(i)*int64(inst.MemAddressSuffix1)))
-		}
-	case 2:
-		a := inst.MemAddress
-		addrs = append(addrs, a)
-
-		for _, d := range inst.MemAddressSuffix2 {
-			a = uint64(int64(a) + int64(d))
-			addrs = append(addrs, a)
-		}
+	for _, a := range elems[2:min(2+active, len(elems))] {
+		addrs = append(addrs, mustParseHex(a))
 	}
 
 	return addrs
@@ -382,8 +371,7 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 		case 2:
 			next = 3 + max(active-1, 0)
 			for _, d := range elems[3:min(next, len(elems))] {
-				inst.MemAddressSuffix2 = append(inst.MemAddressSuffix2,
-					int32(mustAtoi(d)))
+				appendLaneDelta(inst, int64(mustAtoi(d)))
 			}
 		default:
 			panic(fmt.Sprintf("unknown address compression %d",
@@ -400,25 +388,36 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 }
 
 // deltasFromAddresses keeps the lane addresses of a global access's
-// uncompressed address list (compress 0) as compress 2, base address and deltas, so that
-// LaneAddresses can rebuild them; the trace line itself is not kept. A list
-// whose deltas do not fit 32 bits keeps compress 0 and only its first address.
+// uncompressed address list (compress 0) as compress 2, base address and
+// deltas, so that LaneAddresses can rebuild them; the trace line itself is not
+// kept.
 func deltasFromAddresses(inst *InstructionTrace, addrs []string) {
-	deltas := make([]int32, 0, max(len(addrs)-1, 0))
+	inst.AddressCompress = 2
 	prev := inst.MemAddress
 
 	for _, a := range addrs[1:] {
 		v := mustParseHex(a)
-		d := int64(v - prev)
-		if d != int64(int32(d)) {
-			return
-		}
-		deltas = append(deltas, int32(d))
+		appendLaneDelta(inst, int64(v-prev))
 		prev = v
 	}
+}
 
-	inst.AddressCompress = 2
-	inst.MemAddressSuffix2 = deltas
+// appendLaneDelta adds the next lane address, delta bytes after the last one.
+// Deltas are kept in 32 bits; the first one that does not fit turns them into
+// a list of full addresses.
+func appendLaneDelta(inst *InstructionTrace, delta int64) {
+	if inst.MemAddresses == nil {
+		if delta == int64(int32(delta)) {
+			inst.MemAddressSuffix2 = append(inst.MemAddressSuffix2, int32(delta))
+			return
+		}
+
+		inst.MemAddresses = LaneAddresses(inst)
+		inst.MemAddressSuffix2 = nil
+	}
+
+	last := inst.MemAddresses[len(inst.MemAddresses)-1]
+	inst.MemAddresses = append(inst.MemAddresses, uint64(int64(last)+delta))
 }
 
 func mustParseHex(s string) uint64 {
