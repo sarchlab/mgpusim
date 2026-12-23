@@ -36,11 +36,11 @@ class PoolTest(unittest.TestCase):
         baseline = workflow.read_reference(workflow.REFERENCES)
         selected = pool_plan.select(baseline, None)
         tasks = list(pool_plan.tasks(selected))
-        self.assertEqual(len(tasks), 64769)
+        self.assertEqual(len(tasks), 65616)
         self.assertEqual(len({(r[0], r[2]) for r in tasks}), len(tasks))
-        self.assertEqual(sum(r[-1] == 0 for r in tasks), 96)
-        self.assertEqual(sum(r[1] == 0 for r in tasks), 14151)
-        self.assertEqual(workflow.point_count(selected.values()), 932107)
+        self.assertEqual(sum(r[-1] == 0 for r in tasks), 101)
+        self.assertEqual(sum(r[1] == 0 for r in tasks), 14372)
+        self.assertEqual(workflow.point_count(selected.values()), 932954)
         last = {}
         for series, _, _, _, _, axes, _ in tasks:
             self.assertGreaterEqual(axes[0], last.get(series, 0))
@@ -55,7 +55,7 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(len({r[4] for r in pool_plan.tasks(stride)}), len(stride))
 
     def test_slots(self):
-        self.assertEqual(len(pool.slots(64769, 8, 0)), 40)
+        self.assertEqual(len(pool.slots(65616, 8, 0)), 40)
         self.assertEqual(pool.slots(2, 8, 7), [1, 2])
         for active, cap, current in [(0, 8, 2), (10, 4, 4), (10, 8, 8)]:
             self.assertEqual(pool.slots(active, cap, current), [])
@@ -223,6 +223,36 @@ class QueueTest(unittest.TestCase):
         successor = self.claim()
         self.assertEqual(successor.position, 1)
         self.assertIsNone(successor.cause)
+
+    def test_batches_and_hosted_claims_do_not_overlap(self):
+        self.seed(*(example(i) for i in range(1, 13)))
+        with ThreadPoolExecutor(6) as workers:
+            batches = [workers.submit(queue.claim_batch, self.key, 86400, 4, lab=True)
+                       for _ in range(2)]
+            owners = list(workers.map(lambda _: self.claim(), range(4)))
+            for batch in batches:
+                owners.extend(batch.result())
+        self.assertEqual({t.series for t in owners}, set(range(12)))
+        tokens = [t.token for t in owners]
+        self.assertEqual(len(set(tokens)), 12)
+        renewed = report_db.transaction(lambda db: queue.renew_batch(db, self.key, tokens))
+        self.assertEqual(renewed, set(tokens))
+
+    def test_batch_replay_after_lost_commit(self):
+        self.seed(*(example(i) for i in range(1, 5)))
+        transaction = report_db.transaction
+
+        def replay(take, **options):
+            first = transaction(take, **options)
+            second = transaction(take, **options)
+            self.assertCountEqual(first, second)
+            return second
+
+        with patch("report_db.transaction", side_effect=replay):
+            batch = queue.claim_batch(self.key, 86400, 3, lab=True)
+        self.assertEqual(len(batch), 3)
+        self.assertEqual(self.admin.execute(
+            "SELECT sum(attempts) FROM mi300x.task WHERE run_key=%s", (self.key,)).fetchone()[0], 3)
 
     def test_tail_and_exhausted(self):
         self.seed(example())

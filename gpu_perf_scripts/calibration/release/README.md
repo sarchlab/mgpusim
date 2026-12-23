@@ -190,6 +190,130 @@ The workflow keeps no artifacts. For a case that is not complete, the job log
 shows the series ID, scaling value, status, full reason and the end of the
 simulator output.
 
+### Dispatch through SLAIM
+
+Run one dispatcher per device pool after the Actions plan opens the run.
+Use the physical run key printed by the plan, such as
+`mgpusim-mi300x-v5.8.0`. Hosted and direct lab workers can keep using the
+same pool. Do not also start a direct worker on a SLAIM-managed node.
+
+Start at the root of a clean MGPUSim checkout with Python 3.12 or newer,
+psycopg 3, Git and `c++filt`. Supply the ingest role's
+`CALIBRATION_REPORT_DSN` and a personal `SLAIM_TOKEN` only to the dispatcher.
+The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
+Use only trusted nodes. Job inputs, commands and environment settings may
+be visible to other SLAIM users.
+
+For a Linux ARM64 cluster, install Go on the controller and point
+`--simulation-root` to a clean checkout of the exact pool revision. This
+lets a newer dispatcher run an older release. It checks that the hardware
+references match in both trees. For MI300X it also compares the gfx942
+archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
+Tier 5 reference. The controller builds each sample
+once per job and supplies the executable, fixture catalogs and Python
+helpers as checksummed inputs.
+
+```bash
+python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
+  --run-key "$RUN_KEY" --simulation-root "$RELEASE_CHECKOUT" \
+  --prebuilt-runtime "$RUNTIME_TAR" --architecture arm64 --label '' \
+  --upload-url "https://$PRIVATE_IP:18746" \
+  --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
+  --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
+  --queue-depth 64 --max-in-flight 4096 --poll-seconds 30 \
+  --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
+```
+
+- Prepare a trusted, redistributable runtime tar with `python.tar.gz`
+  (a relocatable Linux Python containing `python/bin/python3` and
+  `python/bin/python`) and matching unpackable `wheels/*.whl` for psycopg,
+  psycopg-binary, typing-extensions, PyYAML and zstandard. Match the ABI and
+  architecture. The nodes need a shell, Bash, curl, tar, gzip, sha256sum,
+  mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
+  uses Git, venv and pip. Allow the pinned fixture downloads. The node
+  verifies cached inputs in `~/.cache/mgpusim-slaim` before extraction.
+- Bind to a private IPv4 address reachable by the workers. Use a dedicated
+  self-signed certificate with that IP in its subject alternative names
+  and keep its private key on the controller. For example, set
+  `umask 077` and run
+  `openssl req -x509 -newkey rsa:2048 -nodes -days 8 -subj /CN=mgpusim -addext "subjectAltName=IP:$PRIVATE_IP" -keyout "$KEY_PEM" -out "$CERT_PEM"`.
+  Keep the certificate valid through the run and restrict inbound connections
+  to the trusted cluster.
+- Each worker posts its entire result to the private HTTPS listener. The
+  dispatcher accepts only SLAIM's injected `slaim_job_` bearer and checks it
+  against a one-byte input for its own job. This requires the head to deny
+  job B's bearer access to job A's inputs. Personal tokens may read those
+  files but are rejected by the listener. All nodes in one job share this
+  trust. Each batch has a distinct public ID and an ordered list of
+  configurations.
+  Retrying an identical upload is safe. The worker removes the job token
+  before invoking fixture helpers or the simulator. Database leases, database
+  credentials and the personal SLAIM token stay on the controller.
+- For nodes with Go and the lab Python dependencies installed, omit
+  `--prebuilt-runtime`, `--architecture` and `--simulation-root` to build
+  from a Git archive of the checked-out pool revision on each node. Omit
+  all three `--upload-*` options for file collection only.
+
+#### Capacity and recovery
+
+- On two-level heads, `--queue-depth` sets the target number of globally
+  `queued` tasks for this job (default 16). Once the policy agent assigns
+  a task to a machine's `pending` queue, it frees a place in that reserve.
+  For example, with a target of 64 and 60 globally queued, the dispatcher
+  can add four tasks even if many large jobs are waiting on individual
+  machines. Free slots help spread short batches without changing the target.
+- `--max-in-flight` caps leased **configurations** (default 128), including
+  those queued, assigned, running or awaiting collection. Allow room for
+  the global reserve and the batches already on machines. With placement
+  enabled but no eligible machines, the dispatcher returns waiting work
+  and lets running work finish. An empty `--label` drops the default
+  `mgpusim` label requirement and uses Linux and the selected architecture.
+- When `/api/agent/status` reports `enabled: false`, the dispatcher pauses
+  new claims, keeps outstanding leases alive and collects completed results.
+  It resumes on the next poll after the agent returns. A 404 indicates a
+  legacy head with direct scheduling. There the dispatcher targets free
+  slots plus `--queue-depth`, counting all waiting tasks toward that total.
+  Check `sessionId` and `awaitingReply` in the dispatcher log for a waiting
+  job. Open its session on SLAIM to read any question. A failing but enabled
+  agent may delay placement.
+- Set `--slaim-url` or `SLAIM_URL` to change the head. The default priority
+  is omitted for compatibility. Use `--priority` from -100 to 100 only on
+  heads supporting that field. Repeat `--sample-memory SAMPLE=MB` for
+  sample-specific scheduling estimates. These are requests, not hard limits.
+  Poll every 30–300 seconds. Only loopback test heads allow faster polling.
+- Each task runs ready configurations of one sample sequentially in separate
+  directories. The dispatcher sums historical estimates up to 600 seconds
+  by default. Long and unknown configurations run alone. A short final batch
+  can split across idle slots. The worker stops between cases at the target
+  and returns unstarted work without charging a retry. Each simulation gets
+  its own 24-hour limit by default. Setup has a separate one-hour limit.
+  Only a full simulation timeout triggers pruning.
+- The worker checkpoints complete cases in `result.json` after each
+  simulation. If the upload fails, the dispatcher retrieves that file
+  through SLAIM. It retries unreachable nodes for up to 15 minutes.
+  A failed task can still publish its valid prefix. A crash or malformed
+  result charges only the first incomplete configuration. Cancellation
+  returns the remaining work without a charge.
+- Collectors (six by default, set with `--collectors`) validate results,
+  pair dispatches with the hardware reference and publish up to 64
+  configurations or 500 launch points per transaction. A single large
+  configuration stays atomic. Refilling continues during collection.
+- The dispatcher renews leases every minute. During a temporary database
+  outage it retries heartbeats and polls without cancelling the SLAIM job.
+  On recovery it checks ownership before using results. Leases expire after
+  15 minutes without renewal. If an unacknowledged batch loses a lease, the
+  dispatcher cancels the job to avoid replaying work owned by another worker.
+- After an interruption restart
+  with the same arguments and `--state-dir` (default
+  `~/.local/state/mgpusim`). Keep this directory private. The journal records
+  the job, indices and lease tokens. Retried appends use the same batch ID.
+  Expired owners cannot publish. After an unclean shutdown, restart promptly
+  or cancel the stranded job in SLAIM to avoid wasting compute.
+- SIGINT, SIGTERM or SIGHUP cancels outstanding work and returns unfinished claims
+  without charging a retry. Closing the database pool also cancels outstanding
+  tasks. Closing only the SLAIM job stops new submissions and lets existing
+  tasks finish. When the pool drains normally the controller closes the job.
+
 ### Benchmark names
 
 The release planner and new reports use the public sample names below. While
@@ -447,12 +571,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 64,769 configurations and 932,107 dispatch
-points across 14,151 series.
+The default v1.2 plan covers 65,616 configurations and 932,954 dispatch
+points across 14,372 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 34 | 13,608 | 57,565 | 63,197 |
+| Micro | 39 | 13,829 | 58,412 | 64,044 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -786,6 +910,112 @@ The candidate retains both original `sources` entries. Its `updates` entry
 identifies the replacement evidence and the exact case IDs it supersedes. Put
 the candidate in the strided-access slot of the v1.3 source list and leave
 the v1.2 source list intact.
+
+### gfx942 diagnostics
+
+The [four MI300X diagnostics](../../../amd/benchmarks/microbench/diagnostics)
+contribute 527 single-dispatch configurations across 189 series. The
+default plan includes 80 fetch interference, 240 scalar service, 111
+scalar polling and 96 matrix issue cases. It preserves the original
+single-wave code fetch collection.
+
+The [GPU Benchmarks collector](https://github.com/sarchlab/gpu_benchmarks/blob/afa0f9cad36d3a541bf576e56e45f1b4c43191a0/scripts/gfx942_diagnostics.py)
+defines the canonical case order. Build the four HIP targets from that
+revision with ROCm 10.2.0 on a dedicated MI300X. The later
+[ISA checker](https://github.com/sarchlab/gpu_benchmarks/blob/b9c7eae4ab441e38d5a61443ead36954979e4a28/tests/gfx942_diagnostics_isa.py)
+recognizes the `lit(...)` syntax of the ROCm 10.2 disassembler. Set both
+GFX clock limits to 1680 MHz and use a fresh output directory. From the
+GPU Benchmarks root, run the following commands.
+
+```sh
+gpu_revision=$(git rev-parse HEAD)
+for sample in instruction_fetch_interference scalar_atomic_service scalar_polling mfma_issue; do
+  make -B -C "tier1/$sample/hip" PLATFORM=rocm all
+done
+(hipcc --version; rocprofv3 --version; rocminfo | grep -E 'Marketing Name|gfx942') > versions.txt
+amd-smi metric --clock > clocks-before.txt
+python3 scripts/gfx942_diagnostics.py collect run --repetitions 7
+amd-smi metric --clock > clocks-after.txt
+```
+
+The collector verifies outputs, checks that the vector-add warmer
+precedes each target on the same GPU, and exports the target dispatch
+timestamps from the counter-free kernel trace. Each fetch case starts a
+fresh process for every repetition. The scalar and MFMA sweeps run all
+cases of one benchmark in shuffled order in one process per repetition.
+Each case resets its buffers, but later launches can reuse code from the
+same module. MGPUSim runs every case in a fresh process, so consider this
+difference in code residency when interpreting short dispatches.
+
+Copy the four
+`tier1/<sample>/hip/<sample>.hsaco` files to
+`amd/benchmarks/microbench/diagnostics/` in MGPUSim. From this directory,
+with `$GPU_BENCHMARKS` pointing to the collection checkout, run
+
+```sh
+python3 build_gfx942_diagnostics_reference.py \
+  --manifest "$GPU_BENCHMARKS/run/manifest.json" \
+  --dispatches "$GPU_BENCHMARKS/run/results.csv" \
+  --clocks-before "$GPU_BENCHMARKS/clocks-before.txt" \
+  --clocks-after "$GPU_BENCHMARKS/clocks-after.txt" \
+  --versions "$GPU_BENCHMARKS/versions.txt" \
+  --revision "$gpu_revision" mi300x-gfx942-diagnostics.json.gz
+```
+
+The importer checks the manifest digest, clock limits on all eight XCDs,
+code object hashes, repetitions, symbols and launch sizes. The report uses
+the median kernel duration in ns. If collecting each benchmark separately,
+use the full manifest from `scripts/gfx942_diagnostics.py manifest` and
+concatenate the four CSVs with just one header.
+
+### Memory return interference
+
+The [memory return probe](../../../amd/benchmarks/microbench/diagnostics)
+adds 320 configurations in 32 series. The scaling parameter is the number
+of probe loads. One dispatch exercises one of three placements.
+
+| Placement | Configurations | Comparison |
+|---|---:|---|
+| Same workgroup, different waves | 240 | Scalar and vector loads with 2, 4, 8 or 16 waves. At two vector waves, hold addresses fixed and change the probe lane. |
+| Same wave | 40 | Compare lanes 0 and 1 for younger vector loads, followed by one wait for all loads. |
+| Two workgroups | 40 | Compare scalar and vector loads without a barrier between groups. |
+
+Use the same MI300X clock limits, vector-add warmer and ROCm 10.2.0
+environment as the other gfx942 diagnostics. In GPU Benchmarks at
+[the measured revision](https://github.com/sarchlab/gpu_benchmarks/tree/8645a5439fb5285ed02327e8106358910c735523/tier1/memory_return_interference/hip),
+use a fresh working directory for the results.
+
+```sh
+sample=memory_return_interference
+gpu_revision=$(git rev-parse HEAD)
+make -B -C "tier1/$sample/hip" PLATFORM=rocm all check-isa
+(hipcc --version; rocprofv3 --version; rocminfo | grep -E 'Marketing Name|gfx942') > versions.txt
+amd-smi metric --clock > clocks-before.txt
+python3 scripts/gfx942_diagnostics.py collect return-run --benchmark "$sample" --repetitions 7
+amd-smi metric --clock > clocks-after.txt
+cp "tier1/$sample/hip/$sample.hsaco" "$MGPUSIM/amd/benchmarks/microbench/diagnostics/"
+```
+
+From this directory in MGPUSim, import the independent collection with
+the same reference builder. The manifest hash selects the case ID range
+and keeps the earlier four probes unchanged.
+
+```sh
+python3 build_gfx942_diagnostics_reference.py \
+  --manifest "$GPU_BENCHMARKS/return-run/manifest.json" \
+  --dispatches "$GPU_BENCHMARKS/return-run/results.csv" \
+  --clocks-before "$GPU_BENCHMARKS/clocks-before.txt" \
+  --clocks-after "$GPU_BENCHMARKS/clocks-after.txt" \
+  --versions "$GPU_BENCHMARKS/versions.txt" \
+  --revision "$gpu_revision" mi300x-memory-return.json.gz
+```
+
+The simulator issues the linked `return_scalar`, `return_vector` and
+`return_burst` symbols. The native collector shuffles the cases within
+each repetition, resetting inputs and priming in the kernel. As with the
+scalar probes above, code residency may differ from a fresh simulation.
+Hardware placement records and ATT traces are separate observations and
+never supply calibration timings.
 
 ### Instruction sequence
 

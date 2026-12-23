@@ -147,21 +147,27 @@ func (b *Benchmark) Step() error {
 	return nil
 }
 
-// Tensile may load the full last K tile before masking unused values.
-// Scalar byte offsets do not participate in MUBUF bounds checks. Keep
-// those speculative reads out of adjacent allocations and future kernarg
-// slots. Reserve only trailing storage, without changing strides, batches
-// or the bytes uploaded for either operand.
+// Tensile can load a complete edge tile before masking unused values.
+// Reserve the maximum trailing offset with the original strides. Neither
+// the logical matrix shapes nor the bytes uploaded for each input change.
 func (s *solution) inputTailBytes() (int, int) {
 	m, n, k := s.dimensions()
-	partial := (s.depthU - k%s.depthU) % s.depthU
-	strideA, strideB := 1, 1
+	extraM := tileRemainder(m, s.tileM)
+	extraN := tileRemainder(n, s.tileN)
+	extraK := tileRemainder(k, s.depthU)
+
+	a := extraM*k + extraK // A is stored as M rows of K elements.
 	if s.Transpose[0] == 'T' {
-		strideA = m
+		a = extraK*m + extraM
 	}
-	if s.Transpose[1] == 'N' {
-		strideB = n
+	b := extraK*n + extraN // B is stored as K rows of N elements.
+	if s.Transpose[1] == 'T' {
+		b = extraN*k + extraK
 	}
-	bytes := partial * librarydata.ByteWidth(s.DType)
-	return bytes * strideA, bytes * strideB
+	width := librarydata.ByteWidth(s.DType)
+	return a * width, b * width
+}
+
+func tileRemainder(size, tile int) int {
+	return (tile - size%tile) % tile
 }

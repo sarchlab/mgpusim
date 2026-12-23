@@ -19,6 +19,10 @@ const (
 	CodeObjectV3 CodeObjectVersion = 3
 	// CodeObjectV5 is the new code object format (GFX9+)
 	CodeObjectV5 CodeObjectVersion = 5
+
+	// KernargPrologueBytes is the compatibility entry sequence reserved
+	// by the gfx942 ABI for firmware without kernarg preloading.
+	KernargPrologueBytes = 256
 )
 
 // An KernelCodeObject is the kernel code to be executed on an AMD GPU
@@ -37,6 +41,11 @@ type KernelCodeObjectMeta struct {
 	ComputePgmRsrc2        uint32
 	ComputePgmRsrc3        uint32 // V5 only, 0 for V2/V3
 	KernargSegmentByteSize uint64
+	// The gfx942 descriptor counts preloaded arguments in dwords.
+	// A supported nonzero request promises a KernargPrologueBytes
+	// compatibility entry. Zero length keeps the software entry.
+	KernargPreloadLength uint8
+	KernargPreloadOffset uint16
 	// KernargSegmentAlign is the alignment, in bytes and a power of two, that
 	// the kernel requires of its kernarg segment: the largest alignment of
 	// its arguments. V2/V3 headers record it as a log2 byte and the V5
@@ -587,8 +596,17 @@ func parseV5KernelDescriptor(data []byte, machID uint32) *KernelCodeObjectMeta {
 	// Retain the SGPRs reserved for argument preloading. When starting at
 	// byte zero the compatibility prologue reads the arguments itself, but
 	// workgroup IDs still follow the reserved user registers.
-	if isCDNAMachine(machID) && binary.LittleEndian.Uint16(data[58:60])&0x7f != 0 {
+	preload := binary.LittleEndian.Uint16(data[58:60])
+	if isCDNAMachine(machID) && preload&0x7f != 0 {
 		userSgpr = origUserSgpr
+		// Only the kernarg pointer followed by preloaded registers has
+		// a known user SGPR layout here. The size may come from a note.
+		properties := binary.LittleEndian.Uint16(data[56:58])
+		if machID == efAMDGPUMachGFX942 && properties&0x7f == 1<<3 &&
+			uint32(preload&0x7f)+kernargPtrSgprs == origUserSgpr && origUserSgpr <= 16 {
+			meta.KernargPreloadLength = uint8(preload & 0x7f)
+			meta.KernargPreloadOffset = preload >> 7
+		}
 	}
 	rsrc2 = (rsrc2 &^ (0x1F << 1)) | (userSgpr << 1)
 	// When gfx942 explicitly requests Z, preserve the packed system

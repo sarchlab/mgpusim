@@ -66,7 +66,7 @@ type ShaderArray struct {
 	L1SCache *writethroughcache.Comp
 	L1STLB   *tlb.Comp
 
-	L1IROB *rob.Comp
+	L1IROB *rob.Comp // nil when the CUs order their own instruction streams
 	L1IAT  *addresstranslator.Comp
 	// L1ICache is the instruction cache, unless the builder was given an
 	// instruction cache of its own (WithInstructionCache): then InstCache is.
@@ -157,6 +157,7 @@ type Builder struct {
 	issueTiming               cu.IssueTimingSpec
 	instBlockFetchCycles      int
 	instPrefetchLines         int
+	directInstFetch           bool
 	l1iCacheSize              uint64
 	l1iNumWays                int
 	l1iBankLatency            int
@@ -506,6 +507,13 @@ func (b Builder) WithInstructionCache(spec instcache.Spec) Builder {
 	return b
 }
 
+// WithDirectInstFetch connects compute units to the instruction cache
+// directly. Each wave orders its own instruction blocks at the CU.
+func (b Builder) WithDirectInstFetch(enabled bool) Builder {
+	b.directInstFetch = enabled
+	return b
+}
+
 // WithL1IBankLatency sets the bank latency, in cycles, of the L1 instruction
 // cache. Zero keeps the default of one cycle.
 func (b Builder) WithL1IBankLatency(n int) Builder {
@@ -515,6 +523,9 @@ func (b Builder) WithL1IBankLatency(n int) Builder {
 
 // Build builds the shader array.
 func (b Builder) Build(name string) *ShaderArray {
+	if b.directInstFetch && (b.instCache == nil || b.instBlockByteSize <= 0) {
+		panic("shaderarray: direct instruction fetch requires block fetch and an instruction cache")
+	}
 	b.name = name
 	b.sa = &ShaderArray{Name: name}
 
@@ -564,7 +575,9 @@ func (b *Builder) buildComponents() {
 	b.buildL1ITLB()
 	b.buildL1IAddressTranslator()
 	b.buildL1ICache()
-	b.buildL1IReorderBuffer()
+	if !b.directInstFetch {
+		b.buildL1IReorderBuffer()
+	}
 
 	b.buildCUs()
 }
@@ -635,8 +648,15 @@ func (b *Builder) connectInstMem() {
 
 	// Instruction prefetches go to the L1I directly: their responses are
 	// dropped, so they do not wait in the reorder buffer behind fetches.
-	l1iTop := []messaging.Port{robComp.Ports.Bottom, l1iTopPort}
+	var l1iTop []messaging.Port
+	if robComp != nil {
+		l1iTop = append(l1iTop, robComp.Ports.Bottom)
+	}
+	l1iTop = append(l1iTop, l1iTopPort)
 	for _, cuComp := range b.sa.CUs {
+		if robComp == nil {
+			l1iTop = append(l1iTop, cuComp.Ports.InstMem)
+		}
 		l1iTop = append(l1iTop, cuComp.Ports.InstPrefetch...)
 	}
 	b.connectWithDirectConnection(l1iTop...)
@@ -645,6 +665,9 @@ func (b *Builder) connectInstMem() {
 	b.connectWithDirectConnection(
 		atComp.Ports.Translation, tlbComp.Ports.Top)
 
+	if robComp == nil {
+		return
+	}
 	conn := directconnection.NewConnection(b.name+".InstMemConn", b.simulation, b.freq)
 
 	robTopPort := robComp.Ports.Top
@@ -729,7 +752,11 @@ func (b *Builder) cuSpec() cu.Spec {
 
 func (b *Builder) buildCUs() {
 	spec := b.cuSpec()
-	spec.InstMem = b.sa.L1IROB.Ports.Top.AsRemote()
+	if b.directInstFetch {
+		spec.InstMem = b.sa.InstCache.Ports.Top.AsRemote()
+	} else {
+		spec.InstMem = b.sa.L1IROB.Ports.Top.AsRemote()
+	}
 	if spec.InstPrefetchLines > 0 {
 		top, _, _ := b.sa.InstructionCachePorts()
 		spec.InstPrefetchMem = top.AsRemote()

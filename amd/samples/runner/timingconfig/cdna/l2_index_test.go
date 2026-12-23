@@ -1,4 +1,4 @@
-package mi300x
+package cdna
 
 import (
 	"github.com/sarchlab/akita/v5/mem"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestPrivateL2Coverage(t *testing.T) {
-	b := MakeBuilder()
+	b := testBuilder()
 	masks := b.l2SliceMasks()
 	mapping, setMasks := b.l2SetIndexing()
 	index := mapping.WithXORMasks(setMasks)
@@ -42,13 +42,13 @@ func TestPrivateL2Coverage(t *testing.T) {
 	}
 }
 func TestCustomL2GeometryKeepsExistingMapping(t *testing.T) {
-	small := MakeBuilder().WithL2CacheSize(2 * mem.MB)
+	small := testBuilder().WithL2CacheSize(2 * mem.MB)
 	index, setMasks := small.l2SetIndexing()
 	want := cache.SetIndexing{Mapping: cache.SetMappingModulo, LineStride: l2SlicesPerXCD}
 	if len(small.l2SliceMasks()) != 0 || len(setMasks) != 0 || index != want {
 		t.Fatal("expected slice-local modulo")
 	}
-	wide := MakeBuilder().WithLog2MemoryBankInterleavingSize(8)
+	wide := testBuilder().WithLog2MemoryBankInterleavingSize(8)
 	index, setMasks = wide.l2SetIndexing()
 	if len(wide.l2SliceMasks()) != 0 || len(setMasks) != 0 || index != (cache.SetIndexing{Mapping: cache.SetMappingHash}) {
 		t.Fatal("expected hash")

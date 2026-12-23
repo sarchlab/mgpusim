@@ -105,7 +105,9 @@ BASELINE_SOURCES = {
        "mi300x-atomic-operations.json.gz",
        "mi300x-instruction-sequence.json.gz",
        "mi300x-xcd-block-handoff.json.gz",
-       "mi300x-strided-tile.json.gz"),
+       "mi300x-strided-tile.json.gz",
+       "mi300x-gfx942-diagnostics.json.gz",
+       "mi300x-memory-return.json.gz"),
 }
 
 
@@ -295,7 +297,8 @@ def interrupted_child(returncode):
     return -returncode in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
 
 
-def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None, prefix=(), lab=False, device="mi300x"):
+def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None,
+             prefix=(), lab=False, device="mi300x", raise_on_interrupt=False):
     directory.mkdir()
     with (directory / "stdout.log").open("w+") as log:
         try:
@@ -329,7 +332,7 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
                 except sqlite3.Error:
                     result["launches"] = []
             return result
-        if lab and interrupted_child(process.returncode):
+        if (lab or raise_on_interrupt) and interrupted_child(process.returncode):
             raise subprocess.CalledProcessError(process.returncode, command)
         try:
             launches = simulated_launches(directory / "timing.sqlite3")

@@ -1,0 +1,30 @@
+---
+title: Inside an NVIDIA GPU
+description: Explore the H100 PCIe and A100 timing models from the GPU controller down to the warp scheduler and memory banks.
+---
+
+import NvidiaDeviceMap from '../../../website/src/NvidiaDeviceMap.astro';
+
+Each streaming multiprocessor (SM) has four sub-partitions (SMSPs). They share the SM’s L1 data cache and shared memory. Select a group of SMs, then an SMSP, to explore their components.
+
+<NvidiaDeviceMap />
+
+## How the L2 banks connect
+
+Try **near bank 3** in either partition. It can reach home bank **3** or **13**. Both use DRAM channel **3**. The simulator hashes the cache line address before selecting a bank.
+
+The near banks keep copies of lines from the home banks. On H100, the 20 home banks hold **50 MiB** in total. Each partition can keep **25 MiB** of copies close to its SMs.
+
+The GPU builder divides L2 latency between the link and the bank. A near access spends 220 cycles in the link and 20 in the bank. A near miss adds a 300-cycle link and 20 bank cycles at the home level. Other requests can use the bank while the first request travels.
+
+## Inside one SM
+
+Choose **Global** to follow requests to the [L1 cache](../memory/). Choose **Shared** to see the separate path to 32 shared-memory banks. The four schedulers issue independently, but requests from any SMSP can delay the others at these shared resources.
+
+## Where to change the model
+
+- [GPU builder](https://github.com/sarchlab/mgpusim/blob/main/nvidia/gpu/builder.go) · Connect SMs, L2 partitions and memory controllers.
+- [SM builder](https://github.com/sarchlab/mgpusim/blob/main/nvidia/sm/builder.go) · Configure the shared L1 and connect the sub-partitions.
+- [SMSP scheduler](https://github.com/sarchlab/mgpusim/blob/main/nvidia/smsp/scheduler.go) · Choose a ready warp. [Pipeline templates](https://github.com/sarchlab/mgpusim/blob/main/nvidia/smsp/stage.go) define instruction timing.
+
+The [A100 preset](../configuration/) changes the SM count, clock and L2 capacity. It inherits the other H100 settings.

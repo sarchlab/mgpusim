@@ -6,6 +6,34 @@ import (
 	"testing"
 )
 
+func TestGFX942PreloadUsesKnownUserRegisterLayout(t *testing.T) {
+	for _, tc := range []struct {
+		machine uint32
+		count   uint32
+		props   uint16
+		length  uint8
+		want    uint8
+	}{
+		{efAMDGPUMachGFX942, 13, 8, 11, 11},
+		{efAMDGPUMachGFX942, 16, 8, 14, 14},
+		{efAMDGPUMachGFX942, 17, 8, 15, 0},
+		{efAMDGPUMachGFX942, 13, 8, 10, 0},
+		{efAMDGPUMachGFX942, 13, 10, 11, 0},
+		{efAMDGPUMachGFX950, 13, 8, 11, 0},
+	} {
+		var data [64]byte
+		binary.LittleEndian.PutUint32(data[52:], tc.count<<1)
+		binary.LittleEndian.PutUint16(data[56:], tc.props)
+		binary.LittleEndian.PutUint16(data[58:], 257<<7|uint16(tc.length))
+		meta := parseV5KernelDescriptor(data[:], tc.machine)
+		applyKernargSize(meta, amdGPUKernelMetadata{KernargSize: 2048})
+		if meta.UserSgprCount() != tc.count || meta.KernargPreloadLength != tc.want ||
+			tc.want > 0 && meta.KernargPreloadOffset != 257 {
+			t.Fatalf("descriptor %+v decoded as %+v", tc, meta)
+		}
+	}
+}
+
 func TestIsV2V3Header_ValidHeader(t *testing.T) {
 	// Construct a minimal valid V2/V3 header (256 bytes)
 	data := make([]byte, 512) // 256 header + some instructions

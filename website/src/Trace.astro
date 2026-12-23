@@ -1,0 +1,39 @@
+---
+// FIR on Marin-3, -length=256 -gpu=mi300x -arch=cdna3 -timing -verify -trace-vis.
+// Union of overlapping intervals per row, ns since the driver launch at 35213000 ps.
+// The extraction query is in docs/site/experiments/daisen.md.
+const rows = [
+  { name: 'Driver', spans: [[0,5493]] },
+  { name: 'Wavefronts', spans: [[1274,4690]] },
+  { name: 'VMem', spans: [[2127,2417],[2546,2788],[2836,2903],[2946,3013],[3055,3122],[3165,3232],[3274,3341],[3383,3451],[3493,3560],[3626,3693],[3735,3802],[3843,3912],[3952,4021],[4061,4131],[4169,4240],[4278,4350],[4387,4459],[4534,4690]] },
+  { name: 'LDS', spans: [[2439,2471],[2553,2590],[2843,2879],[2953,2996],[3062,3106],[3172,3215],[3281,3325],[3391,3434],[3500,3544],[3633,3677],[3742,3786],[3851,3896],[3959,4005],[4068,4115],[4177,4224],[4285,4334],[4394,4443]] },
+];
+const percent = (ns: number) => ns / 60 + '%';
+---
+<figure>
+  <figcaption>FIR <span>MI300X model · 256 samples</span></figcaption>
+  <div class="timeline" role="img" aria-label="The driver launch spans 5.493 microseconds. Four wavefronts run between 1.274 and 4.690 microseconds, with repeated bursts of vector memory and LDS activity.">
+    {rows.map(row => <div class="row">{row.name}
+      <div class="track">{row.spans.map(([start,end]) =>
+        <i style={{left:percent(start), width:percent(end-start)}}></i>)}</div>
+    </div>)}
+    <div class="row axis">Time (µs)<div class="ticks">{[0,1,2,3,4,5,6].map(n=><span>{n}</span>)}</div></div>
+  </div>
+  <div class="note">Recorded simulation · Bars show intervals with at least one active task.</div>
+</figure>
+<style>
+  figure { margin:0; min-width:0; background:#023047; color:white; border-radius:14px; padding:clamp(20px,3vw,38px) }
+  figcaption { display:flex; align-items:baseline; gap:6px 14px; flex-wrap:wrap; font-size:22px; font-weight:650 }
+  figcaption span,.note { color:#bcd9e6; font-size:14px; font-weight:400 }
+  .timeline { margin:22px 0 16px; font:14px var(--mono); }
+  .row { display:grid; grid-template-columns: 11ch 1fr; align-items:center; position:relative }
+  .track { position:relative; height:46px; align-self:center; border-right:1px solid #ffffff25; background:linear-gradient(to right,#ffffff25 1px,transparent 1px) 0 0 / calc(100% / 6) 100% }
+  i { position:absolute; top:13px; height:20px; border-radius:2px; background:#8ecae6 }
+  .row:nth-child(2) i { background:#36bcd6 }
+  .row:nth-child(3) i { background:#ffb703 }
+  .row:nth-child(4) i { background:#fb8500 }
+  .ticks { display:flex; justify-content:space-between; margin-inline:-.5ch }
+  .axis { padding-top:9px; color:#bcd9e6 }
+  .note { font-size:13px }
+  @media(max-width:580px) { .timeline { font-size:12px } .track { height:39px } i { top:12px;height:15px } }
+</style>

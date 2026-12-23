@@ -1,0 +1,218 @@
+---
+import '@fontsource-variable/roboto';
+
+const routes = [
+  ['launch', 'Kernel launch', 'The runtime queues the benchmark’s launch. The driver picks it up on a simulated tick and sends it to GPU 1.'],
+  ['upload', 'Host copy', 'For a large upload, the driver sends a descriptor. The GPU data mover reads host memory over PCIe and writes device memory.'],
+  ['translate', 'Translation', 'When the GPU MMU lacks a mapping, it asks the IOMMU over PCIe. The IOMMU can read page table entries from host memory.'],
+  ['peer', 'Peer access', 'A load on GPU 1 targets a page on GPU 2. The RDMA engines route the request across Infinity Fabric and return the data. The page stays on GPU 2.'],
+  ['migration', 'Page migration', 'GPU 1 faults on a page owned by GPU 2. Follow the steps to see how the driver moves the page and changes its mapping.'],
+];
+const stages = [
+  ['migration', 'All steps', routes[4][2]],
+  ['fault', 'Fault', 'GPU 1 cannot resolve a page locally. Its MMU forwards the fault to the host IOMMU over PCIe.'],
+  ['walk', 'Walk', 'The IOMMU walks its page table in host memory. The entry identifies GPU 2 as the owner.'],
+  ['decide', 'Decide', 'The IOMMU asks the driver about the remote mapping. The driver checks residency and chooses to migrate this page.'],
+  ['copy', 'Copy', 'The driver sends a copy command to GPU 1. Its RDMA engine requests the page from GPU 2 and receives the data over Infinity Fabric.'],
+  ['remap', 'Remap', 'The driver updates mappings, invalidates stale translations and releases the waiting work. GPU 1 now owns the page.'],
+];
+const symbols = {
+  code: 'M6 5 1 10l5 5m8-10 5 5-5 5M12 2 8 18',
+  layers: 'M1 6 10 2l9 4-9 4zM1 10l9 4 9-4M1 14l9 4 9-4',
+  chip: 'M4 4h12v12H4zM8 8h4v4H8zM7 1v3m6-3v3M7 16v3m6-3v3M1 7h3m-3 6h3m12-6h3m-3 6h3',
+  gpu: 'M1 3h18v12H1zM5 15v2h9v-2M5 7h2v4H5zm4 0h2v4H9zm4 0h2v4h-2z',
+};
+const host = [
+  ['Benchmark', '../../getting-started/workloads/', 'launch', 210, 16],
+  ['Runtime', '../runtime/', 'launch', 210, 88],
+  ['Host memory', '#host-copies', 'upload translate walk remap', 30, 219],
+  ['IOMMU', '#translation', 'translate fault walk decide remap', 210, 219],
+  ['Driver', '../driver/', 'launch decide copy remap', 390, 219],
+] as const;
+const units = [
+  ['Compute', '../compute-unit/', 'launch peer', ''],
+  ['MMU', '../address-translation/', 'translate fault remap', 'remap'],
+  ['Memory', '../memory-hierarchy/', 'upload copy', 'peer copy'],
+  ['RDMA', '../multi-gpu/', 'peer copy', 'peer copy'],
+];
+---
+<figure class="system not-content" aria-label="Two-GPU timing system">
+  <div class="choices" role="group" aria-label="Highlight a path">
+    {routes.map(([id,name],i)=><button data-id={id} type="button" aria-pressed={i===0}>{name}</button>)}
+  </div>
+  <div hidden class="stages" role="group" aria-label="Page migration steps">
+    {stages.map(([id,name],i)=><button data-id={id} type="button" aria-pressed={i===0}>{name}</button>)}
+  </div>
+  <svg viewBox="0 0 560 490" role="group" aria-label="System map. Select components to explore them.">
+    <defs>
+      {['#FFB703', '#FB8500'].map((color,i) =>
+        <marker id={i ? 'payload' : 'command'} markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" viewBox="0 0 5 5" refX="5" refY="2.5" orient="auto">
+          <path fill={color} d="M0 0 5 2.5 0 5Z"/>
+        </marker>
+      )}
+    </defs>
+    <path class="divider" d="M18 72H272 M288 72H542 M18 144H272 M288 144H542"/>
+    {['User code', 'MGPUSim code', 'Timing model'].map((label,i) =>
+      <g transform={`translate(18 ${[36,108,169][i]})`}>
+        <text class="index" y="5">0{i+1}</text>
+        <text class="heading" x="26" y="5">{label}</text>
+      </g>
+    )}
+    <rect class="case" x="18" y="184" width="524" height="87" rx="7"/>
+    <path class="icon" transform="translate(31 194) scale(.85)" d={symbols.chip}/>
+    <text class="subsystem" x="55" y="208">Host CPU subsystem</text>
+    <g class="links">
+      <path data-route="launch" d="M280 57V87"/>
+      <path data-route="launch" d="M280 129V176H460V218"/>
+      <!-- Page walk request and response, then fault and mapping control. -->
+      <path data-route="translate walk remap" d="M209 230H171"/>
+      <path class="data" data-route="translate walk" d="M171 248H209"/>
+      <path data-route="decide" d="M351 230H389"/>
+      <path data-route="remap" d="M389 248H351"/>
+      <path data-route="upload" class="data" d="M100 260V300H191"/>
+      <path data-route="translate fault" d="M280 283V260"/>
+      <path data-route="launch copy remap" d="M460 260V300H369"/>
+      <path class="plain" data-route="launch translate fault copy remap" d="M236 316V330H134V347"/>
+      <path class="plain" data-route="remap" d="M324 316V330H426V347"/>
+      <path data-route="peer copy" d="M251 432H309"/>
+      <path class="data" data-route="peer copy" d="M309 454H251"/>
+    </g>
+    <g class="links detail">
+      <path class="plain data" data-route="upload" d="M236 316V330H134V347"/>
+      <path class="data" data-route="upload" d="M174 330H162"/>
+      <path data-route="launch copy remap" d="M174 330H162"/>
+      <path data-route="translate fault" d="M196 330H208"/>
+      <path data-route="remap" d="M368 330H380"/>
+    </g>
+    <text class="queue-label" x="300" y="168">Command queue</text>
+    {host.map(([label, href, route, x, y],i) =>
+      <a href={href} data-route={route} transform={`translate(${x} ${y})`}>
+        <rect width="140" height="40" rx="5"/>
+        {i<2 && <path class="icon" transform="translate(9 11) scale(.9)" d={i===0?symbols.code:symbols.layers}/>}
+        <text x={i<2?82:70} y="25">{label}</text>
+      </a>
+    )}
+    <a href="#interconnect" data-route="launch upload translate fault copy remap" class="bus" transform="translate(192 284)">
+      <rect width="176" height="32" rx="6"/>
+      <text x="88" y="21">PCIe</text>
+    </a>
+    {[0,1].map(gpu=>
+      <g transform={`translate(${gpu?310:18} 347)`}>
+        <rect class="case" width="232" height="128" rx="7"/>
+        <a class="device" href="../instinct/">
+          <rect width="232" height="40" rx="3"/>
+          <path class="icon" transform="translate(13 12) scale(.85)" d={symbols.gpu}/>
+          <text x="37" y="26">GPU {gpu+1}</text>
+          <path class="icon" d="M208 25l9-9m-8 0h8v8"/>
+        </a>
+        {units.map(([label,href,left,right],i)=>
+          <a href={href} data-route={gpu ? right : left}
+            transform={`translate(${12+((i%2)^gpu)*108} ${42+Math.floor(i/2)*38})`}>
+            <rect width="100" height="32" rx="3"/>
+            <text x="50" y="21">{label}</text>
+          </a>
+        )}
+      </g>
+    )}
+    <a class="fabric" href="#interconnect" data-route="peer copy">
+      <text x="280" y="390">Infinity</text><text x="280" y="409">Fabric</text>
+    </a>
+  </svg>
+  <figcaption aria-live="polite">
+    <div class="legend"><span class="key">On path</span><span>Control</span><span>Data</span></div>
+    {routes.slice(0,-1).concat(stages).map(([id,,description],i)=>
+      <p data-caption={id} hidden={i!==0}>{description}</p>)}
+    <a hidden href="#page-migration">Migration settings ↓</a>
+  </figcaption>
+</figure>
+<script>
+  for (const map of document.querySelectorAll('.system')) {
+    const stages = map.querySelector<HTMLElement>('.stages')!;
+    const settings = map.querySelector<HTMLAnchorElement>('figcaption a')!;
+    const buttons = map.querySelectorAll('button');
+    const stageIds = new Set(Array.from(stages.querySelectorAll('button'), b => b.dataset.id));
+    function select(id: string) {
+      const migration = stageIds.has(id);
+      stages.hidden = settings.hidden = !migration;
+      buttons.forEach(button => {
+        const selected = migration && !stages.contains(button) ? 'migration' : id;
+        button.setAttribute('aria-pressed', String(button.dataset.id === selected));
+      });
+      map.querySelectorAll('p').forEach(p => { p.hidden = p.dataset.caption !== id; });
+      map.querySelectorAll('[data-route]').forEach(el => {
+        const paths = el.getAttribute('data-route')!.split(' ');
+        const active = id === 'migration'
+          ? paths.some(path => stageIds.has(path))
+          : paths.includes(id);
+        el.classList.toggle('on', active);
+      });
+    }
+    buttons.forEach(button => button.addEventListener('click', () => select(button.dataset.id!)));
+    select('launch');
+  }
+</script>
+<style>
+  .system { margin:1.4rem 0; border:1px solid #d7e3e8; border-radius:12px; background:white; color:#023047; overflow:hidden; container-type:inline-size; font-family:'Roboto Variable',sans-serif }
+  .choices { display:grid; grid-template-columns:repeat(5,1fr); gap:4px; padding:6px; background:#f2f6f8; border-bottom:1px solid #d7e3e8 }
+  button { font:inherit; font-size:15px; cursor:pointer; border:none; background:transparent; color:#023047; font-weight:600; border-radius:7px; padding:10px 2px }
+  button:hover { background:#8ecae666 }
+  button[aria-pressed=true] { background:#023047; color:white }
+  .stages:not([hidden]) { display:grid; grid-template-columns:repeat(6,1fr); padding:6px 12px 0; gap:3px }
+  .stages button { background:white; font-size:14px; color:#476673; border-radius:0; border-bottom:3px solid transparent }
+  .stages button:hover { background:#eff7fa }
+  .stages button[aria-pressed=true] { color:#023047; border-color:#219ebc }
+  button:focus-visible { outline:2px solid #219ebc }
+  svg { width:100%; display:block }
+  text { fill:#023047; font-size:14px; font-weight:550; text-anchor:middle }
+  .divider { fill:none; stroke:#d7e3e8; stroke-width:1 }
+  .subsystem,.device text { font-size:15px; font-weight:700; text-anchor:start }
+  .index,.heading { text-anchor:start; font-size:14px; font-weight:650 }
+  .index { fill:#00748a; font-variant-numeric:tabular-nums }
+  .icon { fill:none; stroke:#00748a; stroke-linejoin:round; stroke-linecap:round; stroke-width:1.7 }
+  .links { fill:none; stroke:#c3cfd5; stroke-width:3 }
+  .links .on { stroke:#ffb703; --tip:url(#command) }
+  .links .data.on { stroke:#fb8500; --tip:url(#payload) }
+  .links .on:not(.plain) { marker-end:var(--tip) }
+  .detail path:not(.on) { display:none }
+  .queue-label { text-anchor:start }
+  a rect { fill:white; stroke:#a4c4d1; stroke-width:1 }
+  .case { fill:#eff7fa; stroke:#bad8e3 }
+  .device rect { fill:transparent; stroke:none }
+  a.on rect { fill:#023047; stroke:#023047 }
+  a.on text { fill:white; font-weight:600 }
+  a.on .icon { stroke:#8ecae6 }
+  .fabric text, .queue-label { font-size:12px; fill:#476673 }
+  .fabric.on text { fill:#023047 }
+  a:is(:hover,:focus-visible) text { text-decoration:underline }
+  a:is(:hover,:focus-visible) rect { stroke:#023047; stroke-width:2 }
+  figcaption { padding:0 20px 14px; display:grid }
+  .legend { display:flex; justify-content:center; gap:22px; font-size:14px; font-weight:500; padding-bottom:12px }
+  .legend span { display:flex; align-items:center }
+  .legend span::before { content:''; width:32px; height:10px; margin-right:6px; background:#ffb703; clip-path:polygon(0 34%,70% 34%,70% 0,100% 50%,70% 100%,70% 66%,0 66%) }
+  .legend span.key::before { width:14px; height:12px; border-radius:2px; background:#023047; clip-path:none }
+  .legend span:last-child::before { background:#fb8500 }
+  figcaption p { grid-area:2 / 1; border-top:1px solid #ccd6dc; padding-top:12px; margin:0; font-size:16px; line-height:1.45; color:#023047 }
+  figcaption a { color:#00657d; font-weight:600 }
+  figcaption p[hidden] { display:block; visibility:hidden }
+  @container (max-width:610px) {
+    .choices { grid-template-columns:repeat(6,1fr) }
+    .stages:not([hidden]) { grid-template-columns:repeat(3,1fr) }
+    .choices button { grid-column:span 2; font-size:14px }
+    .choices button:nth-last-child(-n+2) { grid-column:span 3 }
+  }
+  @container (max-width:330px) {
+    .choices { grid-template-columns:1.2fr 1fr .8fr 1fr 1fr 1fr }
+    button { font-size:13px }
+  }
+  @container (max-width:520px) {
+    text { font-size:19px; transform:translateY(1px) }
+    .index,.heading { font-size:18px }
+    .queue-label { font-size:17px }
+    .device text,.subsystem { font-size:20px }
+    .fabric text { font-size:16px }
+    figcaption { padding:0 10px 12px }
+    figcaption p { font-size:15px }
+    .legend { flex-wrap:wrap; gap:5px 12px; font-size:13px }
+    .legend span::before { width:23px }
+  }
+</style>

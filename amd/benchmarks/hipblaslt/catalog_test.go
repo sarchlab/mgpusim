@@ -195,3 +195,39 @@ func TestSpeculativeKTile(t *testing.T) {
 		t.Fatalf("full tile allocated tail %d %d", a, b)
 	}
 }
+
+func TestSpeculativeOutputEdgeTiles(t *testing.T) {
+	// This FP8 FFN-down kernel issues reads into A's partially occupied
+	// M tile, in addition to loading the full last K tile.
+	p := Parameters{Size: 2, Shape: "ffn_down", DType: "fp8", Transpose: "NT", Epilogue: "none", BatchCount: 1}
+	s, err := p.lookup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := s.inputTailBytes(); a != 14*11008+256 || b != 256 {
+		t.Fatalf("FFN-down trailing storage A=%d B=%d", a, b)
+	}
+
+	// A real asymmetric Tensile tile supported by the catalog. Its 128
+	// columns are the logical row-major N axis, not the FFN token axis.
+	p = Parameters{Size: 1, Shape: "ffn_up", DType: "fp16", Transpose: "NN", Epilogue: "bias", BatchCount: 1}
+	s, err = p.lookup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := s.inputTailBytes(); a != 15*4096*2 || b != 0 {
+		t.Fatalf("FFN-up trailing storage A=%d B=%d", a, b)
+	}
+
+	// Exercise an edge in each axis for all four physical layouts.
+	edge := solution{Parameters: Parameters{Size: 5, Shape: "square", DType: "fp16", BatchCount: 3},
+		tileM: 4, tileN: 8, depthU: 16}
+	for trans, want := range map[string][2]int{
+		"NN": {52, 116}, "NT": {52, 52}, "TN": {116, 116}, "TT": {116, 52},
+	} {
+		edge.Transpose = trans
+		if a, b := edge.inputTailBytes(); [2]int{a, b} != want {
+			t.Errorf("%s trailing storage A=%d B=%d, want %v", trans, a, b, want)
+		}
+	}
+}

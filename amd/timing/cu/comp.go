@@ -195,12 +195,9 @@ type Spec struct {
 	// branch target or in a new wavefront, goes before the streams that read
 	// ahead, and the oldest wavefront goes first among each. The size must be
 	// a multiple of 4 that divides the cache line size (Log2CachelineSize).
-	// With block fetch, the demand
-	// replies from InstMem must arrive in the order of their requests: the
-	// compute unit panics on a block that arrives out of order within a fetch
-	// stream. The stock assembly sends demand fetches through the L1I reorder
-	// buffer; a custom assembly needs a reorder buffer or another responder
-	// that answers in order. Replies from InstPrefetchMem may arrive in any
+	// Demand replies can arrive in any order. The compute unit holds them
+	// until earlier blocks of the same wave and stream have arrived.
+	// Replies from InstPrefetchMem may arrive in any
 	// order. Zero keeps fetching whole InstFetchByteSize lines, one at a time,
 	// and every branch empties the buffer.
 	InstBlockByteSize int `json:"inst_block_byte_size"`

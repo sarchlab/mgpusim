@@ -87,29 +87,29 @@ for other modifier combinations, including negating the FMAC accumulator.
 
 ## Tail reads and split-K synchronization
 
-Tensile can issue loads for a partial last K tile before masking the
+Tensile can issue loads for a partial M, N, or K tile before masking
 unused values. Scalar offsets fall outside the raw buffer bounds check
 in section 9.1.5.1 of the [MI300 ISA guide](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-mi300-cdna3-instruction-set-architecture.pdf).
-For example, the size-32 FP16 PV kernel loads B using scalar offsets
-through row 112 and lane offsets through row 15 of each group. The
-host reserves the remainder of that K tile after the last batch of
-each input, using the stored K stride and the [DepthU encoded in the
-selected kernel name](https://rocm.blogs.amd.com/artificial-intelligence/reverse-hipblaslt-tensilelite/README.html).
-This private tail isolates reads within the last K tile from adjacent
-allocations, including future launch arguments. Logical matrix sizes,
-upload sizes, strides, and verification are unchanged. The runtime still
-assumes that a kernel accesses only its own allocations. Reads beyond
-the reserved tail can cache stale data for subsequent allocations.
+For example, the size-32 FP16 PV kernel loads rows 112–127 of B at K=32.
+The size-2 FP8 FFN-down kernel also reads beyond A's two logical rows.
+The host reserves the trailing extent of the final tile after the last
+batch of each input, using the original strides and the M, N, and K tile
+sizes encoded in the [selected TensileLite kernel name](https://rocm.blogs.amd.com/artificial-intelligence/reverse-hipblaslt-tensilelite/README.html).
+The reserved storage keeps these reads out of neighboring allocations,
+including future kernel arguments. Matrix shapes, upload sizes, strides,
+and verification are unchanged.
 
-The MI300X timing platform routes coherent scalar dword loads, stores,
-and decrement atomics through a single device-wide unit. Readers of the same
-process virtual address can overlap. Writers wait for earlier readers
-and writers and retain ownership through the write acknowledgment. Its translators use the L2 TLB and
-shared MALL. This models the split-K counter protocol within a GPU.
+The MI300X timing platform shares [sector buffers](../../../docs/mi300x-atomics.md)
+between coherent scalar dword loads, stores, decrement atomics and
+GLOBAL dword atomics. Ordered operations on one sector can see buffered
+updates while other sectors are in flight. The buffers retain ownership
+through the publication acknowledgment. Their translators use the L2 TLB
+and shared MALL. This models the split-K counter protocol within a GPU.
 Only operations routed through this unit participate in that ordering.
 Ordinary cached scalar or vector loads may still hold older values.
 It does not provide arbitrary physical alias detection, multi-GPU atomic
-ordering, or calibrated scalar decrement throughput. S_SLEEP uses the upper bound
+ordering or a separate calibration of scalar decrement throughput.
+S_SLEEP uses the upper bound
 of the documented delay interval.
 
 ## Release calibration

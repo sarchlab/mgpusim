@@ -1,0 +1,293 @@
+---
+import Block from './InstinctBlock.astro';
+const models = [
+  ['MI300X', 'CDNA 3', 19],
+  ['MI355X', 'CDNA 4', 16],
+] as const;
+const paths = [
+  ['All', '', 'Each pair of squares is a shader array. Each square is a compute unit.'],
+  ['Dispatch', 'cp cu', 'The command processor has eight dispatch ports. Each port connects to the CUs on one compute die.'],
+  ['Fetch', 'cu i l2 bus mall hbm', 'Instruction demand miss → L1I translator → private L2 → MALL → HBM. MI300X orders replies at the CU. MI355X uses a shared ROB.'],
+  ['Scalar load', 'cu s l2 bus mall hbm', 'Scalar buffer → address translation → shared L1S → private L2 → MALL → HBM on misses.'],
+  ['Vector load', 'cu v l2 bus mall hbm', 'One CU → its vector L1 → the XCD’s L2 → shared MALL → HBM on misses.'],
+  ['Store', 'cu v store l2 bus mall', 'A store targeting L2 uses the array’s store link and one slice input. The vector cache can also publish directly to the MALL interface.'],
+  ['Translation', 'translate tlb mmu l2', 'Vector L1 TLB miss → shared L2 TLB → GPU MMU in detailed mode. The walker reads page table entries through L2.'],
+  ['Atomic', 'cu atomic tlb bus mall', 'Coherent scalar unit → dedicated translators → MALL interface. The translators look up pages in the shared L2 TLB.'],
+  ['Host copy', 'cp host hbm', 'The command processor coordinates cache maintenance. The host mover transfers data directly between host memory and HBM.'],
+  ['Peer read', 'cu v rdma', 'A vector miss for a remote page goes to RDMA. The peer serves it through its own MALL interface.'],
+  ['Migration', 'cp rdma move mall', 'The destination’s data mover reads the source MALL through peer RDMA and writes the local MALL. Both ends bypass L2.'],
+] as const;
+const four = [0,1,2,3];
+const lanes = [
+  ['v','Vector A','L1V · 32 KiB'], ['i','Instruction','L1I · 64 KiB'],
+  ['s','Scalar','L1S · 16 KiB'], ['v','Vector B','L1V · 32 KiB'],
+];
+const levels=['GPU','Shader array','Compute unit'];
+---
+<figure class="chip not-content" aria-label="Instinct architecture explorer">
+  <div class="tools">
+    <div class="switch" role="group" aria-label="Device">
+      {models.map(([name,arch,count],i)=><button data-count={count} aria-pressed={i===0}>{name} <small>{arch}</small></button>)}
+    </div>
+    <b class="total">304 CUs</b>
+    <button class="expand" aria-label="Enlarge map" title="Enlarge map">
+      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 8V2H8 M12 2H18V8 M18 12V18H12 M8 18H2V12"/></svg>
+    </button>
+  </div>
+  <div class="levels" role="group" aria-label="Diagram level">
+    {levels.map((label,i)=><button data-view={i} aria-pressed={i===0}>{label}</button>)}
+  </div>
+  <div class="routes" role="group" aria-label="Highlight a request path">
+    {paths.map(([name,keys,note],i)=><button data-keys={keys} data-note={note} aria-pressed={i===0}>{name}</button>)}
+  </div>
+  <div class="explain" aria-live="polite">{paths[0][2]}</div>
+  <div class="canvas">
+    <svg viewBox="0 0 800 726" role="group" aria-label="Eight compute dies with shared translation, transfers and memory">
+      <g class="wires">
+        <path class="control" data-block="cp" d="M166 45H196 M604 45H634 M196 58H178V116H166 M604 58H622V114H634 M622 114V169 M622 177V285H634 M622 197H634"/>
+        <path class="control" data-block="cp" d="M400 76V108 M246 122V108H552V122 M348 122V108 M450 122V108 M297 108V256H246V259 M297 256H552V259 M348 256V259 M450 256V259"/>
+        <path data-block="tlb" class="translate" d="M166 116H180V174H199 M90 144V168 M42 144V155H7V410H90V394"/>
+        <path data-block="mmu" d="M166 195H187V220H199 M91 222V234"/>
+        <path data-block="atomic" d="M199 300H166 M90 334V354 M115 394V454H196"/>
+        <path data-block="rdma" d="M599 173H634 M710 227V244 M748 227V235H789V454H604"/>
+        <path data-block="move" d="M690 310V449 M690 459V517H604"/>
+        <path data-block="host" d="M710 143V151H797V596H712V634"/>
+        <path data-block="bus" d="M246 386V414H552V386 M348 386V414 M450 386V414 M246 249V251H552V249 M348 249V251 M450 249V251 M399 251V414 M400 414V432"/>
+        <path data-block="mall" d="M400 476V492 M400 544V580 M106 602V580H694V602 M302 580V602 M498 580V602"/>
+      </g>
+      <Block x={16} y={17} w={150} h={55} name="Host driver" note="PCIe" page="driver" part="cp"/>
+      <Block x={196} y={10} w={408} h={66} name="Command processor" note="Kernel admission · 8 dispatch ports · release" tone="primary" page="command-processor" part="cp"/>
+      <Block x={634} y={17} w={150} h={55} name="L2 directory" note="Release tracking" part="cp store"/>
+      <Block x={16} y={88} w={150} h={56} name="L2 TLB" note="4,096 entries" tone="purple" part="tlb" page="address-translation"/>
+      <Block x={16} y={168} w={150} h={54} name="GPU MMU" note="Page walker" tone="purple" part="mmu" page="address-translation"/>
+      <text class="hint" x="91" y="245">To host IOMMU</text>
+      <Block x={16} y={266} w={150} h={68} name="Coherent scalar" note="Atomic directory" part="atomic" page="memory-hierarchy"/>
+      <Block x={16} y={354} w={150} h={40} name="Atomic ATs" part="atomic" tone="purple" page="address-translation"/>
+      <Block x={634} y={87} w={150} h={56} name="Host mover" note="Direct to HBM" page="overview" part="host"/>
+      <Block x={634} y={164} w={150} h={63} name="RDMA engine" note="Access counters" part="rdma" page="multi-gpu"/>
+      <Block x={634} y={244} w={150} h={66} name="Data mover" note="Page migration" page="multi-gpu" part="move"/>
+      <text class="hint" x="400" y="97">COMPUTE DIES</text>
+      {Array.from({length:8},(_,i)=>
+        <g class="die" transform={`translate(${199+i%4*102} ${122+Math.floor(i/4)*137})`} role="button" tabindex="0" aria-label={`Open the shader array diagram from XCD ${i}`} data-die={i}>
+          <rect class="tile" width="94" height="127" rx="6"/>
+          <text x="47" y="23">XCD {i}</text>
+          <text class="note number" x="47" y="42">38 CUs</text>
+          {Array.from({length:19},(_,j)=>
+            <g transform={`translate(${7+(j%5)*16.5} ${52+Math.floor(j/5)*11})`} class:list={['array',{extra:j>=16}]}>
+              <rect width="6" height="8" rx="1"/><rect x="7" width="6" height="8" rx="1"/>
+            </g>)}
+          <rect class="cache" x="3" y="99" width="88" height="22" rx="3"/>
+          <text class="note" x="47" y="115">4 MiB L2</text>
+        </g>)}
+      <Block x={196} y={432} w={408} h={44} name="128 MALL interfaces · 64 B transfers" part="bus" page="memory-hierarchy"/>
+      <Block x={196} y={492} w={408} h={52} name="Shared MALL · 256 MiB" note="128 write-through slices across 4 I/O dies" part="mall" tone="memory" page="memory-hierarchy"/>
+      <text class="hint" x="400" y="566">128 CHANNELS</text>
+      {four.map(i=>
+        <g transform={`translate(${14+i*196} 602)`}>
+          <rect class="frame" width="184" height="113" rx="8"/>
+          <text x="92" y="23">I/O die {i}</text>
+          <Block x={6} y={32} w={172} h={32} name="32 controllers" part="hbm" page="memory-hierarchy"/>
+          {[0,1].map(j=><Block x={6+j*88} y={72} w={84} h={33} name="HBM" part="hbm" tone="memory"/>)}
+        </g>)}
+    </svg>
+    <svg viewBox="0 0 800 722" role="group" aria-label="One shader array and its connections to the XCD" hidden>
+      <text x="14" y="28" text-anchor="start" class="arrayTitle">19 shader arrays per XCD</text>
+      <text x="786" y="28" text-anchor="end" class="note">2 CUs per array</text>
+      <rect class="frame" x="8" y="46" width="784" height="422" rx="9"/>
+      <g class="wires">
+        <path data-block="i" d="M260 126V146H536V126 M302 146V180"/>
+        <path data-block="i" stroke-dasharray="5 5" d="M211 126V262H220 M575 126V171H395V262H384"/>
+        <path data-block="s" d="M283 126V158H558V126 M498 158V180"/>
+        <path data-block="v" d="M106 126V180 M694 126V180"/>
+        <path data-block="store" d="M54 362V490H216V510 M752 362V490H216 M216 554V568"/>
+        <path data-block="tlb" class="translate" d="M110 448V458H698V448 M306 448V458 M502 448V458 M400 458V472 M400 480V486 M400 494V532H440"/>
+        <path data-block="store" stroke-dasharray="6 4" d="M776 339H788V590H740 M24 339H9V621H770V590H740"/>
+        <path data-block="l2" d="M106 362V376H32V476H768V376H694V362 M302 362V376H228V476 M498 362V376H424V476 M375 476V486 M375 494V617 M375 625V646 M216 612V646"/>
+      </g>
+      {[0,1].map(i=>
+        <g role="button" class="core" tabindex="0" data-core={i} aria-label={`Inspect CU ${i?'B':'A'}`} transform={`translate(${24+i*392} 62)`}>
+          <rect width="360" height="64" rx="7" data-block="cu"/>
+          <text x="180" y="26">Compute unit {i?'B':'A'} ↗</text>
+          <text class="note" x="180" y="48">4 SIMDs · scalar unit · LDS · TA / TD</text>
+        </g>)}
+      {lanes.map(([key,name,cache],i)=>
+        <g transform={`translate(${24+i*196} 180)`}>
+          <g class="wires">
+            <path data-block={key} d="M82 45V68 M82 113V137"/>
+            <path data-block="translate" class="translate" d={i===1?'M164 159H174V245H134':'M164 90H174V245H134'}/>
+          </g>
+          <Block x={0} y={0} w={164} h={45} name={name+' ROB'} part={key} page="memory-hierarchy"/>
+          <Block x={0} y={68} w={164} h={45} name={i===1?cache:'Translator'} tone={i===1?'memory':''} part={i===1?key:key+' translate'} page={i===1?'memory-hierarchy':'address-translation'}/>
+          <Block x={0} y={137} w={164} h={45} name={i===1?'Translator':cache} tone={i===1?'':'memory'} part={i===1?key+' translate':key} page={i===1?'address-translation':'memory-hierarchy'}/>
+          <Block x={38} y={222} w={96} h={46} name={'L1'+key.toUpperCase()+' TLB'} part="translate" tone="purple" page="address-translation"/>
+        </g>)}
+      <Block x={86} y={510} w={260} h={44} name="Store link · one per array" part="store"/>
+      <Block x={86} y={568} w={260} h={44} name="Store input · one per slice" part="store"/>
+      <Block x={440} y={510} w={300} h={44} name="To shared L2 TLB" part="tlb" tone="purple" page="address-translation"/>
+      <Block x={440} y={568} w={300} h={44} name="To MALL · publication" part="store" page="memory-hierarchy"/>
+      <Block x={86} y={646} w={654} h={58} name="Private L2 · 16 slices per XCD" note="128 B lines · 4 MiB total" tone="memory" part="l2" page="memory-hierarchy"/>
+    </svg>
+    <svg viewBox="0 0 800 704" role="group" aria-label="Compute unit scheduling, registers and execution pipelines" hidden>
+      <text class="cuTitle" x="16" y="27" text-anchor="start">Compute unit A</text>
+      <text class="note" x="784" y="27" text-anchor="end">4 SIMDs · 8 wave slots each</text>
+      <rect class="frame" x="10" y="43" width="780" height="225" rx="10"/>
+      <g class="wires control" data-block="cu">
+        <path d="M182 85H204 M400 107V119 M112 132V119H688V132 M304 119V132 M496 119V132 M112 176V207 M304 176V207 M496 176V207 M688 176V207 M112 191H688 M776 84H785V191H688"/>
+        <path d="M688 251V286 M87 304V286H713V304 M243 286V304 M400 286V304 M557 286V304"/>
+        <path d="M243 346V369 M400 346V369 M557 346V369 M713 346V369"/>
+      </g>
+      <Block x={24} y={61} w={158} name="From dispatch" page="command-processor" part="cp"/>
+      <Block x={204} y={61} w={392} name="Wavefront dispatcher" part="cu" page="compute-unit" tone="primary"/>
+      <Block x={618} y={61} w={158} name="Barriers" part="cu"/>
+      {four.map(i=><Block x={24+192*i} y={132} w={176} h={44} name={'Wave pool '+i} part="cu"/>)}
+      {['Fetch arbiter','Inst. buffer','Scoreboard','Issue arbiter'].map((name,i)=>
+        <Block x={24+192*i} y={207} w={176} h={44} name={name} part={i<2?'i':'cu'} page="compute-unit"/>)}
+      {['Branch unit','Scalar decode','Vector decode','LDS decode','VMEM decode'].map((name,i)=>
+        <Block x={15+i*157} y={304} w={142} h={42} name={name} part={['cu','s','cu','cu','v'][i]}/>)}
+      <g class="wires">
+        <path data-block="s" d="M243 421V443 M172 396H146V545H172 M243 571V629"/>
+        <path data-block="i" d="M112 251V266H7V659H16"/>
+        <path data-block="v" d="M714 421V443 M714 497V519 M714 571V629"/>
+        <path data-block="atomic" d="M283 421V431H321V603H478V629 M643 396H636V603H478"/>
+        <path d="M557 421V443 M400 421V443"/>
+      </g>
+
+      <Block x={172} y={369} w={142} h={52} name="Scalar unit" part="s" page="compute-unit"/>
+      <Block x={172} y={443} w={142} h={54} name="SGPR file" tone="memory" part="s"/>
+      <Block x={172} y={519} w={142} h={52} name="Scalar memory" part="s"/>
+      <Block x={329} y={369} w={142} h={52} name="4 SIMDs" part="cu" tone="primary" page="compute-unit"/>
+      <Block x={486} y={369} w={142} h={52} name="LDS unit" part="cu"/>
+      <Block x={486} y={443} w={142} h={54} name="LDS banks" tone="memory" part="cu"/>
+      <Block x={643} y={369} w={142} h={52} name="Texture unit" part="v" page="memory-hierarchy"/>
+      <Block x={643} y={443} w={142} h={54} name="TA" note="Lane grouping" part="v" page="memory-hierarchy"/>
+      <Block x={643} y={519} w={142} h={52} name="TD" note="Return data" part="v" page="memory-hierarchy"/>
+      <rect class="frame" x="329" y="443" width="142" height="128" rx="6"/>
+      <text x="400" y="466" class="hint">EACH SIMD</text>
+      {['Vector ALU','Matrix core','VGPR file'].map((name,i)=><Block x={338} y={474+i*31} w={124} h={28} name={name} tone={i===2?'memory':''}/>)}
+      <Block x={15} y={629} w={142} h={56} name="Instruction" note="Fetch / prefetch" part="i"/>
+      <Block x={172} y={629} w={142} h={56} name="Scalar" note="Shared path" part="s"/>
+      <Block x={329} y={629} w={299} h={56} name="Coherent scalar / atomics" note="Device-wide service" part="atomic"/>
+      <Block x={643} y={629} w={142} h={56} name="Vector" note="Batch / store" part="v"/>
+    </svg>
+  </div>
+  <div class="zoom" role="group" aria-label="Magnify part of the diagram">
+    {['Fit','Left','Center','Right'].map((v,i)=><button data-zoom={i} aria-pressed={i===0}>{v}</button>)}
+  </div>
+  <figcaption><span>Control</span><span>Data</span><span>Translation</span><span>Selected path</span></figcaption>
+</figure>
+<script>
+  const map=document.querySelector<HTMLElement>('.chip')!;
+  const panels=map.querySelectorAll<SVGSVGElement>('.canvas > svg');
+  const buttons=(key:string)=>map.querySelectorAll<HTMLButtonElement>('button[data-'+key+']');
+  const dies=map.querySelectorAll<SVGGElement>('[data-die]');
+  const boxes=Array.from(panels,p=>p.getAttribute('viewBox')!);
+  function choose(key:string,index:number) {
+    buttons(key).forEach((el,i)=>el.setAttribute('aria-pressed',String(index===i)));
+  }
+  function zoom(i:number) {
+    choose('zoom',i);
+    panels.forEach((p,n)=>p.setAttribute('viewBox',i===0?boxes[n]:[0,0,192,384][i]+' 0 416 '+boxes[n].split(' ')[3]));
+  }
+  function show(i:number) {
+    choose('view',i);
+    panels.forEach((p,n)=>p.toggleAttribute('hidden',n!==i));
+    zoom(0);
+  }
+  function drill(el:SVGGElement,fn:()=>void) {
+    const go=()=>{fn();map.querySelector<HTMLButtonElement>('[data-view][aria-pressed=true]')!.focus({preventScroll:true})};
+    el.addEventListener('click',go);
+    el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}});
+  }
+  dies.forEach(el=>drill(el,()=>show(1)));
+  map.querySelectorAll<SVGGElement>('[data-core]').forEach((el,i)=>drill(el,()=>{
+    map.querySelector('.cuTitle')!.textContent='Compute unit '+(i?'B':'A');
+    show(2);
+  }));
+  buttons('count').forEach((b,i)=>b.onclick=()=>{
+    choose('count',i);
+    const arrays=Number(b.dataset.count);
+    const cusPerDie=arrays*2;
+    map.querySelector('.arrayTitle')!.textContent=arrays+' shader arrays per XCD';
+    map.querySelector('.total')!.textContent=cusPerDie*dies.length+' CUs';
+    dies.forEach(el=>{
+      el.querySelector('.number')!.textContent=cusPerDie+' CUs';
+      el.querySelectorAll('.extra').forEach(g=>g.toggleAttribute('hidden',arrays===16));
+    });
+  });
+  buttons('view').forEach((b,i)=>b.onclick=()=>show(i));
+  buttons('zoom').forEach((b,i)=>b.onclick=()=>zoom(i));
+  buttons('keys').forEach((b,i)=>b.onclick=()=>{
+    choose('keys',i);
+    const keys=b.dataset.keys!.split(' ');
+    map.querySelector('.explain')!.textContent=b.dataset.note!;
+    map.querySelectorAll<SVGElement>('[data-block]').forEach(el=>{
+      el.classList.toggle('lit',el.dataset.block!.split(' ').some(k=>keys.includes(k)));
+    });
+    map.classList.toggle('computing',keys.includes('cu')||keys.includes('translate'));
+    map.classList.toggle('uses-l2',keys.includes('l2'));
+    if (!i || keys.includes('host') || keys.includes('move')) show(0);
+  });
+  const expand=map.querySelector<HTMLButtonElement>('.expand')!;
+  function resizeMap(open:boolean) {
+    map.classList.toggle('large',open);
+    expand.setAttribute('aria-label',expand.title=open?'Close enlarged map':'Enlarge map');
+    expand.focus({preventScroll:true});
+  }
+  expand.onclick=()=>resizeMap(!map.classList.contains('large'));
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&map.classList.contains('large'))resizeMap(false)});
+</script>
+<style is:global>
+.chip{--ink:#07374c;--edge:#bbd4dd;--data:#178998;--ctl:#df9918;--tlb:#8163ac;--hot:#c85216;container-type:inline-size;background:white;color:var(--ink);border:1px solid var(--edge);border-radius:12px;margin:1.3rem 0;overflow:hidden;font:14px/1.4 'Inter Variable',sans-serif}
+.chip.large{position:fixed;z-index:1000;inset:0;margin:0;border:0;border-radius:0;overflow:auto}
+.chip :is(.tools,.switch,.levels,.routes,figcaption,.zoom){display:flex;align-items:center;gap:6px}
+.chip .tools{padding:10px 14px;background:#eef7fa}
+.chip button{padding:6px 10px;font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--edge);border-radius:6px;color:inherit;background:white}
+.chip button:hover{border-color:var(--data)}
+.chip button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+.chip small{font-size:12px;font-weight:400}
+.chip .total{margin-left:auto}
+.chip .expand{display:grid;place-items:center;padding:7px}
+.chip .levels{gap:0;border-bottom:1px solid var(--edge)}
+.chip .levels button{flex:1;border:0;border-radius:0;padding:11px 0}
+.chip .levels button[aria-pressed=true]{background:white;color:#006b7d;box-shadow:inset 0 -3px var(--data)}
+.chip .routes{flex-wrap:wrap;padding:10px 14px;gap:4px}
+.chip .routes button,.chip .zoom button{font-size:12px;padding:5px 8px}
+.chip .explain{margin:0 14px 12px;font-size:13px;color:#365668;line-height:1.5}
+.chip .canvas{background:radial-gradient(#d7e5ea 0.7px,transparent 1px) 0 0/14px 14px;padding:5px;border-block:1px solid #e5eef1}
+.chip .canvas svg{width:100%;display:block;max-width:1020px;margin:auto;font:600 17px 'Inter Variable',sans-serif;fill:var(--ink);text-anchor:middle}
+.chip [hidden]{display:none!important}
+.chip .canvas text{fill:var(--ink)}
+.chip .canvas .note{font-size:15px;font-weight:500;fill:#385967}
+.chip .hint{font-size:13px;letter-spacing:1px;font-weight:650;paint-order:stroke;stroke:white;stroke-width:6px}
+.chip .frame,.chip .tile,.chip .core rect,.chip .unit rect{stroke:#88afbf;stroke-width:1.4;fill:white}
+.chip .frame{fill:#f1f7fa;stroke:#b7d2df}
+.chip .memory rect,.chip .cache,.chip .core rect{fill:#d7f1f3;stroke:#69afbb}
+.chip .purple rect{fill:#f1edfc;stroke:#af9acd}
+.chip .primary rect{fill:#07374c;stroke:#07374c}
+.chip .primary text,.chip .primary .note{fill:white}
+.chip .wires{stroke:var(--data);stroke-width:3;stroke-linejoin:round;fill:none}
+.chip .control{stroke:var(--ctl)}
+.chip .translate{stroke:var(--tlb)}
+.chip .array{fill:#46919e}
+.chip .computing .array{fill:var(--hot)}
+.chip .uses-l2 .cache,.chip .unit.lit rect,.chip .core .lit{fill:#ffebd6;stroke:var(--hot);stroke-width:2.5}
+.chip .lit text,.chip .lit .note{fill:#76360e}
+.chip .wires .lit,.chip .wires.lit{stroke:var(--hot)}
+.chip .canvas :is(a,[role=button]){cursor:pointer}
+.chip .canvas :is(a,[role=button]):is(:hover,:focus-visible) rect:first-child{stroke:#084c62;stroke-width:3}
+.chip .zoom{display:none}
+.chip figcaption{padding:11px;justify-content:center;flex-wrap:wrap;font-size:12px;gap:14px}
+.chip figcaption span:before{display:inline-block;width:16px;height:3px;vertical-align:middle;margin-right:5px;content:'';background:var(--ctl)}
+.chip figcaption span:nth-child(2):before{background:var(--data)}
+.chip figcaption span:nth-child(3):before{background:var(--tlb)}
+.chip figcaption span:nth-child(4):before{background:var(--hot)}
+@container(max-width:610px){
+ .chip .zoom{display:flex;justify-content:center;padding-top:8px}
+ .chip .routes,.chip .tools{padding:8px}
+ .chip .levels{font-size:12px}
+ .chip .tools small{display:none}
+ .chip .tools button{padding:6px}
+ .chip figcaption{gap:6px;font-size:11px}
+ .chip .canvas{padding:0}
+}
+</style>

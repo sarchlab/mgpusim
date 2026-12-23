@@ -1,0 +1,79 @@
+---
+title: AMD driver
+description: Follow a queued command through the simulated host driver, GPU requests and completion.
+---
+
+import GuideDiagram from '../../../website/src/GuideDiagram.astro';
+
+The **driver** is a simulated component in the [host CPU subsystem](../overview/). On each tick it can send requests, process replies and start eligible commands from the [runtime](../runtime/) queues. Its job is to turn a command such as “launch this grid” into messages to the physical GPUs and track them until the work finishes.
+
+**An empty queue can still have unfinished work.** Once the driver takes a command, the runtime removes it from the pending list. The driver keeps an execution record until completion.
+
+## Follow one command
+
+Consider a queue with one launch left after all its uploads have completed. Select a stage to see where the command lives. The counts assume no other commands arrive.
+
+<GuideDiagram title="One launch on one physical GPU" left="Command state" right="What the runtime reports" start={1}
+  paths={[
+    "Runtime queue → Pending launch",
+    "Runtime queue → Driver execution record",
+    "Driver → LaunchKernelReq → GPU command processor",
+    "GPU → LaunchKernelRsp → Driver → Runtime"
+  ]}
+  items={[
+    ['Queued', 'enqueue', 'The runtime appends the command and increments the unfinished count.', '1 pending, 1 unfinished. The driver has yet to start the command.'],
+    ['Taken', 'TakeCommand', 'The driver removes the command from the queue and starts tracking it.', '0 pending, 1 unfinished. A new command in this queue must wait.'],
+    ['In flight', 'LaunchKernelReq', 'The driver tracks the request ID while the GPU executes the grid.', '0 pending, 1 unfinished. A different queue may be active at the same time.'],
+    ['Complete', 'CompleteCommand', 'The driver matches the response and returns the completed command to the runtime.', '0 pending, 0 unfinished. The runtime releases the launch’s temporary storage.']
+  ]} />
+
+## How queues make progress
+
+After each host round the [runner](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/runner.go#L57-L89) schedules a driver tick. In [executionMW.Tick](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/driver.go#L20-L56), the driver first tries to send a buffered request, receive a reply and advance waiting copies. It then scans queues in registration order.
+
+- **Already active?** Leave the next command in that queue pending. Continue scanning other queues.
+- **Idle?** Timestamp consecutive event markers at the current simulated time. Check whether [page table updates](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/pagetable.go) block the next command.
+- **Ready?** Take the next command and start its execution record. A request can still wait for space on the GPU port.
+
+This gives each queue ordered execution. Two queues can have active commands together even when they compete for the same port. To study overlap, submit both commands in the same host round. Separate benchmark steps introduce a drain between them.
+
+## What does the driver send?
+
+### Kernel launch
+
+The [launch path](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/driver.go) attaches the process ID, code metadata, dispatch packet and packet address to a `LaunchKernelReq`. The GPU’s [command processor](../command-processor/) assigns workgroups to compute units.
+
+On a [Unified GPU](../multi-gpu/), the driver divides the grid into workgroup ranges using the members’ CU counts. A member with no work receives no request. A launch spanning two members remains active after the first reply. The driver needs the second reply before it can release the queue.
+
+### Host copy
+
+The [copy path](https://github.com/sarchlab/mgpusim/blob/main/amd/driver/memorycopy.go) translates both addresses and splits the transfer at host and device page boundaries. A copy can wait for a migrating page or for cache maintenance on an affected range.
+
+For a large transfer the driver sends physical addresses and a byte count to the GPU data mover. For an eligible small transfer the runtime can prepare a copy kernel. The driver rechecks that the pages are still local before launching it, because placement can change while the command waits.
+
+### Completion
+
+The driver matches a reply’s `RspTo` field to an outstanding request ID. A copy may still have pieces to send after its current requests return. Once all work for the command finishes, the driver calls [CompleteCommand](https://github.com/sarchlab/mgpusim/blob/main/amd/runtime/runtime.go#L495-L525), removes the execution record and timestamps any following event markers.
+
+## What the model measures
+
+Go code that prepares inputs, submits commands or checks the reference consumes wall time without advancing the simulation clock. The timing model accounts for work such as transfers, driver processing and GPU execution. It does not simulate CPU instructions running the Go program.
+
+[Record a short FIR trace](../../experiments/daisen/#trace-replay-with-daisen), then list its driver commands in execution order.
+
+```sh
+sqlite3 -readonly -header -column fir-trace.sqlite3 <<'SQL'
+  SELECT What, round((EndTime - StartTime) / 1e6, 3) AS duration_us
+  FROM [akita$trace]
+  WHERE Kind = 'Driver Command'
+  ORDER BY StartTime, EndTime;
+SQL
+```
+
+Find `*driver.LaunchKernelCommand` between the uploads and the verification copy. Some uploads prepare launch metadata, so the copy count can exceed the number of input arrays. Trace timestamps are in picoseconds. The [kernel time metrics](../../experiments/results/#read-the-timing-results) use seconds and report separate driver and command processor intervals.
+
+## Where to change the design
+
+- **Transfer overlap.** Submit two copies on separate queues in one host step. Look for overlapping copy intervals in the trace.
+- **Queue priority.** Change the scan in `executionMW.Tick`. Compare command start times across queues.
+- **Workgroup placement.** Follow the [scheduling tutorial](../../experiments/workgroup-scheduling/) to change the split across GPUs. Compare remote requests and kernel time.

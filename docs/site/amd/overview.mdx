@@ -1,0 +1,65 @@
+---
+title: AMD system overview
+description: Follow a kernel from the host program to the compute units.
+---
+
+import SystemMap from '../../../website/src/SystemMap.astro';
+
+**Where does simulated time begin?** Your benchmark submits work through the MGPUSim runtime. The driver reads the command queue on simulated ticks.
+
+<SystemMap />
+
+The diagram shows two GPUs in timing mode. Select a path above or click a component. For output checks alone, functional emulation uses a simpler platform.
+
+## Follow a dispatch
+
+1. A Go benchmark prepares data and loads the kernel code object. The [runtime](../runtime/) owns allocations, queues and host commands.
+2. The [driver](../driver/) processes commands and communicates with the simulated GPUs. The [command processor](../command-processor/) dispatches workgroups to compute units.
+3. A [timing compute unit](../compute-unit/) schedules wavefronts and models pipelines. It reuses instruction semantics from the [emulator](https://github.com/sarchlab/mgpusim/tree/main/amd/emu). A separate emulation run is unnecessary.
+4. Once the work completes, a benchmark can read back the results and check them. The timing reporter records metrics in SQLite.
+
+## Host copies
+
+For a large host-to-device copy, the driver sends addresses and a byte count to the GPU. The host mover copies the payload directly to HBM. Small copies can use a GPU kernel instead.
+
+## Translation
+
+A GPU looks up a virtual address in its translation caches. On a miss, the local MMU can walk page tables in device memory. If the GPU has no mapping, its MMU forwards the request to the IOMMU. The IOMMU walks its own page table in host memory. A local hit needs no PCIe transfer. Horizontal links show logical messages within the host subsystem.
+
+## Interconnect
+
+The [MI300X and MI355X models](../../getting-started/choosing/) share a [network implementation](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/network.go). The diagram groups the PCIe switches into one link. GPUs in the same fabric domain communicate over Infinity Fabric. Traffic between domains uses PCIe.
+
+A Unified GPU presents multiple devices as one logical target. Memory still belongs to individual devices. [Try changing workgroup placement](../../experiments/workgroup-scheduling/) to see how it affects peer requests.
+
+## Page migration
+
+A peer read returns data to the requester and leaves the page in place. Migration changes which GPU owns the page. Select **Page migration** to follow a fault on GPU 1 for a page owned by GPU 2. The IOMMU consults the driver about the remote mapping. In this example, the driver chooses migration, holds affected accesses and tells GPU 1 to copy the page. After the copy, it updates the mappings, invalidates stale translations and releases the hold.
+
+Only allocations made with `AllocateUnifiedMemory` can migrate. The default policy uses faults. To trigger migration with access counters instead, configure the timing platform before building it.
+
+```go
+spec := driver.DefaultPageMigrationSpec()
+spec.Policy = driver.PageMigrationCounter
+builder := timingconfig.MakeBuilder().WithPageMigration(spec)
+```
+
+Use `driver.PageMigrationNone` to disable migration. See the [policy settings](https://github.com/sarchlab/mgpusim/blob/main/docs/page-migration.md#configuration) for thresholds and defaults.
+
+## Where to make a change
+
+| I want to change… | Start here |
+| --- | --- |
+| Inputs and kernel launches | [Go benchmark](../../experiments/design/#write-a-host-program) |
+| Allocation and queue policies | [Runtime](../runtime/) |
+| Which GPU gets a workgroup | [Driver](../driver/) · [Placement tutorial](../../experiments/workgroup-scheduling/) |
+| Which CU gets a workgroup | [Command processor](../command-processor/) |
+| Which wave issues next | [Compute unit](../compute-unit/) |
+| How loads reach memory | [Cache hierarchy](../memory-hierarchy/) · [Address translation](../address-translation/) |
+| GPU parameters and host connections | [Device builder](../device-configuration/) · [Platform builder](https://github.com/sarchlab/mgpusim/tree/main/amd/samples/runner/timingconfig) |
+
+**Would a larger L2 help?** On MI300X and MI355X, set capacity per XCD. Keep the workload fixed and compare both L2 misses and kernel time. A wave can hide a miss behind other work.
+
+The AMD and NVIDIA models share Akita’s event engine, messaging and memory components. Changes to a shared cache can affect both models. Each has its own dispatch and scheduling code.
+
+[Issue timing](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-cu-issue.md) · [Vector memory](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-vector-memory.md) · [L2 mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-l2-folding.md) · [Atomics](https://github.com/sarchlab/mgpusim/blob/main/docs/mi300x-atomics.md) · [Migration](https://github.com/sarchlab/mgpusim/blob/main/docs/page-migration.md)

@@ -15,9 +15,10 @@ type CommandID uint64
 type Event uint64
 
 type buffer struct {
-	Address Ptr
-	Size    uint64
-	Dirty   bool
+	QueueRing CommandQueue
+	Address   Ptr
+	Size      uint64
+	Dirty     bool
 }
 
 // overlaps reports whether the allocation has a byte of [addr, addr+size).
@@ -36,6 +37,9 @@ type contextData struct {
 	PendingMetadata map[Ptr]CommandID
 }
 type queueData struct {
+	Ring       Ptr
+	DirtySlots []bool
+	NextPacket uint64
 	Context    Context
 	GPU        int
 	Pending    []Command

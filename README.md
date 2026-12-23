@@ -1,166 +1,158 @@
-# MGPUSIM
-
-
-
-![GitHub Discussions](https://img.shields.io/github/discussions/sarchlab/mgpusim)
-
+# MGPUSim
 
 [![MGPUSim Test](https://github.com/sarchlab/mgpusim/actions/workflows/mgpusim_test.yml/badge.svg)](https://github.com/sarchlab/mgpusim/actions/workflows/mgpusim_test.yml)
-
+[![Documentation](https://img.shields.io/badge/docs-guides-00748a)](#documentation)
+[![Calibration Report](https://img.shields.io/badge/calibration-report-00748a)](https://sarchlab-calibration-report.netlify.app/?project=mgpusim)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sarchlab/mgpusim/v5.svg)](https://pkg.go.dev/github.com/sarchlab/mgpusim/v5)
-[![Go Report Card](https://goreportcard.com/badge/github.com/sarchlab/mgpusim/v5)](https://goreportcard.com/report/github.com/sarchlab/mgpusim/v5)
 
-MGPUSim Documents can be found [here](https://akitasim.dev/docs/mgpusim/intro). Please raise issues if you need documentation on a specific aspect. 
+MGPUSim is a GPU simulator for computer architecture research, written in Go
+on the [Akita](https://github.com/sarchlab/akita) framework.
 
+- **AMD · Execution-driven.** A Go host launches GPU kernel binaries compiled from HIP programs.
+- **NVIDIA · Trace-driven.** MGPUSim replays SASS instruction traces collected from CUDA programs with the Accel-Sim NVBit tracer.
 
-MGPUSim is a high-flexibility, high-performance, high-accuracy GPU simulator. It models GPUs that run the AMD GCN3 instruction sets. One main feature of MGPUSim is the support for multi-GPU simulation (you can still use it for single-GPU architecture research).
+Both paths support Triton kernels and LLM inference workloads. The AMD
+samples cover both prompt prefill and token-by-token decoding.
 
-## <span style="color:red">⚠️ Important Note on NVIDIA Simulation</span>
+## What can you do with MGPUSim?
 
-<span style="color:red">**Warning**: NVIDIA GPU simulation is under ongoing development and is not ready for use. Currently, only AMD GCN3-based GPU simulation is stable and supported.</span>
+- **Explore GPU designs.** Change a scheduler, cache or TLB and measure its effect on kernel time.
+- **Study multi-GPU systems.** Compare thread placement and memory management policies. Measure the cost of remote access and page migration.
+- **Run real workloads.** Study how GPU libraries, fused Triton kernels and language models use the hardware.
+- **Diagnose bottlenecks.** Check long runs early with [AkitaRTM](https://github.com/sarchlab/akita/tree/main/monitoring) and follow individual requests in [Daisen](https://github.com/sarchlab/akita/tree/main/daisen).
 
-## Getting Started
+## Quick start
 
-- Install Go 1.27 or newer from golang.org.
-- Clone this repository, assuming the path is `[mgpusim_home]`.
-- Change your current directory to `[mgpusim_home]/amd/samples/fir`.
-- Compile the simulator with the benchmark with `go build`. The compiler will generate an executable file called `fir` (on Linux or Mac OS) or `fir.exe` (on Windows) for you.
-- Run the simulation with `./fir -timing --report-all` to run the simulation.
-- Check the generated `metrics.csv` file for high-level metrics output.
+Install [Go 1.27 or newer](https://go.dev/dl/). Both examples run without a physical GPU.
 
-## Develop with Modified Version of Akita (or other depending libraries)
-
-If a modification to Akita is required, you can clone Akita next to the MGPUSim directory in your system. Then, you can modify the `go.mod` file to include the following line. 
-
-```
-replace github.com/sarchlab/akita/v5 => ../akita
+```sh
+git clone https://github.com/sarchlab/mgpusim.git
+cd mgpusim
 ```
 
-This line will direct the go compiler to use your local version of Akita rather than the official release of Akita. 
+### AMD · Execute a kernel binary
 
-## Benchmark Support
+```sh
+go run ./amd/samples/fir -timing -verify -metric-file-name=fir
+```
 
-| AMD APP SDK           | DNN Mark   | HeteroMark | Polybench | Rodinia          | SHOC      |
-| --------------------- | ---------- | ---------- | --------- | ---------------- | --------- |
-| Bitonic Sort          | MaxPooling | AES        | ATAX      | Needleman-Wunsch | BFS       |
-| Fast Walsh Transform  | ReLU       | FIR        | BICG      |                  | FFT       |
-| Floyd-Warshall        |            | KMeans     |           |                  | SPMV      |
-| Matrix Multiplication |            | PageRank   |           |                  | Stencil2D |
-| Matrix Transpose      |            |            |           |                  |           |
-| NBody                 |            |            |           |                  |           |
-| Simple Covolution     |            |            |           |                  |           |
+The MI300X model runs a finite impulse response filter. `Passed!` means the output
+matches the CPU reference. Omit `-timing` for functional emulation.
+Open `fir.sqlite3` in [SQLite Viewer for VS Code](https://marketplace.visualstudio.com/items?itemName=qwtel.sqlite-viewer)
+or [DB Browser for SQLite](https://sqlitebrowser.org/dl/), or query kernel time directly.
 
-## Default Performance Metrics Supported
+```sh
+sqlite3 -readonly -header -column fir.sqlite3 "
+  SELECT Location, round(Value * 1e6, 3) AS time_us
+  FROM mgpusim_metrics WHERE What = 'kernel_time';"
+```
 
-You can run a simulation with the `--report-all` argument to enable all the performance metrics.
+### NVIDIA · Replay a SASS trace
 
-- Total execution time
-- Total kernel time
-- Per-GPU kernel time
-- Instruction count on each Compute Unit
-- Average request latency on all the cache components
-- Number of read-misses, read-mshr-hits, read-hits, write-misses, write-mshr-hits, and write hits on all the cache components
-- Number of incoming transactions and outgoing transactions on all the RDMA components.
-- Number of transactions on each DRAM controller.
+```sh
+go run ./nvidia -trace-dir nvidia/trace/testdata/vectoradd
+```
 
-## How to Prepare Your Own Experiment
+The [bundled Vector Add trace](nvidia/trace/testdata/vectoradd/) contains two thread blocks.
+The H100 model reports simulated time and cycles for this excerpt. To study a complete workload,
+[collect a trace](docs/nvidia.md#workflow) on an NVIDIA GPU.
 
-- Create a new repository repo. Typically we create one repo for each project, which may contain multiple experiments.
-- Create a folder in your repo for each experiment. Run `go init [git repo path]/[directory_name]` to initialize the folder as a new go module. For example, if your git repository is hosted at `https://github.com/syifan/fancy_project` and your experiment folder is named as `exp1`, your module path should be `github.com/syifan/fancy_project/exp1`.
-- Copy all the files under the directory `samples/experiment` to your experiment folder. In the `main.go` file, change the benchmark and the problem size to run. Or you can use an argument to select which benchmark to run. The file `runner.go`, `platform.go`, `r9nano.go`, and `shaderarray.go` serve as configuration files. So you need to change them according to your need.
-- It is also possible to modify an existing component or adding a new component. You should copy the folder that includes the component you want to modify to your repo first. Then, modify the configuration scripts to link the system with your new component. You can try to add some print commands to see if your local component is used. Finally, you can start to modify the component code.
+## Devices
 
-## Contributing
+| Model | Architecture | Select with | Coverage |
+| --- | --- | --- | --- |
+| AMD MI300X | CDNA3 | `-gpu=mi300x` | Default AMD device |
+| AMD MI355X | CDNA4 | `-gpu=mi355x` | Selected Tier 1 and 2 kernels, [preliminary timing](docs/mi355x.md) |
+| NVIDIA H100 PCIe | Hopper | `-device H100` | Default NVIDIA device, [calibration and limits](docs/nvidia.md#timing-accuracy) |
+| NVIDIA A100 | Ampere | `-device A100` | Experimental, uncalibrated |
+| AMD R9 Nano | GCN3 | `-gpu=r9nano` | Deprecated |
 
-- If you find any bug related to the simulator (e.g., simulator is not accurately modeling some behavior or the simulator is not getting the correct emulation result), please raise an issue in the issue tab.
-- If you want a new feature (e.g., you need to implement some new instructions or you want to model some new components), please also raise an issue.
-- If you want to add a feature or fix a bug, create a pull request.
-- There is no particular style requirement other than the default Go style requirement. Please run `gofmt`, `goimports`, or `goreturns` before making your merge request ready. Also, running `golangci-lint run` in the root directory will point you out most of the styling errors.
+AMD samples infer the ISA from `-gpu`. Some older samples require R9 Nano.
+The [wafer-scale model](amd/samples/runner/timingconfig/waferscale/) is available for research.
+
+## Workloads
+
+Choose a workload from the [AMD samples](amd/samples/) or replay a trace from
+[GPU Benchmarks](https://github.com/sarchlab/gpu_benchmarks). Coverage varies by device.
+
+- **Tier 1 · [Microbenchmarks](amd/benchmarks/microbench/)** — Measure instruction latency, memory bandwidth, cache and TLB behavior, and atomic contention.
+- **Tier 2 · [Application suites](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2)** — Explore how GPU designs affect application kernels.
+  - [AMD APP SDK](amd/benchmarks/amdappsdk/) — Bitonic sort, matrix transpose and N-body simulation.
+  - [HeteroMark](amd/benchmarks/heteromark/) — AES encryption and FIR filtering.
+  - [PolyBench](amd/benchmarks/polybench/) — ATAX, BiCG and 3D convolution.
+  - [Rodinia](amd/benchmarks/rodinia/) — HotSpot, LavaMD and Pathfinder.
+  - [SHOC](amd/benchmarks/shoc/) — FFT, sparse matrix-vector multiplication and 2D stencils.
+  - [Parboil](amd/benchmarks/parboil/) — Lattice Boltzmann, SGEMM and stencils.
+  - [ALTIS](amd/benchmarks/altis/) — Computational fluid dynamics and ray tracing.
+  - [NAS Parallel Benchmarks](amd/benchmarks/npb/) — Embarrassingly parallel random number generation.
+  - [Tango](amd/benchmarks/tango/) — Binomial options and Black-Scholes pricing.
+  - [CUDA Samples](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/cuda_scan_large) — Parallel scan, separable convolution and transpose.
+  - [Chai](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/chai_hsto) — Histogram and edge detection.
+  - [Lonestar](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/lonestar_sssp) — Shortest paths and Barnes-Hut simulation.
+  - [Graph workloads](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier2/graph_pr) — PageRank, connected components and triangle counting.
+- **Tier 3 · [GPU libraries](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier3)** — Linear algebra, FFTs and neural network kernels from ROCm and CUDA libraries, including hipBLASLt, MIOpen, AITER, cuBLAS, cuDNN and CUTLASS.
+- **Tier 4 · [GPU programming languages](amd/benchmarks/tier4/)**
+  - **Triton** — Matrix multiplication, attention and softmax on AMD and NVIDIA.
+  - **TLX** — Matrix multiplication with and without pipelining on AMD.
+  - **FlyDSL** — FP8 matrix multiplication, softmax and RMSNorm on AMD.
+- **Tier 5 · LLM inference**
+  - [Native HIP](amd/benchmarks/tier5/) — Prefill and token-by-token decoding for TinyStories and SmolLM2 on AMD.
+  - [Hugging Face Transformers](https://github.com/sarchlab/gpu_benchmarks/tree/main/tier5) — NVIDIA prefill traces from miniature Llama, Ministral, Qwen, GLM, gpt-oss and DeepSeek models.
+
+We welcome [pull requests](https://github.com/sarchlab/mgpusim/compare) that add new workloads or improve existing ones across all five tiers.
+
+## Accuracy and validation
+
+**AMD MI300X** · [Release calibration report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim)
+
+[![MI300X v5.7.2 partial P50 error 9.61%](https://img.shields.io/badge/MI300X%20v5.7.2%20partial%20P50%20error-9.61%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![P90 error 31.1%](https://img.shields.io/badge/P90%20error-31.1%25-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+[![Spearman 0.9951](https://img.shields.io/badge/Spearman-0.9951-blue)](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2)
+
+*[MI300X snapshot](https://sarchlab-calibration-report.netlify.app/?run=mgpusim-mi300x-v5.7.2) · 1,108 paired program configurations · Full benchmarks · Dec 17, 2026*
+
+**NVIDIA H100 PCIe** · [H100 calibration results](https://github.com/sarchlab/gpu_benchmarks/pull/261)
+
+Across 85 benchmarks and 922 configurations, the median symmetric error was
+19.9% and the mean was 60.2% using raw Nsight Systems timings with equal weight
+per benchmark. The workload sets and aggregation differ from the MI300X report.
+See [H100 modeling limits](docs/nvidia.md#timing-accuracy) before interpreting inference results.
+
+## Documentation
+
+- **AMD** · [Write an experiment](docs/writing-experiments.md) · [Runtime and benchmarks](docs/runtime-and-benchmark-steps.md) · [Page migration](docs/page-migration.md)
+- **NVIDIA** · [Trace collection and replay](docs/nvidia.md) · [Model limitations](docs/nvidia.md#timing-accuracy)
+- **Research** · [Release calibration](gpu_perf_scripts/calibration/release/) · [Publications](docs/publications.md) · [Discussions](https://github.com/sarchlab/mgpusim/discussions)
 
 ## Citation
 
-If you use MGPUSim in your research, please cite our ISCA '19 paper. 
+If you use MGPUSim in your research, please cite the ISCA 2019 paper,
+[doi:10.1145/3307650.3322230](https://doi.org/10.1145/3307650.3322230).
+
+<details>
+<summary>BibTeX</summary>
 
 ```bibtex
-@inproceedings{sun19mgpusim, 
-    author = {Sun, Yifan and Baruah, Trinayan and Mojumder, Saiful A. and Dong, Shi and Gong, Xiang and Treadway, Shane and Bao, Yuhui and Hance, Spencer and McCardwell, Carter and Zhao, Vincent and Barclay, Harrison and Ziabari, Amir Kavyan and Chen, Zhongliang and Ubal, Rafael and Abell\'{a}n, Jos\'{e} L. and Kim, John and Joshi, Ajay and Kaeli, David}, 
-    title = {MGPUSim: Enabling Multi-GPU Performance Modeling and Optimization}, 
-    year = {2019}, 
-    isbn = {9781450366694}, 
-    publisher = {Association for Computing Machinery}, 
-    address = {New York, NY, USA}, 
-    url = {https://doi.org/10.1145/3307650.3322230}, 
-    doi = {10.1145/3307650.3322230}, 
-    booktitle = {Proceedings of the 46th International Symposium on Computer Architecture}, 
-    pages = {197–209}, 
-    numpages = {13}, 
-    keywords = {simulation, multi-GPU systems, memory management}, 
-    location = {Phoenix, Arizona}, 
-    series = {ISCA '19} 
+@inproceedings{sun19mgpusim,
+    author = {Sun, Yifan and Baruah, Trinayan and Mojumder, Saiful A. and Dong, Shi and Gong, Xiang and Treadway, Shane and Bao, Yuhui and Hance, Spencer and McCardwell, Carter and Zhao, Vincent and Barclay, Harrison and Ziabari, Amir Kavyan and Chen, Zhongliang and Ubal, Rafael and Abell\'{a}n, Jos\'{e} L. and Kim, John and Joshi, Ajay and Kaeli, David},
+    title = {MGPUSim: Enabling Multi-GPU Performance Modeling and Optimization},
+    year = {2019},
+    isbn = {9781450366694},
+    publisher = {Association for Computing Machinery},
+    address = {New York, NY, USA},
+    url = {https://doi.org/10.1145/3307650.3322230},
+    doi = {10.1145/3307650.3322230},
+    booktitle = {Proceedings of the 46th International Symposium on Computer Architecture},
+    pages = {197–209},
+    numpages = {13},
+    keywords = {simulation, multi-GPU systems, memory management},
+    location = {Phoenix, Arizona},
+    series = {ISCA '19}
 }
 ```
 
-Papers that use MGPUSim:
-
-* Dynamic GMMU Bypass for Address Translation in Multi-GPU Systems
-* Valkyrie: Leveraging Inter-TLB Locality to Enhance GPU Performance
-* MGPU-TSM: A Multi-GPU System with Truly Shared Memory
-* Griffin: Hardware-Software Support for Efficient Page Migration in Multi-GPU Systems
-* HALCONE: A Hardware-Level Timestamp-based Cache Coherence Scheme for Multi-GPU systems
-* Priority-Based PCIe Scheduling for Multi-Tenant Multi-GPU Systems
-* Exploiting Adaptive Data Compression to Improve Performance and Energy-efficiency of Compute Workloads in Multi-GPU Systems
-
+</details>
 
 ## License
 
-MIT © Project Akita Developers.
-
-
-<!-- Security scan triggered at 2026-09-02 15:44:04 -->
-
-<!-- Security scan triggered at 2026-09-03 22:13:42 -->
-
-<!-- Security scan triggered at 2026-09-03 23:08:58 -->
-
-<!-- Security scan triggered at 2026-09-05 07:48:50 -->
-
-<!-- Security scan triggered at 2026-09-10 04:14:39 -->
-
-<!-- Security scan triggered at 2026-09-11 07:33:00 -->
-
-## AMD host execution
-
-The host API and shared command state live in `amd/runtime`. The `amd/driver`
-component executes those commands through GPU protocols. Benchmarks keep their
-continuation in `benchmarks.Checkpoint[State]` and advance through Step
-rounds separated by a global simulation drain. See
-[Runtime and benchmark steps](docs/runtime-and-benchmark-steps.md) for composition,
-CPU buffers, and checkpoint recovery. The former AMD HTTP server and server
-sample have been removed; Akita monitoring remains available.
-
-### Checkpoint ownership in the Akita v5 port
-
-A checkpoint must restore exactly with the same executable on the same platform.
-Across executables or configuration changes, restoration is best effort: a
-loadable checkpoint is used; otherwise loading reports an error. Checkpoints
-have no version or configuration-hash gates.
-
-AMD launch messages and dispatch snapshots (`WorkGroupValue` and
-`GridBuilderState`) retain
-`CodeObjectMetadata`, the dispatch packet and work-item geometry. They do not
-contain executable bytes: instruction fetch uses the packet's `KernelObject`
-address in its process address space and canonical GPU storage. Code uploads
-remain owned by the runtime and storage resources. Restoring a dispatch snapshot
-alone therefore yields metadata, not a stand-alone executable.
-
-The runtime allocator checkpoint stores consecutive free pages as ordered runs.
-It preserves free-list allocation order, including fragmented pages appended by
-frees; it never sorts the allocation queue. CU execution uses fixed-slot wave handles;
-the cold debugger lookup scans those slots without maintaining a second index.
-Vector transactions stay ordered by increasing request identity, permitting
-binary search without a cache across restore. Emulation decodes use bounded
-scratch cleared for every atomic work-group, so bytes from another process, a
-reloaded kernel or a later execution cannot survive checkpoint rewind.
-
-See [NVIDIA checkpoint ownership](nvidia/README.md#topology-configuration-and-checkpoints)
-for the shared trace resource and custom-platform migration.
+[MIT](LICENSE) © Project Akita Developers.

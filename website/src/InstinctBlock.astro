@@ -1,0 +1,13 @@
+---
+interface Props {
+  x:number; y:number; w:number; h?:number; name:string; note?:string;
+  part?:string; tone?:string; page?:string;
+}
+const {x,y,w,h=46,name,note,part,tone='',page}=Astro.props;
+const Tag=page?'a':'g';
+---
+<Tag href={page ? '../'+page+'/' : undefined} transform={`translate(${x} ${y})`} class={'unit '+tone} data-block={part}>
+  <rect width={w} height={h} rx="6"/>
+  <text x={w/2} y={h/2+(note?-3:6)}>{name}</text>
+  {note && <text class="note" x={w/2} y={h/2+16}>{note}</text>}
+</Tag>

@@ -1,0 +1,426 @@
+---
+const presets = [
+  {name: 'H100 PCIe', sms: 114, clock: '1,755', l2: 50},
+  {name: 'A100', sms: 108, clock: '1,410', l2: 40},
+];
+const levels = ['GPU', 'SM', 'SMSP'];
+const banks = Array.from({length: 10}, (_,i) => i);
+const smCells = Array.from({length: presets[0].sms / 2}, (_,i) => i);
+const routes = [
+  ['All', 'all', 'Select a sub-partition to inspect its scheduler and execution pipelines.', 'Each warp has its own scoreboard. All resident warps compete for one issue slot per cycle.'],
+  ['Global', 'global', 'All four sub-partitions send global memory requests to the same L1. Misses go to this partition’s near L2.', 'The load/store path splits a global access by cache line. The destination register stays busy until the last reply.'],
+  ['Shared', 'shared', 'All four sub-partitions contend for the same 32 shared-memory banks. These accesses bypass L1 and L2.', 'A shared load waits for earlier shared stores from its warp. Bank conflicts add service rounds.'],
+  ['Barrier', 'barrier', 'The SM tracks arrivals by thread block and releases its waiting warps once every live warp has arrived.', 'A barrier pauses one warp until the SM releases it. Other ready warps can still issue.'],
+  ['Arithmetic', 'math', 'Each sub-partition has its own scheduler and execution resources. Arithmetic stays inside the sub-partition.', 'The scheduler checks register dependencies and the execution unit’s issue interval before issuing an instruction.'],
+];
+// Execution paths and representative SASS opcodes from nvidia/smsp/stage.go.
+const pipes = [
+  ['Integer', 'IMAD', 'math'], ['FP32', 'FFMA', 'math'], ['FP64', 'DFMA', 'math'],
+  ['Tensor', 'HFMA2.MMA', 'math'], ['Shuffle', 'SHFL', ''], ['Special', 'BAR.SYNC', 'barrier'],
+  ['Branch', 'BRA', ''], ['Load / store', 'LDG · STG', 'global shared'],
+];
+---
+<figure class="nvgpu not-content" aria-label="NVIDIA GPU timing model">
+  <header class="toolbar">
+    <div role="group" aria-label="GPU preset" class="choices">
+      {presets.map(({name,sms,clock,l2},i)=>
+        <button type="button" data-sms={sms} data-clock={clock} data-l2={l2} aria-pressed={i===0}>{name}</button>)}
+    </div>
+    <strong class="summary">114 SMs · 1,755 MHz</strong>
+    <button type="button" class="expand" title="Enlarge map" aria-label="Enlarge map">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M2 8V2H8 M12 2H18V8 M18 12V18H12 M8 18H2V12"/>
+      </svg>
+    </button>
+  </header>
+  <div class="levels" role="group" aria-label="Diagram level">
+    {levels.map((level,i)=><button type="button" data-level={i} aria-pressed={i===0}>{level}</button>)}
+  </div>
+  <div class="routes choices" role="group" aria-label="Highlight a path" hidden>
+    {routes.map(([label,key,sm,smsp],i)=>
+      <button type="button" data-route={key} data-sm={sm} data-smsp={smsp} aria-pressed={i===0}>{label}</button>)}
+  </div>
+  <p class="hint" aria-live="polite">Select a near bank to trace its connections to home banks and DRAM.</p>
+
+  <section class="drawing gpu" aria-label="GPU and memory partitions">
+    <div class="controller">
+      <a href="../dispatch/">GPU controller</a>
+      <div class="functions">
+        <span>Block queue</span><span>SM capacity</span><span>Block dispatch</span><span>Completion</span>
+      </div>
+    </div>
+    <svg class="fork control" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M50 0V10M25 20V10H75V20"/>
+    </svg>
+    <div class="partitions">
+      {[0,1].map(index=>
+        <div class="partition">
+          <div class="tag">Partition {index}</div>
+          <button type="button" class="sms" data-open="1" aria-label={`Inspect an SM in partition ${index}`}>
+            <b><span class="per-part">57</span> SMs ↗</b>
+            <span class="tiles" aria-hidden="true">{smCells.map(i=><i data-cell={i}/>)}</span>
+            <small>1 L1 cache per SM</small>
+          </button>
+          <div class="wire"></div>
+          <div class="delay">Near link · 220 cycles</div>
+          <div class="wire short"></div>
+          <div class="bank-title"><b>Near L2</b> · <span class="near-size">25</span> MiB</div>
+          <div class="bank-row">
+            {banks.map(n=><button type="button" data-bank={n} aria-label={`Partition ${index}, near bank ${n}`} aria-pressed="false">{n}</button>)}
+          </div>
+        </div>)}
+    </div>
+    <svg class="fork near-wire" aria-hidden="true">
+      <path class="near-link"/>
+    </svg>
+    <div class="delay home-link">Home link · 300 cycles</div>
+    <div class="wire short home-pin"></div>
+    <div class="bank-title"><a href="../memory/">Home L2</a> · <span class="home-size">50</span> MiB · 20 banks</div>
+    <div class="columns">
+      {banks.map(n=>
+        <div class="channel" data-channel={n}>
+          <div class="pair"><span>{n}</span><span>{n+10}</span></div>
+          <div class="wire"></div>
+          <div class="dram">{n}</div>
+        </div>)}
+    </div>
+    <div class="bank-title">10 DRAM controllers · 760 MHz</div>
+  </section>
+
+  <section class="drawing sm" aria-label="Streaming multiprocessor" hidden>
+    <div class="controller" data-path="barrier">
+      <a href="../sm/">SM controller</a>
+      <div class="functions">
+        <span>Block intake</span><span>Warp queue</span><span>Block barriers</span><span>Retirement</span>
+      </div>
+    </div>
+    <svg class="fork control" viewBox="0 0 100 20" preserveAspectRatio="none" data-path="barrier" aria-hidden="true">
+      <path d="M50 0V10 M12.5 20V10H87.5V20 M37.5 10V20 M62.5 10V20"/>
+    </svg>
+    <div class="smsps">
+      {[0,1,2,3].map(i=>
+        <button type="button" class="sp" data-open="2" data-path="math shared global barrier" aria-label={`Explore SM sub-partition ${i}`}>
+          <b>SMSP {i} ↗</b>
+          <span class="warp" aria-hidden="true">{Array.from({length:32},()=><i/>)}</span>
+          <span>32-lane warp</span><span>Scheduler</span><span>Scoreboard</span>
+          <span class="mini-units" data-path="math">ALUs</span>
+          <span class="mini-units" data-path="global shared">Load / store</span>
+        </button>)}
+    </div>
+    <svg class="fork" viewBox="0 0 100 42" preserveAspectRatio="none" aria-hidden="true">
+      <path data-path="global" d="M11 0V12H86V0M36 0V12M61 0V12M25 12V42"/>
+      <path class="clearance" d="M14 0V30H89V0M39 0V30M64 0V30M75 30V42"/>
+      <path class="shared-wire" data-path="shared" d="M14 0V30H89V0M39 0V30M64 0V30M75 30V42"/>
+    </svg>
+    <div class="split">
+      <div class="memory" data-path="global">
+        <a href="../memory/">L1 data cache</a>
+        <div class="l1-banks" aria-hidden="true">{[0,1,2,3].map(i=><i/>)}</div>
+        <small>224 KiB · 4 banks</small>
+        <small>64 ways · 64 MSHRs</small>
+      </div>
+      <div class="memory shared" data-path="shared">
+        <a href="../memory/#other-memory-instructions">Shared memory</a>
+        <div class="shared-banks" aria-hidden="true">{Array.from({length:32},()=><i/>)}</div>
+        <small>32 banks · 4 B words</small>
+        <small>Bank conflict tracking</small>
+      </div>
+      <div>
+        <div class="wire" data-path="global"></div>
+        <button type="button" class="endpoint" data-open="0" data-path="global">Near L2 ↗</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="drawing smsp" aria-label="SM sub-partition" hidden>
+    <div class="frame">
+      <div class="tag">Per warp</div>
+      <div class="triple">
+        <a href="../traces/" data-path="global shared math barrier">SASS stream<small>Next instruction</small></a>
+        <a href="../smsp/" data-path="global shared math">Scoreboard<small>Register reads &amp; writes</small></a>
+        <a href="../sm/#release-a-block-barrier" data-path="barrier shared">Wait state<small>Barrier · pending stores</small></a>
+      </div>
+    </div>
+    <svg class="fork control" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M17 0V10H83V0M50 0V20" data-path="global shared math barrier"/>
+    </svg>
+    <div class="controller" data-path="global shared math barrier">
+      <a href="../smsp/">Warp scheduler</a>
+      <small>First ready warp · at most one instruction per cycle</small>
+    </div>
+    <div class="wire control" data-path="global shared math barrier"></div>
+    <div class="frame">
+      <div class="tag">Execution resources</div>
+      <div class="resource" data-path="global shared math barrier">Pipeline selection · unit availability · issue intervals</div>
+      <div class="pipes">
+        {pipes.map(([name,op,path])=>
+          <div data-path={path}>
+            {name}<small>{op}</small>
+          </div>)}
+      </div>
+      <div class="resource" data-path="global shared math">In-flight instructions · register release</div>
+    </div>
+    <svg class="fork memory-fork" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M83 28V10H50"/>
+      <path d="M50 0V10" data-path="global shared"/>
+      <path d="M50 10H16.5V28" data-path="global"/>
+      <path d="M50 10V28" class="shared-wire" data-path="shared"/>
+    </svg>
+    <div class="triple mem-pipes">
+      <div data-path="global"><b>Global</b><small>128 B lines</small><small>Address hash</small><small>Request queue</small><small>Pending replies</small></div>
+      <div data-path="shared"><b>Shared</b><small>Bank reservation</small><small>Conflict rounds</small></div>
+      <div><b>Local</b><small>Fixed latency</small><small>33 cycles</small></div>
+    </div>
+    <div class="triple exits">
+      <div><div class="wire" data-path="global"></div><button type="button" class="endpoint" data-open="1" data-path="global">SM L1 ↗</button></div>
+      <div><div class="wire shared-wire" data-path="shared"></div><button type="button" class="endpoint shared" data-open="1" data-path="shared">Shared banks ↗</button></div>
+    </div>
+  </section>
+  <figcaption><span>Control</span><span>Data</span><span class="shared-key" hidden>Shared memory</span><span>Highlight</span></figcaption>
+</figure>
+<script>
+  const map = document.querySelector<HTMLElement>('.nvgpu')!;
+  const find = (selector: string) => map.querySelector<HTMLElement>(selector)!;
+  const buttons = (attr: string) => map.querySelectorAll<HTMLButtonElement>('button[data-' + attr + ']');
+  const panels = map.querySelectorAll<HTMLElement>('.drawing');
+  const hint = find('.hint');
+  const intro = hint.textContent;
+  const bankButtons = buttons('bank');
+  let level = 0;
+  let route = buttons('route')[0];
+  let bank: HTMLButtonElement | undefined;
+
+  function activate(attr: string, selected: HTMLButtonElement) {
+    for (const button of buttons(attr)) {
+      button.setAttribute('aria-pressed', String(button === selected));
+    }
+  }
+
+  // Connect the center of the selected near bank to its two home banks.
+  // Measure the grid after wrapping so the routing stays aligned on a phone.
+  function drawLink() {
+    if (level !== 0) return;
+    const link = find('.near-wire');
+    const origin = link.getBoundingClientRect();
+    const center = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      return box.left - origin.left + box.width / 2;
+    };
+    const [a,b] = Array.from(map.querySelectorAll('.bank-row'),center);
+    const middle = origin.height / 2;
+    let end = origin.width / 2;
+    let wire = `M${a} 0V${middle}H${b}V0 M${end} ${middle}V${origin.height}`;
+    if (bank) {
+      end = center(find('[data-channel="' + bank.dataset.bank + '"]'));
+      const rect = bank.getBoundingClientRect();
+      // When banks wrap to two rows, use the gap beside the lower button.
+      const wraps = rect.bottom < bank.parentElement!.getBoundingClientRect().bottom - 1;
+      const start = wraps
+        ? `M${rect.right-origin.left} ${rect.top-origin.top+rect.height/2}h2`
+        : `M${center(bank)} ${rect.bottom-origin.top}`;
+      wire = `${start}V${middle}H${end}V${origin.height}`;
+    }
+    find('.near-link').setAttribute('d',wire);
+    find('.home-pin').style.marginLeft = (end-1.5)+'px';
+  }
+
+  function updatePath() {
+    const id = bank?.dataset.bank;
+    const channel = id === undefined ? null : Number(id);
+    if (level === 0) {
+      hint.textContent = channel === null ? intro :
+        `Near bank ${channel} → home bank ${channel} or ${channel+10} → DRAM channel ${channel} on a home miss.`;
+      for (const button of bankButtons) button.setAttribute('aria-pressed', String(button===bank));
+      map.querySelectorAll<HTMLElement>('[data-channel]').forEach(el =>
+        el.classList.toggle('lit', el.dataset.channel===id));
+      find('.near-wire').classList.toggle('lit', !!bank);
+      find('.home-pin').classList.toggle('lit', !!bank);
+      drawLink();
+    } else {
+      hint.textContent = (level === 1 ? route.dataset.sm : route.dataset.smsp)!;
+      panels[level].querySelectorAll('[data-path]').forEach(el =>
+        el.classList.toggle('lit', el.getAttribute('data-path')!.split(' ').includes(route.dataset.route!)));
+    }
+  }
+
+  function show(index: number) {
+    level = index;
+    activate('level',buttons('level')[index]);
+    panels.forEach((panel,i)=>panel.hidden = index!==i);
+    find('.routes').hidden = index===0;
+    find('.shared-key').hidden = index===0;
+    updatePath();
+  }
+
+  buttons('sms').forEach(button => button.addEventListener('click', () => {
+    activate('sms',button);
+    const {sms,clock,l2} = button.dataset;
+    find('.summary').textContent = sms+' SMs · '+clock+' MHz';
+    find('.home-size').textContent = l2!;
+    map.querySelectorAll('.near-size').forEach(el=>el.textContent = String(Number(l2)/2));
+    map.querySelectorAll('.per-part').forEach(el=>el.textContent = String(Number(sms)/2));
+    map.querySelectorAll<HTMLElement>('[data-cell]').forEach(el=>el.hidden = Number(el.dataset.cell)>=Number(sms)/2);
+    drawLink();
+  }));
+  buttons('level').forEach((button,i) => button.addEventListener('click',()=>show(i)));
+  buttons('open').forEach(button=>button.addEventListener('click',()=>{
+    show(Number(button.dataset.open));
+    const tab = buttons('level')[level];
+    tab.focus({preventScroll:true});
+    if (tab.getBoundingClientRect().top < 75) tab.scrollIntoView({block:'start'});
+  }));
+  buttons('route').forEach(button=>button.addEventListener('click',()=>{
+    route=button;
+    activate('route',button);
+    updatePath();
+  }));
+  bankButtons.forEach(button=>button.addEventListener('click',()=>{
+    bank=bank===button ? undefined : button;
+    updatePath();
+  }));
+  new ResizeObserver(drawLink).observe(find('.near-wire'));
+  const expand = find('.expand');
+  function enlarge(open:boolean) {
+    map.classList.toggle('large', open);
+    expand.setAttribute('aria-label',expand.title=open?'Close enlarged map':'Enlarge map');
+    expand.focus({preventScroll:true});
+  }
+  expand.addEventListener('click',()=>enlarge(!map.classList.contains('large')));
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape' && map.classList.contains('large')) enlarge(false);
+  });
+</script>
+<style>
+  .nvgpu {
+    --ink:#07374c; --edge:#a9cbd6; --faint:#f1f8fa; --data:#167e90; --ctrl:#df9918;
+    --shared:#8264ae; --hot:#bd480f; --dim:#436171;
+    container-type:inline-size; border:1px solid #bdd5df; border-radius:12px; overflow:hidden;
+    color:var(--ink); background:white; margin:1.2rem 0; text-align:center;
+    font:14px/1.35 'Inter Variable',sans-serif; font-variant-numeric:tabular-nums;
+  }
+  .nvgpu.large {position:fixed; inset:0; border:0; margin:0; z-index:1000; overflow:auto; border-radius:0}
+  .nvgpu [hidden] {display:none!important}
+  .nvgpu button,.nvgpu a {font:inherit; font-weight:650; color:inherit; cursor:pointer}
+  .nvgpu button {border:1px solid var(--edge); border-radius:6px; background:white; padding:6px 9px}
+  .nvgpu a {text-decoration:none}
+  .nvgpu a:hover {text-decoration:underline; text-underline-offset:3px}
+  .nvgpu :focus-visible {outline:3px solid #f9aa18; outline-offset:1px}
+  .nvgpu button:hover {border-color:var(--data); background:#e5f5f7}
+  .choices,.toolbar,.levels,figcaption {display:flex; gap:5px; align-items:center}
+  .toolbar {background:#eef7fa; padding:10px 14px}
+  .summary {margin-left:auto; font-size:13px}
+  .expand {display:grid; place-items:center; padding:7px!important; margin-left:5px}
+  .choices button[aria-pressed=true] {background:var(--ink); color:white; border-color:var(--ink)}
+  .levels {gap:0; border-bottom:1px solid var(--edge)}
+  .levels button {flex:1; padding:10px 0; border:0; border-radius:0; scroll-margin-top:85px}
+  .levels button[aria-pressed=true] {box-shadow:inset 0 -3px var(--data); color:#006b7d}
+  .routes {justify-content:center; flex-wrap:wrap; padding:10px 6px 0}
+  .routes button {font-size:13px}
+  .hint {padding:10px 12px; margin:0; color:var(--dim); font-size:13px}
+  .drawing {padding:16px; border-block:1px solid #e5eef1; max-width:950px; margin:auto;
+    background:radial-gradient(#d8e6eb .7px, transparent 1px) 0 0/14px 14px}
+  .controller,.partition,.memory,.frame,.sp,.mem-pipes>div {background:var(--faint); border:1px solid var(--edge); border-radius:9px; padding:9px}
+  .controller {background:var(--ink); color:white; border-color:var(--ink); font-size:15px}
+  .functions,.smsps,.pipes,.triple,.partitions,.split,.columns,.bank-row,.tiles,.warp,.l1-banks,.shared-banks {display:grid; gap:6px; grid-template-columns:repeat(4,minmax(0,1fr))}
+  .functions {margin-top:6px; font:500 12px/1.4 'Inter Variable',sans-serif}
+  .functions span {background:#20536a; border-radius:4px; padding:5px 1px}
+  .partitions,.split {grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:14px; row-gap:0}
+  .tag {color:var(--dim); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.1em; margin-bottom:7px}
+  .wire {width:3px; background:var(--data); height:16px; margin:auto}
+  .wire.short {height:9px}
+  .wire.control {background:var(--ctrl)}
+  .fork {display:block; width:100%; height:20px; fill:none; stroke:var(--data)}
+  .fork path {stroke-width:3; vector-effect:non-scaling-stroke; stroke-linejoin:round}
+  .fork.control {stroke:var(--ctrl)}
+  .near-wire,.memory-fork {height:28px}
+  .near-wire {overflow:visible; pointer-events:none}
+  .near-wire.lit {position:relative}
+  .gpu:has(.near-wire.lit) .home-link {background:#fff3e7; border-color:#da8d64; color:#773100}
+  .sms {display:block; width:100%}
+  .tiles {grid-template-columns:repeat(19,minmax(0,1fr)); gap:3px; margin:7px 0}
+  .tiles i,.warp i,.l1-banks i,.shared-banks i {display:block; height:13px; border-radius:2px; background:#328899}
+  .tiles i {background:linear-gradient(to bottom,#347e91 70%,#b6e7ee 70%)}
+  .sms:has([hidden]) .tiles {grid-template-columns:repeat(18,minmax(0,1fr))}
+  small {display:block; font-size:12px; font-weight:500; color:var(--dim)}
+  .controller small {color:#ddf3fb; margin-top:3px}
+  .delay {background:#e4f3f6; border-block:1px solid #9bcad5; padding:4px 0; color:#195b6e; font-size:12px; font-weight:600}
+  .bank-title {font-size:13px; margin:4px 0; font-weight:550}
+  .bank-row,.columns {grid-template-columns:repeat(10,minmax(0,1fr)); gap:4px}
+  .bank-row button {font-size:13px; padding:5px 0; border-radius:4px; background:#d0eef0; border-color:#85bdc6}
+  .bank-row button:hover {border-color:var(--hot)}
+  .pair,.dram {border:1px solid #85bdc6; background:#d0eef0; padding:4px 0; border-radius:5px; font-weight:600; font-size:13px}
+  .pair span {display:block}
+  .pair span+span {border-top:1px solid #95cbd4; margin-top:3px; padding-top:3px}
+  .dram {background:white; border-color:var(--edge)}
+  .gpu .bank-title:last-child {margin:7px 0 0}
+  .smsps+.fork {height:42px}
+  .smsps+.fork path.clearance {stroke:white; stroke-width:6}
+  .smsps .sp {padding:10px 5px; font-size:13px; color:var(--ink); background:white}
+  .sp span {display:block; font-size:12px; font-weight:500; margin-top:4px}
+  .sp .warp {display:grid; grid-template-columns:repeat(16,1fr); gap:2px; margin:10px 3px}
+  .warp i {height:6px; background:#508ea2; border-radius:1px}
+  .sp .mini-units {border-radius:4px; background:#e3f3f7; padding:5px 1px}
+  .memory,.endpoint {background:#e1f5f6}
+  .memory.shared,.endpoint.shared {background:#f3f0fc; border-color:#bcadde}
+  .fork .shared-wire {stroke:var(--shared)}
+  .wire.shared-wire {background:var(--shared)}
+  .shared-banks,.l1-banks {margin:10px 0; gap:3px}
+  .shared-banks {grid-template-columns:repeat(16,minmax(0,1fr))}
+  .shared-banks i {background:var(--shared); height:9px}
+  .l1-banks i {height:21px}
+  .endpoint {width:100%}
+  .triple {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .triple>a,.pipes>div,.resource {background:white; border:1px solid var(--edge); border-radius:5px; padding:8px 3px; font-weight:650; font-size:13px}
+  .pipes {margin:7px 0}
+  .pipes small {font-family:'IBM Plex Mono',monospace}
+  .resource {background:#dbeef4; font-weight:550}
+  .mem-pipes small,.triple a small {margin-top:3px}
+  .nvgpu :is(.bank-row button[aria-pressed=true],.lit .pair,.lit .dram,.drawing div.lit:not(.wire),.drawing button.lit,.drawing a.lit,.sp span.lit) {
+    background:#ffefd9; border-color:var(--hot); color:#773100; box-shadow:inset 0 0 0 1px var(--hot)
+  }
+  .nvgpu .lit.controller .functions span {background:#ffdfb8}
+  .nvgpu .lit.controller small {color:#773100}
+  .nvgpu .fork.lit,.nvgpu .fork .lit {stroke:var(--hot)}
+  .nvgpu .wire.lit,.nvgpu .lit .wire {background:var(--hot)}
+  figcaption {padding:10px; justify-content:center; flex-wrap:wrap; font-size:12px; gap:12px}
+  figcaption span:before {display:inline-block; width:16px; height:3px; vertical-align:middle; margin-right:5px; content:''; background:var(--ctrl)}
+  figcaption span:nth-child(2):before {background:var(--data)}
+  figcaption span.shared-key:before {background:var(--shared)}
+  figcaption span:last-child:before {background:var(--hot)}
+  @container(max-width:570px) {
+    .drawing {padding:10px 7px}
+    .toolbar {padding:8px; flex-wrap:wrap}
+    .summary {font-size:12px}
+    .expand {margin-left:0}
+    .choices button,.expand {font-size:12px; padding:6px}
+    .hint {font-size:12px; padding:8px}
+    .functions,.pipes {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .partitions,.split {column-gap:6px}
+    .partition,.memory,.frame,.mem-pipes>div {padding:6px 3px}
+    .bank-row,.columns,.triple,.smsps {gap:4px}
+    .bank-row {grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px}
+    .tiles {gap:2px; margin:7px 0}
+    .tiles i {height:9px; border-radius:1px}
+    .smsps .sp {padding:7px 1px; font-size:11px}
+    .sp span,.sp small {font-size:10px}
+    .sp .warp {grid-template-columns:repeat(8,1fr); gap:1px}
+    .memory,.endpoint,.triple>a,.resource,.mem-pipes>div {font-size:12px}
+    .shared-banks {gap:1px}
+    .shared-banks i {height:10px}
+    .bank-title,.delay,.pair,.dram,small {font-size:11px}
+    .triple>a,.mem-pipes>div {overflow-wrap:anywhere}
+    .exits button {font-size:11px; padding:6px 0}
+    figcaption {gap:7px; font-size:11px}
+    .routes {gap:3px}
+    .routes button {padding:5px; font-size:11px}
+  }
+  @container(max-width:350px) {
+    .summary {order:3; width:100%}
+    .expand {margin-left:auto}
+    .smsps {gap:3px}
+    .smsps .sp {font-size:10px}
+    .sp span {font-size:10px; letter-spacing:-.025em; overflow-wrap:anywhere}
+    .sp .mini-units {padding-inline:0}
+    .exits button {font-size:10px}
+  }
+</style>

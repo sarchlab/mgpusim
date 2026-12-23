@@ -35,7 +35,7 @@ elif [[ "$SAMPLE" == aiter_* ]]; then
 elif [[ "$SAMPLE" == tier5 ]]; then
   if [[ ! -e env ]]; then
     export RUNNER_TEMP=$PWD GITHUB_OUTPUT=$PWD/version
-    python "$scripts/prepare_tier5.py" "$2"
+    MGPUSIM_TIER5_ID="$3" python "$scripts/prepare_tier5.py" "$2"
     revision=$(sed -n 's/^revision=//p' version)
     git init -q source
     git -C source remote add origin https://github.com/sarchlab/gpu_benchmarks.git

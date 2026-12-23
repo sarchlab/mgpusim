@@ -20,7 +20,7 @@ def arguments(parser):
     group.add_argument("--run-key", default=os.getenv("RUN_KEY"))
     group.add_argument("--max-concurrency", type=int, default=1)
     group.add_argument("--timeout-hours", type=int, default=24)
-    group.add_argument("--poll-seconds", type=int, default=2)
+    group.add_argument("--poll-seconds", type=int)
     group.add_argument("--memory-reserve-gib", type=int, default=3)
     group.add_argument("--memory-high-gib", type=int, default=18)
     group.add_argument("--memory-max-gib", type=int, default=20)
@@ -29,23 +29,27 @@ def arguments(parser):
                        help="Explicitly disable cgroup protection on unsupported hosts")
 
 
-def validate(args):
+def validate_checkout(args, *, allow_closed=False, root=None):
     if not args.run_key:
         raise ValueError("Supply --run-key or RUN_KEY")
+    if Path.cwd() != Path(__file__).resolve().parents[3]:
+        raise ValueError("Start the worker at the MGPUSim repository root")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=root):
+        raise ValueError("Use a clean checkout of the calibration revision")
+    revision = report_db.transaction(
+        lambda db: pool_db.pool_revision(db, args.run_key, allow_closed=allow_closed))
+    if revision != head:
+        raise ValueError("Expected an open calibration pool at the checked-out commit")
+    return head
+
+
+def validate(args):
     if min(args.max_concurrency, args.timeout_hours, args.poll_seconds) <= 0:
         raise ValueError("Concurrency, timeout and polling interval must be positive")
     if args.memory_reserve_gib < 0:
         raise ValueError("Memory reserve must be nonnegative")
-    if Path.cwd() != Path(__file__).resolve().parents[3]:
-        raise ValueError("Start the worker at the MGPUSim repository root")
-    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    if subprocess.check_output(["git", "status", "--porcelain"]):
-        raise ValueError("Use a clean checkout of the calibration revision")
-    row = report_db.transaction(lambda db: db.execute(
-        "SELECT revision FROM mi300x.pool WHERE run_key=%s AND NOT closed",
-        (args.run_key,)).fetchone())
-    if row != (head,):
-        raise ValueError("Expected an open calibration pool at the checked-out commit")
+    validate_checkout(args)
 
 
 def capacity(args, jobs):

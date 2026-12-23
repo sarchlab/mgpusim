@@ -15,8 +15,10 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/driver"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/cdna"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/gpubuilder"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi355x"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/r9nano"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
@@ -54,6 +56,8 @@ type Builder struct {
 	allocator              gpuruntime.AllocatorType
 	waferMesh              waferscale.Mesh
 
+	aqlSlots, aqlPrefetch  int
+	aqlHost                bool
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
 	mi300xProfilerPass     bool
@@ -65,6 +69,7 @@ type Builder struct {
 // MakeBuilder creates a new Builder with default parameters.
 func MakeBuilder() Builder {
 	return Builder{
+		aqlSlots: 64, aqlPrefetch: 4,
 		numGPUs:                1,
 		numCUPerSA:             4,
 		numSAPerGPU:            16,
@@ -97,7 +102,7 @@ func (b Builder) WithNumGPUs(numGPUs int) Builder {
 	return b
 }
 
-// WithHostCopyKernelMaxBytes selects MI300X kernel copies up to and
+// WithHostCopyKernelMaxBytes selects CDNA kernel copies up to and
 // including size. Zero sends all copies through the host mover.
 func (b Builder) WithHostCopyKernelMaxBytes(size uint64) Builder {
 	b.hostCopyKernelMaxBytes = size
@@ -128,11 +133,22 @@ func (b Builder) WithAllocator(allocator gpuruntime.AllocatorType) Builder {
 	return b
 }
 
-// WithGPUType sets the GPU type for timing simulation: r9nano, mi300x,
+// WithGPUType sets the GPU type for timing simulation: r9nano, mi300x, mi355x,
 // waferscale (R9 Nano tiles), or waferscale-<tile>. A wafer-scale GPU always
 // has one GPU per non-host position of its mesh.
 func (b Builder) WithGPUType(gpuType string) Builder {
 	b.gpuType = gpuType
+	return b
+}
+
+// WithAQLQueue configures CDNA dispatch queues. Each physical stream
+// has slots packets and can fetch up to prefetch packets ahead of dispatch.
+// Host rings use PCIe. Zero slots and prefetch select direct submission.
+func (b Builder) WithAQLQueue(slots, prefetch int, host bool) Builder {
+	if slots < 0 || prefetch < 0 || prefetch > slots || (slots > 0 && prefetch == 0) {
+		panic("timingconfig: invalid AQL ring or prefetch depth")
+	}
+	b.aqlSlots, b.aqlPrefetch, b.aqlHost = slots, prefetch, host
 	return b
 }
 
@@ -143,15 +159,15 @@ func (b Builder) WithMI300XMemoryBytes(size uint64) Builder {
 	return b
 }
 
-// WithMI300XL2DirIssueWindow overrides the MI300X L2 directory issue window.
+// WithMI300XL2DirIssueWindow overrides the CDNA L2 directory issue window.
 // Zero uses the preset. Other GPU types ignore it.
 func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
 	b.mi300xL2DirIssueWindow = window
 	return b
 }
 
-// WithMI300XProfilerPass makes each MI300X kernel start as it does between
-// two dispatches of a rocprofv3 PMC or ATT pass (see mi300x.Builder).
+// WithMI300XProfilerPass makes each CDNA kernel start as it does between
+// two dispatches of a rocprofv3 PMC or ATT pass (see cdna.Builder).
 // Other GPU types ignore it.
 func (b Builder) WithMI300XProfilerPass(on bool) Builder {
 	b.mi300xProfilerPass = on
@@ -194,12 +210,14 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	runtimeSpec.HostMemoryBytes = b.cpuMemSize
 	runtimeSpec.Log2PageSize = b.log2PageSize
 	runtimeSpec.Allocator = b.allocator
-	if (b.gpuType == "mi300x" || b.gpuType == "mi355x") && !b.useMagicMemoryCopy {
-		runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
+	if b.cdnaFactory() != nil {
+		// The CDNA instruction cache indexes lines by page number.
+		runtimeSpec.CodeAtImageOffset = true
+		runtimeSpec.AQLSlots, runtimeSpec.AQLHost = b.aqlSlots, b.aqlHost
+		if !b.useMagicMemoryCopy {
+			runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
+		}
 	}
-	// The MI300X instruction cache indexes its lines by page number, so a
-	// kernel has to sit where its image puts it.
-	runtimeSpec.CodeAtImageOffset = (b.gpuType == "mi300x" || b.gpuType == "mi355x")
 	spec.UseMagicMemoryCopy = b.useMagicMemoryCopy
 	spec.PageMigration = b.pageMigration
 	for i := 1; i <= b.numGPUs; i++ {
@@ -275,27 +293,19 @@ func (b *Builder) cpuGPUMemSizeMustEqual() {
 }
 
 func (b *Builder) adjustConfigForGPUType() {
-	switch b.gpuType {
-	case "mi300x", "mi355x":
-		if b.gpuType == "mi355x" {
-			b.gpuMemSize, b.cpuMemSize = 288*mem.GB, 288*mem.GB
-		}
+	if newGPU := b.cdnaFactory(); newGPU != nil {
+		device := newGPU().Device()
+		b.numCUPerSA = device.NumCUPerShaderArray
+		b.numSAPerGPU = device.NumShaderArray
+		b.log2PageSize = device.Log2PageSize
+		b.gpuMemSize = device.DRAMSize
 		if b.mi300xMemoryBytes != 0 {
-			b.cpuMemSize, b.gpuMemSize = b.mi300xMemoryBytes, b.mi300xMemoryBytes
+			b.gpuMemSize = b.mi300xMemoryBytes
 		}
+		b.cpuMemSize = b.gpuMemSize
 		if b.gpuType == "mi355x" && b.allocator == gpuruntime.AllocatorBuddy && b.gpuMemSize&(b.gpuMemSize-1) != 0 {
 			panic("mi355x: buddy allocator requires a power-of-two memory range via WithMI300XMemoryBytes")
 		}
-		b.numCUPerSA = mi300x.NumCUPerShaderArray
-		b.numSAPerGPU = mi300x.NumShaderArray
-		if b.gpuType == "mi355x" {
-			b.numSAPerGPU = mi300x.MI355XShaderArrays
-		}
-		// Model large device allocations with 2 MiB system pages. The MI300X
-		// vector L1 TLB has 32 effective entries.
-		b.log2PageSize = 21 // 2 MB huge pages
-	default:
-		// Keep defaults for r9nano and the wafer-scale tiles
 	}
 	if b.pageTable.Log2PageSize != 0 {
 		b.log2PageSize = b.pageTable.Log2PageSize
@@ -370,11 +380,16 @@ func (b *Builder) buildPort(
 	return port
 }
 
-func (b *Builder) cdnaBuilder() mi300x.Builder {
-	if b.gpuType == "mi355x" {
-		return mi300x.MakeMI355XBuilder()
+// cdnaFactory selects the same preset for platform sizing and for each GPU.
+func (b *Builder) cdnaFactory() func() cdna.Builder {
+	switch b.gpuType {
+	case "mi300x":
+		return mi300x.MakeBuilder
+	case "mi355x":
+		return mi355x.MakeBuilder
+	default:
+		return nil
 	}
-	return mi300x.MakeBuilder()
 }
 
 func (b *Builder) createGPUBuilder(
@@ -393,12 +408,13 @@ func (b *Builder) createGPUBuilder(
 		kind = waferscale.GPUType + "-" + tile
 	}
 
-	switch kind {
-	case "mi300x", "mi355x":
-		gpu := b.cdnaBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
+	switch newGPU := b.cdnaFactory(); {
+	case newGPU != nil:
+		gpu := newGPU().WithSampler(b.sampler).WithMonitor(b.monitor).
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithProfilerPass(b.mi300xProfilerPass).
+			WithAQLFetch(b.aqlPrefetch, b.aqlHost).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).
 			WithGlobalStorage(b.globalStorage)
@@ -414,7 +430,7 @@ func (b *Builder) createGPUBuilder(
 			gpu = gpu.WithPageTableMMU(local)
 		}
 		gpuBuilder = gpu
-	case waferscale.GPUType + "-" + waferscale.TileR9Nano:
+	case kind == waferscale.GPUType+"-"+waferscale.TileR9Nano:
 		gpu := waferscale.MakeR9NanoTileBuilder().WithSampler(b.sampler).WithMonitor(b.monitor).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).

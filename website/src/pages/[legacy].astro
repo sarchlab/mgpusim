@@ -1,0 +1,41 @@
+---
+// Preserve bookmarks from the original single-level guides.
+export function getStaticPaths() {
+  const redirects = {
+    'getting-started': 'getting-started/installation',
+    installation: 'getting-started/installation',
+    devices: 'getting-started/choosing',
+    workloads: 'getting-started/workloads',
+    'runtime-and-driver': 'amd/runtime',
+    experiments: 'experiments/design',
+    results: 'experiments/results',
+    'workgroup-scheduling': 'experiments/workgroup-scheduling',
+    observability: 'experiments/monitoring',
+    validation: 'getting-started/accuracy',
+    ...Object.fromEntries(['runtime', 'driver', 'instinct', 'command-processor',
+      'compute-unit', 'memory-hierarchy', 'address-translation', 'multi-gpu',
+      'device-configuration'].map(page => [page, 'amd/' + page])),
+  };
+  return Object.entries(redirects).map(([legacy, path]) => ({params:{legacy}, props:{path}}));
+}
+const target = import.meta.env.BASE_URL + Astro.props.path + '/';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex" />
+    <title>Documentation · MGPUSim</title>
+    <script is:inline define:vars={{target}}>
+      const destination = new URL(target, location.origin);
+      if (destination.pathname.endsWith('/monitoring/') && /daisen|timeline/.test(location.hash)) {
+        destination.pathname = destination.pathname.replace(/monitoring\/$/, 'daisen/');
+      }
+      destination.search = location.search;
+      destination.hash = location.hash;
+      location.replace(destination);
+    </script>
+    <noscript><meta http-equiv="refresh" content={`0;url=${target}`} /></noscript>
+  </head>
+  <body><a href={target}>Continue to the guide</a></body>
+</html>

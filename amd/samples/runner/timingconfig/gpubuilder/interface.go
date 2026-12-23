@@ -48,6 +48,8 @@ type GPU struct {
 
 	// HostCopyPort accesses host DRAM independently of migration.
 	HostCopyPort messaging.Port
+	// QueuePort reads host-resident AQL packets over PCIe.
+	QueuePort messaging.Port
 
 	// DataMoverPort is the Outside port of the data mover, which reads the
 	// pages that migrate to this GPU from the other GPUs. It is nil when the
@@ -83,6 +85,9 @@ func (g *GPU) ExternalPorts() []messaging.Port {
 		g.PageMigrationPort, g.HostCopyPort,
 	}
 
+	if g.QueuePort != nil {
+		ports = append(ports, g.QueuePort)
+	}
 	if g.DataMoverPort != nil {
 		ports = append(ports, g.DataMoverPort)
 	}

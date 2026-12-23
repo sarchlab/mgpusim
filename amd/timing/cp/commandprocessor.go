@@ -1,6 +1,7 @@
 package cp
 
 import (
+	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/monitoring"
 	"github.com/sarchlab/akita/v5/sim/messaging"
@@ -14,6 +15,8 @@ import (
 
 // Spec contains the immutable configuration of the Command Processor.
 type Spec struct {
+	AQLPrefetch int               `json:"aql_prefetch"`
+	QueueMemory mem.AddressMapper `json:"queue_memory"`
 	// AtomicControl releases device-wide atomic updates at the L2 fence.
 	AtomicControl messaging.RemotePort `json:"atomic_control"`
 	// WritebackL2OnKernelCompletion models the device-scoped release of a
@@ -37,7 +40,8 @@ type Spec struct {
 	TLBs               []messaging.RemotePort `json:"tlbs"`
 	DataMover          messaging.RemotePort   `json:"data_mover"`
 
-	CUs []resource.CUConfig `json:"cus"`
+	HWS []messaging.RemotePort `json:"hws,omitempty"`
+	CUs []resource.CUConfig    `json:"cus"`
 
 	Freq           timing.Freq `json:"freq"`
 	NumDispatchers int         `json:"num_dispatchers"`
@@ -104,6 +108,10 @@ type Spec struct {
 	// that is not instrumented keeps the instruction caches, the L2 contents
 	// and the translations of the kernels before it.
 	//
+	// RestartInstructionStream asks an active L1I to begin a fresh
+	// read-ahead stream between non-overlapping workload dispatches.
+	RestartInstructionStream bool `json:"restart_instruction_stream"`
+
 	// InvalidateL1IOnKernelStart adds the L1 instruction caches to the
 	// kernel-start acquire, so that every kernel starts with cold instruction
 	// caches. Otherwise the acquire covers the L1 data caches only.
@@ -179,6 +187,8 @@ const (
 
 // State contains the mutable runtime data of the Command Processor.
 type State struct {
+	Queues               []aqlQueue
+	NextQueue, NextFetch int
 	// XCDIssueCycles is the time until each local work-group dispatcher can
 	// issue again. Concurrent kernels share the same physical issue links.
 	XCDIssueCycles []int
@@ -208,6 +218,8 @@ type State struct {
 	// buffer until the sequence finishes; it is then dispatched and the ID
 	// is cleared.
 	KernelStartReqID uint64 `json:"kernel_start_req_id"`
+	// RestartL1I records the stream boundary for the pending acquire.
+	RestartL1I bool `json:"restart_l1i"`
 	// KernelStartCode is the code image of that kernel, which the
 	// kernel-start sequence drops from the L2 caches with
 	// Spec.InvalidateL2CodeOnKernelStart.
@@ -293,9 +305,10 @@ type Resources struct {
 	Sampler      *sampling.SampledEngine
 }
 type Ports struct {
-	ToDriver    messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
-	ToHostMover messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
-	ToCUs       messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToQueue     []messaging.Port `akita:"role=github.com/sarchlab/akita/v5/mem/memprotocol.requester"`
+	ToDriver    messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
+	ToHostMover messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/datamoverprotocol.requester"`
+	ToCUs       messaging.Port   `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	// XCDDispatch is populated for systems with independent XCD dispatch links.
 	XCDDispatch []messaging.Port `akita:"role=github.com/sarchlab/mgpusim/v5/amd/protocol.cp"`
 	ToCaches    messaging.Port   `akita:"role=github.com/sarchlab/akita/v5/mem/memcontrolprotocol.requester"`
@@ -344,6 +357,14 @@ type CUConfig = resource.CUConfig
 func DescribeCU(c CUInterfaceForCP) CUConfig { return resource.DescribeCU(c) }
 
 func (s *State) Initialize(c *Comp) {
+	if c.Spec.AQLPrefetch < 0 || c.Spec.AQLPrefetch > 0 && len(c.Ports.ToQueue) != 1 {
+		panic("cp: invalid AQL queue configuration")
+	}
+	if c.Spec.AQLPrefetch > 0 {
+		if err := c.Spec.QueueMemory.Validate(); err != nil {
+			panic(err)
+		}
+	}
 	if c.Spec.WritebackL2OnKernelCompletion {
 		directory := c.Resources.XCDDirectory
 		if directory == nil {
@@ -381,9 +402,15 @@ func (s *State) Initialize(c *Comp) {
 		if c.Spec.Alg != "per-die" || n != c.Spec.NumDies {
 			panic("cp: XCD dispatch requires one local link per die")
 		}
-		s.XCDIssueCycles = make([]int, n)
+		if len(c.Spec.HWS) == 0 {
+			s.XCDIssueCycles = make([]int, n)
+		}
 	}
-	s.CUResources = resource.InitialState(c.Spec.CUs)
+	if len(c.Spec.HWS) == 0 {
+		s.CUResources = resource.InitialState(c.Spec.CUs)
+	} else if len(c.Spec.HWS) != len(c.Ports.XCDDispatch) {
+		panic("cp: missing HWS links")
+	}
 	for i := 0; i < c.Spec.NumDispatchers; i++ {
 		s.Dispatchers = append(s.Dispatchers, dispatching.NewState(c.Spec.Alg, c.Spec.NumDies))
 	}

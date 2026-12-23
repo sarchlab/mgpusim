@@ -1,0 +1,110 @@
+@import './brand.css';
+* { box-sizing: border-box }
+:root { --ink:#023047; --blue:#07697e; --night:#023047; --mono:'IBM Plex Mono',monospace; --line:#d8e6ec }
+body { margin:0; color:var(--ink); font:16px/1.6 'Inter Variable',sans-serif; letter-spacing:-.012em }
+a { color:var(--blue); font-weight:620; text-decoration:none }
+a:hover { text-decoration:underline; text-underline-offset:4px }
+a:focus-visible,button:focus-visible { outline:3px solid #fb8500; outline-offset:5px }
+button { color:inherit; font:inherit; background:transparent; border:1px solid #94abb6; border-radius:6px; cursor:pointer; padding:5px 12px }
+.skip { position:absolute; left:20px; top:-100px; padding:10px; background:white }
+.skip:focus { top:10px }
+.wrap { width:min(1190px,88%); margin:auto }
+nav,.brand,#links,.buttons,.eyeline,footer div,.terminal div,.model-name,.model-links { display:flex; align-items:center }
+nav { min-height:78px; justify-content:space-between; font-size:14px }
+nav a { color:var(--ink); font-weight:540 }
+.brand { font-size:22px; letter-spacing:-.05em; font-weight:760; gap:12px }
+.brand:hover,.button:hover { text-decoration:none }
+#links { gap:clamp(18px,2.3vw,38px) }
+.github { border:1px solid #b4cbd4; padding:6px 16px; border-radius:7px }
+#toggle { display:none }
+.hero { background:radial-gradient(ellipse at 78% 64%,#08476366,transparent 48%),var(--night); color:white; overflow:hidden }
+.split { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:4% }
+.hero .wrap { padding:clamp(62px,6vw,104px) 0 }
+.kicker,.eyeline { font:400 13px/1.45 var(--mono); letter-spacing:.09em; text-transform:uppercase; color:var(--blue) }
+.kicker::before { content:""; display:inline-block; width:23px; height:3px; margin:0 11px 4px 0; background:#fb8500 }
+.hero .kicker,.hero p a { color:#85dbeb }
+h1,h2,h3,p,pre { margin:0 }
+h1 { font-size:clamp(62px,7vw,100px); line-height:1.1; letter-spacing:-.072em; margin:16px 0 17px; font-weight:740 }
+h2 { font-size:clamp(30px,3vw,43px); line-height:1.16; letter-spacing:-.045em; font-weight:690; margin-top:14px }
+.hero h2 { font-size:clamp(28px,2.65vw,39px); font-weight:520; letter-spacing:-.035em; line-height:1.2 }
+p { color:#455e6c; margin-top:16px; max-width:68ch }
+.hero p { color:#c0d6e0; font-size:17px; max-width:49ch; margin-top:20px }
+.buttons { gap:28px; flex-wrap:wrap; margin-top:30px; font-size:15px }
+.button { background:#ffb703; color:var(--night); padding:12px 22px; border-radius:7px; font-weight:680 }
+.button span { margin-left:13px }
+.button:hover { background:#ffd16a }
+.second { color:white; padding-bottom:2px; border-bottom:1px solid #6b9aac }
+.hero .diagram svg { width:112%; margin-left:-4%; display:block }
+.section { padding-block:clamp(56px,6vw,88px) }
+.examples { display:grid; grid-template-columns:repeat(3,1fr); margin-top:46px }
+article { display:flex; flex-direction:column; padding:0 3vw; border-left:1px solid var(--line) }
+article:first-child { padding-left:0; border:0 }
+article:last-child { padding-right:0 }
+.eyeline { gap:14px; font-size:12px }
+h3 { font-size:23px; letter-spacing:-.035em; line-height:1.24; margin-top:22px }
+article p { margin:12px 0 22px }
+article a { margin-top:auto }
+.validation { background:#eff8fa }
+.validation article { border-color:#c6dfe6 }
+.models { display:grid; grid-template-columns:1fr 1fr; padding-block:clamp(38px,4.5vw,68px) }
+.model-name { gap:16px; font-weight:750; font-size:1.2rem }
+.model-name span { font:14px var(--mono); color:var(--blue) }
+.models h2 { font-size:clamp(23px,2vw,30px); letter-spacing:-.035em }
+.models p { max-width:50ch }
+.model-links { flex-wrap:wrap; gap:8px 24px; margin-top:auto }
+.study { grid-template-columns: .75fr 1.25fr; gap:5% }
+.study p { margin:16px 0 24px }
+.start,#software { border-top:1px solid var(--line) }
+.start a { display:block; width:fit-content; margin-top:8px }
+.start { grid-template-columns: .77fr 1.23fr; gap:5% }
+.start p { margin-bottom:20px }
+.terminal { min-width:0; color:white; background:var(--night); border-radius:12px; font:14px/1.8 var(--mono); overflow:hidden }
+.terminal section + section { border-top:1px solid #42606e }
+.terminal div { justify-content:space-between; font-size:13px; padding:14px 22px 0 }
+.terminal button { padding:2px 12px }
+pre { padding:8px 22px 16px; white-space:pre-wrap; overflow-wrap:anywhere; color:#a6e7f3; font:inherit }
+pre code { font:inherit }
+.tools { border-top:1px solid var(--line) }
+.tools .split { grid-template-columns: .9fr 1.1fr; margin-top:38px; gap:7% }
+.tools h3 { margin:0 0 8px; font-size:26px }
+.tools p { margin:0 0 12px }
+.tools h3:not(:first-child) { margin-top:30px }
+@media(max-width:900px) {
+  .tools .split,.study { grid-template-columns:1fr }
+  .tools .split,.study { gap:32px }
+}
+footer { background:var(--night); color:white; font-size:14px }
+footer div { padding:28px 0; flex-wrap:wrap; gap:16px 26px }
+footer a { color:#c0d6e0 }
+footer strong { margin-right:auto }
+@media(max-width:1060px) {
+  nav { min-height:66px; flex-wrap:wrap }
+  #toggle { display:block }
+  #links { width:100%; flex-direction:column; align-items:flex-start; padding:12px 0 24px }
+  #toggle[aria-expanded=false]+#links { display:none }
+  .hero p { font-size:16px }
+  .buttons { gap:18px }
+  .hero .buttons { font-size:14px }
+  .hero .diagram svg { width:115% }
+  .eyeline { font-size:11px; gap:8px }
+  .terminal { font-size:12px }
+}
+@media(max-width:780px) {
+  .split,.examples,.models { grid-template-columns:1fr; gap:30px }
+  .hero .wrap { padding:48px 0 14px; gap:4px }
+  h1 { font-size:clamp(55px,14vw,82px) }
+  .hero h2 { font-size:clamp(24px,6vw,32px) }
+  .hero p { max-width:100% }
+  .hero .diagram svg { width:100%; max-width:440px; margin:auto }
+  .examples { margin-top:32px }
+  article { border-left:none; padding:26px 0 0; border-top:1px solid var(--line) }
+  .eyeline { gap:15px; font-size:13px }
+  h3 { margin-top:12px }
+  .models { gap:0 }
+  .models article + article { margin-top:26px }
+  .button { padding:12px 15px }
+  .button span { margin-left:4px }
+  pre { padding:8px 16px 16px; font-size:13px }
+  .terminal div { padding:12px 16px 0 }
+  footer strong { width:100% }
+}

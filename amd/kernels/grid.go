@@ -29,6 +29,7 @@ type WorkGroup struct {
 	UID                             uint64
 	CodeObject                      *insts.KernelCodeObject
 	Packet                          *HsaKernelDispatchPacket
+	Preload                         KernargPreload
 	PacketAddress                   uint64
 	SizeX, SizeY, SizeZ             int
 	IDX, IDY, IDZ                   int
