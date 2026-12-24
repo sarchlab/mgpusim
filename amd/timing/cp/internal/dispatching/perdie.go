@@ -126,6 +126,7 @@ func (ds *PartitionState) nextWG(die, dies int, ids interface{ NewID() uint64 })
 // ReserveLocal selects one WG of this XCD, retaining it across blocked ticks.
 func (ds *PartitionState) ReserveLocal(
 	die, dies int, ids interface{ NewID() uint64 }, pool resource.CUResourcePool,
+	sizes []int, rotation *Rotation,
 ) Location {
 	if ds.Dispatched >= ds.Count {
 		return Location{}
@@ -135,39 +136,49 @@ func (ds *PartitionState) ReserveLocal(
 		wg = ds.nextWG(die, dies, ids)
 		ds.Current = retainWG(wg)
 	}
-	return saveLocation(ds.reserve(wg, pool, pool.NumCU()))
+	if len(sizes) == 0 {
+		return saveLocation(ds.reserve(wg, pool, pool.NumCU()))
+	}
+	var loc dispatchLocation
+	rotation.Reserve(sizes, func(offset int) bool {
+		loc = ds.tryCU(wg, pool, offset)
+		return loc.valid
+	})
+	return saveLocation(loc)
 }
 
 func (ds *PartitionState) reserve(wg *kernels.WorkGroup, pool resource.CUResourcePool, n int) dispatchLocation {
 	for k := 0; k < n; k++ {
-		cuOffset := (ds.NextCU + k) % n
-		cuID := ds.FirstCU + cuOffset
-		cu := pool.GetCU(cuID)
-
-		locations, ok := cu.ReserveResourceForWG(wg)
-		if !ok {
-			continue
+		if loc := ds.tryCU(wg, pool, (ds.NextCU+k)%n); loc.valid {
+			return loc
 		}
+	}
+	return dispatchLocation{}
+}
 
-		dispatch := dispatchLocation{
-			valid: true,
-			cu:    cu.DispatchingPort(),
-			cuID:  cuID,
-			wg:    wg,
-		}
-		dispatch.locations = make([]protocol.WfDispatchLocation, len(locations))
-		for i, location := range locations {
-			dispatch.locations[i] = protocol.WfDispatchLocation(location)
-		}
-
-		ds.Current = Location{}
-		ds.Dispatched++
-		ds.NextCU = cuOffset + 1
-
-		return dispatch
+func (ds *PartitionState) tryCU(wg *kernels.WorkGroup, pool resource.CUResourcePool, offset int) dispatchLocation {
+	cuID := ds.FirstCU + offset
+	cu := pool.GetCU(cuID)
+	locations, ok := cu.ReserveResourceForWG(wg)
+	if !ok {
+		return dispatchLocation{}
 	}
 
-	return dispatchLocation{}
+	dispatch := dispatchLocation{
+		valid: true,
+		cu:    cu.DispatchingPort(),
+		cuID:  cuID,
+		wg:    wg,
+	}
+	dispatch.locations = make([]protocol.WfDispatchLocation, len(locations))
+	for i, location := range locations {
+		dispatch.locations[i] = protocol.WfDispatchLocation(location)
+	}
+
+	ds.Current = Location{}
+	ds.Dispatched++
+	ds.NextCU = offset + 1
+	return dispatch
 }
 
 // FreeResources marks the dispatched location's resources available.

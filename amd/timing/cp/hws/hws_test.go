@@ -1,6 +1,7 @@
 package hws
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -27,12 +28,6 @@ func (*testLink) NotifySend(messaging.Port)      {}
 
 func rig(t *testing.T) (*sim.Simulation, *Comp) {
 	t.Helper()
-	s := sim.MakeBuilder().WithTaskTracking().Build()
-	t.Cleanup(func() {
-		if err := s.Terminate(); err != nil {
-			t.Error(err)
-		}
-	})
 	spec := DefaultSpec()
 	spec.NumACEs = 2
 	spec.MinWGCycles = 8
@@ -40,6 +35,17 @@ func rig(t *testing.T) (*sim.Simulation, *Comp) {
 	spec.Die = 1
 	spec.CUs = []resource.CUConfig{{Port: "CU.Top", WavefrontPools: []int{1},
 		VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
+	return rigWithSpec(t, spec)
+}
+
+func rigWithSpec(t *testing.T, spec Spec) (*sim.Simulation, *Comp) {
+	t.Helper()
+	s := sim.MakeBuilder().WithTaskTracking().Build()
+	t.Cleanup(func() {
+		if err := s.Terminate(); err != nil {
+			t.Error(err)
+		}
+	})
 	c := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).Build("HWS")
 	for _, name := range []string{"ToCP", "ToCUs"} {
 		p := twowaybuffered.MakeBuilder().WithSimulation(s).
@@ -113,4 +119,80 @@ func finish(t *testing.T, s *sim.Simulation, c *Comp) []int {
 		t.Fatalf("shared issue cycles %v", issues)
 	}
 	return issues
+}
+
+func TestRotationCheckpointAndQueueSlots(t *testing.T) {
+	spec := DefaultSpec()
+	spec.QueuesPerACE = 2
+	spec.CUsPerSE = []int{1, 2, 1, 2}
+	for i := range 6 {
+		spec.CUs = append(spec.CUs, resource.CUConfig{
+			Port: messaging.RemotePort(fmt.Sprintf("CU%d.Top", i)), WavefrontPools: []int{1},
+			VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024,
+		})
+	}
+	s, c := rigWithSpec(t, spec)
+	launch(c, 1, 7)
+	checkIssues(t, s, c, 0, 1, 3)
+
+	path := filepath.Join(t.TempDir(), "rotating")
+	if err := s.SaveCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	replay, other := rigWithSpec(t, spec)
+	if err := replay.LoadCheckpoint(path); err != nil {
+		t.Fatal(err)
+	}
+	// The two single-CU engines are exhausted. After the sweep, the
+	// seventh group starts a second sweep from the current engine.
+	checkIssues(t, replay, other, 4, 2, 5, 0)
+	checkDone(t, replay, other)
+	// Queue 2 has its own slot. Queue 3 shares queue 1's position.
+	launch(other, 2, 1)
+	checkIssues(t, replay, other, 0)
+	checkDone(t, replay, other)
+	launch(other, 3, 4)
+	checkIssues(t, replay, other, 1, 3, 4, 0)
+	checkDone(t, replay, other)
+}
+
+func launch(c *Comp, queue uint64, groups uint32) {
+	grid := kernels.NewGridBuilder(c)
+	grid.SetKernel(kernels.KernelLaunchInfo{
+		CodeObject: &insts.KernelCodeObject{KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
+			WFSgprCount: 16, WIVgprCount: 4, GroupSegmentByteSize: 256}},
+		Packet: &kernels.HsaKernelDispatchPacket{GridSizeX: groups * 64, GridSizeY: 1, GridSizeZ: 1,
+			WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1}})
+	c.Ports.ToCP.Deliver(messaging.Msg{ID: c.NewID(), Src: "CP.ToHWS", Dst: c.Ports.ToCP.AsRemote(),
+		Payload: protocol.XCDLaunch{QueueID: queue, Grid: grid.Snapshot()}})
+}
+
+func checkIssues(t *testing.T, s *sim.Simulation, c *Comp, want ...int) {
+	t.Helper()
+	for _, id := range want {
+		if err := s.Engine().Run(); err != nil {
+			t.Fatal(err)
+		}
+		req, ok := c.Ports.ToCUs.RetrieveOutgoing()
+		if !ok || req.Dst != c.Spec.CUs[id].Port || c.State.Pending[req.ID].Location.CUID != id {
+			t.Fatalf("issued to %q, want CU %d", req.Dst, id)
+		}
+		c.Ports.ToCUs.Deliver(messaging.Msg{ID: c.NewID(), Src: req.Dst, Dst: req.Src,
+			Payload: protocol.WGCompletionMsg{RspToIDs: []uint64{req.ID}}})
+	}
+}
+
+func checkDone(t *testing.T, s *sim.Simulation, c *Comp) {
+	t.Helper()
+	if err := s.Engine().Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.Ports.ToCP.RetrieveOutgoing(); !ok || len(c.State.Pending) != 0 {
+		t.Fatal("missing partition completion")
+	}
+	for i := range c.State.CUs {
+		if len(c.State.CUs[i].Reserved) != 0 {
+			t.Fatalf("CU %d still has a reservation", i)
+		}
+	}
 }

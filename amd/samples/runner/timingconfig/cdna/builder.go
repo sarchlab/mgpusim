@@ -72,6 +72,7 @@ const (
 type Device struct {
 	NumACEs             int
 	QueuesPerACE        int
+	CUsPerSE            [4]int // In issue order. Zero selects the shader-array stride.
 	ISA                 arch.Type
 	Freq                timing.Freq
 	NumCUPerShaderArray int
@@ -1305,7 +1306,8 @@ const (
 // after a launch on every CU (L1I hits), each across a synchronization.
 // Successive dispatches start on successive shader engines of an XCC (the
 // instruction counters of two one-wave dispatches are on engines 24 and 25),
-// so the per-XCD cursor continues at the next shader array.
+// so the scheduler retains placement across launches. The fallback advances
+// by one shader array on devices without a measured engine layout.
 //
 // Every XCC's command processor translates one address per dispatch
 // (CPC_UTCL1_STALL_ON_TRANSLATION 150 cycles on each of the eight, and a
@@ -1476,6 +1478,18 @@ func (b *Builder) mallControlPorts() []messaging.RemotePort {
 	return ports
 }
 
+// Custom shader-array geometries retain the original flat cursor.
+func (d Device) shaderEngineSizes() []int {
+	total := 0
+	for _, n := range d.CUsPerSE {
+		total += n
+	}
+	if d.NumCUPerShaderArray != 2 || total == 0 || total*NumXCD != d.NumCUPerShaderArray*d.NumShaderArray {
+		return nil
+	}
+	return d.CUsPerSE[:]
+}
+
 func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 	n := len(cpSpec.CUs) / NumXCD
 	for die := range NumXCD {
@@ -1484,6 +1498,7 @@ func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 		spec.NumACEs, spec.QueuesPerACE = b.device.NumACEs, b.device.QueuesPerACE
 		spec.Freq = b.device.Freq
 		spec.CUs = cpSpec.CUs[die*n : (die+1)*n]
+		spec.CUsPerSE = b.device.shaderEngineSizes()
 		spec.CursorStride = cpSpec.PerDieCursorStride
 		spec.MinWGCycles = cpSpec.MinWorkGroupDispatchCycles
 		spec.WaveCycles = cpSpec.WavefrontDispatchCycles
