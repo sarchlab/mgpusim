@@ -13,7 +13,7 @@ Select any XCD to see a shader array, then select a compute unit (CU) to see its
 
 Highlights show all copies of a component on a path. The GPU MMU and migration data mover are optional.
 
-- **Shader array** · Each CU has a private vector path. Both share instruction and scalar caches. The **Instruction ROB** in the diagram represents response ordering. MI300X orders replies within each wave's fetch stream at the CU. MI355X uses a shared instruction reorder buffer (ROB). The dashed lines show prefetch and store publication paths.
+- **Shader array** · Each CU has a private vector path. The two CUs in the example share instruction and scalar caches. The **Instruction ROB** in the diagram represents response ordering. MI300X orders replies within each wave's fetch stream at the CU. MI355X uses a shared instruction reorder buffer (ROB). The dashed lines show prefetch and store publication paths.
 - **Compute unit** · Four wave pools feed the scheduler. The texture address (TA) and texture data (TD) units handle vector memory requests and replies. [Explore instruction issue](../compute-unit/).
 
 ## Paths through the GPU
@@ -25,13 +25,17 @@ Highlights show all copies of a component on a path. The GPU MMU and migration d
 
 ## Inside a shader array
 
-The [shader array builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/shaderarray/builder.go) connects each pair of CUs to the instruction, scalar and vector paths. The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) groups 19 pairs per XCD (304 CUs total). The [MI355X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go) groups 16 pairs per XCD (256 CUs total).
+The [shader array builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/shaderarray/builder.go) connects one or two active CUs to the instruction and scalar caches.
+
+- The [MI300X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi300x/builder.go) starts a new cache group at each shader engine boundary. Each XCD has 18 arrays with two active CUs and two with one, for 38 CUs per XCD and 304 across the GPU. See the [KFD cache topology and CU mapping](https://github.com/sarchlab/mgpusim/blob/main/docs/cdna-hws.md#instruction-and-scalar-cache-sharing).
+- The [MI355X preset](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/mi355x/builder.go) has 16 pairs per XCD, for 256 CUs across the GPU.
 
 Each preset supplies its own defaults. Both use the [CDNA builder](https://github.com/sarchlab/mgpusim/blob/main/amd/samples/runner/timingconfig/cdna/builder.go) to assemble the GPU.
 
 | Change | What it affects |
 | --- | --- |
-| `WithNumShaderArray` | Total shader arrays across the GPU. Keep the count divisible by eight. |
+| `WithNumShaderArray` | Total shader arrays across the GPU. Keep the count divisible by eight. Changing the count from the preset selects uniform arrays. |
+| `WithNumCUPerShaderArray` | Maximum width. On MI300X the default width of two includes partially active arrays. |
 | `WithL2CacheSize` | L2 capacity **per XCD**. Check the slice and set mapping when changing capacity. |
 
 [Try changing L2 latency on MI355X alone](../device-configuration/#change-l2-latency-on-mi355x-only).

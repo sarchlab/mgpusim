@@ -1,11 +1,11 @@
 ---
 import Block from './InstinctBlock.astro';
 const models = [
-  ['MI300X', 'CDNA 3', 19],
-  ['MI355X', 'CDNA 4', 16],
+  ['MI300X', 'CDNA 3', [2,2,2,2,1, 2,2,2,2,2, 2,2,2,2,1, 2,2,2,2,2]],
+  ['MI355X', 'CDNA 4', Array.from({length:16},()=>2)],
 ] as const;
 const paths = [
-  ['All', '', 'Each pair of squares is a shader array. Each square is a compute unit.'],
+  ['All', '', 'Each square is an active compute unit. Each group of one or two squares is a shader array.'],
   ['Dispatch', 'cp cu', 'The command processor has eight dispatch ports. Each port connects to the CUs on one compute die.'],
   ['Fetch', 'cu i l2 bus mall hbm', 'Instruction demand miss → L1I translator → private L2 → MALL → HBM. MI300X orders replies at the CU. MI355X uses a shared ROB.'],
   ['Scalar load', 'cu s l2 bus mall hbm', 'Scalar buffer → address translation → shared L1S → private L2 → MALL → HBM on misses.'],
@@ -27,7 +27,7 @@ const levels=['GPU','Shader array','Compute unit'];
 <figure class="chip not-content" aria-label="Instinct architecture explorer">
   <div class="tools">
     <div class="switch" role="group" aria-label="Device">
-      {models.map(([name,arch,count],i)=><button data-count={count} aria-pressed={i===0}>{name} <small>{arch}</small></button>)}
+      {models.map(([name,arch,widths],i)=><button data-widths={widths.join(',')} aria-pressed={i===0}>{name} <small>{arch}</small></button>)}
     </div>
     <b class="total">304 CUs</b>
     <button class="expand" aria-label="Enlarge map" title="Enlarge map">
@@ -72,9 +72,9 @@ const levels=['GPU','Shader array','Compute unit'];
           <rect class="tile" width="94" height="127" rx="6"/>
           <text x="47" y="23">XCD {i}</text>
           <text class="note number" x="47" y="42">38 CUs</text>
-          {Array.from({length:19},(_,j)=>
-            <g transform={`translate(${7+(j%5)*16.5} ${52+Math.floor(j/5)*11})`} class:list={['array',{extra:j>=16}]}>
-              <rect width="6" height="8" rx="1"/><rect x="7" width="6" height="8" rx="1"/>
+          {models[0][2].map((width,j)=>
+            <g transform={`translate(${7+(j%5)*16.5} ${52+Math.floor(j/5)*11})`} class="array">
+              <rect width="6" height="8" rx="1"/><rect x="7" width="6" height="8" rx="1" hidden={width===1}/>
             </g>)}
           <rect class="cache" x="3" y="99" width="88" height="22" rx="3"/>
           <text class="note" x="47" y="115">4 MiB L2</text>
@@ -91,8 +91,8 @@ const levels=['GPU','Shader array','Compute unit'];
         </g>)}
     </svg>
     <svg viewBox="0 0 800 722" role="group" aria-label="One shader array and its connections to the XCD" hidden>
-      <text x="14" y="28" text-anchor="start" class="arrayTitle">19 shader arrays per XCD</text>
-      <text x="786" y="28" text-anchor="end" class="note">2 CUs per array</text>
+      <text x="14" y="28" text-anchor="start" class="arrayTitle">20 shader arrays per XCD</text>
+      <text x="786" y="28" text-anchor="end" class="note">Example with two active CUs</text>
       <rect class="frame" x="8" y="46" width="784" height="422" rx="9"/>
       <g class="wires">
         <path data-block="i" d="M260 126V146H536V126 M302 146V180"/>
@@ -203,15 +203,18 @@ const levels=['GPU','Shader array','Compute unit'];
     map.querySelector('.cuTitle')!.textContent='Compute unit '+(i?'B':'A');
     show(2);
   }));
-  buttons('count').forEach((b,i)=>b.onclick=()=>{
-    choose('count',i);
-    const arrays=Number(b.dataset.count);
-    const cusPerDie=arrays*2;
-    map.querySelector('.arrayTitle')!.textContent=arrays+' shader arrays per XCD';
+  buttons('widths').forEach((b,i)=>b.onclick=()=>{
+    choose('widths',i);
+    const widths=b.dataset.widths!.split(',').map(Number);
+    const cusPerDie=widths.reduce((sum,n)=>sum+n,0);
+    map.querySelector('.arrayTitle')!.textContent=widths.length+' shader arrays per XCD';
     map.querySelector('.total')!.textContent=cusPerDie*dies.length+' CUs';
     dies.forEach(el=>{
       el.querySelector('.number')!.textContent=cusPerDie+' CUs';
-      el.querySelectorAll('.extra').forEach(g=>g.toggleAttribute('hidden',arrays===16));
+      el.querySelectorAll('.array').forEach((g,j)=>{
+        g.toggleAttribute('hidden',j>=widths.length);
+        g.lastElementChild!.toggleAttribute('hidden',widths[j]===1);
+      });
     });
   });
   buttons('view').forEach((b,i)=>b.onclick=()=>show(i));

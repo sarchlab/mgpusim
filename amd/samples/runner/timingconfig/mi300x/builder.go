@@ -8,12 +8,14 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/cdna"
 )
 
-// Each XCD has 19 pairs of CUs sharing instruction and scalar caches.
-// The complete GPU has 8 × 19 × 2 = 304 CUs.
+// Each of the four shader engines per XCD has five instruction and scalar
+// cache groups. KFD reports one active CU in the final group of each
+// nine-CU engine. NumCUPerShaderArray is the maximum, not the active count.
+// Each XCD has 18 × 2 + 2 × 1 = 38 CUs, or 304 across the GPU.
 const (
 	NumXCD               = cdna.NumXCD
 	NumCUPerShaderArray  = 2
-	NumShaderArrayPerXCD = 19
+	NumShaderArrayPerXCD = 4 * 5
 	NumShaderArray       = NumXCD * NumShaderArrayPerXCD
 )
 

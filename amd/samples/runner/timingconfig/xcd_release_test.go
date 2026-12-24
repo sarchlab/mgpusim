@@ -16,6 +16,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
@@ -38,7 +39,7 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 			if _, err := fmt.Sscanf(v.Name(), "GPU[1].SA[%d]", &sa); err != nil {
 				t.Fatal(err)
 			}
-			r.routes[sa/19] = v.Spec.Bottom
+			r.routes[sa/mi300x.NumShaderArrayPerXCD] = v.Spec.Bottom
 		}
 		if a, ok := component.(*lineadapter.Comp); ok && r.memorySide == nil &&
 			a.Resources.XCDDirectory != nil {
