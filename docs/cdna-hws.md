@@ -34,6 +34,44 @@ limits the number of concurrent launches.
 CP progress counters update at partition boundaries. The HWS slots track
 admitted launches independently of the command processor's packet window.
 
+## MI300X placement within an XCD
+
+On an MI300X (gfx942, 304 CUs), the first thread of each 16 × 16 work-group
+recorded its XCC ID and the SE and CU fields of HW_ID. Each of 12 processes
+launched 8, 16, 32, 64 and 304 work-groups 100 times per size on one stream,
+waiting for an event after each launch. Within each XCD we observed a cycle
+through shader engines (SEs) 0, 1, 3, 2. Each SE advanced its own CU cursor.
+For 16 work-groups, launches 18, 19 and 20 apart shared 8, 0 and 8 CUs,
+respectively. A flat stride of two would predict 0, 16 and 0.
+
+The MI300X preset lists CU counts in **issue order**. Its mapping onto
+the existing local CU numbers is as follows.
+
+| Observed SE | Active CUs | Local CU indices |
+| --- | ---: | --- |
+| 0 | 9 | 0–8 |
+| 1 | 10 | 9–18 |
+| 3 | 9 | 19–27 |
+| 2 | 10 | 28–37 |
+
+The probe starts at different positions. The model starts each queue
+slot at SE 0 and CU 0 in each SE and keeps both cursors across launches.
+It retains the logical XCD numbering and existing cache pairs. The table
+defines a logical mapping only. The probe does not establish physical
+cache sharing or how concurrent queues interact.
+
+Each grid starts a fresh sweep of the local CUs. For a larger grid the
+sweep repeats once all 38 CUs have been used. Within an SE, search from
+its next CU, then try the remaining SEs in turn. Prefer unused CUs and
+allow reuse if only previously visited CUs can accept the work-group.
+If all are blocked, retry the same group without advancing either cursor.
+Checkpoints preserve both cursors and the current sweep. Multiple sweeps
+and contention are modeling assumptions beyond the measured grids.
+
+MI355X and MI300X with a custom shader-array geometry retain the flat
+cursor. Configured launch latency and issue rates stay the same. Different
+CU reuse can change cache hits and simulated kernel times.
+
 ## Dispatch queues
 
 A physical CDNA command queue uses a ring of 64 dispatch packets in GPU

@@ -1,0 +1,73 @@
+package dispatching
+
+import (
+	"slices"
+	"testing"
+)
+
+// The 16-WG probe issues two groups per XCD per launch. Eight XCDs
+// together repeat 8, 0, 8 CUs at distances 18, 19, 20 respectively.
+func TestMI300XRotation(t *testing.T) {
+	sizes := []int{9, 10, 9, 10}
+	r := NewRotation(sizes, 38)
+	var launches [100][2]int
+	for i := range launches {
+		clear(r.Used)
+		for j := range launches[i] {
+			r.Reserve(sizes, func(id int) bool { launches[i][j] = id; return true })
+		}
+		for j, want := range []int{1, 0, 1} {
+			lag := 18 + j
+			if i < lag {
+				continue
+			}
+			overlap := 0
+			for _, id := range launches[i] {
+				if slices.Contains(launches[i-lag][:], id) {
+					overlap++
+				}
+			}
+			if overlap != want {
+				t.Fatalf("launch %d lag %d shares %d CUs on one XCD, want %d", i, lag, overlap, want)
+			}
+		}
+	}
+}
+
+func TestMI300XFullSweeps(t *testing.T) {
+	sizes := []int{9, 10, 9, 10}
+	r := NewRotation(sizes, 38)
+	want := []int{
+		0, 9, 19, 28, 1, 10, 20, 29, 2, 11, 21, 30,
+		3, 12, 22, 31, 4, 13, 23, 32, 5, 14, 24, 33,
+		6, 15, 25, 34, 7, 16, 26, 35, 8, 17, 27, 36,
+		18, 37, // Only the two larger engines still have an unused CU.
+	}
+	for range 2 {
+		var got []int
+		for range want {
+			r.Reserve(sizes, func(id int) bool { got = append(got, id); return true })
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("unexpected CU sweep %v", got)
+		}
+	}
+}
+
+func TestRotationBlocked(t *testing.T) {
+	sizes := []int{2, 1}
+	r := NewRotation(sizes, 3)
+	// CU 0 is busy. Remember its sibling's successful placement.
+	if !r.Reserve(sizes, func(id int) bool { return id == 1 }) {
+		t.Fatal("skipped available CU")
+	}
+	var tried []int
+	if r.Reserve(sizes, func(id int) bool { tried = append(tried, id); return false }) ||
+		!slices.Equal(tried, []int{2, 0, 1}) || r.NextSE != 1 ||
+		!slices.Equal(r.NextCU, []int{0, 0}) || !slices.Equal(r.Used, []bool{false, true, false}) {
+		t.Fatalf("blocked search tried %v and left %+v", tried, r)
+	}
+	if !r.Reserve(sizes, func(id int) bool { return id == 1 }) {
+		t.Fatal("stalled although a previously used CU could accept the work-group")
+	}
+}

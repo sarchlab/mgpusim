@@ -21,6 +21,7 @@ type Spec struct {
 	NumACEs        int                 `json:"num_aces"`
 	QueuesPerACE   int                 `json:"queues_per_ace"`
 	CUs            []resource.CUConfig `json:"cus"`
+	CUsPerSE       []int               `json:"cus_per_se"` // In issue order. Empty selects CursorStride.
 	CursorStride   int                 `json:"cursor_stride"`
 	MinWGCycles    int                 `json:"min_wg_cycles"`
 	WaveCycles     int                 `json:"wave_cycles"`
@@ -59,6 +60,7 @@ type Slot struct {
 	Completed     int
 	First, Last   timing.VTimeInPicoSec
 	NextStart     int
+	Rotation      dispatching.Rotation
 }
 type Work struct {
 	ACE, Slot int
@@ -78,6 +80,9 @@ func (s *State) Initialize(c *Comp) {
 	s.ACEs = make([]ACE, spec.NumACEs)
 	for i := range s.ACEs {
 		s.ACEs[i].Slots = make([]Slot, spec.QueuesPerACE)
+		for j := range s.ACEs[i].Slots {
+			s.ACEs[i].Slots[j].Rotation = dispatching.NewRotation(spec.CUsPerSE, len(spec.CUs))
+		}
 	}
 }
 
@@ -123,6 +128,7 @@ func (m *scheduler) accept() bool {
 	}
 	*slot = Slot{Request: msg.ID, Reply: msg.Src, PID: launch.PID, Preload: launch.Preload,
 		Task:      c.TaskTracker().StartReqIn(c, msg),
+		Rotation:  slot.Rotation,
 		Partition: dispatching.PartitionState{Grid: launch.Grid, Count: n, NextCU: slot.NextStart}}
 	c.Ports.ToCP.RetrieveIncoming()
 	return true
@@ -144,7 +150,8 @@ func (m *scheduler) issue() bool {
 			if slot.Partition.Dispatched >= slot.Partition.Count {
 				continue
 			}
-			loc := slot.Partition.ReserveLocal(c.Spec.Die, c.Spec.NumDies, c, m.pool)
+			loc := slot.Partition.ReserveLocal(c.Spec.Die, c.Spec.NumDies, c, m.pool,
+				c.Spec.CUsPerSE, &slot.Rotation)
 			if !loc.Valid {
 				continue
 			}
@@ -216,7 +223,9 @@ func (m *scheduler) reply() bool {
 			c.Ports.ToCP.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCP.AsRemote(), Dst: slot.Reply,
 				RspTo: slot.Request, Payload: protocol.XCDDone{First: slot.First, Last: slot.Last}})
 			c.TaskTracker().EndReqIn(slot.Task)
-			*slot = Slot{NextStart: slot.Partition.NextStart(c.Spec.CursorStride, len(c.Spec.CUs))}
+			clear(slot.Rotation.Used)
+			*slot = Slot{Rotation: slot.Rotation,
+				NextStart: slot.Partition.NextStart(c.Spec.CursorStride, len(c.Spec.CUs))}
 			return true
 		}
 	}
