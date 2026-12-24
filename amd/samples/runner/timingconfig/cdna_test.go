@@ -1,6 +1,8 @@
 package timingconfig
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,9 +55,7 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 			checkScheduler(t, m, tc, schedulers)
 		case *cu.Comp:
 			cores++
-			if strings.Contains(string(m.Spec.InstMem), ".L1IROB.") != tc.cdna4 {
-				t.Fatalf("%s: unexpected instruction destination %s", m.Name(), m.Spec.InstMem)
-			}
+			checkCUCacheTargets(t, m, tc.cdna4)
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
 				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq || m.Spec.Texture.SC1ReadLimit != tc.sc1 {
 				t.Fatalf("wrong resources for %s", m.Name())
@@ -95,6 +95,41 @@ func checkScheduler(t *testing.T, m *hws.Comp, tc cdnaTopology, schedulers map[i
 		t.Fatalf("unexpected HWS topology for %s", m.Name())
 	}
 	schedulers[s.Die] = true
+
+	// KFD cache siblings in HWS issue order. Engines 0 and 3 each end
+	// with one active CU. MI355X uses uniform pairs and the flat cursor.
+	widths := []int{2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2}
+	engines := []int{9, 10, 9, 10}
+	if tc.cdna4 {
+		widths = slices.Repeat([]int{2}, 16)
+		engines = nil
+	}
+	if !slices.Equal(s.CUsPerSE, engines) {
+		t.Fatalf("%s: CUs per SE %v, want %v", m.Name(), s.CUsPerSE, engines)
+	}
+	index := 0
+	for local, width := range widths {
+		array := s.Die*len(widths) + local
+		for i := range width {
+			want := fmt.Sprintf("GPU[1].SA[%d].CU[%d].Top", array, i)
+			if got := s.CUs[index].Port; string(got) != want {
+				t.Fatalf("%s: CU %d dispatches to %s, want %s", m.Name(), index, got, want)
+			}
+			index++
+		}
+	}
+}
+
+func checkCUCacheTargets(t *testing.T, c *cu.Comp, cdna4 bool) {
+	t.Helper()
+	array, _, _ := strings.Cut(c.Name(), ".CU[")
+	instruction := array + ".L1ICache.Top"
+	if cdna4 {
+		instruction = array + ".L1IROB.Top"
+	}
+	if string(c.Spec.InstMem) != instruction || string(c.Spec.ScalarMem) != array+".L1SROB.Top" {
+		t.Fatalf("%s: unexpected instruction/scalar destinations %s, %s", c.Name(), c.Spec.InstMem, c.Spec.ScalarMem)
+	}
 }
 
 func TestCDNAPlatformOverrides(t *testing.T) {

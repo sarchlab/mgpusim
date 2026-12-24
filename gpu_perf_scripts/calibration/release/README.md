@@ -1186,8 +1186,11 @@ grid coordinates and the CU component that accepted it, with its process ID,
 dispatch packet address, kernel name, work-group ID and simulated acceptance
 time in picoseconds. The flag also works with `-kernel-only-tracing`.
 On the default MI300X platform, CU names include a shader-array index and a
-CU index within that array. Each XCD owns 19 consecutive arrays with two CUs
-each. These component names identify simulated CUs.
+CU index within that array. Each XCD owns 20 consecutive arrays. Within
+each XCD, arrays 4 and 14 have a single active CU and the other 18 have
+two. Earlier models used 19 uniform pairs. Interpret placement records
+with the [topology](../../../docs/cdna-hws.md#instruction-and-scalar-cache-sharing)
+of the version that produced them.
 
 A comparison requires matching kernel names, launch order and grid and
 workgroup dimensions. The report shows

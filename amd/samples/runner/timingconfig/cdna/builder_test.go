@@ -1,6 +1,7 @@
 package cdna
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
@@ -21,12 +22,34 @@ func testBuilder() Builder {
 }
 
 func TestShaderEngineTopology(t *testing.T) {
-	d := Device{ISA: arch.CDNA3, NumShaderArray: 19 * NumXCD, NumCUPerShaderArray: 2,
-		CUsPerSE: [4]int{9, 10, 9, 10}}
-	b := MakeBuilder(d)
-	if len(b.Device().shaderEngineSizes()) != 4 ||
-		b.WithNumShaderArray(NumXCD).Device().shaderEngineSizes() != nil ||
-		b.WithNumShaderArray(38*NumXCD).WithNumCUPerShaderArray(1).Device().shaderEngineSizes() != nil {
-		t.Fatal("expected measured placement only on the original geometry")
+	engines := [4]int{9, 10, 9, 10}
+	b := MakeBuilder(Device{ISA: arch.CDNA3, NumShaderArray: 20 * NumXCD, NumCUPerShaderArray: 2,
+		CUsPerSE: engines})
+	for _, tc := range []struct {
+		name   string
+		device Device
+		widths []int
+		layout []int
+	}{
+		{"se pairs", b.Device(), []int{2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2}, engines[:]},
+		{"uniform pairs", b.WithNumShaderArray(19 * NumXCD).Device(), slices.Repeat([]int{2}, 19), engines[:]},
+		{"small", b.WithNumShaderArray(NumXCD).Device(), []int{2}, nil},
+		{"private", b.WithNumShaderArray(38 * NumXCD).WithNumCUPerShaderArray(1).Device(), slices.Repeat([]int{1}, 38), nil},
+		{"wide", b.WithNumCUPerShaderArray(4).Device(), slices.Repeat([]int{4}, 20), nil},
+		{"no SE data", Device{NumShaderArray: 20 * NumXCD, NumCUPerShaderArray: 2}, slices.Repeat([]int{2}, 20), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			widths := tc.device.shaderArrayWidths()
+			if !slices.Equal(widths, tc.widths) {
+				t.Fatalf("CUs per array %v, want %v", widths, tc.widths)
+			}
+			var active int
+			for _, n := range widths {
+				active += n
+			}
+			if got := tc.device.shaderEngineSizes(active); !slices.Equal(got, tc.layout) {
+				t.Fatalf("CUs per SE %v, want %v", got, tc.layout)
+			}
+		})
 	}
 }
