@@ -107,7 +107,8 @@ BASELINE_SOURCES = {
        "mi300x-xcd-block-handoff.json.gz",
        "mi300x-strided-tile.json.gz",
        "mi300x-gfx942-diagnostics.json.gz",
-       "mi300x-memory-return.json.gz"),
+       "mi300x-memory-return.json.gz",
+       "mi300x-dispatch-variants.json.gz"),
 }
 
 
@@ -562,7 +563,9 @@ def case_points(series, case, result, *, non_scaling=()):
                             prefix=incremental and state == "timeout")
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
-    ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
+    ordered = (bench == "dispatch_variants" or
+               bench == "empty_kernel" and "launch_sequence" in fixed or
+               incremental and state != "timeout")
     if ordered and any(value is None for value in paired):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field

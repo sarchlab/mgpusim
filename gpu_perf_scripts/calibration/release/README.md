@@ -571,12 +571,12 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 65,616 configurations and 932,954 dispatch
-points across 14,372 series.
+The default v1.2 plan covers 65,644 configurations and 963,537 dispatch
+points across 14,379 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 39 | 13,829 | 58,412 | 64,044 |
+| Micro | 40 | 13,836 | 58,440 | 94,627 |
 | Full | 62 | 543 | 7,204 | 868,910 |
 
 Each [hipBLASLt GEMM](../../../amd/benchmarks/hipblaslt/README.md),
@@ -1016,6 +1016,36 @@ each repetition, resetting inputs and priming in the kernel. As with the
 scalar probes above, code residency may differ from a fresh simulation.
 Hardware placement records and ATT traces are separate observations and
 never supply calibration timings.
+
+### Dispatch variants
+
+The [MI300X sample](../../../amd/samples/dispatch_variants/README.md)
+adds seven Tier 1 series and 28 cases (2,500,001–2,500,028). Each series
+fixes the variant, grid side (4) and block side (16) and sweeps
+`launch_count` over 1, 16, 256 and 4096. The collector ran seven fresh
+processes per case without a Vector Add warmup. Each launch was followed
+by a HIP event wait. Both buffers passed verification in all 196 traced
+processes and all 196 unprofiled controls.
+
+The recorded device was an MI300X VF with ROCm 10.2.0, amdgpu
+7.1.3.31500000 and rocprofv3 1.4.2. Minimum and maximum GFX clock
+targets were 1,680 MHz on all eight domains. Eleven sparse readings ranged
+from 371 to 1,324 MHz and cannot establish the frequency of any launch.
+
+The checked-in CSV contains 214,081 target dispatches. Two uploads and
+two readbacks lie outside each measured sequence. For each launch
+position, the reference takes the median of the seven rocprofv3 end
+minus start durations in ns. The report sums these 30,583 per-launch
+points by configuration, including the first launch. HIP event times,
+host times and gaps between launches do not enter the comparison. A
+mismatched symbol, geometry or count invalidates the sequence.
+
+Run `python3 build_dispatch_variants_reference.py` from this directory
+with Python 3.12 to regenerate `mi300x-dispatch-variants.json.gz` from
+`mi300x-dispatch-variants-dispatches.csv.gz`. The builder verifies the
+plan, embedded code object and measurements against
+`mi300x-dispatch-variants-provenance.json` and checks dispatch IDs,
+order and timestamps in each process.
 
 ### Instruction sequence
 
