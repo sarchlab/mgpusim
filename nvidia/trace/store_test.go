@@ -10,7 +10,7 @@ import (
 
 func storeTestKernel() *KernelTrace {
 	inst := InstructionTrace{OpCode: "IADD3", SrcRegs: []Register{{"R1"}}, DestRegs: []Register{{"R2"}},
-		MemAddressSuffix2: []int32{4}}
+		MemAddressSuffix2: []int64{4}}
 	warp := WarpTrace{Instructions: []InstructionTrace{inst}}
 	return &KernelTrace{ID: "same-file", Threadblocks: []ThreadblockTrace{{Warps: []WarpTrace{warp}}}}
 }

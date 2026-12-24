@@ -1,6 +1,10 @@
 package trace
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
 
 func TestGlobalLines(t *testing.T) {
 	seq := func(base, stride uint64, n int) []uint64 {
@@ -68,6 +72,28 @@ func TestExtractInstGlobalLines(t *testing.T) {
 		}
 		if got != c.lines {
 			t.Errorf("%q: %d lines, want %d", c.line, got, c.lines)
+		}
+	}
+}
+
+// Lane addresses further apart than a signed 32-bit delta, in either
+// direction, must all survive parsing.
+func TestExtractInstLaneAddressesBeyondInt32(t *testing.T) {
+	for _, want := range [][]uint64{
+		{0x1000, 0x80001000, 0x80001080},
+		{0x1000, 0x80000fff}, // delta math.MaxInt32
+		{0x80001000, 0x1000}, // delta math.MinInt32
+		{0x80001001, 0x1000}, // one below math.MinInt32
+		{0x7fb0fc461c00, 0x1000, 0x7fb0fc461c00},
+	} {
+		line := fmt.Sprintf("00f0 %08x 0 STG.E 2 R6 R9 4 0", 1<<len(want)-1)
+		for _, a := range want {
+			line += fmt.Sprintf(" %#x", a)
+		}
+
+		got := LaneAddresses(extractInst(line+" 0", 0))
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: addresses %#x, want %#x", line, got, want)
 		}
 	}
 }
