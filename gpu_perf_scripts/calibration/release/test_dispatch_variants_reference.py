@@ -31,7 +31,8 @@ class DispatchVariantsTest(unittest.TestCase):
         self.assertEqual(len(capture.launches(iter(rows), 8, "bare", 16)), 16)
         for change in (dict(launch="1"), dict(dispatch_id="3"), dict(repetition="2"), dict(case="9"),
                        dict(variant="cp_end"), dict(grid_y="1"), dict(duration_ns="0"),
-                       dict(start_ns=rows[0]["start_ns"])):
+                       dict(start_ns=rows[0]["start_ns"],
+                            duration_ns=str(int(rows[1]["end_ns"]) - int(rows[0]["start_ns"])))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 capture.launches(iter([rows[0], dict(rows[1], **change), *rows[2:]]), 8, "bare", 16)
         with self.assertRaises(ValueError):

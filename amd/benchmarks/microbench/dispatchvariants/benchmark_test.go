@@ -93,6 +93,19 @@ func step(t *testing.T, b *Benchmark) []rt.Command {
 	}
 }
 
+func restored(t *testing.T, b *Benchmark) *Benchmark {
+	t.Helper()
+	var data bytes.Buffer
+	if err := b.SaveCheckpoint(&data); err != nil {
+		t.Fatal(err)
+	}
+	next := NewBenchmark(b.rt)
+	if err := next.LoadCheckpoint(&data); err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
 func TestQueueAndCheckpoint(t *testing.T) {
 	s := sim.MakeBuilder().Build()
 	storage := mem.MakeStorageBuilder().WithSimulation(s).WithCapacity(8 * mem.GB).Build("GlobalStorage")
@@ -122,14 +135,7 @@ func TestQueueAndCheckpoint(t *testing.T) {
 		}
 		src, dst = dst, src
 		if i == 0 {
-			var data bytes.Buffer
-			if err := b.SaveCheckpoint(&data); err != nil {
-				t.Fatal(err)
-			}
-			b = NewBenchmark(r)
-			if err := b.LoadCheckpoint(&data); err != nil {
-				t.Fatal(err)
-			}
+			b = restored(t, b)
 		}
 		if b.Src != src || b.Dst != dst || b.Phase != i+2 {
 			t.Fatalf("wrong continuation after launch %d", i+1)
@@ -144,6 +150,11 @@ func TestQueueAndCheckpoint(t *testing.T) {
 		if err := r.WriteHost(b.Readbacks[i], data); err != nil {
 			t.Fatal(err)
 		}
+	}
+	readbacks := b.Readbacks
+	b = restored(t, b)
+	if b.Readbacks != readbacks || b.Phase != b.LaunchCount+2 || !b.Verification || b.IsEnded() {
+		t.Fatal("lost readback state before verification")
 	}
 	if err := b.Step(); err != nil || !b.IsEnded() {
 		t.Fatalf("verification did not finish: %v", err)
