@@ -204,19 +204,26 @@ The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
 Use only trusted nodes. Job inputs, commands and environment settings may
 be visible to other SLAIM users.
 
-For a Linux ARM64 cluster, install Go on the controller and point
+One SLAIM job per device pool serves both Linux arm64 and x86_64 workers.
+By default it requests Linux with no architecture or label constraint.
+Use `--label NAME` only if a worker label is required, for example to
+restrict access to trusted nodes. Workers need a current SLAIM agent
+that sets `SLAIM_ARCH`. The task exits before downloading anything if
+this variable is missing or unsupported.
+
+For prebuilt delivery, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. This
 lets a newer dispatcher run an older release. It checks that the hardware
 references match in both trees. For MI300X it also compares the gfx942
 archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
-Tier 5 reference. The controller builds each sample
-once per job and supplies the executable, fixture catalogs and Python
-helpers as checksummed inputs.
+Tier 5 reference. The controller builds each sample once per architecture
+per job (Go `arm64` and `amd64`). Each task uses `SLAIM_ARCH` to fetch just
+its matching runtime and executable alongside shared catalogs and helpers.
 
 ```bash
 python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   --run-key "$RUN_KEY" --simulation-root "$RELEASE_CHECKOUT" \
-  --prebuilt-runtime "$RUNTIME_TAR" --architecture arm64 --label '' \
+  --prebuilt-runtime "$ARM64_RUNTIME_TAR" "$X86_64_RUNTIME_TAR" \
   --upload-url "https://$PRIVATE_IP:18746" \
   --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
   --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
@@ -224,14 +231,17 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
 ```
 
-- Prepare a trusted, redistributable runtime tar with `python.tar.gz`
+- Supply two distinct, trusted, redistributable runtime tar archives in
+  **arm64, x86_64** order. Each needs `python.tar.gz`
   (a relocatable Linux Python containing `python/bin/python3` and
   `python/bin/python`) and matching unpackable `wheels/*.whl` for psycopg,
   psycopg-binary, typing-extensions, PyYAML and zstandard. Match the ABI and
-  architecture. The nodes need a shell, Bash, curl, tar, gzip, sha256sum,
+  architecture of each archive yourself. The dispatcher checks the two
+  files are present and distinct. Each task checks SHA-256 for all inputs,
+  including cache hits. The nodes need a shell, Bash, curl, tar, gzip, sha256sum,
   mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
-  uses Git, venv and pip. Allow the pinned fixture downloads. The node
-  verifies cached inputs in `~/.cache/mgpusim-slaim` before extraction.
+  uses Git, venv and pip. Allow the pinned fixture downloads. The cache
+  lives in `~/.cache/mgpusim-slaim`.
 - Bind to a private IPv4 address reachable by the workers. Use a dedicated
   self-signed certificate with that IP in its subject alternative names
   and keep its private key on the controller. For example, set
@@ -250,9 +260,17 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   before invoking fixture helpers or the simulator. Database leases, database
   credentials and the personal SLAIM token stay on the controller.
 - For nodes with Go and the lab Python dependencies installed, omit
-  `--prebuilt-runtime`, `--architecture` and `--simulation-root` to build
+  `--prebuilt-runtime` and `--simulation-root` to build
   from a Git archive of the checked-out pool revision on each node. Omit
   all three `--upload-*` options for file collection only.
+
+**Migration.** Leave running pools and dispatchers in place. Use the new
+command for a new job. Remove the old `--architecture` option and supply
+both runtimes for prebuilt delivery. Single-architecture jobs are no
+longer supported. If an old job needs recovery, use its original controller,
+arguments and state directory. The new dispatcher refuses old journals,
+including source builds. Never delete a live journal to bypass this check
+or start a second dispatcher for the same pool.
 
 #### Capacity and recovery
 
@@ -266,8 +284,7 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   those queued, assigned, running or awaiting collection. Allow room for
   the global reserve and the batches already on machines. With placement
   enabled but no eligible machines, the dispatcher returns waiting work
-  and lets running work finish. An empty `--label` drops the default
-  `mgpusim` label requirement and uses Linux and the selected architecture.
+  and lets running work finish.
 - When `/api/agent/status` reports `enabled: false`, the dispatcher pauses
   new claims, keeps outstanding leases alive and collects completed results.
   It resumes on the next poll after the agent returns. A 404 indicates a
@@ -306,7 +323,8 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
 - After an interruption restart
   with the same arguments and `--state-dir` (default
   `~/.local/state/mgpusim`). Keep this directory private. The journal records
-  the job, indices and lease tokens. Retried appends use the same batch ID.
+  the job, indices, lease tokens and uploaded digests. Retried appends
+  use the same batch ID. Keep both runtime archives unchanged for recovery.
   Expired owners cannot publish. After an unclean shutdown, restart promptly
   or cancel the stranded job in SLAIM to avoid wasting compute.
 - SIGINT, SIGTERM or SIGHUP cancels outstanding work and returns unfinished claims

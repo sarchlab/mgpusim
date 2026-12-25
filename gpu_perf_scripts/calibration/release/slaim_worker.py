@@ -1,6 +1,7 @@
 """Feed one open SLAIM job from one calibration pool, without sharing DB access."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
@@ -34,10 +35,10 @@ def memory_setting(text):
 def arguments(parser):
     group = parser.add_argument_group("slaim-worker")
     group.add_argument("--slaim-url", default=os.getenv("SLAIM_URL", "https://slaim.huscarl.space"))
-    group.add_argument("--label", default="mgpusim", help="Use an empty string to omit labels")
-    group.add_argument("--architecture", choices=("arm64", "x86_64"))
+    group.add_argument("--label", default="", help="Optional required worker label")
     group.add_argument("--simulation-root", type=Path)
-    group.add_argument("--prebuilt-runtime", type=Path, help="Linux Python and wheels tar archive")
+    group.add_argument("--prebuilt-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
+                       help="Linux Python and wheels archives for both architectures, in this order")
     group.add_argument("--upload-url", help="Private HTTPS listener, e.g. https://10.0.0.1:8443")
     group.add_argument("--upload-cert", type=Path)
     group.add_argument("--upload-key", type=Path)
@@ -60,7 +61,7 @@ def free_slots(machines, args, samples):
     """Estimate free slots. SLAIM makes the actual placement decisions."""
     ready = [m for m in machines if m["status"] == "ready" and not m["draining"]
              and m["os"] == "linux" and (not args.label or args.label in m["labels"])
-             and (not args.architecture or m["arch"] == args.architecture)
+             and m.get("arch") in slaim_artifacts.GOARCH
              and m["capacity"]["cores"] >= args.cores
              and (m["freeDiskMb"] or 0) >= args.disk_mb]
     largest = max((m["capacity"]["memoryMb"] for m in ready), default=0)
@@ -155,7 +156,8 @@ class Dispatcher:
         # Store the claim before POST. Replaying an unacknowledged batch is safe.
         tmp = self.journal.with_suffix(".tmp")
         with open(tmp, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-            json.dump(dict(url=self.api.base, path=self.path, digest=self.digest,
+            json.dump(dict(layout="mixed-linux-v1", revision=self.revision, label=self.args.label,
+                           url=self.api.base, path=self.path, digest=self.digest,
                            active=self.active, pending=self.pending, skips=self.skips,
                            binaries=self.binaries), stream, default=str)
         tmp.replace(self.journal)
@@ -164,8 +166,25 @@ class Dispatcher:
         def task(row):
             return pool_db.Task(*row)._replace(token=uuid.UUID(row[3]))
         data = json.loads(self.journal.read_text())
+        # Existing jobs have immutable constraints and input names. Never
+        # append mixed tasks to a legacy job or cancel it during recovery.
+        if data.get("layout") != "mixed-linux-v1":
+            raise ValueError("Incompatible SLAIM journal. Resume with the original dispatcher.")
         if data["url"] != self.api.base or not re.fullmatch("jobs/[0-9]+", data["path"]):
             raise ValueError("Unexpected SLAIM endpoint in dispatcher state")
+        if data["revision"] != self.revision or data["label"] != self.args.label:
+            raise ValueError("Resume with the same simulator revision and worker label")
+        runtimes = slaim_artifacts.runtimes(self.args)
+        expected = {"SOURCE_SHA": data["digest"]["SOURCE_SHA"]}
+        for arch, runtime in runtimes.items():
+            expected[f"TOOL_SHA_{arch.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+        if data["digest"] != expected or not re.fullmatch("[0-9a-f]{64}", expected["SOURCE_SHA"]):
+            raise ValueError("Resume with the same delivery mode and runtime archives")
+        keys = {f"BIN_SHA_{arch.upper()}" for arch in runtimes}
+        for sample, pair in data["binaries"].items():
+            if (not keys or sample not in self.samples or not isinstance(pair, dict) or pair.keys() != keys
+                    or not all(re.fullmatch("[0-9a-f]{64}", sha) for sha in pair.values())):
+                raise ValueError("Invalid SLAIM executable digests in dispatcher state")
         self.path, self.digest = data["path"], data["digest"]
         if self.api.request(self.path)["name"] != self.key:
             raise ValueError("SLAIM job does not match pool")
@@ -210,10 +229,16 @@ class Dispatcher:
             if self.args.prebuilt_runtime:
                 sample = self.series[group[0].series]["sample"]
                 if sample not in self.binaries:
-                    print(f"Building Linux {self.args.architecture} sample {sample}", flush=True)
-                    data = slaim_artifacts.build(self.args, self.revision, sample)
-                    self.binaries[sample] = slaim_artifacts.send(self.api, self.path, sample + ".gz", data)
-                digest["BIN_SHA"] = self.binaries[sample]
+                    pair = {}
+                    for arch in slaim_artifacts.GOARCH:
+                        print(f"Building Linux {arch} sample {sample}", flush=True)
+                        data = slaim_artifacts.build(self.args, self.revision, sample, arch)
+                        pair[f"BIN_SHA_{arch.upper()}"] = slaim_artifacts.send(
+                            self.api, self.path, f"{sample}-{arch}.gz", data)
+                    self.binaries[sample] = pair
+                    # An ambiguous append must reuse the exact pair already uploaded.
+                    self.save()
+                digest.update(self.binaries[sample])
             self.inbox.expected.add(slaim_upload.identity(group))
             tasks.append(slaim_batch.task_spec(self.args, digest, self.series, group, self.inbox.certificate))
         # Never put a lease token in the remote command, batch ID or environment.
@@ -458,6 +483,7 @@ def main(args):
             args.collectors) <= 0 or not minimum <= args.poll_seconds <= 300
             or not -100 <= args.priority <= 100):
         raise ValueError(f"Require positive limits, poll {minimum}–300 s and priority -100 to 100")
+    slaim_artifacts.runtimes(args)
     api = slaim_api.Client(args.slaim_url)
     series = workflow.pool_reference(args.run_key)["series"]
     dispatcher = Dispatcher(args, api, series)
