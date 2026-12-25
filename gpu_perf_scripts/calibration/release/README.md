@@ -206,14 +206,10 @@ be visible to other SLAIM users.
 
 One SLAIM job per device pool serves both Linux arm64 and x86_64 workers.
 By default it requests Linux with no architecture or label constraint.
-Use `--label NAME` only if a worker label is required, for example to
-restrict access to trusted nodes. Workers need a current SLAIM agent
-that sets `SLAIM_ARCH`. The task exits before downloading anything if
-this variable is missing or unsupported.
 
-The prebuilt example below also works unchanged on x86_64 and mixed
-clusters. Supply both runtime archives even if only one architecture
-is currently online.
+The example uses an ARM64 cluster. Follow the same prebuilt procedure
+on x86_64 or mixed Linux clusters. Supply both runtime archives even
+when only one architecture is online.
 
 For a Linux ARM64 cluster, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. This
@@ -278,6 +274,14 @@ or start a second dispatcher for the same pool.
 
 #### Capacity and recovery
 
+- The dispatcher estimates capacity on Linux arm64 and x86_64 workers.
+  SLAIM controls placement and can still assign a task to a Linux node
+  outside that estimate or one running an older agent. Both source and
+  prebuilt tasks require a current agent that sets `SLAIM_ARCH` to
+  `arm64` or `x86_64`. A missing or unsupported value stops the task
+  before download and can cost the first configuration a retry. Use
+  `--label NAME` to restrict placement to trusted, compatible workers
+  when needed.
 - On two-level heads, `--queue-depth` sets the target number of globally
   `queued` tasks for this job (default 16). Once the policy agent assigns
   a task to a machine's `pending` queue, it frees a place in that reserve.
@@ -329,8 +333,14 @@ or start a second dispatcher for the same pool.
   `~/.local/state/mgpusim`). Keep this directory private. The journal records
   the job, indices, lease tokens and uploaded digests. Retried appends
   use the same batch ID. Keep both runtime archives unchanged for recovery.
-  Expired owners cannot publish. After an unclean shutdown, restart promptly
-  or cancel the stranded job in SLAIM to avoid wasting compute.
+  Restart promptly after an unclean shutdown. Expired owners cannot publish.
+- If the original controller or archives are unavailable, first confirm
+  that the old dispatcher has stopped. Match the journal's SLAIM endpoint
+  and job ID to the pool's run key. Cancel that job only if stranded.
+  Verify the job and all its tasks have reached terminal states and wait
+  for its database leases to expire. Only then move the stale journal to
+  a private, access-restricted directory before starting a replacement
+  dispatcher. Never move or remove a live journal.
 - SIGINT, SIGTERM or SIGHUP cancels outstanding work and returns unfinished claims
   without charging a retry. Closing the database pool also cancels outstanding
   tasks. Closing only the SLAIM job stops new submissions and lets existing
