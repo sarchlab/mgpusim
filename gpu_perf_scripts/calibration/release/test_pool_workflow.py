@@ -52,6 +52,8 @@ class WorkflowTest(unittest.TestCase):
         for definition in definitions.values():
             self.assertEqual(set(definition["values"]), {"mi355x", "mgpusim"})
             self.assertNotIn("divide_by_x", definition)
+            self.assertNotIn("display_level", definition)
+            self.assertNotIn("promote_breaks", definition)
         row = rows[0]
         case = row["cases"][0]
         points = workflow.case_points(row, case, {"status": "failed", "reason": "test"})
@@ -67,15 +69,25 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn("-gpu=mi300x", flags)
 
     @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
-    def test_scan_preview_stores_time_per_byte_default(self):
+    def test_preview_stores_chart_defaults(self):
         env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION="test", TAG="",
-                   BENCHMARK="sequential_memory_scan", GITHUB_RUN_ID=uuid.uuid4().hex)
-        with patch.dict(os.environ, env), psycopg.connect(ADMIN) as db:
+                   BENCHMARK="", GITHUB_RUN_ID=uuid.uuid4().hex)
+        expected = [
+            ("instruction_cost", "ops_per_iter", None, "program", None),
+            ("instruction_pointer_chase", None, True, "program", None),
+            ("sequential_memory_scan", None, True, None, None),
+            ("strided_write", "lane_stride_bytes", None, None, [256, 32768]),
+        ]
+        # Plan just one real series of each benchmark in the disposable database.
+        rows = workflow.read_reference(workflow.REFERENCES)["series"]
+        sample = [next(r for r in rows if r["benchmark"] == b) for b, *_ in expected]
+        with patch.dict(os.environ, env), patch.object(workflow, "pool_reference", return_value={"series": sample}):
             key = cli("plan", "--device", "mi300x")["run_key"]
+        with psycopg.connect(ADMIN) as db:
             self.assertEqual(db.execute(
-                "SELECT b.key, b.scaling_param, b.divide_by_x FROM cr.benchmarks b "
-                "JOIN cr.runs r ON r.id = b.run_id WHERE r.key = %s", (key,)).fetchall(),
-                [("sequential_memory_scan", "array_bytes", True)])
+                "SELECT b.key, b.promote, b.divide_by_x, b.display_level, b.promote_breaks "
+                "FROM cr.benchmarks b JOIN cr.runs r ON r.id = b.run_id "
+                "WHERE r.key = %s ORDER BY b.key", (key,)).fetchall(), expected)
 
     @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
     def test_two_devices_share_logical_run(self):

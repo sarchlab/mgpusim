@@ -11,10 +11,9 @@ same logical run (tag or preview ID) in the mgpusim project. A lab worker
 uses the physical run key to load the right manifest and architecture.
 The historical schema name `mi300x` remains unchanged. No additional
 queue schema is needed. The report requires the device-aware writer from
-migrations 0007 and 0008. Before planning an MI300X run with
-`sequential_memory_scan` or `memory_bandwidth`, apply the calibration-report
-migrations through `20261225131000_divide_by_x.sql` so the writer accepts
-the display preferences.
+migrations 0007 and 0008. Before planning MI300X runs, apply the
+calibration-report migrations through `20261225144500_display_level.sql`
+to support division by X, chart levels and split numeric axes.
 
 ### Deployment and scheduling
 
@@ -1349,9 +1348,9 @@ it only when the parameter is one of its declared non-scaling parameters. The
 report fixes `promote` when a run is opened, so a run opened without it, or with
 a different one, cannot be reopened by this workflow.
 
-For MI300X micro benchmarks, both releases and manual previews apply the
-overrides in `MI300X_MICRO_PROMOTE`. `loop_wait_layout` keeps its original
-`iterations` axis. The following benchmarks use a promoted axis by default.
+For MI300X micro benchmarks, releases and manual previews use the same
+chart defaults. `loop_wait_layout` keeps its original `iterations` axis.
+These additional promotions apply in both Program and Kernel charts.
 
 | Benchmarks | Promoted axis |
 | --- | --- |
@@ -1361,11 +1360,29 @@ overrides in `MI300X_MICRO_PROMOTE`. `loop_wait_layout` keeps its original
 | `shared_mem_bandwidth` | `block_size` |
 | `mixbench` | `flops_per_byte` |
 
-Two MI300X micro benchmarks declare `divide_by_x: true` on their original
-scaling axis. `sequential_memory_scan` shows ns/B with `array_bytes` and
-`memory_bandwidth` shows ns/MiB with `buffer_size_mb`. Turn off **Y ÷ X** to
-see total time. A promoted axis takes precedence. Neither display setting
-changes stored timings or error statistics.
+On both levels, `strided_read` and `strided_write` split the promoted
+`lane_stride_bytes` axis at 256 B and 32,768 B. Each boundary belongs
+to the range on its left. Use **Split X** to restore a continuous axis.
+Two benchmarks default to **Y ÷ X** on both levels. `sequential_memory_scan`
+shows ns/B with `array_bytes` and `memory_bandwidth` shows ns/MiB with
+`buffer_size_mb`. Turn off **Y ÷ X** to see total time.
+
+The following MI300X defaults use `display_level: program`. Kernel charts
+keep the original scaling axis and total time. This setting leaves the
+initial chart level unchanged.
+
+| Benchmark | Program chart default |
+| --- | --- |
+| `instruction_cost` | Promote `ops_per_iter` |
+| `instruction_sequence` | Promote `instruction_gap` |
+| `loop_wait` | Promote `layout` |
+| `code_fetch_latency` | Promote `loops` |
+| `grouped_memory_access` | Promote `ops_per_group` |
+| `sustained_memory` | Promote `burst` |
+| `instruction_pointer_chase` | Divide time by `target_blocks` |
+
+A promoted axis takes precedence over **Y ÷ X**. These settings leave the
+original timings, groupings and error statistics unchanged.
 
 ## Tests
 

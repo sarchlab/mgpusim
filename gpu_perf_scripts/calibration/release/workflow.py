@@ -177,10 +177,24 @@ MI300X_MICRO_PROMOTE = {
     "wide_memory": "num_waves",
     "shared_mem_bandwidth": "block_size",
     "mixbench": "flops_per_byte",
+    "instruction_cost": "ops_per_iter",
+    "instruction_sequence": "instruction_gap",
+    "loop_wait": "layout",
 }
 MI300X_MICRO_DIVIDE_BY_X = {
     "sequential_memory_scan": "array_bytes",
     "memory_bandwidth": "buffer_size_mb",
+    "instruction_pointer_chase": "target_blocks",
+}
+# Bind the level to the exact promoted axis. A different promotion does
+# not inherit the restriction, even for a benchmark with the same name.
+MI300X_PROGRAM_PROMOTE = {
+    "instruction_cost": "ops_per_iter",
+    "instruction_sequence": "instruction_gap",
+    "loop_wait": "layout",
+    "code_fetch_latency": "loops",
+    "grouped_memory_access": "ops_per_group",
+    "sustained_memory": "burst",
 }
 
 
@@ -484,12 +498,21 @@ def benchmark_definitions(series_list):
         definition["params"].update(params)
     for bench, definition in benchmarks.items():
         promote = PROMOTE.get(bench)
-        if bench in mi300x_micro:
+        is_mi300x_micro = bench in mi300x_micro
+        if is_mi300x_micro:
             promote = MI300X_MICRO_PROMOTE.get(bench, promote)
         if promote in definition["params"] and promote != definition["scaling_param"]:
             definition["promote"] = promote
-        elif bench in mi300x_micro and MI300X_MICRO_DIVIDE_BY_X.get(bench) == definition["scaling_param"]:
+            if not is_mi300x_micro:
+                continue
+            if MI300X_PROGRAM_PROMOTE.get(bench) == promote:
+                definition["display_level"] = "program"
+            if bench in ("strided_read", "strided_write") and promote == "lane_stride_bytes":
+                definition["promote_breaks"] = [256, 32768]
+        elif is_mi300x_micro and MI300X_MICRO_DIVIDE_BY_X.get(bench) == definition["scaling_param"]:
             definition["divide_by_x"] = True
+            if bench == "instruction_pointer_chase":
+                definition["display_level"] = "program"
     return benchmarks
 
 
