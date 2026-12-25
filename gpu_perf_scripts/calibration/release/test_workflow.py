@@ -293,32 +293,51 @@ class PromoteTest(unittest.TestCase):
             with self.subTest(benchmark=bench):
                 self.assertNotIn("promote", definitions[bench])
 
-    def test_checked_in_references_promote_every_listed_benchmark(self):
+    def test_mi300x_reference_chart_defaults(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
         promoted = {b: d["promote"] for b, d in definitions.items() if "promote" in d}
-        self.assertEqual(promoted, PROMOTE)
+        self.assertEqual(promoted, {
+            **{b: p for b, p in PROMOTE.items() if b != "loop_wait_layout"},
+            "fp16_throughput": "threads_per_block",
+            "fp32_throughput": "threads_per_block",
+            "fp64_throughput": "threads_per_block",
+            "int32_throughput": "threads_per_block",
+            "memory_level_bandwidth": "workgroups",
+            "mfma_issue": "num_waves",
+            "wide_memory": "num_waves",
+            "shared_mem_bandwidth": "block_size",
+            "mixbench": "flops_per_byte",
+        })
         for bench, param in promoted.items():
             self.assertIn(param, definitions[bench]["params"])
             self.assertNotEqual(param, definitions[bench]["scaling_param"])
+        defaults = {b: d["divide_by_x"] for b, d in definitions.items() if "divide_by_x" in d}
+        self.assertEqual(defaults, {"sequential_memory_scan": True, "memory_bandwidth": True})
+
+    def test_mi300x_micro_overrides_do_not_change_other_reports(self):
+        rows = [
+            {**SERIES, "benchmark": "mfma_issue", "parameters": {"num_waves": 2}},
+            {**SERIES, "benchmark": "loop_wait_layout", "parameters": {"loop_head_offset": 4}},
+        ]
+        for device, kind in (("mi355x", "micro"), ("mi300x", "full"), ("mi300x", "library"), ("mi300x", "dsl")):
+            with self.subTest(device=device, kind=kind):
+                definitions = benchmark_definitions(dict(row, device=device, kind=kind) for row in rows)
+                self.assertNotIn("promote", definitions["mfma_issue"])
+                self.assertEqual(definitions["loop_wait_layout"]["promote"], "loop_head_offset")
 
 
 class DivideByXTest(unittest.TestCase):
-    def test_only_the_mi300x_scan_defaults_to_time_per_byte(self):
-        definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
-        defaults = {b: d["divide_by_x"] for b, d in definitions.items() if "divide_by_x" in d}
-        self.assertEqual(defaults, {"sequential_memory_scan": True})
-
-    def test_scan_requires_the_matching_device_axis_and_no_promotion(self):
-        name = "sequential_memory_scan"
-        scan = {**SERIES, "benchmark": name, "device": "mi300x", "axis": "array_bytes"}
-        self.assertIs(benchmark_definitions([scan])[name]["divide_by_x"], True)
-        for change in ({"device": "mi355x"}, {"axis": "size"}):
-            with self.subTest(change=change):
-                self.assertNotIn("divide_by_x", benchmark_definitions([{**scan, **change}])[name])
-        with patch.dict(PROMOTE, {name: "block_size"}):
-            definition = benchmark_definitions([scan])[name]
-            self.assertEqual(definition["promote"], "block_size")
-            self.assertNotIn("divide_by_x", definition)
+    def test_default_requires_the_matching_device_kind_axis_and_no_promotion(self):
+        for name, axis in (("sequential_memory_scan", "array_bytes"), ("memory_bandwidth", "buffer_size_mb")):
+            row = {**SERIES, "benchmark": name, "kind": "micro", "device": "mi300x", "axis": axis}
+            self.assertIs(benchmark_definitions([row])[name]["divide_by_x"], True)
+            for change in ({"device": "mi355x"}, {"kind": "full"}, {"axis": "size"}):
+                with self.subTest(benchmark=name, change=change):
+                    self.assertNotIn("divide_by_x", benchmark_definitions([{**row, **change}])[name])
+            with patch.dict(PROMOTE, {name: "block_size"}):
+                definition = benchmark_definitions([row])[name]
+                self.assertEqual(definition["promote"], "block_size")
+                self.assertNotIn("divide_by_x", definition)
 
 
 class ReferenceTest(unittest.TestCase):

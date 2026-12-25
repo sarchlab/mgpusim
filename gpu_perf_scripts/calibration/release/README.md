@@ -11,9 +11,10 @@ same logical run (tag or preview ID) in the mgpusim project. A lab worker
 uses the physical run key to load the right manifest and architecture.
 The historical schema name `mi300x` remains unchanged. No additional
 queue schema is needed. The report requires the device-aware writer from
-migrations 0007 and 0008. Before planning a run that includes the MI300X
-sequential scan, apply the calibration-report migrations through
-`20261225131000_divide_by_x.sql` so the writer accepts its display preference.
+migrations 0007 and 0008. Before planning an MI300X run with
+`sequential_memory_scan` or `memory_bandwidth`, apply the calibration-report
+migrations through `20261225131000_divide_by_x.sql` so the writer accepts
+the display preferences.
 
 ### Deployment and scheduling
 
@@ -1348,10 +1349,23 @@ it only when the parameter is one of its declared non-scaling parameters. The
 report fixes `promote` when a run is opened, so a run opened without it, or with
 a different one, cannot be reopened by this workflow.
 
-For MI300X releases and manual previews, `sequential_memory_scan` declares
-`divide_by_x: true` when its scaling parameter is `array_bytes`. This shows
-time per byte (ns/B) by default while retaining the original times in ns.
-Turn off **Y ÷ X** to see total time. A promoted axis takes precedence.
+For MI300X micro benchmarks, both releases and manual previews apply the
+overrides in `MI300X_MICRO_PROMOTE`. `loop_wait_layout` keeps its original
+`iterations` axis. The following benchmarks use a promoted axis by default.
+
+| Benchmarks | Promoted axis |
+| --- | --- |
+| `fp16_throughput`, `fp32_throughput`, `fp64_throughput`, `int32_throughput` | `threads_per_block` |
+| `memory_level_bandwidth` | `workgroups` |
+| `mfma_issue`, `wide_memory` | `num_waves` |
+| `shared_mem_bandwidth` | `block_size` |
+| `mixbench` | `flops_per_byte` |
+
+Two MI300X micro benchmarks declare `divide_by_x: true` on their original
+scaling axis. `sequential_memory_scan` shows ns/B with `array_bytes` and
+`memory_bandwidth` shows ns/MiB with `buffer_size_mb`. Turn off **Y ÷ X** to
+see total time. A promoted axis takes precedence. Neither display setting
+changes stored timings or error statistics.
 
 ## Tests
 

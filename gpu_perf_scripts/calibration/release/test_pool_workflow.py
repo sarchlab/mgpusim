@@ -47,6 +47,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(workflow.point_count(rows.values()), 455486)
         definitions = workflow.benchmark_definitions(rows.values())
         self.assertEqual(len(definitions), 44)
+        promoted = {b: d["promote"] for b, d in definitions.items() if "promote" in d}
+        self.assertEqual(promoted, {"code_fetch_latency": "loops"})
         for definition in definitions.values():
             self.assertEqual(set(definition["values"]), {"mi355x", "mgpusim"})
             self.assertNotIn("divide_by_x", definition)
