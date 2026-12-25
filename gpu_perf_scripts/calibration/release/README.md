@@ -211,7 +211,11 @@ restrict access to trusted nodes. Workers need a current SLAIM agent
 that sets `SLAIM_ARCH`. The task exits before downloading anything if
 this variable is missing or unsupported.
 
-For prebuilt delivery, install Go on the controller and point
+The prebuilt example below also works unchanged on x86_64 and mixed
+clusters. Supply both runtime archives even if only one architecture
+is currently online.
+
+For a Linux ARM64 cluster, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. This
 lets a newer dispatcher run an older release. It checks that the hardware
 references match in both trees. For MI300X it also compares the gfx942
