@@ -5,6 +5,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/dispatching"
 )
@@ -170,9 +171,7 @@ func (m *cpMiddleware) needsAcquire(req protocol.LaunchKernelReq) bool {
 	return d.HasExternalWrites()
 }
 
-func (m *cpMiddleware) processLaunchKernelReq(
-	req messaging.Msg,
-) bool {
+func (m *cpMiddleware) processLaunchKernelReq(req messaging.Msg) bool {
 	state := &m.comp.State
 	if state.CtrlSeq != ctrlSeqNone {
 		return false
@@ -194,8 +193,9 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	// previous kernels and copies may have made stale before the kernel
 	// starts (the acquire at kernel start). The request stays in the buffer
 	// while the kernel-start sequence runs; see ctrlMiddleware.go.
+	launch := req.Payload.(protocol.LaunchKernelReq)
 	if state.KernelStartReqID != req.ID {
-		needAcquire := m.needsAcquire(req.Payload.(protocol.LaunchKernelReq))
+		needAcquire := m.needsAcquire(launch)
 		state.WaitingForL2Acquire = needAcquire && m.ctrlMW().l2OpsStarted()
 		if state.WaitingForL2Acquire {
 			return false
@@ -203,10 +203,10 @@ func (m *cpMiddleware) processLaunchKernelReq(
 		state.AcquireRemoteWrites = needAcquire
 		state.KernelStartReqID = req.ID
 		state.RestartL1I = m.comp.Spec.RestartInstructionStream && state.KernelsDone > 0 &&
-			!req.Payload.(protocol.LaunchKernelReq).InternalCopy && !m.anyKernelInFlight()
+			!launch.InternalCopy && !m.anyKernelInFlight()
 		state.KernelStartCode = nil
 		if m.comp.Spec.InvalidateL2CodeOnKernelStart {
-			state.KernelStartCode = req.Payload.(protocol.LaunchKernelReq).CodeRanges
+			state.KernelStartCode = launch.CodeRanges
 		}
 		m.ctrlMW().startSeq(ctrlSeqKernelStart)
 
@@ -222,12 +222,12 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	if m.comp.Resources.Sampler != nil && !m.comp.Resources.Sampler.IfDisable() {
 		m.comp.Resources.Sampler.Reset()
 	}
-	m.scheduleLaunch(index)
-	state.LastDispatchWasCopy = req.Payload.(protocol.LaunchKernelReq).InternalCopy
+	m.scheduleLaunch(index, launch)
+	state.LastDispatchWasCopy = launch.InternalCopy
 	state.Admission = admissionState{}
 	d.StartDispatching(req)
 
-	if req.Payload.(protocol.LaunchKernelReq).Doorbell != 0 {
+	if launch.Doorbell != 0 {
 		return true
 	}
 
@@ -241,14 +241,18 @@ func (m *cpMiddleware) processLaunchKernelReq(
 	return true
 }
 
-// scheduleLaunch gives the dispatcher the idle exit of a kernel that arrived
-// at an idle device and, when the kernel-start sequence left the L1
-// instruction caches paused, schedules their restart.
-func (m *cpMiddleware) scheduleLaunch(index int) {
-	state := &m.comp.State
-	launchDelay := 0
-	if state.Admission.IdleArrival {
-		launchDelay = m.comp.Spec.IdleExitCycles
+// scheduleLaunch delays the first wave inside the measured interval, so
+// the dispatch floor and L1 instruction restart account for the same time.
+func (m *cpMiddleware) scheduleLaunch(index int, launch protocol.LaunchKernelReq) {
+	spec, state := &m.comp.Spec, &m.comp.State
+	launchDelay := state.Admission.IdleDelay
+	if spec.IdleAtDispatch && !launch.InternalCopy {
+		launchDelay = m.idleExitCycles(launch.InternalCopy)
+	}
+	if scope, ok := launch.Packet.AcquireFence(); ok && scope == kernels.FenceScopeSystem && !launch.InternalCopy {
+		launchDelay += spec.SystemFenceCycles
+	}
+	if launchDelay > 0 {
 		state.Dispatchers[index].LaunchDelay = launchDelay
 	}
 	if m.ctrlMW().holdsL1I() {

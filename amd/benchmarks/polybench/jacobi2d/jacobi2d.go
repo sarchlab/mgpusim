@@ -133,8 +133,8 @@ func (b *Benchmark) exec() {
 	stencil := KernelArgs{A: b.GA, B: b.GB, N: int32(n), Launch: launch}
 	copyBack := KernelArgs{A: b.GB, B: b.GA, N: int32(n), Launch: launch}
 	for t := 0; t < b.TSteps; t++ {
-		b.rt.EnqueueLaunchKernel(b.Queue, b.stencil, grid, group, &stencil)
-		b.rt.EnqueueLaunchKernel(b.Queue, b.copyBack, grid, group, &copyBack)
+		b.rt.EnqueueEventTimedKernel(b.Queue, b.stencil, grid, group, &stencil)
+		b.rt.EnqueueEventTimedKernel(b.Queue, b.copyBack, grid, group, &copyBack)
 	}
 }
 

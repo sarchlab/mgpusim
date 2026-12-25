@@ -53,6 +53,15 @@ func OrderedDispatchHeader(acquire, release FenceScope) uint16 {
 		uint16(release)<<aqlReleaseFenceShift
 }
 
+// AcquireFence reports the acquire scope of an explicitly encoded dispatch.
+// Legacy runtime dispatches leave the header zero.
+func (p HsaKernelDispatchPacket) AcquireFence() (FenceScope, bool) {
+	if p.Header&aqlPacketTypeMask != aqlKernelDispatchType {
+		return 0, false
+	}
+	return FenceScope((p.Header >> aqlAcquireFenceShift) & aqlFenceScopeMask), true
+}
+
 // ReleaseFence reports the release scope of an explicitly encoded dispatch.
 // Legacy runtime dispatches leave the header zero.
 func (p HsaKernelDispatchPacket) ReleaseFence() (FenceScope, bool) {

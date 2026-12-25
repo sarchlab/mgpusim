@@ -61,7 +61,11 @@ func (m *executionMW) Tick() bool {
 // Hold the credit through kernel completion, even after the CP has fetched
 // the packet, since a kernel may read the slot via its dispatch pointer.
 func (m *executionMW) blocked(q gpuruntime.CommandQueue) bool {
-	r := m.comp.Resources.Runtime
+	c := m.comp
+	r := c.Resources.Runtime
+	if m.waitingForEvent(q) {
+		return true
+	}
 	launches, uploads := 0, 0
 	for i := range m.comp.State.Executing {
 		e := &m.comp.State.Executing[i]
@@ -69,6 +73,9 @@ func (m *executionMW) blocked(q gpuruntime.CommandQueue) bool {
 			continue
 		}
 		switch {
+		case e.Command.EventSync && c.Spec.EventSyncDelay > 0:
+			// A stop-event wait holds even the next launch's private uploads.
+			return true
 		case e.Command.AQLIndex != 0:
 			launches++
 		case e.Command.Internal && !e.WaitsForMigration && !e.WaitsForFlush:
@@ -92,6 +99,28 @@ func (m *executionMW) blocked(q gpuruntime.CommandQueue) bool {
 		return r.NeedsFlush(r.QueueContext(q), cmd.Dst, uint64(cmd.ByteSize))
 	}
 	return cmd.AQLIndex == 0 || uploads != 0
+}
+
+// Ask for one wakeup only when work is pending. A final event with
+// nothing behind it does not keep the simulation running.
+func (m *executionMW) waitingForEvent(q gpuruntime.CommandQueue) bool {
+	c := m.comp
+	wait, ok := c.State.EventWaits[q]
+	if !ok {
+		return false
+	}
+	if c.CurrentTime() >= wait.Until {
+		delete(c.State.EventWaits, q)
+		return false
+	}
+	if !wait.Scheduled {
+		if _, pending := c.Resources.Runtime.PeekCommand(q); pending {
+			c.TickAt(wait.Until)
+			wait.Scheduled = true
+			c.State.EventWaits[q] = wait
+		}
+	}
+	return true
 }
 
 func (m *executionMW) markers(q gpuruntime.CommandQueue) {
@@ -262,6 +291,9 @@ func (m *executionMW) finish(i int) {
 	}
 	delete(c.State.CommandTasks, uint64(e.Command.ID))
 	c.Resources.Runtime.CompleteCommand(e.Queue, e.Command, c.CurrentTime())
+	if e.Command.EventSync && c.Spec.EventSyncDelay > 0 {
+		c.State.EventWaits[e.Queue] = eventWait{Until: c.CurrentTime() + c.Spec.EventSyncDelay}
+	}
 	c.State.Executing = append(c.State.Executing[:i], c.State.Executing[i+1:]...)
 	if !m.blocked(e.Queue) {
 		m.markers(e.Queue)

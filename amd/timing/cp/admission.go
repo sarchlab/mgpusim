@@ -11,7 +11,7 @@ import (
 // A launch stays at the head of the driver port or its AQL queue while
 // the Command Processor admits it: it empties the TLBs (Spec.FlushTLBsOnKernelStart),
 // translates the address of the kernel's code object (Spec.KernelObjectTLB),
-// and notes whether the request found it idle (Spec.IdleExitCycles). The
+// and, unless deferred, samples the idle state (Spec.IdleAtDispatch). The
 // kernel-start sequence and the dispatch follow (cpMiddleware).
 const (
 	admitNew = iota
@@ -29,13 +29,13 @@ const (
 )
 
 // admissionState is the admission in progress. ReqID is the launch request
-// and IdleArrival whether it arrived at an idle Command Processor. TLBStep
+// and IdleDelay its idle exit cost when sampled at admission. TLBStep
 // and TLBAcks follow the TLB flush, and TranslationID is the translation
 // request in flight.
 type admissionState struct {
 	ReqID         uint64 `json:"req_id"`
 	Phase         int    `json:"phase"`
-	IdleArrival   bool   `json:"idle_arrival"`
+	IdleDelay     int    `json:"idle_delay"`
 	TLBStep       int    `json:"tlb_step"`
 	TLBAcks       int    `json:"tlb_acks"`
 	TranslationID uint64 `json:"translation_id"`
@@ -56,8 +56,10 @@ func (m *cpMiddleware) admit(req messaging.Msg) (ready, progress bool) {
 	if a.ReqID != req.ID {
 		spec := &m.comp.Spec
 		*a = admissionState{ReqID: req.ID, Phase: admitNew}
-		a.IdleArrival = spec.IdleExitCycles > 0 && s.KernelsDone > 0 && !m.anyKernelInFlight() &&
-			m.comp.CurrentTime()-s.LastWavesDone >= timing.VTimeInPicoSec(spec.IdleHoldRatio)*s.LastKernelWaves
+		internalCopy := req.Payload.(protocol.LaunchKernelReq).InternalCopy
+		if !spec.IdleAtDispatch || internalCopy {
+			a.IdleDelay = m.idleExitCycles(internalCopy)
+		}
 	}
 
 	for {
@@ -80,6 +82,24 @@ func (m *cpMiddleware) admit(req messaging.Msg) (ready, progress bool) {
 
 		progress = true
 	}
+}
+
+// idleExitCycles tests for idle once, at the platform's sampling point.
+// Both a running kernel and the warm period after its waves suppress the
+// delay, even when an idle threshold has otherwise been reached.
+func (m *cpMiddleware) idleExitCycles(internalCopy bool) int {
+	spec, s := &m.comp.Spec, &m.comp.State
+	if spec.IdleExitCycles == 0 || s.KernelsDone == 0 || m.anyKernelInFlight() {
+		return 0
+	}
+	gap := m.comp.CurrentTime() - s.LastWavesDone
+	if gap < timing.VTimeInPicoSec(spec.IdleHoldRatio)*s.LastKernelWaves {
+		return 0
+	}
+	if !internalCopy && spec.LongIdleExitCycles > 0 && gap >= spec.LongIdleAfter {
+		return spec.LongIdleExitCycles
+	}
+	return spec.IdleExitCycles
 }
 
 // startTLBFlush begins the TLB flush of a kernel that follows another one, and

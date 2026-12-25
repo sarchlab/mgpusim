@@ -155,9 +155,9 @@ func (b *Benchmark) exec() {
 
 	for t := 0; t < b.TMax; t++ {
 		eyArgs.Fict = float32(t)
-		b.rt.EnqueueLaunchKernel(b.Queue, b.kernelEx, grid, group, &exArgs)
-		b.rt.EnqueueLaunchKernel(b.Queue, b.kernelEy, grid, group, &eyArgs)
-		b.rt.EnqueueLaunchKernel(b.Queue, b.kernelHz, grid, group, &hzArgs)
+		b.rt.EnqueueEventTimedKernel(b.Queue, b.kernelEx, grid, group, &exArgs)
+		b.rt.EnqueueEventTimedKernel(b.Queue, b.kernelEy, grid, group, &eyArgs)
+		b.rt.EnqueueEventTimedKernel(b.Queue, b.kernelHz, grid, group, &hzArgs)
 	}
 }
 
