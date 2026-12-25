@@ -20,10 +20,38 @@ EXPECTED = {
 }
 
 
+# The v1.4 collector skipped four scalar polling points at 8 and
+# nineteen MFMA points at 1024. The memory return plan is unchanged.
+V14_OMITTED = {
+    2300327, 2300328, 2300329, 2300420,
+    2300480, 2300481, 2300482, 2300483, 2300486, 2300488, 2300489, 2300490,
+    2300492, 2300493, 2300494, 2300495, 2300496, 2300498, 2300499, 2300500,
+    2300501, 2300502, 2300503,
+}
+
+
 class Diagnostics(unittest.TestCase):
     def test_default_pool_matches_native_manifest(self):
-        reference = workflow.pool_reference("mgpusim-mi300x-test")
+        native, series = self.pool_manifest(workflow.read_reference(workflow.reference_paths("v1.2")),
+                                            check_scaling=True)
+        for digest, count in ((probes.PLAN_SHA256, 527), (probes.RETURN_SHA256, 320)):
+            start = probes.FIRST_CASE[digest]
+            manifest = [native[i] for i in range(start, start + count)]
+            self.assertEqual(probes.check_plan(manifest), digest)
+            with self.assertRaises(ValueError):
+                probes.check_plan(manifest[:-1])
+        self.assertEqual(len(native), 527 + 320)
+
+        for case_id in V14_OMITTED:
+            del native[case_id]
+        current = workflow.pool_reference("mgpusim-mi300x-test")
+        actual, retained = self.pool_manifest(current)
+        self.assertEqual(actual, native)
+        self.assertEqual(retained, [[i for i in ids if i not in V14_OMITTED] for ids in series])
+
+    def pool_manifest(self, reference, *, check_scaling=False):
         selected = pool_plan.select(reference, None)
+        groups = []
         counts = Counter()
         existing_ids = set()
         for series in selected.values():
@@ -33,10 +61,12 @@ class Diagnostics(unittest.TestCase):
                 continue
             counts[name] += 1
             self.assertEqual((series["kind"], series["sample"]), ("micro", name))
-            scaling = EXPECTED[name][1]
-            if name == "memory_return_interference" and series["parameters"]["mode"] == "burst":
-                scaling = (0, 1, 2, 3, 4, 5, 6, 8, 12, 14)
-            self.assertEqual(tuple(c["x"] for c in series["cases"]), scaling)
+            groups.append([c["case"] for c in series["cases"]])
+            if check_scaling:
+                scaling = EXPECTED[name][1]
+                if name == "memory_return_interference" and series["parameters"]["mode"] == "burst":
+                    scaling = (0, 1, 2, 3, 4, 5, 6, 8, 12, 14)
+                self.assertEqual(tuple(c["x"] for c in series["cases"]), scaling)
         self.assertEqual(counts, {name: spec[0] for name, spec in EXPECTED.items()})
 
         # Invert the actual scheduler tasks into the collector's keyed manifest.
@@ -59,13 +89,7 @@ class Diagnostics(unittest.TestCase):
             plan[case["case"]] = dict(benchmark=name, axis=series["axis"], params=params,
                                       args=case["args"], kernel=kernel, grid_x=gx, group_x=bx)
 
-        for digest, count in ((probes.PLAN_SHA256, 527), (probes.RETURN_SHA256, 320)):
-            start = probes.FIRST_CASE[digest]
-            manifest = [plan.pop(i) for i in range(start, start + count)]
-            self.assertEqual(probes.check_plan(manifest), digest)
-            with self.assertRaises(ValueError):
-                probes.check_plan(manifest[:-1])
-        self.assertFalse(plan)
+        return plan, groups
 
     def test_measured_code_objects(self):
         for path, digest in ((probes.REFERENCE, probes.PLAN_SHA256),

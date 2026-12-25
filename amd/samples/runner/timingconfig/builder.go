@@ -40,8 +40,6 @@ type Builder struct {
 	monitor    *monitoring2.Monitor
 
 	numGPUs                int
-	numCUPerSA             int
-	numSAPerGPU            int
 	cpuMemSize             uint64
 	gpuMemSize             uint64
 	log2PageSize           uint64
@@ -71,8 +69,6 @@ func MakeBuilder() Builder {
 	return Builder{
 		aqlSlots: 64, aqlPrefetch: 4,
 		numGPUs:                1,
-		numCUPerSA:             4,
-		numSAPerGPU:            16,
 		cpuMemSize:             4 * mem.GB,
 		gpuMemSize:             4 * mem.GB,
 		log2PageSize:           12,
@@ -231,9 +227,10 @@ func (b Builder) Build() *gpuruntime.Runtime {
 		spec.GPUs = append(spec.GPUs, gpu.CommandProcessorPort.AsRemote())
 		spec.MigrationAgents = append(spec.MigrationAgents,
 			gpu.PageMigrationPort.AsRemote())
+		// Count the dispatch destinations. An array can have inactive CUs.
 		runtimeSpec.Devices = append(
 			runtimeSpec.Devices,
-			gpuruntime.DeviceProperties{CUCount: b.numCUPerSA * b.numSAPerGPU, DRAMSize: b.gpuMemSize},
+			gpuruntime.DeviceProperties{CUCount: len(gpu.CommandProcessor.Spec.CUs), DRAMSize: b.gpuMemSize},
 		)
 	}
 	runtime := gpuruntime.NewRuntime(b.simulation, "Runtime", runtimeSpec, pageTable, b.globalStorage)
@@ -295,8 +292,6 @@ func (b *Builder) cpuGPUMemSizeMustEqual() {
 func (b *Builder) adjustConfigForGPUType() {
 	if newGPU := b.cdnaFactory(); newGPU != nil {
 		device := newGPU().Device()
-		b.numCUPerSA = device.NumCUPerShaderArray
-		b.numSAPerGPU = device.NumShaderArray
 		b.log2PageSize = device.Log2PageSize
 		b.gpuMemSize = device.DRAMSize
 		if b.mi300xMemoryBytes != 0 {
@@ -320,8 +315,6 @@ func (b *Builder) adjustConfigForWaferScale(tile waferscale.Tile) {
 	b.waferMesh.MustBeValid()
 	// The wafer has a fixed number of tiles, whatever GPUs a run uses.
 	b.numGPUs = b.waferMesh.NumTiles()
-	b.numCUPerSA = tile.NumCUPerShaderArray
-	b.numSAPerGPU = tile.NumShaderArray
 	b.gpuMemSize = tile.DRAMSize
 	b.switchLatency = waferscale.SwitchLatency
 	// The default IOMMU pool cannot map the memory of all the tiles. Keep

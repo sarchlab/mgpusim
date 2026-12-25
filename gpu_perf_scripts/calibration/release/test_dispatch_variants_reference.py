@@ -41,6 +41,7 @@ class DispatchVariantsTest(unittest.TestCase):
     def test_default_mi300x_pool_and_report(self):
         ref = workflow.pool_reference("mgpusim-mi300x-test")
         selected = pool_plan.select(ref, "dispatch_variants")
+        self.assertEqual(list(selected), list(range(10299, 10306)))
         existing = {c["case"] for i, s in enumerate(ref["series"]) if i not in selected for c in s["cases"]}
         tasks = list(pool_plan.tasks(selected))
         self.assertEqual((len(selected), len(tasks), workflow.point_count(selected.values())), (7, 28, 30583))
@@ -70,7 +71,8 @@ class DispatchVariantsTest(unittest.TestCase):
             self.assertEqual([p["values"]["mgpusim"] for p in points], list(range(1, count + 1)))
         self.assertEqual(planned, {2_500_000 + c["case"]: (c["parameters"]["variant"], c["x"])
                                    for c in capture.plan()})
-        self.assertNotIn(capture.REFERENCE, workflow.reference_paths("v1.2-original"))
+        for version in ("v1.2", "v1.2-original"):
+            self.assertNotIn(capture.REFERENCE, workflow.reference_paths(version))
         mi355x = workflow.pool_reference("mgpusim-mi355x-test")
         self.assertNotIn("dispatch_variants", {s["benchmark"] for s in mi355x["series"]})
 

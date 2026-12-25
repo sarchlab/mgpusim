@@ -12,8 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from build_tier5_reference import FIRST_CASE, MANIFEST, build_series, configurations
-from prepare_tier5 import prepare
-from workflow import BUDGET_SECONDS, REFERENCES, case_points, plan, read_reference, series_ids
+from prepare_tier5 import prepare, same_replay
+from workflow import BUDGET_SECONDS, REFERENCES, case_points, plan, read_reference, reference_paths, series_ids
 
 REVISION = "f" * 40
 ARCHIVE = "a" * 64
@@ -46,9 +46,18 @@ def fixture(folder, cases):
 
 
 class InferenceReferenceTest(unittest.TestCase):
+    def test_v12_measurements(self):
+        rows = read_reference([Path(__file__).with_name("mi300x-tier5.json.gz")])["series"]
+        counts, totals = Counter(), Counter()
+        for row in rows:
+            for case in row["cases"]:
+                counts[case["x"]] += len(case["launches"])
+                totals[case["x"]] += sum(launch[-1] for launch in case["launches"])
+        self.assertEqual({m: (counts[m], totals[m]) for m in counts}, MEASURED)
+
     def test_default_release_covers_every_case_once(self):
         source = Path(__file__).with_name("mi300x-tier5.json.gz")
-        self.assertIn(source, REFERENCES)
+        self.assertIn(source, reference_paths("v1.2"))
         with gzip.open(source) as f:
             baseline = json.load(f)
         self.assertEqual(baseline["weights_revision"], WEIGHTS_REVISION)
@@ -73,7 +82,7 @@ class InferenceReferenceTest(unittest.TestCase):
         for job in jobs:
             i, = series_ids(job["series"])
             row = reference["series"][i]
-            self.assertIn(row, baseline["series"])
+            self.assertTrue(any(same_replay(row, pinned) for pinned in baseline["series"]))
             self.assertTrue(row["dedicated_job"])
             self.assertEqual(row["kind"], "full")
             self.assertEqual(start.call_args.args[2][job["sample"]]["scaling_param"], "model_size")
@@ -85,7 +94,11 @@ class InferenceReferenceTest(unittest.TestCase):
                 totals[case["x"]] += sum(launch[-1] for launch in case["launches"])
                 revisions[case["plan_revision"]] += 1
         self.assertCountEqual(selected, range(264))
-        self.assertEqual({m: (counts[m], totals[m]) for m in counts}, MEASURED)
+        self.assertEqual({m: (counts[m], totals[m]) for m in counts}, {
+            260000: (19044, 121740100), 15000000: (16016, 132351753),
+            42000000: (30948, 482691167), 110000000: (45748, 1046529929),
+            135000000: (143792, 2338432738), 360000000: (153264, 3940990068),
+        })
         self.assertEqual(revisions, {INITIAL_REVISION: 5, WEIGHTS_REVISION: 108, LT_REVISION: 151})
 
     def check_measurement(self, spec, job, row, case):
@@ -187,12 +200,23 @@ class InferenceReferenceTest(unittest.TestCase):
                 build_series(configurations(), [first, second], folder)
 
     def test_prepare_one_series(self):
-        series = dict(cases=[dict(case=FIRST_CASE + i) for i in (0, 36, 72, 120)])
+        launch = ["kernel", 128, 1, 1, 64, 1, 1, 100]
+        cases = [dict(case=FIRST_CASE + i, args=[str(i)], launches=[launch], clock_warmup="vector_add")
+                 for i in (0, 36, 72, 120)]
+        series = dict(cases=cases)
         data = dict(weights_revision=REVISION, archive_sha256=ARCHIVE, series=[series])
         with tempfile.TemporaryDirectory() as tmp, patch("prepare_tier5.extract") as download:
             folder = Path(tmp)
             download.return_value = folder / "gfx942"
-            prepare(series, data, folder, folder/"env", folder/"outputs")
+            for changed in (list(reversed(cases)), cases[:-1],
+                            [dict(cases[0], args=["other"]), *cases[1:]],
+                            [dict(cases[0], launches=[["other", *launch[1:]]]), *cases[1:]]):
+                with self.assertRaises(ValueError):
+                    prepare(dict(cases=changed), data, folder, folder/"env", folder/"outputs")
+            download.assert_not_called()
+            measured = [dict(case=c["case"], args=c["args"], launches=[[*launch[:-1], 120]],
+                             vector_add_warmup=False) for c in cases]
+            prepare(dict(cases=measured), data, folder, folder/"env", folder/"outputs")
             self.assertEqual((folder/"env").read_text(), f"TIER5_BUNDLE={folder}/gfx942\n")
             self.assertEqual((folder/"outputs").read_text(), f"revision={REVISION}\nids=0 36 72 120\n")
             self.assertTrue(download.call_args.args[1].endswith("/tier5-kernels-v2"))

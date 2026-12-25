@@ -1,4 +1,4 @@
-"""The L2 probe's hardware reference, embedded kernel and default release plan agree."""
+"""The L2 probe's hardware reference, embedded kernel and v1.2 release plan agree."""
 
 import gzip
 import json
@@ -8,7 +8,7 @@ import unittest
 from build_l2_index_probe_reference import (
     REFERENCE, ROOT, SAMPLE, build_reference, build_series, configurations, expected,
 )
-from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
+from workflow import matrix_batches, matrix_jobs, read_reference, reference_paths
 
 
 class ProbeTests(unittest.TestCase):
@@ -30,9 +30,9 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(invalid), self.assertRaisesRegex(ValueError, problem):
                 build_series([dict(row, **invalid)])
 
-    def test_default_plan(self):
+    def test_v12_plan(self):
         self.assertTrue((ROOT.parents[2] / "amd/samples" / SAMPLE / "main.go").is_file())
-        reference = read_reference(REFERENCES)
+        reference = read_reference(reference_paths("v1.2"))
         seen = []
         for batch in matrix_batches(matrix_jobs(reference, None)):
             for job in batch["jobs"]:

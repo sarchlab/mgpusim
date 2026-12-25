@@ -47,18 +47,17 @@ respectively. A flat stride of two would predict 0, 16 and 0.
 The MI300X preset lists CU counts in **issue order**. Its mapping onto
 the existing local CU numbers is as follows.
 
-| Observed SE | Active CUs | Local CU indices |
-| --- | ---: | --- |
-| 0 | 9 | 0–8 |
-| 1 | 10 | 9–18 |
-| 3 | 9 | 19–27 |
-| 2 | 10 | 28–37 |
+| Observed SE | Active CUs | Local CU indices | Shader arrays within XCD |
+| --- | ---: | --- | --- |
+| 0 | 9 | 0–8 | 0–4 |
+| 1 | 10 | 9–18 | 5–9 |
+| 3 | 9 | 19–27 | 10–14 |
+| 2 | 10 | 28–37 | 15–19 |
 
 The probe starts at different positions. The model starts each queue
 slot at SE 0 and CU 0 in each SE and keeps both cursors across launches.
-It retains the logical XCD numbering and existing cache pairs. The table
-defines a logical mapping only. The probe does not establish physical
-cache sharing or how concurrent queues interact.
+It retains the logical XCD numbering. The probe establishes the issue
+order for a single stream. Concurrent queues may interact differently.
 
 Each grid starts a fresh sweep of the local CUs. For a larger grid the
 sweep repeats once all 38 CUs have been used. Within an SE, search from
@@ -68,9 +67,33 @@ If all are blocked, retry the same group without advancing either cursor.
 Checkpoints preserve both cursors and the current sweep. Multiple sweeps
 and contention are modeling assumptions beyond the measured grids.
 
-MI355X and MI300X with a custom shader-array geometry retain the flat
-cursor. Configured launch latency and issue rates stay the same. Different
-CU reuse can change cache hits and simulated kernel times.
+### Instruction and scalar cache sharing
+
+The Linux KFD topology on the measured MI300X gives a second observation,
+independent of dispatch order. Under
+`/sys/class/kfd/kfd/topology/nodes/<node>/caches/*/properties`, group the
+level-1 entries by size and compare `processor_id_low` and `sibling_map`.
+The 64 KiB instruction and 16 KiB scalar caches have the same 160 groups.
+For each cache type, 144 groups have two active CUs and 16 have one.
+There are 304 private 32 KiB vector caches.
+
+The model uses one shader array per group. Pair adjacent CUs starting at
+CU 0 **within each SE**. In the table above, local CU 8 has an array of
+its own and CUs 9 and 10 share the next array. The same split occurs
+after CU 27. Thus each XCD has 20 arrays and 38 active CUs. The logical
+CU order seen by the scheduler stays the same. Array and CU component
+names change, so use the matching model version to interpret traces.
+
+The model also groups the instruction and scalar translation paths, scalar
+reorder buffer and vector store link by shader array. These are modeling
+assumptions. KFD reports cache siblings and does not establish those other
+sharing boundaries, cache hit rates or launch latency.
+
+MI355X and custom geometries use uniform arrays. Explicitly selecting
+19 two-CU arrays per XCD on MI300X preserves the previous flat cache
+pairing and the same SE rotation. Other custom widths or CU counts use
+the flat cursor. Launch latency and issue rates stay the same. Different
+cache reuse can change simulated kernel times.
 
 ## Dispatch queues
 

@@ -34,9 +34,9 @@ class CUReferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build(self.plan, self.rows, "abc")
 
-    def test_default_release_plan_covers_every_native_case(self):
+    def test_v12_release_plan_covers_every_native_case(self):
         import workflow
-        ref = workflow.read_reference(workflow.REFERENCES)
+        ref = workflow.read_reference(workflow.reference_paths("v1.2"))
         for name, expected in {"cu_loop": (33, 132), "cu_grid": (3, 30), "cu_vmem": (192, 768)}.items():
             jobs = workflow.matrix_jobs(ref, name)
             ids = [int(i) for job in jobs for i in job["series"].split()]

@@ -45,7 +45,7 @@ def options(*extra):
 
 
 def machine(**changes):
-    return dict({"status": "ready", "os": "linux", "draining": False, "labels": ["mgpusim"],
+    return dict({"status": "ready", "os": "linux", "arch": "arm64", "draining": False, "labels": ["mgpusim"],
                  "capacity": {"cores": 8, "memoryMb": 16384}, "freeDiskMb": 10000,
                  "usedCores": 2, "scheduledMemoryMb": 4096}, **changes)
 
@@ -55,10 +55,12 @@ class ProtocolTest(unittest.TestCase):
         args = options("--queue-depth", "2", "--sample-memory", "big=20000")
         samples = {"big", "small"}
         for unavailable in [[], [machine(status="error")], [machine(draining=True)],
-                            [machine(labels=[])], [machine(freeDiskMb=10)]]:
+                            [machine(arch="unknown")], [machine(os="macos")], [machine(freeDiskMb=10)]]:
             self.assertEqual(feeder.free_slots(unavailable, args, samples), (0, samples))
         self.assertEqual(feeder.free_slots([machine()], args, samples), (3, {"big"}))
         self.assertEqual(feeder.free_slots([machine(usedCores=8)], args, samples), (0, {"big"}))
+        args.label = "mgpusim"
+        self.assertEqual(feeder.free_slots([machine(labels=[])], args, samples), (0, samples))
 
     def test_production_poll_interval(self):
         args = options("--poll-seconds", "5", "--slaim-url", "https://head.test")
@@ -99,6 +101,7 @@ test "$6" = -H && test "$7" = @- || exit 1
 read -r header
 test "$header" = "Authorization: Bearer job-only"
 test "$9" = MGPUSim-Calibration/5.8.0
+echo "${12##*/}" >> "$HOME/fetched"
 cp "$HOME/${12##*/}" "${11}"
 """)
             sample = """#!/usr/bin/env python3
@@ -120,7 +123,8 @@ chmod +x "$3"
             for name in ("go", "curl"):
                 (home/name).chmod(0o700)
             env = dict(spec["env"], HOME=tmp, PATH=f"{tmp}:{Path(sys.executable).parent}:{os.environ['PATH']}",
-                       SLAIM_JOB_TOKEN="job-only", SLAIM_JOB_ID="1", SLAIM_URL="https://head.test")
+                       SLAIM_JOB_TOKEN="job-only", SLAIM_JOB_ID="1", SLAIM_URL="https://head.test",
+                       SLAIM_ARCH="arm64")
             subprocess.run(["sh", "-c", spec["command"]], env=env, cwd=taskdir, check=True)
             self.assertEqual([p.name for p in taskdir.iterdir()], ["result.json"])
             data = json.loads((taskdir/"result.json").read_text())
@@ -130,36 +134,83 @@ chmod +x "$3"
 
             # Same shell in prebuilt mode. Mock the Linux interpreter and
             # executable, but exercise real cache, extraction and reuse.
-            runtime = home/"runtime.tar"
             (home/"python/bin").mkdir(parents=True)
             shim = home/"python/bin/python3"
-            shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-            shim.chmod(0o700)
-            with tarfile.open(home/"python.tar.gz", "w:gz") as file:
-                file.add(home/"python", "python")
-            with tarfile.open(runtime, "w") as file:
-                file.add(home/"python.tar.gz", "python.tar.gz")
-            binary = home/"instruction_cost.gz"
-            binary.write_bytes(gzip.compress(sample.encode()))
             (home/"go").write_text("#!/bin/sh\nexit 22\n")
-            args.prebuilt_runtime = runtime
-            digests = dict(SOURCE_SHA=digest, TOOL_SHA=hashlib.sha256(runtime.read_bytes()).hexdigest(),
-                           BIN_SHA=hashlib.sha256(binary.read_bytes()).hexdigest())
+            args.prebuilt_runtime = []
+            digests = dict(SOURCE_SHA=digest)
+            for arch in ("arm64", "x86_64"):
+                runtime = home/f"runtime-{arch}.tar"
+                args.prebuilt_runtime.append(runtime)
+                shim.write_text(f'#!/bin/sh\nset -e\ntest "$SLAIM_ARCH" = {arch}\nexec "{sys.executable}" "$@"\n')
+                shim.chmod(0o700)
+                with tarfile.open(home/"python.tar.gz", "w:gz") as file:
+                    file.add(home/"python", "python")
+                with tarfile.open(runtime, "w") as file:
+                    file.add(home/"python.tar.gz", "python.tar.gz")
+                binary = home/f"instruction_cost-{arch}.gz"
+                binary.write_bytes(gzip.compress((sample + f"assert os.environ['SLAIM_ARCH'] == '{arch}'\n").encode()))
+                digests[f"TOOL_SHA_{arch.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+                digests[f"BIN_SHA_{arch.upper()}"] = hashlib.sha256(binary.read_bytes()).hexdigest()
             tasks = [task, task._replace(series=1, token=uuid.uuid4())]
             spec = slaim_batch.task_spec(args, digests, [dict(example(), device="mi355x")]*2, tasks)
-            prebuilt = home/"prebuilt"
-            prebuilt.mkdir()
-            subprocess.run(["sh", "-c", spec["command"]], env=dict(env, **spec["env"]), cwd=prebuilt, check=True)
-            data = json.loads((prebuilt/"result.json").read_bytes())
-            self.assertEqual(len(data["rows"]), 2)
-            self.assertEqual([feeder.unpack(row, args.run_key, t)[1] for row, t in zip(data["rows"], tasks)],
-                             ["complete", "complete"])
+            fetched = home/"fetched"
 
-    def test_capacity_and_job_spec_for_prebuilt(self):
-        args = options("--architecture", "arm64", "--label", "")
+            def execute(arch, **changes):
+                fetched.write_text("")
+                node = dict(env, **spec["env"])
+                node.update(changes)
+                if arch is None:
+                    node.pop("SLAIM_ARCH")
+                else:
+                    node["SLAIM_ARCH"] = arch
+                with tempfile.TemporaryDirectory(dir=home) as directory:
+                    subprocess.run(["sh", "-c", spec["command"]], env=node, cwd=directory,
+                                   stderr=subprocess.PIPE, check=True)
+                    data = json.loads((Path(directory)/"result.json").read_bytes())
+                    self.assertEqual(len(data["rows"]), 2)
+                    self.assertEqual([feeder.unpack(row, args.run_key, t)[1] for row, t in zip(data["rows"], tasks)],
+                                     ["complete", "complete"])
+                return fetched.read_text().splitlines()
+
+            for arch in (None, "amd64", "riscv64"):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    execute(arch)
+                self.assertEqual(fetched.read_text(), "")
+            for arch in ("arm64", "x86_64"):
+                self.assertEqual(execute(arch), [f"runtime-{arch}.tar", f"instruction_cost-{arch}.gz"])
+                self.assertEqual(execute(arch), [])
+            cache = home/".cache/mgpusim-slaim"
+            (cache/digests["BIN_SHA_X86_64"]).write_bytes(b"corrupt")
+            self.assertEqual(execute("x86_64"), ["instruction_cost-x86_64.gz"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                execute("x86_64", BIN_SHA_X86_64="")
+            self.assertEqual(fetched.read_text(), "")
+            with self.assertRaises(subprocess.CalledProcessError):
+                execute("arm64", TOOL_SHA_ARM64="0"*64)
+            self.assertFalse((cache/("0"*64)).exists())
+
+    def test_reject_single_architecture_before_job_creation(self):
+        with patch("sys.stderr", io.StringIO()):
+            for flags in [("--architecture", "arm64"), ("--architecture", "x86_64"),
+                          ("--prebuilt-runtime", "arm.tar")]:
+                with self.assertRaises(SystemExit):
+                    options(*flags)
+        with tempfile.TemporaryDirectory() as tmp:
+            arm, x86 = Path(tmp)/"arm.tar", Path(tmp)/"x86.tar"
+            arm.write_bytes(b"arm")
+            args = options("--prebuilt-runtime", str(arm), str(x86))
+            with self.assertRaisesRegex(ValueError, "Missing or empty"):
+                slaim_artifacts.runtimes(args)
+            x86.write_bytes(arm.read_bytes())
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                slaim_artifacts.runtimes(args)
+
+    def test_capacity_and_job_spec(self):
+        args = options()
         ready = machine(arch="arm64", labels=[])
-        other = machine(arch="x86_64")
-        self.assertEqual(feeder.free_slots([ready, other], args, {"small"}), (3, set()))
+        other = machine(arch="x86_64", labels=[])
+        self.assertEqual(feeder.free_slots([ready, other], args, {"small"}), (6, set()))
         with patch.dict(os.environ, SLAIM_TOKEN="personal"), patch("slaim_artifacts.source", return_value=b"src"):
             api = slaim_api.Client("https://head.test")
             for priority in (0, 5):
@@ -167,12 +218,94 @@ chmod +x "$3"
                 with patch.object(api, "request", return_value={"id": 1}) as request:
                     api.start("run", "sha", args)
                 spec = request.call_args_list[0].args[1]
-                self.assertEqual(spec["constraints"], dict(os="linux", arch="arm64", labels=[]))
+                self.assertEqual(spec["constraints"], dict(os="linux"))
                 self.assertEqual(spec.get("priority"), priority or None)
                 self.assertNotIn("personal", str(request.call_args_list))
+            args.label = "trusted"
+            with patch.object(api, "request", return_value={"id": 2}) as request:
+                api.start("run", "sha", args)
+            self.assertEqual(request.call_args_list[0].args[1]["constraints"], dict(os="linux", labels=["trusted"]))
+
+    def test_mixed_prebuilt_replays_the_same_pair_after_lost_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SLAIM_TOKEN="personal"):
+            arm, x86 = Path(tmp)/"arm.tar", Path(tmp)/"x86.tar"
+            arm.write_bytes(b"arm-runtime")
+            x86.write_bytes(b"x86-runtime")
+            args = options("--prebuilt-runtime", str(arm), str(x86), "--state-dir", tmp)
+            api = slaim_api.Client("https://head.test")
+            dispatcher = feeder.Dispatcher(args, api, [example()])
+            dispatcher.revision = "sha"
+            with patch("slaim_artifacts.source", return_value=b"src"), \
+                    patch.object(api, "request", return_value={"id": 1}) as request:
+                dispatcher.path, dispatcher.digest = api.start(args.run_key, "sha", args)
+            self.assertEqual(request.call_args_list[0].args[1]["constraints"], {"os": "linux"})
+            self.assertEqual([call.args for call in request.call_args_list[1:]], [
+                ("jobs/1/inputs/source.tar.gz", b"src"),
+                ("jobs/1/inputs/runtime-arm64.tar", arm.read_bytes()),
+                ("jobs/1/inputs/runtime-x86_64.tar", x86.read_bytes()),
+                ("jobs/1/start", {}),
+            ])
+            dispatcher.pending = [[pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)] for _ in range(2)]
+            dispatcher.save()
+
+            def compile_sample(cmd, env, **kwargs):
+                self.assertNotIn("SLAIM_TOKEN", env)
+                self.assertEqual(env["GOOS"], "linux")
+                cmd[cmd.index("-o")+1].write_bytes(env["GOARCH"].encode())
+
+            with patch("subprocess.check_output", side_effect=["sha", b""]*2), \
+                    patch("subprocess.run", side_effect=compile_sample), \
+                    patch.object(api, "request", side_effect=[{}, {}, URLError("lost")]) as request, \
+                    self.assertRaises(URLError):
+                dispatcher.submit()
+            first, second, post = [call.args for call in request.call_args_list]
+            for (path, payload), arch, goarch, runtime in ((first, "arm64", b"arm64", arm),
+                                                          (second, "x86_64", b"amd64", x86)):
+                self.assertEqual(path, f"jobs/1/inputs/instruction_cost-{arch}.gz")
+                self.assertEqual(gzip.decompress(payload), goarch)
+                for spec in post[1]["tasks"]:
+                    self.assertEqual(spec["env"][f"TOOL_SHA_{arch.upper()}"],
+                                     hashlib.sha256(runtime.read_bytes()).hexdigest())
+                    self.assertEqual(spec["env"][f"BIN_SHA_{arch.upper()}"], hashlib.sha256(payload).hexdigest())
+            self.assertNotIn("personal", str(post))
+            resumed = feeder.Dispatcher(args, api, [example()])
+            resumed.revision = "sha"
+            with patch.object(api, "request", side_effect=[{"name": args.run_key},
+                                                          {"batch": {"firstIndex": 0, "count": 2}}]) as request:
+                resumed.restore()
+                resumed.submit()
+            self.assertEqual(request.call_args_list[-1].args, post)
+            self.assertEqual(resumed.active, dict(enumerate(dispatcher.pending)))
+
+            with patch.object(args, "prebuilt_runtime", None), self.assertRaisesRegex(ValueError, "delivery mode"):
+                resumed.restore()
+            with patch.object(args, "label", "new"), self.assertRaisesRegex(ValueError, "worker label"):
+                resumed.restore()
+            arm.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "runtime archives"):
+                resumed.restore()
+            arm.write_bytes(b"arm-runtime")
+            data = json.loads(resumed.journal.read_text())
+            del data["binaries"]["instruction_cost"]["BIN_SHA_ARM64"]
+            resumed.journal.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "executable digests"):
+                resumed.restore()
+
+    def test_refuse_legacy_source_journal_without_touching_job_or_leases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = options("--state-dir", tmp)
+            api = FakeAPI(args.run_key)
+            dispatcher = feeder.Dispatcher(args, api, [example()])
+            legacy = json.dumps(dict(path="jobs/1", url=api.base, digest={"SOURCE_SHA": "old"},
+                                     binaries={}, pending=[], skips=[], active={}))
+            dispatcher.journal.write_text(legacy)
+            with patch.object(api, "request") as request, self.assertRaisesRegex(ValueError, "original dispatcher"):
+                dispatcher.run("sha")
+            request.assert_not_called()
+            self.assertEqual(dispatcher.journal.read_text(), legacy)
 
     def test_prebuilt_archive_includes_fixture_catalogs_without_reference_data(self):
-        args = options("--prebuilt-runtime", "runtime.tar", "--architecture", "arm64")
+        args = options("--prebuilt-runtime", "arm.tar", "x86.tar")
         data = slaim_artifacts.source("HEAD", args)
         root = slaim_artifacts.ROOT
         scripts = "gpu_perf_scripts/calibration/release/"
@@ -193,10 +326,10 @@ chmod +x "$3"
 
     def test_different_release_requires_identical_inputs(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output", return_value=b""):
-            args = options("--architecture", "arm64", "--simulation-root", tmp)
+            args = options("--simulation-root", tmp)
             with self.assertRaisesRegex(ValueError, "prebuilt"):
                 slaim_artifacts.checkout(args)
-            args.prebuilt_runtime = Path(tmp) / "runtime.tar"
+            args.prebuilt_runtime = [Path(tmp)/"arm.tar", Path(tmp)/"x86.tar"]
             ref = slaim_artifacts.workflow.REFERENCES[0]
             changed = Path(tmp)/ref.relative_to(slaim_artifacts.ROOT)
             changed.parent.mkdir(parents=True)
@@ -206,7 +339,8 @@ chmod +x "$3"
             changed.unlink()
             for item in slaim_artifacts.workflow.REFERENCES:
                 (Path(tmp)/item.relative_to(slaim_artifacts.ROOT)).symlink_to(item)
-            for item in ("gpu_perf_scripts/calibration/release/prepare_gfx942.py",
+            for item in ("gpu_perf_scripts/calibration/release/mi300x-tier5.json.gz",
+                         "gpu_perf_scripts/calibration/release/prepare_gfx942.py",
                          "amd/benchmarks/hipblaslt/extract.py",
                          "amd/benchmarks/hipblaslt/solutions.json.gz"):
                 dest = Path(tmp)/item
@@ -378,7 +512,7 @@ class FakeAPI:
         self.job = {}
 
     def start(self, *args):
-        return "jobs/1", {"SOURCE_SHA": "digest"}
+        return "jobs/1", {"SOURCE_SHA": hashlib.sha256(b"src").hexdigest()}
 
     def request(self, path, data=None, *, retry=True):
         if path == "agent/status":
@@ -542,7 +676,7 @@ class DispatcherTest(unittest.TestCase):
         self.d.cleanup()
 
     def test_failed_build_releases_leases_without_spending_attempts(self):
-        self.args.prebuilt_runtime = Path("runtime.tar")
+        self.args.prebuilt_runtime = [Path("arm.tar"), Path("x86.tar")]
         with patch("slaim_artifacts.build", side_effect=OSError("disk full")), self.assertRaises(OSError):
             self.d.run("sha")
         self.assertEqual(self.api.end, "jobs/1/cancel")
