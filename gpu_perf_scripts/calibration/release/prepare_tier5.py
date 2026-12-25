@@ -12,9 +12,26 @@ from prepare_gfx942 import RELEASES, extract
 from workflow import REFERENCES, read_reference, series_ids
 
 
+def replay_case(case):
+    # Recollection changes the warmer and the duration of each dispatch.
+    # Keep the full plan, ordered launch geometry and expected-output digest.
+    replay = case.copy()
+    replay.pop("clock_warmup", None)
+    replay.pop("vector_add_warmup", None)
+    replay["launches"] = [launch[:-1] for launch in case["launches"]]
+    return replay
+
+
+def same_replay(series, pinned):
+    if dict(series, cases=None) != dict(pinned, cases=None):
+        return False
+    return ([replay_case(case) for case in series["cases"]]
+            == [replay_case(case) for case in pinned["cases"]])
+
+
 def prepare(series, baseline, folder, env, output):
     ids = [case["case"] - FIRST_CASE for case in series["cases"]]
-    if series not in baseline["series"] or not ids or min(ids) < 0:
+    if not ids or min(ids) < 0 or not any(same_replay(series, row) for row in baseline["series"]):
         raise ValueError("Expected one measured inference series")
     fetch(ids, baseline, folder, env, output)
 

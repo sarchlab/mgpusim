@@ -13,12 +13,12 @@ from build_instruction_pointer_chase_reference import (
     PASSES,
     TARGET_BLOCKS,
 )
-from workflow import REFERENCES, matrix_jobs, read_reference
+from workflow import matrix_jobs, read_reference, reference_paths
 
 
 class InstructionPointerChaseTest(unittest.TestCase):
-    def test_default_release_jobs_cover_each_measured_case(self):
-        reference = read_reference(REFERENCES)
+    def test_v12_release_jobs_cover_each_measured_case(self):
+        reference = read_reference(reference_paths("v1.2"))
         series_ids = {
             int(series_id)
             for job in matrix_jobs(reference, None)
@@ -49,7 +49,7 @@ class InstructionPointerChaseTest(unittest.TestCase):
         self.assertCountEqual(found, list(product(ORDERS, PASSES, TARGET_BLOCKS)))
 
     def test_checked_in_object_matches_the_measurement(self):
-        path = next(path for path in REFERENCES if path.name == "mi300x-instruction-pointer-chase.json.gz")
+        path = next(path for path in reference_paths("v1.2") if path.name == "mi300x-instruction-pointer-chase.json.gz")
         with gzip.open(path, "rt") as stream:
             reference = json.load(stream)
         root = Path(__file__).resolve().parents[3]

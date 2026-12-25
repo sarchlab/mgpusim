@@ -206,7 +206,8 @@ chmod +x "$3"
             changed.unlink()
             for item in slaim_artifacts.workflow.REFERENCES:
                 (Path(tmp)/item.relative_to(slaim_artifacts.ROOT)).symlink_to(item)
-            for item in ("gpu_perf_scripts/calibration/release/prepare_gfx942.py",
+            for item in ("gpu_perf_scripts/calibration/release/mi300x-tier5.json.gz",
+                         "gpu_perf_scripts/calibration/release/prepare_gfx942.py",
                          "amd/benchmarks/hipblaslt/extract.py",
                          "amd/benchmarks/hipblaslt/solutions.json.gz"):
                 dest = Path(tmp)/item

@@ -28,7 +28,7 @@ def checkout(args):
         if not args.run_key.startswith("mgpusim-mi355x-"):
             # The binary embeds release catalogs while helpers consume copies
             # from the dispatcher archive. They must agree before we claim.
-            references = [*references, RELEASE / "prepare_gfx942.py",
+            references = [*references, RELEASE / "mi300x-tier5.json.gz", RELEASE / "prepare_gfx942.py",
                           ROOT / "amd/benchmarks/hipblaslt/extract.py",
                           ROOT / "amd/benchmarks/hipblaslt/solutions.json.gz",
                           *(ROOT / "amd/benchmarks/aiter").glob("*/kernels.json")]

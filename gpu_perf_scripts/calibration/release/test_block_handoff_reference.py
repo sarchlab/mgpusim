@@ -6,7 +6,7 @@ import unittest
 
 from build_block_handoff_reference import DISPATCHES, OBJECT, REFERENCE, SERIES, SIZES, build
 from build_xcd_line_handoff_reference import BENCHMARK, REPETITIONS, ROLES
-from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
+from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference, reference_paths
 
 
 def synthetic_rows():
@@ -32,7 +32,7 @@ class TestBlockHandoff(unittest.TestCase):
         for s in series:
             for c in s["cases"]:
                 self.assertEqual([l[-1] for l in c["launches"]], [4, 24])
-        self.assertIn(REFERENCE, REFERENCES)
+        self.assertIn(REFERENCE, reference_paths("v1.2"))
         with gzip.open(REFERENCE, "rt") as file:
             published = json.load(file)
         with gzip.open(DISPATCHES, "rt") as file:

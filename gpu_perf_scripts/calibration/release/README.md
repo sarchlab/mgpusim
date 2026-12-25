@@ -348,15 +348,60 @@ timeouts, verification and pruning rules. Select `both` and `empty_kernel`
 for a small cross-device preview. Only matching workloads contribute to
 the cross-device chart.
 
-The MI300X report uses **MI300X v1.2 kernel time
-(median)**, under the stable `mi300x` key for every benchmark. This includes
-`code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
-`strided_access`.
-`BASELINE_VERSION` in `workflow.py` selects both the legend and the ordered
-source files from `BASELINE_SOURCES`. Collection dates, machine details,
-toolchain versions and input hashes describe the individual measurements.
+### MI300X v1.4
 
-`mi300x-v1.2.json.gz` is the main reference. It holds the GPU Benchmarks v1.2
+`BASELINE_VERSION` in [workflow.py](workflow.py) selects the ordered
+`BASELINE_SOURCES` and the report legend **MI300X v1.4 kernel time (median)**
+under the stable `mi300x` key. New MI300X release and preview runs, including
+hosted and lab workers, use [mi300x-v1.4.json.gz](mi300x-v1.4.json.gz) alone
+for hardware timings. Use the matching checkout for every worker in a pool.
+Series indices change when the plan shrinks.
+
+The December 23–24, 2026 campaign used [GPU Benchmarks v1.4](https://github.com/sarchlab/gpu_benchmarks/commit/8653f894e3dec217005003f86076e9c98d885fb4)
+on an MI300X VF with ROCm 10.2.0. Both GFX clock limits were set to 1680 MHz.
+These settings do not measure the frequency of individual dispatches.
+All configurations ran seven times with the extra vector-add warmer disabled,
+including both shared and private strided writes. Benchmark-specific primers
+remain part of replay. The hardware value is the median duration in nanoseconds
+at each measured dispatch position. Summing these medians excludes gaps.
+The reference retains the measured values even for large changes from v1.2.
+
+Of 47,436 planned configurations, 480 plotting aliases refer to the same
+physical experiments. The pool schedules each of the 46,956 distinct cases
+once across 101 benchmarks and 10,299 series.
+
+| Group | Benchmarks | Series | Configurations | Dispatch points |
+|---|---:|---:|---:|---:|
+| Micro | 39 | 9,756 | 39,761 | 45,393 |
+| Full | 62 | 543 | 7,195 | 868,716 |
+| Total | 101 | 10,299 | 46,956 | 914,109 |
+
+Cases reuse the selected v1.2 simulator arguments and launch signatures.
+The global strided read now uses the symbol `strided_access` in place of
+`byte_load_coalescing`. The first `instruction_startup/same_pc` dispatch
+conditions the target. For `l2_index_placement`, each case replays the slot
+of its own median-duration repetition. Tier 5 still pins the plans, weights
+revision and archive digest from `mi300x-tier5.json.gz`. Preparation checks
+the ordered cases, arguments, kernel symbols and launch dimensions against
+that catalog independently of the new durations and warmup settings.
+
+The campaign manifest has SHA-256
+`175950f9a0fd8bf28ed6fb91491407b586c9d7e6d48bd8dcdb50f71a5392aa80`.
+The compressed reference has SHA-256
+`6893cb1284626c12522e9e90199aa217af73cc8d76068f4754c707ede2f1a357`.
+Run `python3 -m unittest test_v14_reference test_pool.PoolTest.test_baseline`
+from this directory to verify the file, replay mappings and scheduler coverage
+offline.
+
+### Historical MI300X collections
+
+The individual collection notes and rebuild commands below describe the
+historical source files. Their counts, clock warmers and per-repetition
+records apply to those captures. Use `reference_paths("v1.2")` for the
+previous release set or `reference_paths("v1.2-original")` for the original
+subset. The v1.4 table above gives the active release coverage.
+
+`mi300x-v1.2.json.gz` is the main v1.2 reference. It holds the GPU Benchmarks v1.2
 tier 1/2 collection, taken from GPU Benchmarks revision
 `7f2c5552a43b16ad95b90fed88e61f0c80c5236b` with ROCm 10.2.0 (amdgpu 7.1.3) on
 an AMD Developer Cloud instance that reports an "AMD Instinct MI300X VF". The
@@ -402,7 +447,7 @@ The preset drives the CUs, caches and command dispatcher. DRAM has its own
 to longer times than under the previous 2100 MHz preset.
 
 ### CU issue and concurrency
-The default release plan includes `cu_loop` (132 configurations), `cu_grid`
+The v1.2 release plan includes `cu_loop` (132 configurations), `cu_grid`
 (30), and `cu_vmem` (768). The grid series fix the work per group and vary
 the number of workgroups from 1 to 8,192. The other series use four round
 counts so that kernel time per iteration can be fitted separately for each
@@ -420,14 +465,14 @@ python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.j
 
 ### Empty kernel dispatch sweep
 
-The release runs one series per block size at 32 threads and every multiple of 64
+The v1.2 release runs one series per block size at 32 threads and every multiple of 64
 through 1024. Each series sweeps the same 11 grid sizes (1 through 2,097,152
 workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
 `mi300x-empty-kernel.json.gz` adds the other 13 sizes. Its per-case samples
 are seven independent ROCprofiler dispatch durations in nanoseconds, collected
 with the standard vector-add warmer and a 1680 MHz GPU clock cap.
 
-The default release plan also includes 272 three-dispatch sequences from
+The v1.2 release plan also includes 272 three-dispatch sequences from
 `mi300x-empty-kernel-relaunch.json.gz`. It pairs every launch by ordinal,
 kernel and launch shape. It covers all 17 block sizes above and the original
 eight grid sizes from 1 through 262,144 workgroups. Each geometry has a host
@@ -436,7 +481,7 @@ original single-dispatch series are unchanged.
 
 The simulator enqueues the same zero-work gfx942 kernel on one queue in both
 modes. The runner drains the queue between host phases, so each mode uses three
-submission phases and end mode uses one. Hardware runs use the vector-add warmer
+submission phases and end mode uses one. The archived v1.2 runs use the vector-add warmer
 once per process to stabilize clocks. The fixed-frequency simulation keeps its
 existing start state. Calibration pairs kernel dispatch durations. Inter-dispatch
 gaps stay in the archived data.
@@ -522,7 +567,7 @@ python3 build_empty_kernel_relaunch_reference.py \
   --executable-sha256 "$HIP_EXECUTABLE_SHA256" --code-object-sha256 "$GFX942_OBJECT_SHA256"
 ```
 
-### LDS slope regression
+### Historical v1.2 LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
 computed separately inside each instruction phase. The CU reserves bank
@@ -541,12 +586,13 @@ go build -o /tmp/shared_mem_bandwidth ./amd/samples/shared_mem_bandwidth
 python3 gpu_perf_scripts/calibration/release/check_lds_slopes.py /tmp/shared_mem_bandwidth
 ```
 
-The check verifies each output, matches the recorded kernel and geometry,
+The check uses v1.2 because v1.4 omits the 128-iteration point.
+It verifies each output, matches the recorded kernel and geometry,
 and fits duration against 64, 128 and 256 inner iterations with a free
 intercept on both sides. Each simulated slope must be within 5% of the
 hardware slope. The table reports microseconds per iteration.
 
-### Regenerating the reference
+### Regenerating the v1.2 reference
 
 Each reference stores exact simulator sample arguments and the median time of
 each matched hardware launch across successful repetitions. Regenerate the
@@ -571,7 +617,7 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 65,616 configurations and 932,954 dispatch
+The v1.2 plan covers 65,616 configurations and 932,954 dispatch
 points across 14,372 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
@@ -627,7 +673,7 @@ python3 scripts/collect_rocm.py --gpu 0 --tier 1 --benchmark atomic_operations \
   --cpu-verify on --reps 7 --output /path/to/atomic-results
 ```
 
-From this directory, generate the release baseline. The builder requires
+From this directory, generate the v1.2 baseline. The builder requires
 all 441 cases with seven warmed kernel traces each. Keep the original
 `clocks.jsonl` next to the `collection/` directory. The builder checks each kernel
 symbol and launch geometry and preserves the seven individual durations
@@ -640,7 +686,7 @@ python3 build_atomic_operations_reference.py mi300x-atomic-operations.json.gz \
 
 ### Wide and sustained vector memory collections
 
-The default MI300X reference also includes two single-workgroup bandwidth
+The v1.2 MI300X reference also includes two single-workgroup bandwidth
 probes. `wide_memory` pairs temporal reads and writes at 1, 2, 3, 4 and 8
 dwords per lane; 8 uses two native dwordx4 operations. Each round ends with a
 wait. `sustained_memory` issues 32 packed dwordx4 operations per loop tile,
@@ -682,7 +728,7 @@ after host initialization. The simulator follows the release workflow's
 ordinary host uploads and starts the producer immediately afterward. This
 difference can affect the initial cache contents.
 
-The default release reference pairs both consumer modes at all 13 payload
+The v1.2 release reference pairs both consumer modes at all 13 payload
 sizes (512 KiB through 384 MiB). Its 12 series cover 156 cases and 312
 median dispatch durations. Each median uses seven counter-free kernel-trace
 repetitions. The launch CSV retains every timestamp pair and actual kernel
@@ -716,7 +762,7 @@ points vary reads per lane (1, 8, 64, 512). Stride 0 broadcasts. Larger strides
 include 1, 2, 4, 16 and 512 KiB. For indexed buffers the last two use an
 8192-byte descriptor stride with a record index step of 2 or 64.
 
-The global baseline contains 2,800 measured MI300X VF dispatch medians
+The archived global baseline contains 2,800 measured MI300X VF dispatch medians
 (three repetitions, 1680 MHz cap, ROCm 10.2). The recorded symbol
 `byte_load_coalescing` at source revision `12fd9ed` and its replacement
 `strided_access` have identical global T and NT instruction bytes, launch
@@ -761,7 +807,7 @@ python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300
 
 ### Strided read and write page sweep
 
-The default release includes 69 read series and 63 write series with
+The v1.2 release includes 69 read series and 63 write series with
 `sweep=page`. Each series times 64 and 512 operations per lane. The
 264 dispatch configurations come from a separate GPU Benchmarks plan,
 so the byte and cache-line grids retain their previous combinations.
@@ -796,7 +842,7 @@ python3 build_strided_page_reference.py /path/to/page-results mi300x-strided-pag
 
 ### Strided read and write tile sweep
 
-The default release includes 992 single-block temporal global dword cases.
+The v1.2 release includes 992 single-block temporal global dword cases.
 Each wave reads or writes one word per lane per round at the same address
 for 1, 8, 64 or 512 rounds. Layouts use 2, 4, 8 or 16 lanes per row and
 256, 384, 448, 512, 576 or 1024 bytes between row starts. A single wave
@@ -849,9 +895,9 @@ To recreate the compact dispatch files from their source archives, run
 exporter checks the recorded archive SHA-256 and extracts the timing fields
 from `results/native.jsonl`.
 
-### Carrying measurements into the next baseline
+### Historical example of a partial reference update
 
-For a v1.3 baseline, add a `v1.3` entry in `BASELINE_SOURCES`. Reuse each
+For a hypothetical v1.3 baseline, add a `v1.3` entry in `BASELINE_SOURCES`. Reuse each
 unchanged v1.2 file at its existing position, and put a new file at the same
 position for each changed collection. Set `BASELINE_VERSION` to `v1.3` when the
 new baseline is ready. Keep earlier collection metadata on inherited series.
@@ -915,7 +961,7 @@ the v1.2 source list intact.
 
 The [four MI300X diagnostics](../../../amd/benchmarks/microbench/diagnostics)
 contribute 527 single-dispatch configurations across 189 series. The
-default plan includes 80 fetch interference, 240 scalar service, 111
+v1.2 plan includes 80 fetch interference, 240 scalar service, 111
 scalar polling and 96 matrix issue cases. It preserves the original
 single-wave code fetch collection.
 
@@ -1041,7 +1087,7 @@ python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json
 
 The importer requires seven CPU-verified measurements with a vector-add
 warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
-launch dimension and simulator argument against the template. The default
+launch dimension and simulator argument against the template. The v1.2
 release baseline includes the verified file.
 
 ### Fixed-clock loop-head layout sweep
@@ -1049,7 +1095,7 @@ release baseline includes the verified file.
 `loop_wait_layout` compares the first instruction of a loop at every
 four-byte offset from 0 to 256 bytes, inclusive, measured from the kernel's
 256-byte-aligned anchor. Each iteration executes two dependent `v_add_u32`
-instructions in one workgroup of 64 or 1,024 threads. The default release
+instructions in one workgroup of 64 or 1,024 threads. The v1.2 release
 schedules 130 series, one per offset and workgroup size. Each runs the
 `loop_wait` sample at 64, 128, 256 and 512 iterations, for 520 configurations.
 
@@ -1204,7 +1250,7 @@ Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
 simulated launches in order and compares the second one. The sample omits the
 hardware harness's optional vector-add clock warm-up.
 
-The `global_memory_concurrency` microbenchmark contributes 16 series, one
+The original `global_memory_concurrency` collection contributes 16 series, one
 per operation (read, write, control_read, control_write) and grid (fixed8,
 fixed64, fixed256, cfd5). Each series sweeps 25 payload sizes from 64 KiB
 through 128 MiB including the two CFD payload sizes. The axis is allocated
@@ -1221,7 +1267,7 @@ in this order:
 python3 build_global_memory_concurrency_reference.py original/final.tgz extended/final.tgz mi300x-global-memory-concurrency.json.gz
 ```
 
-The release includes 52 vector chase configurations from GPU Benchmarks
+The v1.2 release includes 52 vector chase configurations from GPU Benchmarks
 revision `bf41ccd6155b55b15820c250c2a4fe9450edf190`. Each active-lane count
 (1 or 64) has one series, covering 26 working sets from 4 KiB to
 4 GiB under the pool budget. A budget expiry can leave larger
@@ -1229,7 +1275,7 @@ working sets unmeasured. The MI300X vector chase sample configures 8 GiB of
 simulated device memory to accommodate the largest chain alongside launch
 metadata, page tables and results.
 
-The baseline retains all seven measured kernel durations in ns for each case.
+The v1.2 baseline retains all seven measured kernel durations in ns for each case.
 The plotted value is their median. The archive hash is recorded in the
 reference. To rebuild it from the November 30 MI300X capture, run this from
 the release calibration directory:
@@ -1276,12 +1322,14 @@ a database with the calibration-report migrations (`0001` to `0006`) applied.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
 login password.
 
+## Historical v1.2 benchmark collections
+
 ### H2D overwrite
 
 The eight `h2d_overwrite` series combine the initial state (`gpu_written` or
 `swept`), equal-sized H2D destination (`same` or `other`) and probe geometry
 (`cfd5` or `fixed8`). Each series sweeps 48–112 MiB in 8 MiB increments.
-The hardware clock warmer runs before `h2d_prepare` establishes the initial
+The v1.2 hardware clock warmer runs before `h2d_prepare` establishes the initial
 state. In the swept arm a second preparation kernel writes a disjoint 768 MiB.
 After the host transfer both reads target the original buffer; the report
 identifies them by occurrence 1 and 2. The measured quantity is each kernel's
@@ -1323,7 +1371,7 @@ host copies even when ROCm launches a copy kernel for small buffers.
 The ordered setup launches and single-thread geometry must match before a
 simulation time is accepted.
 
-The default plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
+The v1.2 plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
 Hardware values appear after seven verified, vec-add-warmed kernel traces per
 configuration. A blank hardware reference permits reporting the simulated
 duration independently.
@@ -1343,7 +1391,7 @@ python build_sequential_scan_reference.py mi300x-sequential-scan-controls.json.g
 
 ### Instruction pointer chase
 
-The default plan includes 128 configurations for the gfx942 instruction
+The v1.2 plan includes 128 configurations for the gfx942 instruction
 pointer chase. A single wave visits 16–4,096 distinct 64-byte-spaced
 targets in sequential or shuffled order. Each case measures one, two,
 four, or eight full passes. Each reference duration is the median of
@@ -1353,7 +1401,7 @@ warmer, with 1,680 MHz configured as the GFX clock minimum and maximum.
 Build the reference with `build_instruction_pointer_chase_reference.py`
 from the target kernel rows, retaining the case fields and raw timestamps.
 Pass the measured ROCm code object to `--code-object` so the reference
-retains its digest. The default plan runs the byte-identical object to match
+retains its digest. The v1.2 plan runs the byte-identical object to match
 the target entry, geometry and hop count in MGPUSim.
 
 ### Instruction startup and code-region pressure
@@ -1422,8 +1470,8 @@ as `W × k × 2 / (t(4) − t(2))`, where `W` is the working set and `k` the
 sweeps per pass. It cancels costs common to both pass counts, such as the
 launch and the cold first sweep, only to the extent they are equal.
 
-All 3,240 configurations are in the release plan: 1,080 series of three pass
-counts. The archived order retains the original collection priority and
+The v1.2 plan has 3,240 configurations in 1,080 series of three pass
+counts. The v1.4 plan retains 2,636 configurations. The archived order retains the original collection priority and
 case numbers start at 2000001. The pool gives each series one eligible
 configuration at a time.
 To rebuild the reference, run this in this directory:
@@ -1436,9 +1484,9 @@ python build_memory_level_bandwidth_reference.py \
   --output mi300x-memory-level-bandwidth.json.gz
 ```
 
-## L2 index probe
+### L2 index probe
 
-The default MI300X reference includes nine series of 24 base counts for
+The v1.2 MI300X reference includes nine series of 24 base counts for
 `l2_index_probe`. They cross `modulo`, `xor` and `spread` with `single`,
 `tile` and `tile_shifted`. Each case uses the median kernel duration
 from seven counter-free rocprofv3 traces of one work-item, following
@@ -1462,15 +1510,15 @@ checked-in dispatch CSV in this directory.
 python3 build_l2_index_probe_reference.py --revision 4c1f8aa54fb1ea855d242ffc377ed64abaa4802c
 ```
 
-## L2 placement
+### L2 placement
 
-The default MI300X release adds four `l2_index_placement` series of 28
+The v1.2 MI300X release adds four `l2_index_placement` series of 28
 base counts using the `l2_index_probe` executable. Each point reports
 one 65,537-step target dispatch. Seven independent allocations supply
 the median trace duration for each point. The CSV retains each slot, VA
 and scout gap. A small gap does not exclude a repetition.
 
-For each layout and cohort, replay the slot from the repetition with
+For v1.2 only, each layout and cohort replays the slot from the repetition with
 the median duration at 128 bases, sorting ties by repetition number.
 Hold that slot fixed for all 28 counts. This represents one relative
 placement per curve. Each median may draw from a different allocation,

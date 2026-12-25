@@ -8,13 +8,13 @@ import tempfile
 import unittest
 
 from build_tier4_reference import AXIS, FIRST_CASE, MANIFEST, build_series, configurations
-from workflow import REFERENCES, case_points, matrix_batches, matrix_jobs, read_reference, series_ids
+from workflow import REFERENCES, case_points, matrix_batches, matrix_jobs, read_reference, reference_paths, series_ids
 
 
 class Tier4Test(unittest.TestCase):
     def test_release(self):
         source = Path(__file__).with_name("mi300x-tier4.json.gz")
-        self.assertIn(source, REFERENCES)
+        self.assertIn(source, reference_paths("v1.2"))
         with gzip.open(source) as f:
             reference = json.load(f)
         self.assertEqual(reference["manifest_sha256"], sha256(gzip.decompress(MANIFEST.read_bytes())).hexdigest())

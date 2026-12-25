@@ -1,4 +1,4 @@
-"""The default release matrix must select each measured vector memory launch once."""
+"""The v1.2 release matrix must select each measured vector memory launch once."""
 
 import gzip
 from hashlib import sha256
@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from build_wide_memory_reference import build_series, configurations, readings, source_bytes
-from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
+from workflow import matrix_batches, matrix_jobs, read_reference, reference_paths
 
 
 class WideMemoryReferenceTests(unittest.TestCase):
@@ -37,8 +37,8 @@ class WideMemoryReferenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     build_series(invalid)
 
-    def test_default_plan_matches_native_geometry_and_repetitions(self):
-        reference = read_reference(REFERENCES)
+    def test_v12_plan_matches_native_geometry_and_repetitions(self):
+        reference = read_reference(reference_paths("v1.2"))
         expected = {
             (name, tuple(sorted(params.items())), key[-1]): symbol
             for key, (name, axis, params, symbol) in configurations()

@@ -62,7 +62,7 @@ REASON_BYTES = 1000
 RUN_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
 SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
 # One logical hardware baseline. Source files retain collection-specific provenance.
-BASELINE_VERSION = "v1.2"
+BASELINE_VERSION = "v1.4"
 ORIGINAL_SOURCES = (
     "mi300x-v1.2.json.gz",
     "mi300x-code-fetch-latency.json.gz",
@@ -82,6 +82,7 @@ WARMED_REPLACEMENTS = {
     "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
 }
 BASELINE_SOURCES = {
+    "v1.4": ("mi300x-v1.4.json.gz",),
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
     + ("mi300x-empty-kernel-sequences.json.gz",
@@ -724,7 +725,7 @@ def main():
         type=Path,
         action="append",
         help="reference file; repeat to append the series of further files "
-        "(default: every checked-in reference)",
+        "(default: the active MI300X baseline)",
     )
     sub = p.add_subparsers(dest="command", required=True)
     plan_parser = sub.add_parser("plan")
