@@ -10,8 +10,10 @@ has its own pool, worker matrices, deadline and finalization. Both share the
 same logical run (tag or preview ID) in the mgpusim project. A lab worker
 uses the physical run key to load the right manifest and architecture.
 The historical schema name `mi300x` remains unchanged. No additional
-queue schema is needed. The report must provide the device-aware writer
-from migrations 0007 and 0008 before planning new runs.
+queue schema is needed. The report requires the device-aware writer from
+migrations 0007 and 0008. Before planning MI300X runs, apply the
+calibration-report migrations through `20261225144500_display_level.sql`
+to support division by X, chart levels and split numeric axes.
 
 ### Deployment and scheduling
 
@@ -180,8 +182,8 @@ helper and packages still run as the worker account, so review pin changes
 as trusted code. Keep the legacy local scheduler for rollback through
 the first successful pooled release.
 
-For local testing use a disposable PostgreSQL database with migrations
-0001–0006 and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
+For local testing use a disposable PostgreSQL database with the migrations
+pinned in `mi300x_pool_test.yml` and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install psycopg and PyYAML
 as in the PR workflow, and run `python -m unittest discover` here. Database tests write
 only to the configured test database.
@@ -1346,13 +1348,49 @@ it only when the parameter is one of its declared non-scaling parameters. The
 report fixes `promote` when a run is opened, so a run opened without it, or with
 a different one, cannot be reopened by this workflow.
 
+For MI300X micro benchmarks, releases and manual previews use the same
+chart defaults. `loop_wait_layout` keeps its original `iterations` axis.
+These additional promotions apply in both Program and Kernel charts.
+
+| Benchmarks | Promoted axis |
+| --- | --- |
+| `fp16_throughput`, `fp32_throughput`, `fp64_throughput`, `int32_throughput` | `threads_per_block` |
+| `memory_level_bandwidth` | `workgroups` |
+| `mfma_issue`, `wide_memory` | `num_waves` |
+| `shared_mem_bandwidth` | `block_size` |
+| `mixbench` | `flops_per_byte` |
+
+On both levels, `strided_read` and `strided_write` split the promoted
+`lane_stride_bytes` axis at 256 B and 32,768 B. Each boundary belongs
+to the range on its left. Use **Split X** to restore a continuous axis.
+Two benchmarks default to **Y ÷ X** on both levels. `sequential_memory_scan`
+shows ns/B with `array_bytes` and `memory_bandwidth` shows ns/MiB with
+`buffer_size_mb`. Turn off **Y ÷ X** to see total time.
+
+The following MI300X defaults use `display_level: program`. Kernel charts
+keep the original scaling axis and total time. This setting leaves the
+initial chart level unchanged.
+
+| Benchmark | Program chart default |
+| --- | --- |
+| `instruction_cost` | Promote `ops_per_iter` |
+| `instruction_sequence` | Promote `instruction_gap` |
+| `loop_wait` | Promote `layout` |
+| `code_fetch_latency` | Promote `loops` |
+| `grouped_memory_access` | Promote `ops_per_group` |
+| `sustained_memory` | Promote `burst` |
+| `instruction_pointer_chase` | Divide time by `target_blocks` |
+
+A promoted axis takes precedence over **Y ÷ X**. These settings leave the
+original timings, groupings and error statistics unchanged.
+
 ## Tests
 
 Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `c++filt`. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
-a database with the calibration-report migrations (`0001` to `0006`) applied.
+a database with the calibration-report migrations pinned in `mi300x_pool_test.yml`.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
 login password.
 

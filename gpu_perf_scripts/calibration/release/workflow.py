@@ -164,6 +164,38 @@ PROMOTE = {
     "loop_wait_layout": "loop_head_offset",
     "code_fetch_latency": "loops",
 }
+# Only MI300X micro benchmarks override the shared defaults. None keeps
+# the original scaling axis even when PROMOTE lists the benchmark.
+MI300X_MICRO_PROMOTE = {
+    "loop_wait_layout": None,
+    "fp16_throughput": "threads_per_block",
+    "fp32_throughput": "threads_per_block",
+    "fp64_throughput": "threads_per_block",
+    "int32_throughput": "threads_per_block",
+    "memory_level_bandwidth": "workgroups",
+    "mfma_issue": "num_waves",
+    "wide_memory": "num_waves",
+    "shared_mem_bandwidth": "block_size",
+    "mixbench": "flops_per_byte",
+    "instruction_cost": "ops_per_iter",
+    "instruction_sequence": "instruction_gap",
+    "loop_wait": "layout",
+}
+MI300X_MICRO_DIVIDE_BY_X = {
+    "sequential_memory_scan": "array_bytes",
+    "memory_bandwidth": "buffer_size_mb",
+    "instruction_pointer_chase": "target_blocks",
+}
+# Bind the level to the exact promoted axis. A different promotion does
+# not inherit the restriction, even for a benchmark with the same name.
+MI300X_PROGRAM_PROMOTE = {
+    "instruction_cost": "ops_per_iter",
+    "instruction_sequence": "instruction_gap",
+    "loop_wait": "layout",
+    "code_fetch_latency": "loops",
+    "grouped_memory_access": "ops_per_group",
+    "sustained_memory": "burst",
+}
 
 
 def report_group(series):
@@ -431,9 +463,12 @@ def report_header(version, revision, device="mi300x"):
 
 def benchmark_definitions(series_list):
     benchmarks = {}
+    mi300x_micro = set()
     for series in series_list:
         device = series.get("device", "mi300x")
         bench, axis = series["benchmark"], series["axis"]
+        if device == "mi300x" and series.get("kind") == "micro":
+            mi300x_micro.add(bench)
         # A case may add parameters of its own to those of its series.
         params = {axis: {"unit": UNITS.get(axis, "")}}
         for row in (series, *series["cases"]):
@@ -463,8 +498,21 @@ def benchmark_definitions(series_list):
         definition["params"].update(params)
     for bench, definition in benchmarks.items():
         promote = PROMOTE.get(bench)
+        is_mi300x_micro = bench in mi300x_micro
+        if is_mi300x_micro:
+            promote = MI300X_MICRO_PROMOTE.get(bench, promote)
         if promote in definition["params"] and promote != definition["scaling_param"]:
             definition["promote"] = promote
+            if not is_mi300x_micro:
+                continue
+            if MI300X_PROGRAM_PROMOTE.get(bench) == promote:
+                definition["display_level"] = "program"
+            if bench in ("strided_read", "strided_write") and promote == "lane_stride_bytes":
+                definition["promote_breaks"] = [256, 32768]
+        elif is_mi300x_micro and MI300X_MICRO_DIVIDE_BY_X.get(bench) == definition["scaling_param"]:
+            definition["divide_by_x"] = True
+            if bench == "instruction_pointer_chase":
+                definition["display_level"] = "program"
     return benchmarks
 
 
