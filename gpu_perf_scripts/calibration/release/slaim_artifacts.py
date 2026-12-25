@@ -1,4 +1,5 @@
 """Pin the simulated code to the pool revision while upgrading the controller."""
+import filecmp
 import gzip
 import hashlib
 import json
@@ -12,12 +13,23 @@ import workflow
 
 RELEASE = Path(__file__).resolve().parent
 ROOT = RELEASE.parents[2]
+GOARCH = {"arm64": "arm64", "x86_64": "amd64"}
+
+
+def runtimes(args):
+    if not args.prebuilt_runtime:
+        return {}
+    arm, x86 = args.prebuilt_runtime
+    for path in (arm, x86):
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty prebuilt runtime: {path}")
+    if filecmp.cmp(arm, x86, shallow=False):
+        raise ValueError("--prebuilt-runtime requires distinct arm64 and x86_64 archives")
+    return {"arm64": arm, "x86_64": x86}
 
 
 def checkout(args):
     root = args.simulation_root.resolve() if args.simulation_root else ROOT
-    if args.prebuilt_runtime and not args.architecture:
-        raise ValueError("--prebuilt-runtime requires --architecture")
     if root != ROOT:
         if not args.prebuilt_runtime:
             raise ValueError("--simulation-root requires prebuilt delivery")
@@ -56,7 +68,7 @@ def source(revision, args):
     ], cwd=ROOT)
 
 
-def build(args, revision, sample):
+def build(args, revision, sample, arch):
     if not re.fullmatch("[A-Za-z0-9_]+", sample):
         raise ValueError("Invalid sample name")
     root = args.simulation_root or ROOT
@@ -65,7 +77,7 @@ def build(args, revision, sample):
         raise ValueError("Simulator checkout changed")
     env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "USER") if k in os.environ}
     env.update(GOWORK="off", CGO_ENABLED="0", GOOS="linux", GOMAXPROCS="3",
-               GOARCH={"arm64": "arm64", "x86_64": "amd64"}[args.architecture])
+               GOARCH=GOARCH[arch])
     with TemporaryDirectory() as tmp:
         binary = Path(tmp)/"sample"
         subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,

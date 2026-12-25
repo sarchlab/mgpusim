@@ -64,10 +64,11 @@ class Client:
             return False
 
     def start(self, key, revision, args):
+        runtimes = slaim_artifacts.runtimes(args)
         archive = slaim_artifacts.source(revision, args)
-        constraints = {"os": "linux", "labels": [args.label] if args.label else []}
-        if args.architecture:
-            constraints["arch"] = args.architecture
+        constraints = {"os": "linux"}
+        if args.label:
+            constraints["labels"] = [args.label]
         spec = {
             "name": key, "open": True, "hold": True,
             "constraints": constraints,
@@ -81,9 +82,9 @@ class Client:
         print(f"SLAIM job {job['id']} for {key} at {revision}", flush=True)
         try:
             digest = {"SOURCE_SHA": slaim_artifacts.send(self, path, "source.tar.gz", archive)}
-            if args.prebuilt_runtime:
-                digest["TOOL_SHA"] = slaim_artifacts.send(
-                    self, path, "runtime.tar", args.prebuilt_runtime.read_bytes())
+            for arch, runtime in runtimes.items():
+                digest[f"TOOL_SHA_{arch.upper()}"] = slaim_artifacts.send(
+                    self, path, f"runtime-{arch}.tar", runtime.read_bytes())
             if args.upload_url:
                 self.request(path + "/inputs/probe", b"1")
             self.request(path + "/start", {})
