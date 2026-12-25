@@ -18,8 +18,8 @@ import workflow
 
 
 class EmptyKernelRelaunchTest(unittest.TestCase):
-    def test_default_release_plan_matches_all_recorded_relaunches(self):
-        paths = workflow.REFERENCES
+    def test_v12_release_plan_matches_all_recorded_relaunches(self):
+        paths = workflow.reference_paths("v1.2")
         sources = [path for path in paths if path.name == "mi300x-empty-kernel-relaunch.json.gz"]
         source, = sources
         with gzip.open(source, "rt") as stream:
@@ -112,7 +112,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
                                        for blocks in [*GRID_SIZES, 500000, 1000000, 2097152] for size in BLOCK_SIZES])
 
     def test_explicit_fence_reference_matches_packet_trace(self):
-        source, = [path for path in workflow.REFERENCES if path.name == "mi300x-empty-kernel-release-fence.json.gz"]
+        source, = [path for path in workflow.reference_paths("v1.2") if path.name == "mi300x-empty-kernel-release-fence.json.gz"]
         with gzip.open(source, "rt") as stream:
             archive = json.load(stream)
         sample_file = source.with_name(archive["raw_input"]["name"])
@@ -132,7 +132,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
             build(samples, LAUNCHES, fence_sweep=True)
 
     def test_scoped_sequence_reference_matches_raw_dispatches(self):
-        source, = [path for path in workflow.REFERENCES if path.name == "mi300x-empty-kernel-sequences.json.gz"]
+        source, = [path for path in workflow.reference_paths("v1.2") if path.name == "mi300x-empty-kernel-sequences.json.gz"]
         with gzip.open(source, "rt") as stream:
             archive = json.load(stream)
         sample_file = source.with_name(archive["raw_input"]["name"])

@@ -16,12 +16,12 @@ from build_instruction_startup_reference import (
     STARTUP,
     TARGET,
 )
-from workflow import REFERENCES, matrix_jobs, paired_timings, read_reference
+from workflow import matrix_jobs, paired_timings, read_reference, reference_paths
 
 
 class InstructionStartupTest(unittest.TestCase):
     def test_hardware_reference_and_release_plan(self):
-        path = next(path for path in REFERENCES if path.name == "mi300x-instruction-startup.json.gz")
+        path = next(path for path in reference_paths("v1.2") if path.name == "mi300x-instruction-startup.json.gz")
         root = path.parents[3]
         samples = root / "amd/benchmarks/microbench"
         with gzip.open(path, "rt") as source:
@@ -33,10 +33,10 @@ class InstructionStartupTest(unittest.TestCase):
         for name, code_object in paths.items():
             self.assertEqual(hashlib.sha256(code_object.read_bytes()).hexdigest(), reference["code_objects"][name])
 
-        default = read_reference(REFERENCES)
-        plan_ids = {int(ident) for job in matrix_jobs(default, None) for ident in job["series"].split()}
+        historical = read_reference(reference_paths("v1.2"))
+        plan_ids = {int(ident) for job in matrix_jobs(historical, None) for ident in job["series"].split()}
         observed = {STARTUP: set(), PAGE_CHASE: {}}
-        for ident, row in enumerate(default["series"]):
+        for ident, row in enumerate(historical["series"]):
             benchmark = row["benchmark"]
             if benchmark not in observed:
                 continue
