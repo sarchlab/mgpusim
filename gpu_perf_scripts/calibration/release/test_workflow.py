@@ -302,6 +302,25 @@ class PromoteTest(unittest.TestCase):
             self.assertNotEqual(param, definitions[bench]["scaling_param"])
 
 
+class DivideByXTest(unittest.TestCase):
+    def test_only_the_mi300x_scan_defaults_to_time_per_byte(self):
+        definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
+        defaults = {b: d["divide_by_x"] for b, d in definitions.items() if "divide_by_x" in d}
+        self.assertEqual(defaults, {"sequential_memory_scan": True})
+
+    def test_scan_requires_the_matching_device_axis_and_no_promotion(self):
+        name = "sequential_memory_scan"
+        scan = {**SERIES, "benchmark": name, "device": "mi300x", "axis": "array_bytes"}
+        self.assertIs(benchmark_definitions([scan])[name]["divide_by_x"], True)
+        for change in ({"device": "mi355x"}, {"axis": "size"}):
+            with self.subTest(change=change):
+                self.assertNotIn("divide_by_x", benchmark_definitions([{**scan, **change}])[name])
+        with patch.dict(PROMOTE, {name: "block_size"}):
+            definition = benchmark_definitions([scan])[name]
+            self.assertEqual(definition["promote"], "block_size")
+            self.assertNotIn("divide_by_x", definition)
+
+
 class ReferenceTest(unittest.TestCase):
     def test_series_of_several_references_are_concatenated_in_order(self):
         first = {**SERIES, "benchmark": "first"}

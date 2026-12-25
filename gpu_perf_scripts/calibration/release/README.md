@@ -10,8 +10,10 @@ has its own pool, worker matrices, deadline and finalization. Both share the
 same logical run (tag or preview ID) in the mgpusim project. A lab worker
 uses the physical run key to load the right manifest and architecture.
 The historical schema name `mi300x` remains unchanged. No additional
-queue schema is needed. The report must provide the device-aware writer
-from migrations 0007 and 0008 before planning new runs.
+queue schema is needed. The report requires the device-aware writer from
+migrations 0007 and 0008. Before planning a run that includes the MI300X
+sequential scan, apply the calibration-report migrations through
+`20261225131000_divide_by_x.sql` so the writer accepts its display preference.
 
 ### Deployment and scheduling
 
@@ -180,8 +182,8 @@ helper and packages still run as the worker account, so review pin changes
 as trusted code. Keep the legacy local scheduler for rollback through
 the first successful pooled release.
 
-For local testing use a disposable PostgreSQL database with migrations
-0001–0006 and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
+For local testing use a disposable PostgreSQL database with the migrations
+pinned in `mi300x_pool_test.yml` and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install psycopg and PyYAML
 as in the PR workflow, and run `python -m unittest discover` here. Database tests write
 only to the configured test database.
@@ -1346,13 +1348,18 @@ it only when the parameter is one of its declared non-scaling parameters. The
 report fixes `promote` when a run is opened, so a run opened without it, or with
 a different one, cannot be reopened by this workflow.
 
+For MI300X releases and manual previews, `sequential_memory_scan` declares
+`divide_by_x: true` when its scaling parameter is `array_bytes`. This shows
+time per byte (ns/B) by default while retaining the original times in ns.
+Turn off **Y ÷ X** to see total time. A promoted axis takes precedence.
+
 ## Tests
 
 Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
 `c++filt`. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
-a database with the calibration-report migrations (`0001` to `0006`) applied.
+a database with the calibration-report migrations pinned in `mi300x_pool_test.yml`.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
 login password.
 

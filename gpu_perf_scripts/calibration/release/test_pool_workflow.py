@@ -49,6 +49,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(definitions), 44)
         for definition in definitions.values():
             self.assertEqual(set(definition["values"]), {"mi355x", "mgpusim"})
+            self.assertNotIn("divide_by_x", definition)
         row = rows[0]
         case = row["cases"][0]
         points = workflow.case_points(row, case, {"status": "failed", "reason": "test"})
@@ -62,6 +63,17 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("-timing", flags)
             self.assertIn("-verify", flags)
             self.assertNotIn("-gpu=mi300x", flags)
+
+    @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
+    def test_scan_preview_stores_time_per_byte_default(self):
+        env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION="test", TAG="",
+                   BENCHMARK="sequential_memory_scan", GITHUB_RUN_ID=uuid.uuid4().hex)
+        with patch.dict(os.environ, env), psycopg.connect(ADMIN) as db:
+            key = cli("plan", "--device", "mi300x")["run_key"]
+            self.assertEqual(db.execute(
+                "SELECT b.key, b.scaling_param, b.divide_by_x FROM cr.benchmarks b "
+                "JOIN cr.runs r ON r.id = b.run_id WHERE r.key = %s", (key,)).fetchall(),
+                [("sequential_memory_scan", "array_bytes", True)])
 
     @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
     def test_two_devices_share_logical_run(self):

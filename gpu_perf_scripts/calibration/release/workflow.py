@@ -465,6 +465,9 @@ def benchmark_definitions(series_list):
         promote = PROMOTE.get(bench)
         if promote in definition["params"] and promote != definition["scaling_param"]:
             definition["promote"] = promote
+        elif (bench == "sequential_memory_scan" and definition["scaling_param"] == "array_bytes"
+              and "mi300x" in definition["values"]):
+            definition["divide_by_x"] = True
     return benchmarks
 
 
