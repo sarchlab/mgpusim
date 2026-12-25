@@ -205,9 +205,11 @@ Use only trusted nodes. Job inputs, commands and environment settings may
 be visible to other SLAIM users.
 
 For a Linux ARM64 cluster, install Go on the controller and point
-`--simulation-root` to a clean checkout of the exact pool revision. This
-lets a newer dispatcher run an older release. It checks that the hardware
-references match in both trees. For MI300X it also compares the gfx942
+`--simulation-root` to a clean checkout of the exact pool revision. A newer
+dispatcher can run an older release only when the hardware references match
+in both trees. Keep existing pre-v1.4 MI300X pools on their matching pre-v1.4
+dispatcher. The v1.4 dispatcher rejects an older simulation root that lacks
+the matching v1.4 reference. For MI300X it also compares the gfx942
 archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
 Tier 5 reference. The controller builds each sample
 once per job and supplies the executable, fixture catalogs and Python
