@@ -389,9 +389,10 @@ the cross-device chart.
 `BASELINE_VERSION` in [workflow.py](workflow.py) selects the ordered
 `BASELINE_SOURCES` and the report legend **MI300X v1.4 kernel time (median)**
 under the stable `mi300x` key. New MI300X release and preview runs, including
-hosted and lab workers, use [mi300x-v1.4.json.gz](mi300x-v1.4.json.gz) alone
-for hardware timings. Use the matching checkout for every worker in a pool.
-Series indices change when the plan shrinks.
+hosted and lab workers, load [mi300x-v1.4.json.gz](mi300x-v1.4.json.gz)
+followed by the [dispatch variants supplement](mi300x-dispatch-variants.json.gz).
+Appending the seven new series preserves the indices of the primary capture.
+Use the matching checkout for every worker in a pool.
 
 The December 23–24, 2026 campaign used [GPU Benchmarks v1.4](https://github.com/sarchlab/gpu_benchmarks/commit/8653f894e3dec217005003f86076e9c98d885fb4)
 on an MI300X VF with ROCm 10.2.0. Both GFX clock limits were set to 1680 MHz.
@@ -403,16 +404,17 @@ at each measured dispatch position. Summing these medians excludes gaps.
 The reference retains the measured values even for large changes from v1.2.
 
 Of 47,436 planned configurations, 480 plotting aliases refer to the same
-physical experiments. The pool schedules each of the 46,956 distinct cases
-once across 101 benchmarks and 10,299 series.
+physical experiments. The primary capture contributes 46,956 distinct cases
+across 101 benchmarks and 10,299 series. The pool schedules each case once,
+alongside 28 additional [dispatch variants](#dispatch-variants) cases.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
 |---|---:|---:|---:|---:|
-| Micro | 39 | 9,756 | 39,761 | 45,393 |
+| Micro | 40 | 9,763 | 39,789 | 75,976 |
 | Full | 62 | 543 | 7,195 | 868,716 |
-| Total | 101 | 10,299 | 46,956 | 914,109 |
+| Total | 102 | 10,306 | 46,984 | 944,692 |
 
-Cases reuse the selected v1.2 simulator arguments and launch signatures.
+The primary capture reuses the selected v1.2 simulator arguments and launch signatures.
 The global strided read now uses the symbol `strided_access` in place of
 `byte_load_coalescing`. The first `instruction_startup/same_pc` dispatch
 conditions the target. For `l2_index_placement`, each case replays the slot
@@ -421,13 +423,46 @@ revision and archive digest from `mi300x-tier5.json.gz`. Preparation checks
 the ordered cases, arguments, kernel symbols and launch dimensions against
 that catalog independently of the new durations and warmup settings.
 
-The campaign manifest has SHA-256
+The primary campaign manifest has SHA-256
 `175950f9a0fd8bf28ed6fb91491407b586c9d7e6d48bd8dcdb50f71a5392aa80`.
-The compressed reference has SHA-256
+The compressed primary reference has SHA-256
 `6893cb1284626c12522e9e90199aa217af73cc8d76068f4754c707ede2f1a357`.
-Run `python3 -m unittest test_v14_reference test_pool.PoolTest.test_baseline`
-from this directory to verify the file, replay mappings and scheduler coverage
-offline.
+To verify both captures, replay mappings and scheduler coverage offline,
+run the following from this directory.
+
+```sh
+python3 -m unittest test_v14_reference test_dispatch_variants_reference test_pool.PoolTest.test_baseline
+```
+
+### Dispatch variants
+
+The [MI300X sample](../../../amd/samples/dispatch_variants/README.md)
+adds seven Tier 1 series and 28 cases (2,500,001–2,500,028). Each series
+fixes the variant, grid side (4) and block side (16) and sweeps
+`launch_count` over 1, 16, 256 and 4096. The collector ran seven fresh
+processes per case without a Vector Add warmup. Each launch was followed
+by a HIP event wait. Both buffers passed verification in all 196 traced
+processes and all 196 unprofiled controls.
+
+The recorded device was an MI300X VF with ROCm 10.2.0, amdgpu
+7.1.3.31500000 and rocprofv3 1.4.2. Minimum and maximum GFX clock
+targets were 1,680 MHz on all eight domains. Eleven sparse readings ranged
+from 371 to 1,324 MHz and cannot establish the frequency of any launch.
+
+The checked-in CSV contains 214,081 target dispatches. Two uploads and
+two readbacks lie outside each measured sequence. For each launch
+position, the reference takes the median of the seven rocprofv3 end
+minus start durations in ns. The report sums these 30,583 per-launch
+points by configuration, including the first launch. HIP event times,
+host times and gaps between launches do not enter the comparison. A
+mismatched symbol, geometry or count invalidates the sequence.
+
+Run `python3 build_dispatch_variants_reference.py` from this directory
+with Python 3.12 to regenerate `mi300x-dispatch-variants.json.gz` from
+`mi300x-dispatch-variants-dispatches.csv.gz`. The builder verifies the
+plan, embedded code object and measurements against
+`mi300x-dispatch-variants-provenance.json` and checks dispatch IDs,
+order and timestamps in each process.
 
 ### Historical MI300X collections
 

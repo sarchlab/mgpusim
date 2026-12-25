@@ -82,7 +82,7 @@ WARMED_REPLACEMENTS = {
     "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
 }
 BASELINE_SOURCES = {
-    "v1.4": ("mi300x-v1.4.json.gz",),
+    "v1.4": ("mi300x-v1.4.json.gz", "mi300x-dispatch-variants.json.gz"),
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
     + ("mi300x-empty-kernel-sequences.json.gz",
@@ -611,7 +611,9 @@ def case_points(series, case, result, *, non_scaling=()):
                             prefix=incremental and state == "timeout")
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
-    ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
+    ordered = (bench == "dispatch_variants" or
+               bench == "empty_kernel" and "launch_sequence" in fixed or
+               incremental and state != "timeout")
     if ordered and any(value is None for value in paired):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field

@@ -11,7 +11,8 @@ import workflow
 class MI300XReferenceTest(unittest.TestCase):
     def test_capture(self):
         self.assertEqual(workflow.HARDWARE_VALUE_NAME, "MI300X v1.4 kernel time (median)")
-        source, = workflow.REFERENCES
+        source, supplement = workflow.REFERENCES
+        self.assertEqual(supplement.name, "mi300x-dispatch-variants.json.gz")
         self.assertEqual(source.name, "mi300x-v1.4.json.gz")
         self.assertEqual(sha256(source.read_bytes()).hexdigest(),
                          "6893cb1284626c12522e9e90199aa217af73cc8d76068f4754c707ede2f1a357")
@@ -23,6 +24,7 @@ class MI300XReferenceTest(unittest.TestCase):
         self.assertIs(ref["vector_add_warmup"], False)
         cases = [case for row in ref["series"] for case in row["cases"]]
         self.assertEqual(len(cases), ref["configurations"])
+        self.assertEqual(len(cases), 46956)
         for case in cases:
             self.assertEqual(case["repetitions"], 7)
             self.assertIs(case["vector_add_warmup"], False)
@@ -41,9 +43,11 @@ class MI300XReferenceTest(unittest.TestCase):
                         key = row["benchmark"], case["case"]
                         self.assertNotIn(key, selected)
                         selected[key] = row, case
-        self.assertEqual(len(selected), 46956)
+        self.assertEqual(len(selected), 46984)
 
-        for source in workflow.reference_paths("v1.2"):
+        # The main campaign reuses v1.2 templates. New benchmarks carry
+        # their replay templates in the supplemental captures.
+        for source in (*workflow.reference_paths("v1.2"), *workflow.REFERENCES[1:]):
             for old in workflow.read_reference([source])["series"]:
                 for template in old["cases"]:
                     key = old["benchmark"], template["case"]

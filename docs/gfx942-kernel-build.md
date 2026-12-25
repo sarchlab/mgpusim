@@ -30,6 +30,10 @@ there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
 For `sequence.hsaco`, see the [pinned source, build command and digest](../amd/samples/instruction_sequence/README.md#rebuild-the-recorded-mi300x-object).
 
+The [dispatch variants sample](../amd/samples/dispatch_variants/README.md#rebuild-the-measured-gfx942-object)
+also embeds the measured assembly object from GPU Benchmarks. Its rebuild
+instructions include the source commit, ISA check and SHA-256 digest.
+
 The `strided_write` sample embeds separate temporal and non-temporal objects
 assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
 Rebuild both with `make -C amd/benchmarks/microbench/stridedstore/native update-embedded`.
