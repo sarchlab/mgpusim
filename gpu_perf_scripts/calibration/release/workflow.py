@@ -132,7 +132,7 @@ SHARED_FLAGS = [
     "-report-kernel-dispatches",
     "-metric-file-name=timing",
 ]
-COMMON = ["-arch=cdna3", "-gpu=mi300x", *SHARED_FLAGS]
+COMMON = ["-arch=cdna3", "-gpu=mi300x", "-mi300x-xcd-skew", *SHARED_FLAGS]
 MI355X_FLAGS = ["-arch=cdna4", "-gpu=mi355x", *SHARED_FLAGS]
 UNSPECIFIED = "(unspecified)"
 UNITS = {
