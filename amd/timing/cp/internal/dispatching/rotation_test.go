@@ -116,3 +116,42 @@ func TestMI300XRestartSweepAtGridStart(t *testing.T) {
 		}
 	}
 }
+
+// These probe series distinguish an in-grid restart from an exact
+// multiple of 38 groups followed by a new dispatch. The hardware SE
+// numbers below are converted to the scheduler's issue order.
+func TestMI300XGridBoundarySE(t *testing.T) {
+	sizes := []int{9, 10, 9, 10}
+	for _, tc := range []struct {
+		groups  int
+		initial [3]int
+	}{
+		{296, [3]int{1, 3, 0}},
+		{304, [3]int{1, 0, 0}},
+		{305, [3]int{1, 0, 0}},
+		{312, [3]int{1, 3, 2}},
+		{320, [3]int{1, 2, 1}},
+		{608, [3]int{1, 0, 0}},
+		{1024, [3]int{1, 2, 1}},
+	} {
+		for stripe := range 8 {
+			r := NewRotation(sizes, 38)
+			r.NextSE = 1
+			want := tc.initial
+			if tc.groups == 305 && stripe == 0 {
+				want = [3]int{1, 3, 2}
+			}
+			for launch, se := range want {
+				r.StartGrid()
+				for i := range PartitionCount(tc.groups, 8, stripe) {
+					got := -1
+					r.Reserve(sizes, func(cu int) bool { got = cu; return true })
+					if i%38 == 0 && (got < [4]int{0, 9, 28, 19}[se] || got >= [4]int{9, 19, 38, 28}[se]) {
+						t.Fatalf("%d groups stripe %d launch %d local group %d on CU %d, want SE %d",
+							tc.groups, stripe, launch+1, i, got, se)
+					}
+				}
+			}
+		}
+	}
+}
