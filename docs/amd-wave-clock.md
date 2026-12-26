@@ -1,0 +1,102 @@
+# Replaying AMD wave clocks
+
+Use `-wave-clock=run.json` with `-timing -verify` to measure an instrumented
+kernel on a single MI300X (`gfx942`) or MI355X (`gfx950`). The workload
+still submits its usual arguments, synchronization, setup kernels and
+output checks. The runtime replaces each submitted kernel with the exact
+clocked entry from the hardware run. The default timing reports and release
+calibration continue to use their existing measurements.
+
+## Prepare one configuration
+
+Use a trusted `gpu_benchmarks` wave-clock-v1 archive. Preserve the object
+directory containing each instrumented `.hsaco`, its `.json` metadata and
+the `<source>-<descriptor>-<generator>.idx` file. Use the exact unmodified
+source ELF that the sample embeds when preparing the hardware run. A build
+from the same source code can have a different ELF hash.
+
+Create one manifest for one run of the application. This example shows the
+shape for a single `bare` dispatch. Replace both placeholders with the actual
+lowercase 64-digit SHA-256 values and use the recorded argument placement.
+
+```json
+{
+  "abi": "wave-clock-v1",
+  "arch": "gfx942",
+  "objects": "objects",
+  "launches": [
+    {
+      "kernel_symbol": "bare",
+      "grid": [64, 64, 1],
+      "workgroup": [16, 16, 1],
+      "source_sha256": "<source ELF SHA-256>",
+      "object_sha256": "<instrumented ELF SHA-256>",
+      "private_segment_size": 0,
+      "group_segment_size": 0,
+      "kernarg_storage": "cpu-fine-kernarg"
+    }
+  ]
+}
+```
+
+- Relative object paths resolve from the manifest directory.
+- List every application kernel in submission order, including primers.
+  Repeat a row for each repetition of the same kernel in the program.
+  A separate hardware measurement repetition is a separate run.
+- Use exact ELF symbols, including C++ mangling. Grid dimensions count
+  work-items. Workgroup dimensions count work-items per group. Segment
+  sizes are the dispatch packet values in bytes, including dynamic LDS.
+- Exclude DMA and simulator-internal transfers, including helper kernels
+  that implement host copies. If hardware has additional application
+  launches, pair only a workload that reproduces that launch sequence.
+  An unmatched launch or a missing image fails replay.
+
+Run the corresponding sample in a clean working directory. From the root
+of this repository the preceding example uses
+
+```sh
+go run ./amd/samples/dispatch_variants -gpu=mi300x -timing -verify \
+    -variant=bare -launch-count=1 -grid-side=4 -block-side=16 \
+    -wave-clock=run.json
+```
+
+## Read the measurement
+
+On success `wave-clock.json` contains the ABI, architecture and ordered
+`launches`. Each row repeats its input fields and adds a one-based
+`ordinal` and integer `duration_ns`. The sample refuses to overwrite an
+existing report. Require exit status zero and a complete report before
+comparing to the corresponding measured launch. The optional
+`-report-kernel-dispatches` SQLite report measures the full CP interval
+separately.
+
+Each wave reads the same 100 MHz counter at both probe sites. The timing
+CU samples simulation time, in picoseconds divided by 10,000, when the
+scalar unit executes `S_MEMREALTIME`. Scalar writeback retires the read
+before the next instruction. This models the counter defined in the AMD
+CDNA3 ISA §8.2.5 and CDNA4 ISA p. 81. It makes no separate latency
+assumption for the clock read.
+
+The runtime supplies the original arguments and the aligned 32-byte
+wave-clock-v1 trailer. The GPU writes a start/end tick pair into each
+wave's slot in a zeroed CPU buffer. At completion the runtime rejects
+missing, reversed or overflowing records and a nonpositive overall span.
+It reports `10 × (max(end) − min(start))` ns and releases the scratch
+buffer. The report contains no per-wave logs. A saved simulation includes
+the replay position, validated code and pending launch buffers.
+
+## Limits
+
+Only uniform positive grids, at most 1,024 work-items per group and
+at most 2 GiB of wave records per launch are supported. A final partial
+wave is allowed. The argument allocation follows the recorded CPU or GPU
+owner. Fine/coarse grain and optional pool flags are retained as metadata.
+MGPUSim uses the platform's existing memory paths for each owner.
+
+Each instrumented image is valid for one selected entry. Repeated dispatches
+reuse it. Different selected entries from a shared source image each use
+their own instrumented image. Images requiring device constant updates,
+linked read-only data or private scratch are unsupported. Different source
+builds, layouts, targets, launch counts and resource requirements are
+rejected. No image is rebuilt and there is no fallback to a different
+timer or binary.

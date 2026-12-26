@@ -14,6 +14,8 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/waferscale"
 )
 
+var waveClock = flag.String("wave-clock", "",
+	"Replay a wave-clock-v1 manifest with -timing -verify. Write wave-clock.json in a clean working directory.")
 var timingFlag = flag.Bool("timing", false, "Run detailed timing simulation.")
 var kernelOnlyTracing = flag.Bool("kernel-only-tracing", false,
 	"With -timing, collect only kernel timing tasks. Detailed trace and metric flags restore full tracking.")

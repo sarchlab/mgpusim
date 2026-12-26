@@ -15,11 +15,12 @@ type amdGPUKernelMetadata struct {
 	// Name is .name, the source name of the kernel, and Symbol is .symbol,
 	// the ELF symbol of its kernel descriptor: "<kernel>.kd". The two can
 	// differ.
-	Name        string `msgpack:".name"`
-	Symbol      string `msgpack:".symbol"`
-	SGPR        uint16 `msgpack:".sgpr_count"`
-	VGPR        uint16 `msgpack:".vgpr_count"`
-	KernargSize uint32 `msgpack:".kernarg_segment_size"`
+	Name          string `msgpack:".name"`
+	Symbol        string `msgpack:".symbol"`
+	SGPR          uint16 `msgpack:".sgpr_count"`
+	VGPR          uint16 `msgpack:".vgpr_count"`
+	WavefrontSize uint16 `msgpack:".wavefront_size"`
+	KernargSize   uint32 `msgpack:".kernarg_segment_size"`
 	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
 	// segment in bytes, a power of two.
 	KernargAlign uint64 `msgpack:".kernarg_segment_align"`

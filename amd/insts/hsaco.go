@@ -2,6 +2,7 @@ package insts
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
@@ -27,6 +28,9 @@ const (
 
 // An KernelCodeObject is the kernel code to be executed on an AMD GPU
 type KernelCodeObject struct {
+	// SourceSHA256 identifies the complete source ELF when loaded from bytes.
+	// It is host provenance only, not part of the executable upload.
+	SourceSHA256 [32]byte
 	*KernelCodeObjectMeta
 	Symbol  *elf.Symbol
 	Data    []byte // Instruction data only (no header)
@@ -128,7 +132,9 @@ func LoadKernelCodeObjectFromBytes(data []byte, kernelName string) *KernelCodeOb
 	// The V5 kernel descriptor does not record the GPU generation; recover it
 	// from the ELF e_flags (EF_AMDGPU_MACH) and thread it into the parser so
 	// gfx8 (GCN3) and gfx9+/CDNA V5 kernels get the right SGPR/work-item layout.
-	return loadKernelCodeObjectFromELF(executable, kernelName, elfAMDGPUMach(data))
+	co := loadKernelCodeObjectFromELF(executable, kernelName, elfAMDGPUMach(data))
+	co.SourceSHA256 = sha256.Sum256(data)
+	return co
 }
 
 // elfAMDGPUMach returns the EF_AMDGPU_MACH field (the low byte of e_flags) from

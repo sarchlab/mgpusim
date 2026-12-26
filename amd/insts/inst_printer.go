@@ -117,6 +117,9 @@ func (p *InstPrinter) flatString(i *Inst) string {
 }
 
 func (p *InstPrinter) smemString(i *Inst) string {
+	if i.Opcode == 37 {
+		return i.InstName + " " + i.Data.String()
+	}
 	s := fmt.Sprintf("%s %s, %s, %#x",
 		i.InstName, i.Data.String(), i.Base.String(), uint16(i.Offset.IntValue))
 	return s

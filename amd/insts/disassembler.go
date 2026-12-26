@@ -596,6 +596,10 @@ func (d *Disassembler) decodeSMEM(inst *Inst, buf []byte) error {
 	switch inst.Opcode {
 	case 0, 16, 140:
 		inst.Data.RegCount = 1
+	case 37: // S_MEMREALTIME has a 64-bit destination and no memory operands.
+		inst.Data.RegCount = 2
+		inst.Base = nil
+		return nil
 	case 1, 9, 17, 25:
 		inst.Data.RegCount = 2
 	case 2, 10, 18, 26:

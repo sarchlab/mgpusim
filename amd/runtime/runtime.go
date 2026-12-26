@@ -35,6 +35,7 @@ type codeAddress struct {
 	Address Ptr
 }
 type runtimeState struct {
+	Clock                    waveReplay
 	SimulationTask           uint64
 	TraceStarted, TraceEnded bool
 	NextPID                  uint64
@@ -500,6 +501,9 @@ func (r *Runtime) CompleteCommand(q CommandQueue, c Command, now timing.VTimeInP
 	queue := r.queue(q)
 	if queue.Unfinished == 0 {
 		panic("runtime: duplicate completion")
+	}
+	if c.ClockOrdinal != 0 {
+		r.completeWaveClock(c)
 	}
 	queue.Unfinished--
 	if c.Kind == CopyH2D {
