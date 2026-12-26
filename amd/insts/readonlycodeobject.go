@@ -2,6 +2,7 @@ package insts
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/elf"
 	"log"
 )
@@ -56,6 +57,8 @@ func LoadCDNAKernelWithReadOnlyData(data []byte, name string, constantsByName ..
 	image := make([]byte, end-base)
 	copy(image[section.Addr-base:], constants)
 	copy(image[entry-base:], code.Data)
+	code.SourceSHA256 = sha256.Sum256(data)
+	code.LinkedReadOnlyData = true
 	code.Data = image
 	code.KernelCodeEntryByteOffset = entry - base
 	return code

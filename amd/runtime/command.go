@@ -22,8 +22,11 @@ type Command struct {
 	ID CommandID
 	// AQLIndex is one-based, zero for a direct (non-ring) launch.
 	AQLIndex uint64
-	Kind     CommandKind
-	Src, Dst Ptr
+	// ClockOrdinal is one-based for a launch bound to a wave-clock image.
+	ClockOrdinal int
+	ClockOutput  HostBuffer
+	Kind         CommandKind
+	Src, Dst     Ptr
 	// Owned lists the allocations of the runtime itself that the command
 	// releases when it completes: the host staging of an upload, and the
 	// kernel arguments and packets of a launch, on every GPU it ran on.

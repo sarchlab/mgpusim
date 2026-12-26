@@ -90,6 +90,10 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 		panic("runtime: zero-argument kernel requires nil arguments")
 	}
 	queue := r.queue(q)
+	if cmd.Kind == LaunchKernel && r.state.Clock.Arch != "" {
+		co, cmd.ClockOrdinal = r.bindWaveClock(queue.GPU, co, grid, group, opts.shareImage)
+		opts.shareImage = false // Each archived image instruments only its selected entry.
+	}
 	// Unified GPU launches rendezvous at the driver. A driver copy also
 	// needs the flush and fallback logic of its original command.
 	if cmd.Kind == LaunchKernel && r.devices[queue.GPU].Type == internal.DeviceTypeGPU && r.config.AQLSlots > 0 {
@@ -148,7 +152,9 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 func (r *Runtime) stageDispatchPacket(q CommandQueue, cmd *Command, co *insts.KernelCodeObject,
 	args any, packet kernels.HsaKernelDispatchPacket) {
 	var preload kernels.KernargPreload
-	if co.KernargSegmentByteSize > 0 {
+	if cmd.ClockOrdinal != 0 {
+		preload = r.stageClock(q, cmd, co, args, &packet)
+	} else if co.KernargSegmentByteSize > 0 {
 		captured := prepareLocalMemory(co, args, &packet)
 		var kernarg Ptr
 		kernarg, preload = r.stageKernargs(q, co, captured)

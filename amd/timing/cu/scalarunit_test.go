@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/emu"
+	"github.com/sarchlab/mgpusim/v5/amd/emu/cdna3"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/wavefront"
 )
@@ -135,6 +136,42 @@ var _ = Describe("Scalar Unit", func() {
 		Expect(cu.wave(bu.state().Stages.Read)).To(BeNil())
 
 		Expect(alu.wfExecuted.(*operationWave).value).To(BeIdenticalTo(wave2.execution()))
+	})
+
+	It("samples S_MEMREALTIME once at execution on both CDNA targets", func() {
+		for _, target := range []*cdna3.ALU{cdna3.NewALU(nil), cdna3.NewCDNA4ALU(nil)} {
+			engine := newFakeEngine()
+			cu := newTestComputeUnit("ClockCU", engine)
+			unit := NewScalarUnit(cu, target)
+			d := insts.NewDisassembler()
+			d.IsCDNA3, d.IsCDNA4 = target.ArchName() == "CDNA3", target.ArchName() == "CDNA4"
+			i, err := d.Decode([]byte{0x00, 0x01, 0x94, 0xc0, 0, 0, 0, 0})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(insts.NewInstPrinter(nil).Print(i)).To(Equal("s_memrealtime s[4:5]"))
+			Expect(i.Base).To(BeNil())
+			Expect(i.Offset).To(BeNil())
+			wave := newTestWave()
+			setTestAccessor(wave, newMockRegFileAccessor())
+			wave.setTestInst(testInst(testIDs.NewID(), i))
+			wave.execution().State = wavefront.WfRunning
+			wave.execution().OutstandingScalarMemAccess = 1
+			registerTestWave(cu, wave)
+			unit.AcceptWave(wave)
+			unit.Run()
+			const ticks = 1<<32 + 42
+			engine.now = ticks*10_000 + 9999
+			unit.Run()
+			Expect(wave.ReadOperand(i.Data, 0)).To(Equal(uint64(ticks)))
+			Expect(wave.execution().State).To(Equal(wavefront.WfRunning))
+			engine.now++
+			unit.Run()
+			Expect(wave.ReadOperand(i.Data, 0)).To(Equal(uint64(ticks)))
+			Expect(wave.execution().State).To(Equal(wavefront.WfReady))
+			Expect(wave.execution().OutstandingScalarMemAccess).To(Equal(1))
+			Expect(cu.comp.State.Scalar).To(BeEmpty())
+			Expect(unit.state().Reads).To(BeEmpty())
+			Expect(unit.state().Tasks).To(BeEmpty())
+		}
 	})
 
 	It("should run s_load_dword", func() {

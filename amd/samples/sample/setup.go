@@ -64,7 +64,20 @@ func (c *Config) Build() (*simulation.Simulation, *gpuruntime.Runtime, func() er
 	a.createUnifiedGPUs()
 	c.GPUIDs = a.GPUIDs
 	s, r, report := a.simulation, a.gpuDriver, a.reporter
-	return s, r, sync.OnceValue(func() error { return finishSimulation(s, report) })
+	if *waveClock != "" {
+		if err := c.enableWaveClock(r, *waveClock); err != nil {
+			panic(err)
+		}
+	}
+	return s, r, sync.OnceValue(func() error {
+		if err := finishSimulation(s, report); err != nil {
+			return err
+		}
+		if *waveClock == "" {
+			return nil
+		}
+		return writeWaveClock(r)
+	})
 }
 
 // Configure applies software workload choices without constructing hardware.
