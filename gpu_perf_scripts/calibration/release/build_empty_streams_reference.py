@@ -108,17 +108,21 @@ def verify_scopes(root, meta):
         raise ValueError("Incomplete HIP scope proof")
 
 
-def triple_runs(root, sequences, pilot):
+def triple_plan(root, pilot):
     if pilot and not (root / "metadata.json").exists():
-        cases = load(root / "cases.json")
-    else:
-        meta = load(root / "metadata.json")
-        if ("MI300X" not in meta["gpu"] or meta["timer"] != "wave-clock"
-                or meta["repetitions"] != 5 or meta["vector_add_warmup"] is not False):
-            raise ValueError("Incorrect relaunch capture protocol")
-        if sequences:
-            verify_scopes(root, meta)
-        cases = meta["cases"]
+        return load(root / "cases.json"), None
+    meta = load(root / "metadata.json")
+    if ("MI300X" not in meta["gpu"] or meta["timer"] != "wave-clock"
+            or meta["repetitions"] != 5 or meta["vector_add_warmup"] is not False
+            or not re.fullmatch("[a-f0-9]{64}", meta.get("binary_sha256", ""))):
+        raise ValueError(f"Incorrect {root.name} capture protocol or executable hash")
+    if root.name == "sequences":
+        verify_scopes(root, meta)
+    return meta["cases"], meta["binary_sha256"]
+
+
+def triple_runs(root, cases):
+    sequences = root.name == "sequences"
     planned = {Config(**dict(row, launch_count=3)) for row in cases}
     if len(planned) != len(cases) or any(row.get("launch_count", 3) != 3 for row in cases):
         raise ValueError("Duplicate plan entry or wrong launch count")
@@ -171,11 +175,17 @@ def build(root, objects, *, pilot=False):
             or not re.fullmatch("[a-f0-9]{40}", meta["benchmark_revision"])):
         raise ValueError("Incorrect single-launch capture protocol")
     source = digest(SOURCE)
-    result = dict(format=FORMAT, gpu="MI300X", gpu_benchmarks=meta["benchmark_revision"], pilot=pilot,
+    collectors = {"single": {"benchmark_revision": meta["benchmark_revision"]}}
+    result = dict(format=FORMAT, gpu="MI300X", collectors=collectors, pilot=pilot,
                   repetitions=5, vector_add_warmup=False, images={}, measurements=[])
     samples = defaultdict(dict)
-    for runs in (single_runs(root / "single"), triple_runs(root / "relaunch", False, pilot),
-                 triple_runs(root / "sequences", True, pilot)):
+    sources = [single_runs(root / "single")]
+    for name in ("relaunch", "sequences"):
+        cases, sha = triple_plan(root / name, pilot)
+        if sha is not None:
+            collectors[name] = {"binary_sha256": sha}
+        sources.append(triple_runs(root / name, cases))
+    for runs in sources:
         for cfg, rep, path in runs:
             if rep not in REPS or rep in samples[cfg]:
                 raise ValueError(f"Invalid or duplicate repetition for {cfg}")
