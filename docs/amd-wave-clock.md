@@ -33,13 +33,19 @@ lowercase 64-digit SHA-256 values and use the recorded argument placement.
       "object_sha256": "<instrumented ELF SHA-256>",
       "private_segment_size": 0,
       "group_segment_size": 0,
-      "kernarg_storage": "cpu-fine-kernarg"
+      "kernarg_storage": "cpu-fine-kernarg",
+      "wave_log_storage": "gpu-coarse"
     }
   ]
 }
 ```
 
 - Relative object paths resolve from the manifest directory.
+- Copy `wave_log_storage` from each measured launch. The value
+  `gpu-coarse` must agree with the object's JSON metadata. Placement is
+  independent of `kernarg_storage`. Older runs omit this launch field and
+  their object metadata specifies `cpu-fine-grained-kernarg`. A run cannot
+  mix the two placements, even if the instrumented ELF hashes match.
 - List every application kernel in submission order, including primers.
   Repeat a row for each repetition of the same kernel in the program.
   A separate hardware measurement repetition is a separate run.
@@ -80,10 +86,20 @@ assumption for the clock read.
 The runtime supplies the original arguments and the aligned 32-byte
 wave-clock-v1 trailer. The encoded workload arguments, including any
 explicitly supplied hidden fields, must fit in the archive's `copy_size`
-bytes. The runtime zero-fills any unused space. The GPU writes a start/end
-tick pair into each wave's slot in a zeroed CPU buffer. At completion the
-runtime rejects missing, reversed or overflowing records and a nonpositive
-overall span.
+bytes. The runtime zero-fills any unused space.
+
+Each launch owns a zeroed 16-byte slot per wave on its queue's physical
+GPU. Legacy runs place the slots in CPU memory. Recycled GPU allocations
+use the driver's coherent upload path to clear stale records. The GPU writes
+one start/end pair into each slot. The CDNA command processor publishes the
+writes through private L2 and the write-through MALL at completion. For an
+explicit no-release packet, replay models the collector's separate release
+barrier at the end of that dispatch, leaving the packet itself unchanged.
+Replay reduces the published records directly without a readback kernel or
+a timed host copy.
+
+The runtime rejects missing, reversed or overflowing records and a
+nonpositive overall span.
 It reports `10 × (max(end) − min(start))` ns and releases the scratch
 buffer. The report contains no per-wave logs. A saved simulation includes
 the replay position, validated code and pending launch buffers.

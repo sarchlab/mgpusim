@@ -477,20 +477,21 @@ func TestKernelReleaseRejectsMissingPrivateL2ControlPort(t *testing.T) {
 
 func TestExplicitNoReleaseSkipsPrivateL2Fence(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		header uint16
-		skip   bool
+		name                 string
+		header               uint16
+		skip, publishWaveLog bool
 	}{
-		{"legacy", 0, false},
-		{"none", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone), true},
-		{"agent", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeAgent), false},
-		{"system", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeSystem), false},
+		{"legacy", 0, false, false},
+		{"none", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone), true, false},
+		{"none with GPU log", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone), false, true},
+		{"agent", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeAgent), false, false},
+		{"system", kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeSystem), false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := newFenceRig(t)
 			cp := r.cp
 			req := messaging.Msg{ID: cp.NewID(), Payload: protocol.LaunchKernelReq{
-				Packet: kernels.HsaKernelDispatchPacket{Header: test.header},
+				Packet: kernels.HsaKernelDispatchPacket{Header: test.header}, PublishWaveLog: test.publishWaveLog,
 			}}
 			complete := cp.Middlewares.Control.releaseDispatch(req, 0)
 			if complete != test.skip {

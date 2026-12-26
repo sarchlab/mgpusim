@@ -14,7 +14,11 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
-const waveABI = "wave-clock-v1"
+const (
+	waveABI       = "wave-clock-v1"
+	gpuWaveLog    = "gpu-coarse"
+	legacyWaveLog = "cpu-fine-grained-kernarg"
+)
 
 var (
 	waveDigest  = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -38,17 +42,19 @@ type waveImage struct {
 	OriginalSize  uint64
 	TrailerOffset uint64
 	Source        string
+	LogStorage    string
 }
 
 type waveLaunch struct {
-	Kernel  string   `json:"kernel_symbol"`
-	Source  string   `json:"source_sha256"`
-	Object  string   `json:"object_sha256"`
-	Storage string   `json:"kernarg_storage"`
-	Grid    []uint32 `json:"grid"`
-	Group   []uint16 `json:"workgroup"`
-	Private uint32   `json:"private_segment_size"`
-	Local   uint32   `json:"group_segment_size"`
+	Kernel     string   `json:"kernel_symbol"`
+	Source     string   `json:"source_sha256"`
+	Object     string   `json:"object_sha256"`
+	Storage    string   `json:"kernarg_storage"`
+	LogStorage string   `json:"wave_log_storage,omitempty"`
+	Grid       []uint32 `json:"grid"`
+	Group      []uint16 `json:"workgroup"`
+	Private    uint32   `json:"private_segment_size"`
+	Local      uint32   `json:"group_segment_size"`
 }
 
 type waveObject struct {
@@ -77,6 +83,11 @@ func decodeClockJSON(data []byte, target any, required ...string) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
+	}
+	// Only a missing field can identify a legacy launch. Explicit null
+	// and empty strings must not silently opt in to CPU placement.
+	if v := string(fields["wave_log_storage"]); v == "null" || v == `""` {
+		return fmt.Errorf("invalid wave_log_storage")
 	}
 	for _, key := range required {
 		if fields[key] == nil || string(fields[key]) == "null" {
@@ -147,6 +158,15 @@ func (r *waveReplay) addLaunch(data []byte, dir string) error {
 		}
 		r.Images[l.Object] = image
 	}
+	// Legacy launches predate the placement column. Their object still
+	// explicitly identifies a CPU log. Validate cache hits too.
+	if !((l.LogStorage == "" && image.LogStorage == legacyWaveLog) ||
+		(l.LogStorage == gpuWaveLog && image.LogStorage == gpuWaveLog)) {
+		return fmt.Errorf("wave_log_storage mismatch for %s", l.Kernel)
+	}
+	if len(r.Launches) > 0 && r.Launches[0].LogStorage != l.LogStorage {
+		return fmt.Errorf("mixed wave log storage placements")
+	}
 	if image.Source != l.Source || image.Code.Symbol.Name != l.Kernel {
 		return fmt.Errorf("manifest source or symbol mismatch for %s (archive %s, %s)",
 			l.Kernel, image.Code.Symbol.Name, image.Source)
@@ -195,13 +215,14 @@ func loadWaveImage(dir, arch, digest string) (waveImage, error) {
 		return waveImage{}, fmt.Errorf("ELF and archive kernarg layouts differ")
 	}
 	return waveImage{Code: insts.CodeObjectSnapshot(co), Source: m.Source, ReadOnly: readOnly,
-		CopySize: m.CopySize, OriginalSize: m.OriginalSize, TrailerOffset: m.TrailerOffset}, nil
+		LogStorage: m.Storage,
+		CopySize:   m.CopySize, OriginalSize: m.OriginalSize, TrailerOffset: m.TrailerOffset}, nil
 }
 
 func (m waveObject) validate(dir, arch, digest string) error {
 	if m.ABI != waveABI || m.Arch != arch || m.Object != digest || !waveDigest.MatchString(m.Generator) ||
 		!waveDigest.MatchString(m.Source) || m.Kernel == "" || m.Symbol != m.Kernel+".kd" ||
-		m.Descriptor == 0 || m.Storage != "cpu-fine-grained-kernarg" || m.Exits <= 0 ||
+		m.Descriptor == 0 || (m.Storage != legacyWaveLog && m.Storage != gpuWaveLog) || m.Exits <= 0 ||
 		m.Alignment < 16 || m.Alignment > 4096 || m.Alignment&(m.Alignment-1) != 0 ||
 		m.OriginalSize > math.MaxUint32 || m.CopySize > m.OriginalSize ||
 		m.TrailerOffset != (m.OriginalSize+15)&^15 || m.KernargSize != m.TrailerOffset+32 {

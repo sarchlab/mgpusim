@@ -59,7 +59,7 @@ func TestWaveClockLinkedReadOnly(t *testing.T) {
 			insts.ReadOnlyConstant{Name: "table", Data: []byte(prefix)})
 	}
 	first := load("XYZ")
-	path := writeClockArchive(t, t.TempDir(), target, first, [][]uint64{{1088, 8}})
+	path := writeClockArchive(t, t.TempDir(), target, first, [][]uint64{{1088, 8}}, "gfx942", gpuWaveLog)
 	f := newPageFixture(t, 12, func(s *RuntimeSpec) { s.CodeAtImageOffset = true })
 	r := f.r
 	if err := r.EnableWaveClock(path, "gfx942"); err != nil {

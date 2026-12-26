@@ -124,13 +124,7 @@ func (r *Runtime) stageClock(q CommandQueue, cmd *Command, co *insts.KernelCodeO
 		panic(fmt.Sprintf("wave clock launch %d: group segment %d, expected %d",
 			cmd.ClockOrdinal, packet.GroupSegmentSize, l.Local))
 	}
-	output := r.AllocateHostBuffer(q, size)
-	// Recycled host storage may contain old pairs. Clear even the last
-	// partial page so a missing write always fails coverage validation.
-	zero := make([]byte, min(uint64(size), r.pageSize()))
-	r.hostPages(output.Context, output.Address, uint64(size), func(_, paddr, n uint64) {
-		r.storage.Write(paddr, zero[:n])
-	})
+	output := r.allocateWaveLog(q, size, l.LogStorage)
 	t.Output = uint64(output.Address)
 	cmd.ClockOutput = output
 	if _, err := binary.Encode(segment[image.TrailerOffset:], binary.LittleEndian, t); err != nil {
@@ -140,6 +134,39 @@ func (r *Runtime) stageClock(q CommandQueue, cmd *Command, co *insts.KernelCodeO
 	packet.KernargAddress = uint64(ptr)
 	cmd.Owned = append(cmd.Owned, ptr, output.Address)
 	return preload
+}
+
+// allocateWaveLog reserves disjoint storage before submission. A new range
+// can be cleared directly. Recycled GPU pages may still have cached lines,
+// so clear those with the same coherent internal upload as launch metadata.
+func (r *Runtime) allocateWaveLog(q CommandQueue, size int, storage string) WaveClockBuffer {
+	ctx := r.QueueContext(q)
+	out := WaveClockBuffer{Context: ctx, ByteSize: size}
+	switch storage {
+	case gpuWaveLog:
+		// prepareDispatch selected the physical queue GPU for this packet.
+		out.Address = r.AllocateMemory(ctx, uint64(size))
+		out.GPU = true
+		if r.NeedsFlush(ctx, out.Address, uint64(size)) {
+			staging := r.AllocateHostBuffer(q, size)
+			r.clearWaveLog(ctx, staging.Address, size)
+			r.recordFirstUpload(q, out.Address, r.stageHostBuffer(q, out.Address, staging))
+			return out
+		}
+	case "":
+		out.Address = r.AllocateHostBuffer(q, size).Address
+	default:
+		panic("wave clock: unsupported log storage")
+	}
+	r.clearWaveLog(ctx, out.Address, size)
+	return out
+}
+
+func (r *Runtime) clearWaveLog(ctx Context, address Ptr, size int) {
+	zero := make([]byte, min(uint64(size), r.pageSize()))
+	r.storagePages(ctx, address, uint64(size), func(_, paddr, n uint64) {
+		r.storage.Write(paddr, zero[:n])
+	})
 }
 
 func (r *Runtime) stageClockArgs(q CommandQueue, storage string,
@@ -165,7 +192,9 @@ func (r *Runtime) completeWaveClock(cmd Command) {
 	if out.ByteSize == 0 || out.ByteSize%16 != 0 || r.state.Clock.Durations[cmd.ClockOrdinal-1] != 0 {
 		panic(fmt.Sprintf("wave clock launch %d: missing or duplicate output", cmd.ClockOrdinal))
 	}
-	r.hostPages(out.Context, out.Address, uint64(out.ByteSize), func(offset, paddr, size uint64) {
+	// CDNA dispatch completion publishes the log through the private L2s
+	// and write-through MALL before the driver releases this allocation.
+	r.storagePages(out.Context, out.Address, uint64(out.ByteSize), func(offset, paddr, size uint64) {
 		page := r.storage.Read(paddr, size)
 		for i := uint64(0); i < size; i += 16 {
 			begin := binary.LittleEndian.Uint64(page[i:])

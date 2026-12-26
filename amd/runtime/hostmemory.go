@@ -60,20 +60,20 @@ func (r *Runtime) ReadHost(b HostBuffer, dst any) error {
 }
 func (r *Runtime) readBytes(h Context, addr Ptr, size uint64) []byte {
 	out := make([]byte, size)
-	r.hostPages(h, addr, size, func(offset, paddr, n uint64) { copy(out[offset:offset+n], r.storage.Read(paddr, n)) })
+	r.storagePages(h, addr, size, func(offset, paddr, n uint64) { copy(out[offset:offset+n], r.storage.Read(paddr, n)) })
 	return out
 }
 func (r *Runtime) writeBytes(h Context, addr Ptr, data []byte) {
-	r.hostPages(h, addr, uint64(len(data)), func(offset, paddr, n uint64) {
+	r.storagePages(h, addr, uint64(len(data)), func(offset, paddr, n uint64) {
 		r.storage.Write(paddr, data[offset:offset+n])
 	})
 }
-func (r *Runtime) hostPages(h Context, addr Ptr, size uint64, visit func(uint64, uint64, uint64)) {
+func (r *Runtime) storagePages(h Context, addr Ptr, size uint64, visit func(uint64, uint64, uint64)) {
 	pid := r.context(h).PID
 	for offset := uint64(0); offset < size; {
 		page, ok := r.pageTable.Find(pid, uint64(addr)+offset)
 		if !ok {
-			panic("runtime: host page not found")
+			panic("runtime: storage page not found")
 		}
 		inPage := uint64(addr) + offset - page.VAddr
 		n := min(page.PageSize-inPage, size-offset)

@@ -15,6 +15,15 @@ const (
 	Noop
 )
 
+// WaveClockBuffer belongs to one launch. GPU logs live on the same physical
+// device as the dispatch. Legacy logs live on the CPU.
+type WaveClockBuffer struct {
+	Context  Context
+	Address  Ptr
+	ByteSize int
+	GPU      bool
+}
+
 // Command contains an immutable submission descriptor. Kernel values are
 // captured; copies refer to storage addresses. Ownership transfers from Runtime
 // to component State when execution starts.
@@ -24,7 +33,7 @@ type Command struct {
 	AQLIndex uint64
 	// ClockOrdinal is one-based for a launch bound to a wave-clock image.
 	ClockOrdinal int
-	ClockOutput  HostBuffer
+	ClockOutput  WaveClockBuffer
 	Kind         CommandKind
 	Src, Dst     Ptr
 	// Owned lists the allocations of the runtime itself that the command
