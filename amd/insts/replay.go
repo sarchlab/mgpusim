@@ -12,6 +12,21 @@ import (
 // wave64 image. Unlike legacy loaders, it requires the published dynamic
 // symbols and matching HSA metadata. No symbol or descriptor inference.
 func LoadCDNAReplayImage(raw []byte, arch, name string) (*KernelCodeObject, error) {
+	image, err := openReplayELF(raw, arch)
+	if err != nil {
+		return nil, err
+	}
+	return image.entry(name)
+}
+
+type replayELF struct {
+	*elf.File
+	symbols []elf.Symbol
+	mach    uint32
+	arch    string
+}
+
+func openReplayELF(raw []byte, arch string) (*replayELF, error) {
 	f, err := elf.NewFile(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -26,6 +41,11 @@ func LoadCDNAReplayImage(raw []byte, arch, name string) (*KernelCodeObject, erro
 	if err != nil {
 		return nil, err
 	}
+	return &replayELF{f, symbols, mach, arch}, nil
+}
+
+func (image *replayELF) entry(name string) (*KernelCodeObject, error) {
+	f, symbols, mach, arch := image.File, image.symbols, image.mach, image.arch
 	entry, code, err := replaySymbol(f, symbols, name, ".text")
 	if err != nil {
 		return nil, err

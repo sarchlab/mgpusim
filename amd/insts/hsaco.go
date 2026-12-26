@@ -34,6 +34,9 @@ type KernelCodeObject struct {
 	// LinkedReadOnlyData records that the host loader included .rodata.
 	// The entry offset can still be zero when the data follows the code.
 	LinkedReadOnlyData bool
+	// Host-only provenance for replaying the symbol prefixes applied by the
+	// original loader. The uploaded image already contains the values.
+	readOnly *readOnlySource
 	*KernelCodeObjectMeta
 	Symbol  *elf.Symbol
 	Data    []byte // Instruction data only (no header)

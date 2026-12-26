@@ -95,17 +95,27 @@ func makeClockImageArchive(t *testing.T, dir string, raw []byte) (string, *insts
 		Data: []byte{0, 0, 0x81, 0xbf}, Symbol: &elf.Symbol{Name: "probe"},
 		SourceSHA256: sha256.Sum256([]byte("source")), Version: insts.CodeObjectV5,
 	}
+	return writeClockArchive(t, dir, raw, original, nil), original
+}
+
+func writeClockArchive(
+	t *testing.T, dir string, raw []byte, original *insts.KernelCodeObject, ranges [][]uint64,
+) string {
+	t.Helper()
 	m := waveObject{
 		ABI: waveABI, Arch: "gfx942", Object: fmt.Sprintf("%x", sha256.Sum256(raw)),
 		Source: fmt.Sprintf("%x", original.SourceSHA256), Generator: strings.Repeat("a", 64),
 		Kernel: "probe", Symbol: "probe.kd", Descriptor: 1024, OriginalSize: 12, CopySize: 12,
 		Alignment: 16, TrailerOffset: 16, KernargSize: 48, Preload: 256, Exits: 1,
-		Storage: "cpu-fine-grained-kernarg",
+		Storage: "cpu-fine-grained-kernarg", Constants: ranges,
+	}
+	index := fmt.Appendf(nil, "%s 1024 gfx942 %s %s 12 12 16 48 16 probe.kd", m.Source, m.Generator, m.Object)
+	for _, pair := range ranges {
+		index = fmt.Appendf(index, " %d %d", pair[0], pair[1])
 	}
 	files := map[string][]byte{
-		m.Object + ".hsaco": raw,
-		m.Source + "-1024-" + m.Generator + ".idx": fmt.Appendf(nil, "%s 1024 gfx942 %s %s 12 12 16 48 16 probe.kd\n",
-			m.Source, m.Generator, m.Object),
+		m.Object + ".hsaco":                        raw,
+		m.Source + "-1024-" + m.Generator + ".idx": append(index, '\n'),
 	}
 	l := waveLaunch{Kernel: "probe", Source: m.Source, Object: m.Object, Grid: []uint32{32, 16, 1},
 		Group: []uint16{8, 16, 1}, Local: 40, Storage: "cpu-fine-kernarg"}
@@ -128,7 +138,7 @@ func makeClockImageArchive(t *testing.T, dir string, raw []byte) (string, *insts
 			t.Fatal(err)
 		}
 	}
-	return filepath.Join(dir, "run.json"), original
+	return filepath.Join(dir, "run.json")
 }
 
 func TestWaveClockReplay(t *testing.T) {
@@ -420,7 +430,7 @@ func TestWaveClockRejectsIncompatibleMetadata(t *testing.T) {
 	}
 }
 
-func TestWaveClockRejectsDeviceConstants(t *testing.T) {
+func TestWaveClockRejectsUnindexedConstants(t *testing.T) {
 	dir := t.TempDir()
 	raw := clockELF(t, 0x4c, 64, 16)
 	path, _ := makeClockImageArchive(t, dir, raw)
@@ -434,8 +444,8 @@ func TestWaveClockRejectsDeviceConstants(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942")
-	if err == nil || !strings.Contains(err.Error(), "device constant updates") {
-		t.Fatalf("accepted unsupported globals or failed for a different reason: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "archive index") {
+		t.Fatalf("accepted unindexed constants or failed for a different reason: %v", err)
 	}
 }
 

@@ -88,6 +88,22 @@ It reports `10 × (max(end) − min(start))` ns and releases the scratch
 buffer. The report contains no per-wave logs. A saved simulation includes
 the replay position, validated code and pending launch buffers.
 
+## Linked read-only data
+
+Replay places the selected instrumented entry and its linked `.rodata`
+at their original relative virtual addresses. This preserves PC-relative
+loads from static tables. The wave-clock-v1 `constant_ranges` and the
+trailing address and size pairs in the archive index must agree with the
+ELF objects in `.symtab` and `.dynsym`. Ranges are sorted and disjoint.
+Kernel descriptors are protected.
+
+For synchronous symbol initialization, use
+`insts.LoadCDNAKernelWithReadOnlyData` with one `ReadOnlyConstant` per
+write. Each launch starts with the archived image and applies only those
+named prefixes whose addresses and full symbol sizes match. Other entries
+in the same ELF may use the ordinary text loader. Checkpoints preserve
+the archived image, its validated symbol ranges and pending uploads.
+
 ## Limits
 
 Only uniform positive grids, at most 1,024 work-items per group and
@@ -101,16 +117,15 @@ the 256-byte compatibility prologue only for a supported CDNA3 preload.
 On gfx950 the dispatcher still executes the software prologue.
 
 Each instrumented image is valid for one selected entry. That entry must be
-unmodified and self-contained, with no references to code or data outside
-the entry. This also applies to entries from a shared text-only image.
+unmodified and self-contained apart from the linked tables described
+above. Calls into other entries in a shared image are unsupported.
 The `code_fetch_latency` option `-warmer-image` redirects the warmer to its
 last instruction, so this mode cannot replay an archived full kernel.
 Each selected entry uses its own instrumented image, which repeated
 dispatches reuse.
 
-Replay rejects images loaded with linked read-only data, even when the
-entry offset is zero and the archive lists no constant updates. Device
-constant updates and private scratch are unsupported. Different source
-builds, layouts, targets, launch counts and resource requirements are
-rejected. No image is rebuilt and there is no fallback to a different
+Linked data must be fully resolved. Writable globals, dynamic relocations,
+asynchronous symbol updates and private scratch are unsupported. Different
+source builds, layouts, targets, launch counts and resource requirements
+are rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.

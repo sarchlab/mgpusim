@@ -122,7 +122,7 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 		key := codeKey{Queue: q, PID: ctx.PID, GPU: device, Hash: codeHash}
 		offset := uint64(0)
 		if !opts.shareImage {
-			offset = r.codeImageOffset(co)
+			offset = r.codeImageOffset(co, cmd.ClockOrdinal != 0)
 		}
 		code := r.enqueueCodeUpload(key, image, co.Data, offset, h)
 		packet := kernels.HsaKernelDispatchPacket{
@@ -302,11 +302,16 @@ func (r *Runtime) enqueueCodeUpload(
 // with Spec.CodeAtImageOffset, the offset in a page of the kernel's address
 // in its image. A code object that is not a symbol of an image starts its
 // page, and so does a shared image, which holds its kernels at their offsets.
-func (r *Runtime) codeImageOffset(co *insts.KernelCodeObject) uint64 {
+func (r *Runtime) codeImageOffset(co *insts.KernelCodeObject, clock bool) uint64 {
 	if !r.config.CodeAtImageOffset || co.Symbol == nil {
 		return 0
 	}
-	return co.Symbol.Value % r.pageSize()
+	address := co.Symbol.Value
+	if clock {
+		// A linked replay upload can begin before its selected entry.
+		address -= co.KernelCodeEntryByteOffset
+	}
+	return address % r.pageSize()
 }
 
 func prepareLocalMemory(co *insts.KernelCodeObject, args any, packet *kernels.HsaKernelDispatchPacket) any {
