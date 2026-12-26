@@ -88,6 +88,29 @@ It reports `10 × (max(end) − min(start))` ns and releases the scratch
 buffer. The report contains no per-wave logs. A saved simulation includes
 the replay position, validated code and pending launch buffers.
 
+## Linked read-only data
+
+In a linked wave-clock-v1 archive, the instrumented entry starts exactly
+256 bytes before the source entry, including when a preload prologue is
+present. The body retains its virtual address. A source loaded with linked
+data must have the same `.rodata` address and size as the archive. Replay
+preserves the relative placement of code and tables for PC-relative loads.
+
+The generator enumerates eligible read-only objects in both `.symtab` and
+`.dynsym`. The archive's `constant_ranges` and the trailing address and size
+pairs in its index must list all those ranges in sorted, disjoint order.
+Missing ranges abort replay. Kernel descriptors are protected. Standalone
+library images must be self-contained and contain no linked tables.
+
+For synchronous symbol initialization, use
+`insts.LoadCDNAKernelWithReadOnlyData` with one `ReadOnlyConstant` per
+write. Each launch starts with the archived image. Replay aborts if a
+symbol name (including case), virtual address or full symbol size differs.
+A zero-length prefix still undergoes these checks and changes no bytes.
+All bytes outside the written prefixes come from the archived image.
+Other entries in the same ELF may use the ordinary text loader. Checkpoints
+preserve the archived image, its validated symbol ranges and pending uploads.
+
 ## Limits
 
 Only uniform positive grids, at most 1,024 work-items per group and
@@ -101,16 +124,15 @@ the 256-byte compatibility prologue only for a supported CDNA3 preload.
 On gfx950 the dispatcher still executes the software prologue.
 
 Each instrumented image is valid for one selected entry. That entry must be
-unmodified and self-contained, with no references to code or data outside
-the entry. This also applies to entries from a shared text-only image.
+unmodified and self-contained apart from the linked tables described
+above. Calls into other entries in a shared image are unsupported.
 The `code_fetch_latency` option `-warmer-image` redirects the warmer to its
 last instruction, so this mode cannot replay an archived full kernel.
 Each selected entry uses its own instrumented image, which repeated
 dispatches reuse.
 
-Replay rejects images loaded with linked read-only data, even when the
-entry offset is zero and the archive lists no constant updates. Device
-constant updates and private scratch are unsupported. Different source
-builds, layouts, targets, launch counts and resource requirements are
-rejected. No image is rebuilt and there is no fallback to a different
+Linked data must be fully resolved. Writable globals, dynamic relocations,
+asynchronous symbol updates and private scratch are unsupported. Different
+source builds, layouts, targets, launch counts and resource requirements
+are rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.

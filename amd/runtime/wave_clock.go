@@ -80,8 +80,13 @@ func (rt *Runtime) bindWaveClock(
 	}
 	image := r.Images[l.Object]
 	co := image.Code.Restore()
-	if original.LinkedReadOnlyData || (!shared && original.KernelCodeEntryByteOffset != 0) {
+	if !original.LinkedReadOnlyData && !shared && original.KernelCodeEntryByteOffset != 0 {
 		panic(fmt.Sprintf("wave clock launch %d (%s): unsupported source image with linked data", n, l.Kernel))
+	}
+	if original.LinkedReadOnlyData || len(image.ReadOnly.Symbols) != 0 {
+		if err := image.ReadOnly.Initialize(co, original); err != nil {
+			panic(fmt.Sprintf("wave clock launch %d (%s): %v", n, l.Kernel, err))
+		}
 	}
 	if original.KernargSegmentByteSize != image.OriginalSize ||
 		original.GroupSegmentByteSize < co.GroupSegmentByteSize ||

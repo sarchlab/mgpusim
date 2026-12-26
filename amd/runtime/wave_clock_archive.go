@@ -33,6 +33,7 @@ type waveReplay struct {
 
 type waveImage struct {
 	Code          insts.CodeObjectValue
+	ReadOnly      insts.ReplayReadOnly
 	CopySize      uint64
 	OriginalSize  uint64
 	TrailerOffset uint64
@@ -178,9 +179,12 @@ func loadWaveImage(dir, arch, digest string) (waveImage, error) {
 	if fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
 		return waveImage{}, fmt.Errorf("HSACO SHA-256 mismatch")
 	}
-	co, err := insts.LoadCDNAReplayImage(raw, arch, m.Kernel)
+	co, readOnly, err := insts.LoadCDNAReplayArchive(raw, arch, m.Kernel, m.Constants)
 	if err != nil {
 		return waveImage{}, err
+	}
+	if len(m.Constants) != 0 && readOnly.Descriptor != m.Descriptor {
+		return waveImage{}, fmt.Errorf("linked descriptor address differs from archive")
 	}
 	var preload uint64
 	if co.KernargPreloadLength != 0 {
@@ -190,7 +194,7 @@ func loadWaveImage(dir, arch, digest string) (waveImage, error) {
 		preload != m.Preload || 4*(uint64(co.KernargPreloadLength)+uint64(co.KernargPreloadOffset)) > m.CopySize {
 		return waveImage{}, fmt.Errorf("ELF and archive kernarg layouts differ")
 	}
-	return waveImage{Code: insts.CodeObjectSnapshot(co), Source: m.Source,
+	return waveImage{Code: insts.CodeObjectSnapshot(co), Source: m.Source, ReadOnly: readOnly,
 		CopySize: m.CopySize, OriginalSize: m.OriginalSize, TrailerOffset: m.TrailerOffset}, nil
 }
 
@@ -203,9 +207,6 @@ func (m waveObject) validate(dir, arch, digest string) error {
 		m.TrailerOffset != (m.OriginalSize+15)&^15 || m.KernargSize != m.TrailerOffset+32 {
 		return fmt.Errorf("inconsistent wave clock metadata")
 	}
-	if len(m.Constants) != 0 {
-		return fmt.Errorf("replay of device constant updates is unsupported for %s", m.Kernel)
-	}
 	key := fmt.Sprintf("%s-%d-%s.idx", m.Source, m.Descriptor, m.Generator)
 	index, err := os.ReadFile(filepath.Join(dir, key))
 	if err != nil {
@@ -214,6 +215,12 @@ func (m waveObject) validate(dir, arch, digest string) error {
 	expected := fmt.Sprintf("%s %d %s %s %s %d %d %d %d %d %s",
 		m.Source, m.Descriptor, m.Arch, m.Generator, m.Object, m.CopySize,
 		m.OriginalSize, m.TrailerOffset, m.KernargSize, m.Alignment, m.Symbol)
+	for _, pair := range m.Constants {
+		if len(pair) != 2 {
+			return fmt.Errorf("invalid constant range for %s", m.Kernel)
+		}
+		expected += fmt.Sprintf(" %d %d", pair[0], pair[1])
+	}
 	if strings.Join(strings.Fields(string(index)), " ") != expected {
 		return fmt.Errorf("archive index %s differs from metadata", key)
 	}
