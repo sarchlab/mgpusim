@@ -18,8 +18,13 @@ func TestConditionerPreservesLinkage(t *testing.T) {
 	copy(data[4:], []byte{0, 0, 0x81, 0xbf})
 	data[1024] = 0x75
 	warm, target := entry(section), entry(section+1024)
+	digest := [32]byte{42}
+	warm.SourceSHA256, target.SourceSHA256 = digest, digest
 	if err := linkEntries(section, data, warm, target); err != nil {
 		t.Fatal(err)
+	}
+	if warm.SourceSHA256 != [32]byte{} || target.SourceSHA256 != digest {
+		t.Fatal("only the redirected conditioner must lose its source identity")
 	}
 	if warm.Symbol.Size != 4 || warm.Symbol.Value != section+4 ||
 		warm.KernelCodeEntryByteOffset != 0xe04 || target.KernelCodeEntryByteOffset != 0x1200 ||

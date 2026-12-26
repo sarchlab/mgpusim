@@ -69,3 +69,32 @@ func TestWaveClockOutputProtection(t *testing.T) {
 		t.Fatalf("existing report changed to %q: %v", got, err)
 	}
 }
+
+func TestWaveClockPublicationFailure(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, replace := range []bool{false, true} {
+		// Opening read-only forces the report write to fail.
+		file, err := os.OpenFile(waveClockOutput, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replace {
+			if err := os.Rename(waveClockOutput, "first"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(waveClockOutput, []byte("second"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := finishWaveClockFile(file, []byte("data")); err == nil {
+			t.Fatal("expected a write error")
+		}
+		data, err := os.ReadFile(waveClockOutput)
+		if !replace && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("left partial report: %v", err)
+		}
+		if replace && (err != nil || string(data) != "second") {
+			t.Fatalf("damaged replacement: %v", err)
+		}
+	}
+}

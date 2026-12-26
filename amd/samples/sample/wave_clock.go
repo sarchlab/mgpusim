@@ -34,6 +34,17 @@ func writeWaveClock(r *gpuruntime.Runtime) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(append(data, '\n'))
-	return errors.Join(err, file.Close())
+	return finishWaveClockFile(file, data)
+}
+
+// Only remove the file created by this invocation on a failed publication.
+func finishWaveClockFile(file *os.File, data []byte) error {
+	created, statErr := file.Stat()
+	_, err := file.Write(append(data, '\n'))
+	if err = errors.Join(err, file.Close()); err != nil && statErr == nil {
+		if current, e := os.Lstat(file.Name()); e == nil && os.SameFile(created, current) {
+			return errors.Join(err, os.Remove(file.Name()))
+		}
+	}
+	return err
 }

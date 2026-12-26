@@ -84,10 +84,13 @@ func (rt *Runtime) bindWaveClock(
 		panic(fmt.Sprintf("wave clock launch %d (%s): unsupported source image with linked data", n, l.Kernel))
 	}
 	if original.KernargSegmentByteSize != image.OriginalSize ||
-		original.GroupSegmentByteSize != co.GroupSegmentByteSize ||
+		original.GroupSegmentByteSize < co.GroupSegmentByteSize ||
 		original.PrivateSegmentByteSize != co.PrivateSegmentByteSize {
 		panic(fmt.Sprintf("wave clock launch %d (%s): source ABI or resource mismatch", n, l.Kernel))
 	}
+	// A workload can reserve dynamic LDS in the launch metadata before
+	// LocalPtr fields add their bytes. stageClock checks the final total.
+	co.GroupSegmentByteSize = original.GroupSegmentByteSize
 	r.Next++
 	return co, n
 }

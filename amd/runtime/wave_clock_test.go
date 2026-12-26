@@ -21,7 +21,7 @@ import (
 // Build only the parts of a linked image consumed by the loader. The
 // submission tests inject pairs at completion rather than executing this
 // fixture. No ROCm tools, downloads, or binary artifacts are needed.
-func clockELF(t *testing.T, mach uint32, waveSize, align int) []byte {
+func clockELF(t *testing.T, mach uint32, waveSize, align int, target ...string) []byte {
 	t.Helper()
 	var raw bytes.Buffer
 	put := func(v any) {
@@ -31,11 +31,15 @@ func clockELF(t *testing.T, mach uint32, waveSize, align int) []byte {
 	}
 	names := "\x00.shstrtab\x00.dynsym\x00.rodata\x00.text\x00.note\x00probe\x00probe.kd\x00"
 	at := func(s string) uint32 { return uint32(strings.Index(names, s)) }
-	md, err := msgpack.Marshal(map[string]any{
+	metadata := map[string]any{
 		"amdhsa.kernels": []map[string]any{{".name": "probe", ".symbol": "probe.kd",
 			".kernarg_segment_size": 48, ".kernarg_segment_align": align,
 			".wavefront_size": waveSize, ".sgpr_count": 48, ".vgpr_count": 8}},
-	})
+	}
+	if len(target) > 0 {
+		metadata["amdhsa.target"] = target[0]
+	}
+	md, err := msgpack.Marshal(metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,5 +436,44 @@ func TestWaveClockRejectsDeviceConstants(t *testing.T) {
 	err = newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942")
 	if err == nil || !strings.Contains(err.Error(), "device constant updates") {
 		t.Fatalf("accepted unsupported globals or failed for a different reason: %v", err)
+	}
+}
+
+func TestWaveClockDynamicLDS(t *testing.T) {
+	f := newRuntimeFixture(t)
+	path, original := makeClockArchive(t, t.TempDir())
+	if err := f.r.EnableWaveClock(path, "gfx942"); err != nil {
+		t.Fatal(err)
+	}
+	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
+	args := struct{ Local LocalPtr }{}
+	launch := func() { f.r.EnqueueLaunchKernel(f.q, original, grid, group, &args) }
+	original.GroupSegmentByteSize = 7
+	mustPanic(t, "source ABI or resource mismatch", launch)
+	// The static image needs 8 bytes. The application reserves 32 more
+	// directly in the launch metadata, matching the 40-byte packet.
+	original.GroupSegmentByteSize = 40
+	launch()
+	cmd := f.r.queue(f.q).Pending
+	got := cmd[len(cmd)-1]
+	if got.Packets[0].Packet.GroupSegmentSize != 40 || got.Code.Meta.GroupSegmentByteSize != 40 {
+		t.Fatal("lost dynamic LDS reserved in launch metadata")
+	}
+	clock := f.r.state.Clock
+	if clock.Images[clock.Launches[0].Object].Code.Meta.GroupSegmentByteSize != 8 {
+		t.Fatal("modified shared archive descriptor")
+	}
+	args.Local = 4
+	mustPanic(t, "group segment 44, expected 40", launch)
+}
+
+func TestWaveClockImageTarget(t *testing.T) {
+	for _, processor := range []string{"gfx942", "gfx950", "gfx90a"} {
+		target := "amdgcn-amd-amdhsa--" + processor + ":sramecc+:xnack-"
+		raw := clockELF(t, 0x4c, 64, 16, target)
+		_, err := insts.LoadCDNAReplayImage(raw, "gfx942", "probe")
+		if (err == nil) != (processor == "gfx942") {
+			t.Errorf("gfx942 ELF, target %s: %v", target, err)
+		}
 	}
 }

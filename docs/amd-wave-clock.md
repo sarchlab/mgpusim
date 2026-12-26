@@ -101,8 +101,10 @@ the 256-byte compatibility prologue only for a supported CDNA3 preload.
 On gfx950 the dispatcher still executes the software prologue.
 
 Each instrumented image is valid for one selected entry. That entry must be
-self-contained, with no references to code or data outside the entry.
-This requirement also applies to entries from a shared text-only image.
+unmodified and self-contained, with no references to code or data outside
+the entry. This also applies to entries from a shared text-only image.
+The `code_fetch_latency` option `-warmer-image` redirects the warmer to its
+last instruction, so this mode cannot replay an archived full kernel.
 Each selected entry uses its own instrumented image, which repeated
 dispatches reuse.
 

@@ -5,6 +5,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"strings"
 )
 
 // LoadCDNAReplayImage loads the selected entry from a linked, instrumented
@@ -37,8 +38,12 @@ func LoadCDNAReplayImage(raw []byte, arch, name string) (*KernelCodeObject, erro
 		len(code)%4 != 0 || entry.Value%256 != 0 {
 		return nil, fmt.Errorf("invalid descriptor or entry for %q", name)
 	}
-	note, target := kernelMetadataNote(name, f, 0)
-	if note.Name != name || note.Symbol != name+".kd" || (target != 0 && target != mach) ||
+	note, target := findKernelMetadata(name, f)
+	processor, _, _ := strings.Cut(target, ":")
+	if target != "" && processor != arch && !strings.HasSuffix(processor, "-"+arch) {
+		return nil, fmt.Errorf("HSA target %q conflicts with ELF target %s", target, arch)
+	}
+	if note.Name != name || note.Symbol != name+".kd" ||
 		note.WavefrontSize != 64 || note.KernargSize != binary.LittleEndian.Uint32(desc[8:]) {
 		return nil, fmt.Errorf("inconsistent HSA metadata for %q", name)
 	}
