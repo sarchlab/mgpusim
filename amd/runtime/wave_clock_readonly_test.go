@@ -72,8 +72,14 @@ func TestWaveClockLinkedReadOnly(t *testing.T) {
 		q := r.queue(f.q)
 		return q.Pending[len(q.Pending)-1]
 	}
-	firstCmd := launch(first)
+	launch(first)
+	pending := len(r.queue(f.q).Pending)
 	roundTripClock(t, r)
+	restored := r.queue(f.q).Pending
+	if len(restored) != pending || pending == 0 || restored[pending-1].ClockOrdinal != 1 {
+		t.Fatal("checkpoint did not preserve the first queued launch")
+	}
+	firstCmd := restored[pending-1]
 	secondCmd := launch(load("!"))
 	for i, cmd := range []Command{firstCmd, secondCmd} {
 		start := cmd.Code.Meta.KernelCodeEntryByteOffset
