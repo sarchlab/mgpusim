@@ -4,6 +4,7 @@ import base64
 import csv
 import gzip
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,13 @@ import workflow
 
 def write(path, payload):
     path.write_bytes(gzip.compress(json.dumps(payload).encode()))
+
+
+def write_csv(path, rows):
+    with path.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def reference(configs, *, pilot=True):
@@ -81,29 +89,127 @@ class EmptyStreamsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 streams.series(payload, allow_pilot=True)
 
-    def test_reduction_pairs_each_position_across_five_processes(self):
-        (self.root / "single").mkdir()
-        (self.root / "single/collection.json").write_text(json.dumps(dict(
-            timer="wave-clock", repetitions=5, cpu_verification="on", benchmark_revision="c"*40)))
-        samples = [(c, i, i) for c in self.configs for i in range(1, 6)]
+    def make_recordings(self):
+        # One paired grid and five fresh recordings per collector.
+        source = capture.digest(capture.SOURCE)
+        symbol = "_Z12empty_kernelv"
+        image = symbol.encode()
+        sha = hashlib.sha256(image).hexdigest()
+        (self.root / f"{sha}.hsaco").write_bytes(image)
+        meta = dict(abi="wave-clock-v1", arch="gfx942", descriptor=3200, kernel=symbol, generator="f"*64,
+                    source_sha256=source, sha256=sha, wave_log_storage="gpu-coarse", copy_size=0,
+                    original_size=0, trailer_offset=0, kernarg_size=32, alignment=16)
+        (self.root / f"{sha}.json").write_text(json.dumps(meta))
+        index = self.root / f'{source}-3200-{meta["generator"]}.idx'
+        index.write_text(f'{source} 3200 gfx942 {meta["generator"]} {sha} 0 0 0 32 16 {symbol}.kd')
         raw = [[10, 90, 30], [80, 50, 10], [20, 10, 50], [30, 70, 20], [40, 20, 70]]
-        images = reference([])["images"]
 
-        def read(rep, cfg, loaded, objects, source):
-            loaded.update(images)
-            return raw[rep-1]
+        def trace(folder, q, durations):
+            folder.mkdir(parents=True)
+            order = folder / "queue_order.csv"
+            order.write_text("".join(f"18,{i+10}\n" for i in range(1, 9)))
+            path = folder / "clock_kernel_trace.csv"
+            row = dict(Agent_Id=18, Queue_Id=q+10, Kernel_Symbol=symbol, Kernel_Name="empty_kernel()",
+                       GPU_Arch="gfx942", Source_SHA256=source, Object_SHA256=sha, Private_Segment_Size=0,
+                       Group_Segment_Size=0, Kernarg_Storage="gpu-coarse", Wave_Log_Storage="gpu-coarse")
+            row.update(zip(capture.SIZES, [64, 1, 1, 64, 1, 1]))
+            write_csv(path, [dict(row, Dispatch_Id=i, Duration_ns=ns) for i, ns in enumerate(durations, 1)])
+            return path, capture.digest(order)
 
-        with patch.object(capture, "single_runs", return_value=[]), \
-                patch.object(capture, "read_trace", side_effect=read), \
-                patch.object(capture, "triple_runs") as runs:
-            runs.side_effect = [[], samples]
-            result = capture.build(self.root, self.root, pilot=True)
-            for measurement in result["measurements"]:
-                self.assertEqual(measurement["duration_ns"], [30, 50, 30])
-            for broken in (samples[:-1], samples + samples[:1]):
-                runs.side_effect = [[], broken]
-                with self.assertRaises(ValueError):
-                    capture.build(self.root, self.root, pilot=True)
+        single = self.root / "single"
+        plan, runs = [], []
+        for case, q in enumerate((2, 4), 1):
+            plan.append(dict(case=case, source_case=case+2, benchmark="empty_kernel", axis="num_blocks", x=1,
+                             parameters=dict(block_size=64, stream_index=q, vector_add_warmup="false")))
+            for rep, durations in enumerate(raw, 1):
+                directory = f"dispatch/empty_kernel/{case}/{rep}"
+                trace(single / directory, q, durations[:1])
+                runs.append(dict(case=case, rep=rep, trace_dir=directory, status="ok", traces=["clock_kernel_trace.csv"]))
+        (single / "runs.jsonl").write_text("".join(json.dumps(row)+"\n" for row in runs))
+        (single / "plan.json").write_text(json.dumps(plan))
+        (single / "collection.json").write_text(json.dumps(dict(
+            timer="wave-clock", repetitions=5, cpu_verification="on", benchmark_revision="c"*40)))
+
+        for name, mode, binary, extra in [
+            ("relaunch", "3_each", "a"*64, dict(launch_count=3)),
+            ("sequences", "each_AAA_agent", "b"*64, dict(launch_sequence="AAA", fence_scope="agent")),
+        ]:
+            root = self.root / name
+            cases, lineage = [], []
+            for q in (2, 4):
+                params = dict(num_blocks=1, block_size=64, stream_index=q, sync_mode="each", **extra)
+                cases.append(params)
+                for rep, durations in enumerate(raw, 1):
+                    path, order = trace(root / f"1_64_{mode}_s{q}-r{rep}", q, durations)
+                    lineage.append(dict(params, repetition=rep, source="native_three", measured_launch_count=3,
+                                        trace_file=path.relative_to(root), trace_sha256=capture.digest(path),
+                                        queue_order_sha256=order))
+            write_csv(root / "lineage.csv", lineage)
+            metadata = dict(gpu="MI300X", timer="wave-clock", cases=cases, repetitions=5,
+                            vector_add_warmup=False, binary_sha256=binary)
+            (root / "metadata.json").write_text(json.dumps(metadata))
+        return index, self.root / f"{sha}.hsaco"
+
+    def make_proof(self):
+        proof = self.root / "sequences/fence-packet-check"
+        proof.mkdir()
+        checks = []
+        combinations = product(("agent", "system", "default"), ("each", "end"), ("AAA", "ABA", "BAA"), (2, 4))
+        for scope, mode, seq, q in combinations:
+            log = proof / f"{scope}-{mode}-{seq}-s{q}.log"
+            header = 0x1502 if scope == "system" else 0x0b02
+            log.write_text(f"Dispatch Header = {header:#x}\n"*3)
+            checks.append(dict(scope=scope, sync_mode=mode, launch_sequence=seq, stream_index=q,
+                               headers=[header]*3, log=log.name, sha256=capture.digest(log)))
+        verification = dict(binary_sha256="b"*64, vector_add_warmup=False, checks=checks)
+        (proof / "verified.json").write_text(json.dumps(verification))
+        return proof / "verified.json"
+
+    def test_capture_directory_and_provenance(self):
+        index, image = self.make_recordings()
+        proof = self.make_proof()
+        result = capture.build(self.root, self.root, pilot=True)
+        self.assertEqual(result["collectors"], {
+            "single": {"benchmark_revision": "c"*40},
+            "relaunch": {"binary_sha256": "a"*64},
+            "sequences": {"binary_sha256": "b"*64},
+        })
+        self.assertEqual([m["duration_ns"] for m in result["measurements"]], [[30]]*2 + [[30, 50, 30]]*4)
+        self.assertEqual(len(result["images"]["_Z12empty_kernelv"]["files"]), 3)
+
+        single = self.root / "single"
+        log = single / "runs.jsonl"
+        first = log.read_text().splitlines(keepends=True)[0]
+        recording = self.root / "relaunch/1_64_3_each_s2-r1"
+        for file, old, new in [
+            (log, first, ""),
+            (log, first, first*2),
+            (single / "plan.json", '"source_case": 3', '"source_case": 1'),
+            (self.root / "relaunch/metadata.json", "a"*64, "invalid"),
+            (self.root / "relaunch/lineage.csv", capture.digest(recording / "queue_order.csv"), "0"*64),
+            (self.root / "relaunch/lineage.csv", capture.digest(recording / "clock_kernel_trace.csv"), "0"*64),
+            (proof, "b"*64, "c"*64),
+            (proof, f'"headers": [{0x1502}', f'"headers": [{0x0b02}'),
+            (index, "32 16", "64 16"),
+            (image, "_Z12empty_kernelv", "wrong image"),
+        ]:
+            original = file.read_text()
+            self.assertIn(old, original)
+            file.write_text(original.replace(old, new, 1))
+            with self.subTest(file=file, mutation=new), self.assertRaises(ValueError):
+                capture.build(self.root, self.root, pilot=True)
+            file.write_text(original)
+
+    def test_cases_only_pilot_omits_unrecorded_binary_hashes(self):
+        self.make_recordings()
+        for name in ("relaunch", "sequences"):
+            meta = self.root / name / "metadata.json"
+            meta.with_name("cases.json").write_text(json.dumps(capture.load(meta)["cases"]))
+            meta.unlink()
+        with self.assertRaises(FileNotFoundError):
+            capture.build(self.root, self.root)
+        pilot = capture.build(self.root, self.root, pilot=True)
+        self.assertEqual(pilot["collectors"], {"single": {"benchmark_revision": "c"*40}})
 
     def test_hosted_and_prebuilt_workers_use_only_clock_records(self):
         rows = streams.series(reference(self.configs), allow_pilot=True)
@@ -172,10 +278,7 @@ class EmptyStreamsTest(unittest.TestCase):
 
         def read(rows):
             path = self.root / "clock_kernel_trace.csv"
-            with path.open("w") as file:
-                writer = csv.DictWriter(file, fieldnames=data[0])
-                writer.writeheader()
-                writer.writerows(rows)
+            write_csv(path, rows)
             return capture.read_trace(path, cfg, images, self.root, "a"*64)
 
         self.assertEqual(read(data), [20, 40, 60])

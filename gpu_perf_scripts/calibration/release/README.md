@@ -433,8 +433,11 @@ collector with both synchronization modes. Supply the shared wave-clock
 objects directory. Each case runs five fresh processes with Vector Add
 warmup disabled. The builder checks queue creation order and launch identity,
 then recomputes medians from the raw clock spans at each launch position.
+The `collectors` field records the single-launch benchmark revision and the
+host executable SHA-256 for each of the two three-launch captures.
 For isolated checks only, `--pilot` accepts a paired subset and permits
-`cases.json` in place of the relaunch metadata and scope checks. Read this
+`cases.json` in place of the relaunch metadata and scope checks. Pilot files
+omit collector hashes where this metadata was unavailable. Read this
 with `workflow.read_reference([path], allow_pilot=True)`. Release and preview
 reject pilot files.
 
