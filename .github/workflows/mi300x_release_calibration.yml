@@ -19,7 +19,7 @@ on:
         default: 8
 
 concurrency:
-  group: ${{ github.event_name == 'release' && 'mi300x-release-calibration' || format('mi300x-preview-{0}', github.run_id) }}
+  group: mi300x-release-calibration
   queue: max
 
 permissions:
@@ -28,13 +28,9 @@ permissions:
 jobs:
   calibration:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
-    strategy:
-      fail-fast: false
-      matrix:
-        device: ${{ fromJSON((github.event_name == 'release' || inputs.device == 'both') && '["mi300x","mi355x"]' || (inputs.device == 'mi355x' && '["mi355x"]' || '["mi300x"]')) }}
     uses: ./.github/workflows/mi300x_device_calibration.yml
     with:
-      device: ${{ matrix.device }}
+      device: ${{ github.event_name == 'release' && 'both' || inputs.device }}
       rounds: ${{ inputs.rounds || 8 }}
       benchmark: ${{ inputs.benchmark || '' }}
     secrets:

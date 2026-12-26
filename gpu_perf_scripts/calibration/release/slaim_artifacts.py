@@ -3,6 +3,7 @@ import filecmp
 import gzip
 import hashlib
 import json
+from itertools import combinations
 import os
 from pathlib import Path
 import re
@@ -16,16 +17,28 @@ ROOT = RELEASE.parents[2]
 GOARCH = {"arm64": "arm64", "x86_64": "amd64"}
 
 
+def targets(args):
+    # Preserve the original Linux input names and digest keys for recovery.
+    platforms = {arch: ("linux", goarch) for arch, goarch in GOARCH.items()}
+    if args.include_macos:
+        platforms.update({f"macos_{arch}": ("darwin", goarch) for arch, goarch in GOARCH.items()})
+    return platforms
+
+
 def runtimes(args):
+    if args.macos_runtime and not (args.include_macos and args.prebuilt_runtime):
+        raise ValueError("--macos-runtime requires --include-macos and --prebuilt-runtime")
     if not args.prebuilt_runtime:
         return {}
-    arm, x86 = args.prebuilt_runtime
-    for path in (arm, x86):
+    if args.include_macos and not args.macos_runtime:
+        raise ValueError("Prebuilt macOS support requires --macos-runtime")
+    archives = [*args.prebuilt_runtime, *(args.macos_runtime or [])]
+    for path in archives:
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Missing or empty prebuilt runtime: {path}")
-    if filecmp.cmp(arm, x86, shallow=False):
-        raise ValueError("--prebuilt-runtime requires distinct arm64 and x86_64 archives")
-    return {"arm64": arm, "x86_64": x86}
+    if any(filecmp.cmp(a, b, shallow=False) for a, b in combinations(archives, 2)):
+        raise ValueError("Each OS and architecture requires a distinct runtime archive")
+    return dict(zip(targets(args), archives, strict=True))
 
 
 def checkout(args):
@@ -68,7 +81,7 @@ def source(revision, args):
     ], cwd=ROOT)
 
 
-def build(args, revision, sample, arch):
+def build(args, revision, sample, target):
     if not re.fullmatch("[A-Za-z0-9_]+", sample):
         raise ValueError("Invalid sample name")
     root = args.simulation_root or ROOT
@@ -76,8 +89,8 @@ def build(args, revision, sample, arch):
             or subprocess.check_output(["git", "status", "--porcelain"], cwd=root)):
         raise ValueError("Simulator checkout changed")
     env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "USER") if k in os.environ}
-    env.update(GOWORK="off", CGO_ENABLED="0", GOOS="linux", GOMAXPROCS="3",
-               GOARCH=GOARCH[arch])
+    goos, goarch = targets(args)[target]
+    env.update(GOWORK="off", CGO_ENABLED="0", GOOS=goos, GOMAXPROCS="3", GOARCH=goarch)
     with TemporaryDirectory() as tmp:
         binary = Path(tmp)/"sample"
         subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,

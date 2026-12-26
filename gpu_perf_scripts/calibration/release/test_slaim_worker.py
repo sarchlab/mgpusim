@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -132,26 +133,39 @@ chmod +x "$3"
             self.assertEqual(state, "complete")
             self.assertEqual(result["launches"][0][-1], 123)
 
-            # Same shell in prebuilt mode. Mock the Linux interpreter and
+            args.include_macos = True
+            mac = slaim_batch.task_spec(args, {"SOURCE_SHA": digest}, [dict(example(), device="mi355x")], [task])
+            with tempfile.TemporaryDirectory(dir=home) as directory:
+                subprocess.run(["sh", "-c", mac["command"]], cwd=directory, check=True,
+                               env=dict(env, **mac["env"], SLAIM_OS="macos"))
+                self.assertTrue((Path(directory)/"result.json").is_file())
+            args.include_macos = False
+
+            # Same shell in prebuilt mode. Mock the interpreter and
             # executable, but exercise real cache, extraction and reuse.
             (home/"python/bin").mkdir(parents=True)
             shim = home/"python/bin/python3"
             (home/"go").write_text("#!/bin/sh\nexit 22\n")
             args.prebuilt_runtime = []
             digests = dict(SOURCE_SHA=digest)
-            for arch in ("arm64", "x86_64"):
-                runtime = home/f"runtime-{arch}.tar"
-                args.prebuilt_runtime.append(runtime)
+            macos = []
+            for target in ("arm64", "x86_64", "macos_arm64", "macos_x86_64"):
+                runtime = home/f"runtime-{target}.tar"
+                (macos if target.startswith("macos_") else args.prebuilt_runtime).append(runtime)
+                arch = target.removeprefix("macos_")
                 shim.write_text(f'#!/bin/sh\nset -e\ntest "$SLAIM_ARCH" = {arch}\nexec "{sys.executable}" "$@"\n')
                 shim.chmod(0o700)
                 with tarfile.open(home/"python.tar.gz", "w:gz") as file:
                     file.add(home/"python", "python")
                 with tarfile.open(runtime, "w") as file:
                     file.add(home/"python.tar.gz", "python.tar.gz")
-                binary = home/f"instruction_cost-{arch}.gz"
-                binary.write_bytes(gzip.compress((sample + f"assert os.environ['SLAIM_ARCH'] == '{arch}'\n").encode()))
-                digests[f"TOOL_SHA_{arch.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
-                digests[f"BIN_SHA_{arch.upper()}"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+                binary = home/f"instruction_cost-{target}.gz"
+                check = f"""prefix = 'macos_' if os.getenv('SLAIM_OS') == 'macos' else ''
+assert prefix + os.environ['SLAIM_ARCH'] == {target!r}
+"""
+                binary.write_bytes(gzip.compress((sample + check).encode()))
+                digests[f"TOOL_SHA_{target.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+                digests[f"BIN_SHA_{target.upper()}"] = hashlib.sha256(binary.read_bytes()).hexdigest()
             tasks = [task, task._replace(series=1, token=uuid.uuid4())]
             spec = slaim_batch.task_spec(args, digests, [dict(example(), device="mi355x")]*2, tasks)
             fetched = home/"fetched"
@@ -189,6 +203,27 @@ chmod +x "$3"
             with self.assertRaises(subprocess.CalledProcessError):
                 execute("arm64", TOOL_SHA_ARM64="0"*64)
             self.assertFalse((cache/("0"*64)).exists())
+            with self.assertRaises(subprocess.CalledProcessError):
+                execute("arm64", SLAIM_OS="macos")
+            self.assertEqual(fetched.read_text(), "")
+
+            args.include_macos, args.macos_runtime = True, macos
+            spec = slaim_batch.task_spec(args, digests, [dict(example(), device="mi355x")]*2, tasks)
+            for changes in ({}, {"SLAIM_OS": "windows"}, {"SLAIM_OS": "macos", "BIN_SHA_MACOS_ARM64": ""}):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    execute("arm64", **changes)
+                self.assertEqual(fetched.read_text(), "")
+            # Restrict the tool path to exercise the macOS shasum fallback.
+            for name in ("sh", "cp", "shasum", "chmod", "rm", "mkdir", "gzip", "tar", "mv", "mktemp"):
+                (home/name).symlink_to(shutil.which(name))
+            for arch in ("arm64", "x86_64"):
+                self.assertEqual(execute(arch, SLAIM_OS="linux"), [])
+                self.assertEqual(execute(arch, SLAIM_OS="macos", PATH=tmp),
+                                 [f"runtime-macos_{arch}.tar", f"instruction_cost-macos_{arch}.gz"])
+                self.assertEqual(execute(arch, SLAIM_OS="macos", PATH=tmp), [])
+            with self.assertRaises(subprocess.CalledProcessError):
+                execute("arm64", SLAIM_OS="macos", TOOL_SHA_MACOS_ARM64="0"*64, PATH=tmp)
+            self.assertFalse((cache/("0"*64)).exists())
 
     def test_reject_single_architecture_before_job_creation(self):
         with patch("sys.stderr", io.StringIO()):
@@ -204,6 +239,25 @@ chmod +x "$3"
                 slaim_artifacts.runtimes(args)
             x86.write_bytes(arm.read_bytes())
             with self.assertRaisesRegex(ValueError, "distinct"):
+                slaim_artifacts.runtimes(args)
+
+    def test_macos_capacity_and_runtime_contract(self):
+        args = options("--include-macos")
+        nodes = [machine(), machine(os="macos"), machine(os="macos", arch="x86_64"),
+                 machine(os="windows"), machine(os="macos", arch="amd64")]
+        self.assertEqual(feeder.free_slots(nodes, args, {"small"}), (9, set()))
+        with tempfile.TemporaryDirectory() as tmp:
+            linux, mac = [Path(tmp)/"a", Path(tmp)/"b"], [Path(tmp)/"c", Path(tmp)/"d"]
+            for archive in linux + mac:
+                archive.write_text(archive.name)
+            args.prebuilt_runtime = linux
+            with self.assertRaisesRegex(ValueError, "macos-runtime"):
+                slaim_artifacts.runtimes(args)
+            args.macos_runtime = [mac[0], linux[1]]
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                slaim_artifacts.runtimes(args)
+            args.include_macos = False
+            with self.assertRaisesRegex(ValueError, "include-macos"):
                 slaim_artifacts.runtimes(args)
 
     def test_capacity_and_job_spec(self):
@@ -290,6 +344,69 @@ chmod +x "$3"
             resumed.journal.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "executable digests"):
                 resumed.restore()
+
+    def test_macos_uploads_and_recovery_pin_os_arch_and_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SLAIM_TOKEN="personal"):
+            runtimes = [Path(tmp)/name for name in ("arm64", "x86_64", "macos_arm64", "macos_x86_64")]
+            for runtime in runtimes:
+                runtime.write_text(runtime.name)
+            args = options("--state-dir", tmp, "--include-macos", "--prebuilt-runtime", *map(str, runtimes[:2]),
+                           "--macos-runtime", *map(str, runtimes[2:]))
+            api = slaim_api.Client("https://head.test")
+            d = feeder.Dispatcher(args, api, [example()])
+            d.revision = "sha"
+            with patch("slaim_artifacts.source", return_value=b"src"), \
+                    patch.object(api, "request", return_value={"id": 1}) as start:
+                d.path, d.digest = api.start(args.run_key, "sha", args)
+            self.assertEqual(start.call_args_list[0].args[1]["constraints"], {})
+            self.assertEqual([c.args[0] for c in start.call_args_list[2:-1]],
+                             [f"jobs/1/inputs/runtime-{r.name}.tar" for r in runtimes])
+
+            def compile_sample(cmd, env, **kwargs):
+                cmd[cmd.index("-o")+1].write_text(f"{env['GOOS']}/{env['GOARCH']}")
+
+            d.pending = [[pool_db.Task(0, 0, 1, uuid.uuid4(), None, 86400, True)]]
+            with patch("subprocess.check_output", side_effect=["sha", b""]*4), \
+                    patch("subprocess.run", side_effect=compile_sample), \
+                    patch.object(api, "request", side_effect=[{}, {}, {}, {}, URLError("lost")]) as request, \
+                    self.assertRaises(URLError):
+                d.submit()
+            calls = request.call_args_list
+            self.assertEqual([gzip.decompress(c.args[1]) for c in calls[:-1]],
+                             [b"linux/arm64", b"linux/amd64", b"darwin/arm64", b"darwin/amd64"])
+            env = calls[-1].args[1]["tasks"][0]["env"]
+            for runtime, call in zip(runtimes, calls[:-1], strict=True):
+                suffix = runtime.name.upper()
+                self.assertEqual(call.args[0], f"jobs/1/inputs/instruction_cost-{runtime.name}.gz")
+                self.assertEqual(env["BIN_SHA_"+suffix], hashlib.sha256(call.args[1]).hexdigest())
+                self.assertEqual(env["TOOL_SHA_"+suffix], hashlib.sha256(runtime.read_bytes()).hexdigest())
+
+            resumed = feeder.Dispatcher(args, api, [example()])
+            resumed.revision = "sha"
+            with patch.object(api, "request", side_effect=[{"name": args.run_key},
+                                                          {"batch": {"firstIndex": 0, "count": 1}}]) as replay:
+                resumed.restore()
+                resumed.submit()
+            self.assertEqual(replay.call_args_list[-1], calls[-1])
+            args.include_macos = False
+            linux = feeder.Dispatcher(args, api, [example()])
+            with self.assertRaisesRegex(ValueError, "Incompatible"):
+                linux.restore()
+
+    def test_source_journal_requires_same_os_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = options("--state-dir", tmp)
+            api = FakeAPI(args.run_key)
+            d = feeder.Dispatcher(args, api, [example()])
+            d.revision = "sha"
+            d.path, d.digest = api.start()
+            d.save()
+            self.assertEqual(json.loads(d.journal.read_text())["layout"], "mixed-linux-v1")
+            args.include_macos = True
+            with patch.object(api, "request") as request, self.assertRaisesRegex(ValueError, "Incompatible"):
+                feeder.Dispatcher(args, api, [example()]).restore()
+            request.assert_not_called()
+            self.assertTrue(d.journal.exists())
 
     def test_refuse_legacy_source_journal_without_touching_job_or_leases(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -145,35 +145,63 @@ def process(key, task, series, definition, root, deadline, *, lab=False, slot=No
         stop.set()
 
 
-def worker(key, started, slot):
+def process_hosted(key, task, manifest, root, deadline, exclude):
+    series, definitions = manifest
+    row = series[task.series]
+    print(f"{key} series {task.series}", flush=True)
+    try:
+        return process(key, task, row, definitions[row["benchmark"]], root, deadline)
+    except InterruptedError as error:
+        print(f"::warning::{error}", flush=True)
+    except (subprocess.SubprocessError, OSError) as error:
+        report_db.transaction(lambda db: pool_db.abandon(db, key, task), deadline=deadline)
+        # Isolate partial fixtures and setup failures to this device and runner.
+        sample = row["sample"]
+        exclude.update(INFERENCE if sample in INFERENCE else [sample])
+        print(f"::warning::{key} skipping {sample} after {error}", flush=True)
+    return True
+
+
+def worker(keys, started, slot):
     # Charge checkout, build and downloads against the same six-hour clock.
     deadline = time.monotonic() + 360*60 - (time.time()-started)
-    series = workflow.pool_reference(key)["series"]
-    definitions = workflow.benchmark_definitions(series)
+    if isinstance(keys, str):
+        keys = [keys]
     with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
-        count = 0
-        exclude = set()
-        while deadline-time.monotonic() > GUARD+MIN_START:
-            now = time.monotonic()
-            remaining = deadline-now-GUARD
-            task = pool_db.claim(key, remaining, exclude=exclude,
-                                 oldest=count > 0 and (slot+count) % 8 == 0)
-            if not task:
-                # Any blocked successors will be picked up by the worker
-                # holding their predecessor or by the next round after a crash.
-                return
-            deadline = min(deadline, now+task.seconds_left)
-            row = series[task.series]
+        manifests = {}
+        exclude = {}
+        failed = []
+        for key in keys:
             try:
-                if not process(key, task, row, definitions[row["benchmark"]], Path(tmp), deadline):
-                    return
-            except InterruptedError as error:
-                print(f"::warning::{error}", flush=True)
-            except (subprocess.SubprocessError, OSError) as error:
-                report_db.transaction(lambda db: pool_db.abandon(db, key, task), deadline=deadline)
-                # Avoid partial fixture
-                # directories and deterministic failures on this runner.
-                sample = row["sample"]
-                exclude.update(INFERENCE if sample in INFERENCE else [sample])
-                print(f"::warning::Worker skipping {sample} after {error}", flush=True)
+                rows = workflow.pool_reference(key)["series"]
+                definitions = workflow.benchmark_definitions(rows)
+                (Path(tmp)/key).mkdir()
+            except Exception as error:
+                print(f"::warning::{key} manifest unavailable: {error}", flush=True)
+                failed.append(error)
+                continue
+            manifests[key] = rows, definitions
+            exclude[key] = set()
+        count = 0
+        while manifests and deadline-time.monotonic() > GUARD+MIN_START:
+            now = time.monotonic()
+            claimed = pool_db.claim_hosted(manifests, deadline-now-GUARD, exclude=exclude,
+                                           oldest=count > 0 and (slot+count) % 8 == 0)
+            if not claimed:
+                break
+            key, task = claimed
+            # Each lease carries its own pool deadline. Keep the runner's
+            # six-hour budget available for subsequent claims on either device.
+            end = min(deadline, now+task.seconds_left)
+            try:
+                if not process_hosted(key, task, manifests[key], Path(tmp)/key, end, exclude[key]):
+                    del manifests[key]  # deferred, requires a fresh worker
+            except Exception as error:
+                # A publication may have committed. Leave any outstanding
+                # lease fenced and keep serving the other device.
+                print(f"::warning::{key} unavailable: {error}", flush=True)
+                failed.append(error)
+                del manifests[key]
             count += 1
+        if failed:
+            raise ExceptionGroup("Hosted calibration failures", failed)

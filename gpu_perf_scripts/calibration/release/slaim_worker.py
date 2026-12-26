@@ -39,6 +39,9 @@ def arguments(parser):
     group.add_argument("--simulation-root", type=Path)
     group.add_argument("--prebuilt-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
                        help="Linux Python and wheels archives for both architectures, in this order")
+    group.add_argument("--include-macos", action="store_true", help="Allow native macOS alongside Linux")
+    group.add_argument("--macos-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
+                       help="Matching macOS archives when using --include-macos with --prebuilt-runtime")
     group.add_argument("--upload-url", help="Private HTTPS listener, e.g. https://10.0.0.1:8443")
     group.add_argument("--upload-cert", type=Path)
     group.add_argument("--upload-key", type=Path)
@@ -59,8 +62,9 @@ def arguments(parser):
 
 def free_slots(machines, args, samples):
     """Estimate free slots. SLAIM makes the actual placement decisions."""
+    systems = ("linux", "macos") if args.include_macos else ("linux",)
     ready = [m for m in machines if m["status"] == "ready" and not m["draining"]
-             and m["os"] == "linux" and (not args.label or args.label in m["labels"])
+             and m.get("os") in systems and (not args.label or args.label in m["labels"])
              and m.get("arch") in slaim_artifacts.GOARCH
              and m["capacity"]["cores"] >= args.cores
              and (m["freeDiskMb"] or 0) >= args.disk_mb]
@@ -136,6 +140,7 @@ class Dispatcher:
     def __init__(self, args, api, series):
         self.args, self.api, self.series = args, api, series
         self.key = args.run_key
+        self.layout = "linux-macos-v1" if args.include_macos else "mixed-linux-v1"
         self.definitions = workflow.benchmark_definitions(series)
         self.samples = {s["sample"] for s in series}
         self.active = {}  # SLAIM task index -> ordered list of private leases
@@ -156,7 +161,7 @@ class Dispatcher:
         # Store the claim before POST. Replaying an unacknowledged batch is safe.
         tmp = self.journal.with_suffix(".tmp")
         with open(tmp, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-            json.dump(dict(layout="mixed-linux-v1", revision=self.revision, label=self.args.label,
+            json.dump(dict(layout=self.layout, revision=self.revision, label=self.args.label,
                            url=self.api.base, path=self.path, digest=self.digest,
                            active=self.active, pending=self.pending, skips=self.skips,
                            binaries=self.binaries), stream, default=str)
@@ -168,7 +173,7 @@ class Dispatcher:
         data = json.loads(self.journal.read_text())
         # Existing jobs have immutable constraints and input names. Never
         # append mixed tasks to a legacy job or cancel it during recovery.
-        if data.get("layout") != "mixed-linux-v1":
+        if data.get("layout") != self.layout:
             raise ValueError("Incompatible SLAIM journal. Resume with the original dispatcher.")
         if data["url"] != self.api.base or not re.fullmatch("jobs/[0-9]+", data["path"]):
             raise ValueError("Unexpected SLAIM endpoint in dispatcher state")
@@ -176,14 +181,14 @@ class Dispatcher:
             raise ValueError("Resume with the same simulator revision and worker label")
         runtimes = slaim_artifacts.runtimes(self.args)
         expected = {"SOURCE_SHA": data["digest"]["SOURCE_SHA"]}
-        for arch, runtime in runtimes.items():
-            expected[f"TOOL_SHA_{arch.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+        for target, runtime in runtimes.items():
+            expected[f"TOOL_SHA_{target.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
         if data["digest"] != expected or not re.fullmatch("[0-9a-f]{64}", expected["SOURCE_SHA"]):
             raise ValueError("Resume with the same delivery mode and runtime archives")
-        keys = {f"BIN_SHA_{arch.upper()}" for arch in runtimes}
-        for sample, pair in data["binaries"].items():
-            if (not keys or sample not in self.samples or not isinstance(pair, dict) or pair.keys() != keys
-                    or not all(re.fullmatch("[0-9a-f]{64}", sha) for sha in pair.values())):
+        keys = {f"BIN_SHA_{target.upper()}" for target in runtimes}
+        for sample, binaries in data["binaries"].items():
+            if (not keys or sample not in self.samples or not isinstance(binaries, dict) or binaries.keys() != keys
+                    or not all(re.fullmatch("[0-9a-f]{64}", sha) for sha in binaries.values())):
                 raise ValueError("Invalid SLAIM executable digests in dispatcher state")
         self.path, self.digest = data["path"], data["digest"]
         if self.api.request(self.path)["name"] != self.key:
@@ -229,14 +234,14 @@ class Dispatcher:
             if self.args.prebuilt_runtime:
                 sample = self.series[group[0].series]["sample"]
                 if sample not in self.binaries:
-                    pair = {}
-                    for arch in slaim_artifacts.GOARCH:
-                        print(f"Building Linux {arch} sample {sample}", flush=True)
-                        data = slaim_artifacts.build(self.args, self.revision, sample, arch)
-                        pair[f"BIN_SHA_{arch.upper()}"] = slaim_artifacts.send(
-                            self.api, self.path, f"{sample}-{arch}.gz", data)
-                    self.binaries[sample] = pair
-                    # An ambiguous append must reuse the exact pair already uploaded.
+                    binaries = {}
+                    for target in slaim_artifacts.targets(self.args):
+                        print(f"Building {target} sample {sample}", flush=True)
+                        data = slaim_artifacts.build(self.args, self.revision, sample, target)
+                        binaries[f"BIN_SHA_{target.upper()}"] = slaim_artifacts.send(
+                            self.api, self.path, f"{sample}-{target}.gz", data)
+                    self.binaries[sample] = binaries
+                    # An ambiguous append must reuse the exact binaries already uploaded.
                     self.save()
                 digest.update(self.binaries[sample])
             self.inbox.expected.add(slaim_upload.identity(group))

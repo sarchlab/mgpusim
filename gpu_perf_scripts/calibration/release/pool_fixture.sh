@@ -6,16 +6,24 @@ SAMPLE=$1
 export GITHUB_ENV="$PWD/env"
 scripts="$GITHUB_WORKSPACE/gpu_perf_scripts/calibration/release"
 
+verify() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c -
+  else
+    shasum -a 256 -c -
+  fi
+}
+
 if [[ "$SAMPLE" == hipblaslt_gemm ]]; then
   curl -fsSL --retry 3 -o kernels.tar \
     https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/hipblaslt-10.2-gfx942.tar
-  echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | sha256sum -c -
+  echo '1c49a6812ebff08d0ea7f0947ce0359349e4ba04f80f66c69722c1486dfe61e6  kernels.tar' | verify
   mkdir bundled
   tar -xf kernels.tar -C bundled
   if [[ ${MGPUSIM_LAB_WORKER:-} != 1 ]]; then
-    python -m pip install zstandard==0.23.0
+    python3 -m pip install zstandard==0.23.0
   fi
-  python "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
+  python3 "$GITHUB_WORKSPACE/amd/benchmarks/hipblaslt/extract.py" bundled gfx942
   echo "HIPBLASLT_CATALOG=$PWD/gfx942" >> "$GITHUB_ENV"
   rm -r kernels.tar bundled
 elif [[ "$SAMPLE" == aiter_* ]]; then
@@ -29,25 +37,25 @@ elif [[ "$SAMPLE" == aiter_* ]]; then
     url="https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"
   fi
   curl -fsSL --retry 3 -o "$image" "$url"
-  echo "$digest  $image" | sha256sum -c -
+  echo "$digest  $image" | verify
   name=$(echo "$SAMPLE" | tr '[:lower:]' '[:upper:]')
   echo "${name}_HSACO=$image" >> "$GITHUB_ENV"
 elif [[ "$SAMPLE" == tier5 ]]; then
   if [[ ! -e env ]]; then
     export RUNNER_TEMP=$PWD GITHUB_OUTPUT=$PWD/version
-    MGPUSIM_TIER5_ID="$3" python "$scripts/prepare_tier5.py" "$2"
+    MGPUSIM_TIER5_ID="$3" python3 "$scripts/prepare_tier5.py" "$2"
     revision=$(sed -n 's/^revision=//p' version)
     git init -q source
     git -C source remote add origin https://github.com/sarchlab/gpu_benchmarks.git
     git -C source sparse-checkout set tier5
     git -C source fetch --depth=1 --filter=blob:none origin "$revision"
     git -C source checkout --detach "$revision"
-    python -m venv weights
+    python3 -m venv weights
     weights/bin/python -m pip install -r source/tier5/llama_common/requirements.txt
     rm tier5-10.2-gfx942.tar.gz
   fi
   weights/bin/python source/tier5/llama_common/weights.py --bundle "$PWD/gfx942" --ids "$3"
 else
-  RUNNER_TEMP=$PWD python "$scripts/prepare_gfx942.py" "$SAMPLE"
+  RUNNER_TEMP=$PWD python3 "$scripts/prepare_gfx942.py" "$SAMPLE"
   rm "$SAMPLE-10.2-gfx942.tar.gz"
 fi
