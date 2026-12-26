@@ -17,6 +17,8 @@ import (
 var waveClock = flag.String("wave-clock", "",
 	"Replay a wave-clock-v1 manifest with -timing -verify. Write wave-clock.json in a clean working directory. "+
 		"See docs/amd-wave-clock.md.")
+var reportWaveClock = flag.Bool("report-wave-clock", false,
+	"With -wave-clock, stream raw per-wave clock readings to SQLite.")
 var timingFlag = flag.Bool("timing", false, "Run detailed timing simulation.")
 var kernelOnlyTracing = flag.Bool("kernel-only-tracing", false,
 	"With -timing, collect only kernel timing tasks. Detailed trace and metric flags restore full tracking.")
@@ -35,6 +37,10 @@ unset too. waferscale is a mesh of R9 Nano-based tiles with the host in the
 centre (see -wafer-mesh); -gpus picks the tiles a benchmark runs on.`)
 var mi300xL2DirIssueWindow = flag.Int("mi300x-l2-dir-issue-window", 0,
 	"MI300X L2 directory issue window in entries (0: platform default, 1: FIFO).")
+var mi300xCUStart = flag.String("mi300x-cu-start", "",
+	"MI300X initial CU per SE, 32 comma-separated integers in hardware XCD then SE order.")
+var mi300xXCDSkew = flag.Bool("mi300x-xcd-skew", false,
+	"Enable experimental MI300X per-XCD first and reused queue delays.")
 var mi300xProfilerPass = flag.Bool("mi300x-profiler-pass", false,
 	`Reproduce on the MI300X what a rocprofv3 PMC or ATT pass does between two
 instrumented dispatches: cold instruction caches, the kernel's code dropped
@@ -253,12 +259,36 @@ func (r *Config) parseSimulationFlags() {
 	r.ArchType, r.GPUType = resolveTarget(*archFlag, *gpuTypeFlag)
 	r.MI300XL2DirIssueWindow = *mi300xL2DirIssueWindow
 	r.MI300XProfilerPass = *mi300xProfilerPass
+	if *mi300xCUStart != "" || *mi300xXCDSkew {
+		if r.GPUType != gpuTypeMI300X || !r.Timing {
+			panic("-mi300x-cu-start and -mi300x-xcd-skew require -timing -gpu=mi300x")
+		}
+		r.MI300XXCDSkew = *mi300xXCDSkew
+		if *mi300xCUStart != "" {
+			r.MI300XCUStart = parseCUStart(*mi300xCUStart)
+		}
+	}
 
 	width, height, err := parseMeshShape(*waferMeshFlag)
 	if err != nil {
 		panic(err)
 	}
 	r.WaferMeshWidth, r.WaferMeshHeight = width, height
+}
+
+func parseCUStart(raw string) (starts [8][4]int) {
+	values := strings.Split(raw, ",")
+	if len(values) != len(starts)*len(starts[0]) {
+		panic("-mi300x-cu-start requires 32 CU indices")
+	}
+	for i, s := range values {
+		v, err := strconv.Atoi(s)
+		if err != nil || v < 0 {
+			panic("invalid CU index in -mi300x-cu-start")
+		}
+		starts[i/4][i%4] = v
+	}
+	return starts
 }
 
 // parseMeshShape parses a mesh shape written as WIDTHxHEIGHT, such as 7x7.

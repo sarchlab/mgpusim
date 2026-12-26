@@ -15,6 +15,7 @@ type Builder struct {
 	release func(messaging.Msg, uint64) bool
 
 	hws                            []messaging.RemotePort
+	queueStartXCD                  int
 	xcdPorts                       []messaging.Port
 	xcdBusy                        func() []int
 	state                          func() *State
@@ -81,7 +82,13 @@ func (b Builder) WithPortSource(ps PortSource) Builder {
 }
 
 // WithHWS routes partitions to local hardware schedulers.
-func (b Builder) WithHWS(peers []messaging.RemotePort) Builder { b.hws = peers; return b }
+func (b Builder) WithHWS(peers []messaging.RemotePort, first int) Builder {
+	if first < 0 || first != 0 && first >= len(peers) {
+		panic("dispatching: invalid queue start XCD")
+	}
+	b.hws, b.queueStartXCD = peers, first
+	return b
+}
 
 // WithXCDDispatchPorts supplies the independent local links of a partitioned GPU.
 // Other configurations use the single CU link.
@@ -207,7 +214,7 @@ func (b Builder) Build(name string) Dispatcher {
 		b.state = func() *State { return &s }
 	}
 	d := &DispatcherImpl{
-		release: b.release, hws: b.hws,
+		release: b.release, hws: b.hws, queueStartXCD: b.queueStartXCD,
 		xcdPorts:                       b.xcdPorts,
 		xcdBusy:                        b.xcdBusy,
 		state:                          b.state,

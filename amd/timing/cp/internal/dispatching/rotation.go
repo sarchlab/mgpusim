@@ -5,9 +5,9 @@ import "slices"
 // Rotation belongs to one HWS queue slot. SEs are indexed in issue order.
 // The cursors persist across launches, but each grid starts a fresh sweep.
 type Rotation struct {
-	NextSE int
-	NextCU []int
-	Used   []bool
+	NextSE, SweepSE int
+	NextCU          []int
+	Used            []bool
 }
 
 // NewRotation allocates the cursors for an XCD partitioned into shader engines.
@@ -27,6 +27,13 @@ func NewRotation(sizes []int, numCU int) Rotation {
 		panic("hws: shader engines must cover all local CUs")
 	}
 	return Rotation{NextCU: make([]int, len(sizes)), Used: make([]bool, numCU)}
+}
+
+// StartGrid saves the observed starting engine for all full sweeps in
+// this dispatch. A partial final sweep determines the next dispatch's start.
+func (r *Rotation) StartGrid() {
+	r.SweepSE = r.NextSE
+	clear(r.Used)
 }
 
 // Reserve prefers CUs not yet visited this sweep. If they are all blocked,
@@ -50,6 +57,7 @@ func (r *Rotation) Reserve(sizes []int, try func(int) bool) bool {
 				r.Used[id] = true
 				if !slices.Contains(r.Used, false) {
 					clear(r.Used)
+					r.NextSE = r.SweepSE
 				}
 				return true
 			}

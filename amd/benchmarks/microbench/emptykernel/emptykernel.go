@@ -59,6 +59,10 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 
 func (b *Benchmark) loadProgram() {
 	if b.LaunchSequence == "" {
+		if b.HIPImage {
+			b.kernels[0] = loadKernel(cdna3SequenceHSACOBytes, "_Z12empty_kernelv")
+			return
+		}
 		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
 		b.kernels[0] = program.Load("empty_kernel", "_Z12empty_kernelv")
 		return
@@ -90,6 +94,10 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) setup() {
+	// The HIP collector embeds both symbols even for a single launch.
+	// Older archives and the direct AQL probe use the standalone image.
+	b.HIPImage = b.Arch == arch.CDNA3 && b.LaunchSequence == "" && b.ReleaseFence == "" &&
+		b.rt.NextWaveClockSource(cdna3SequenceHSACOBytes)
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

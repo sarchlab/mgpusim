@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,36 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 	"github.com/sarchlab/mgpusim/v5/amd/runtime/internal"
 )
+
+// NextWaveClockSource reports whether the next instrumented launch uses
+// this embedded ELF. The normal launch path still checks the full identity.
+func (r *Runtime) NextWaveClockSource(elf []byte) bool {
+	clock := &r.state.Clock
+	return clock.Next < len(clock.Launches) &&
+		clock.Launches[clock.Next].Source == fmt.Sprintf("%x", sha256.Sum256(elf))
+}
+
+// WaveClockSample contains the unmodified hardware clock readings for one
+// wave in the manifest. Ordinals are one-based and grid indices zero-based.
+type WaveClockSample struct {
+	Ordinal, X, Y, Z, Wave int
+	BeginTick, EndTick     uint64
+}
+
+// SetWaveClockObserver streams samples as the runtime reads the completed
+// launch buffer. The sink is external to simulated and checkpointed state.
+func (r *Runtime) SetWaveClockObserver(observe func(WaveClockSample)) {
+	r.waveObserver = observe
+}
+
+func (t waveTrailer) sample(ordinal int, index, begin, end uint64) WaveClockSample {
+	group := int(index) / int(t.WavesPerGroup)
+	return WaveClockSample{
+		Ordinal: ordinal, X: group % int(t.GroupsX), Y: group % int(t.GroupsXY) / int(t.GroupsX),
+		Z: group / int(t.GroupsXY), Wave: int(index) % int(t.WavesPerGroup),
+		BeginTick: begin, EndTick: end,
+	}
+}
 
 // waveTrailer is the 32-byte little-endian trailer in wave-clock-v1.
 // A probe writes one pair of uint64 ticks for each wave of each workgroup.
@@ -192,6 +223,14 @@ func (r *Runtime) completeWaveClock(cmd Command) {
 	if out.ByteSize == 0 || out.ByteSize%16 != 0 || r.state.Clock.Durations[cmd.ClockOrdinal-1] != 0 {
 		panic(fmt.Sprintf("wave clock launch %d: missing or duplicate output", cmd.ClockOrdinal))
 	}
+	var layout waveTrailer
+	if r.waveObserver != nil {
+		var err error
+		layout, _, err = r.state.Clock.Launches[cmd.ClockOrdinal-1].layout()
+		if err != nil {
+			panic(err)
+		}
+	}
 	// CDNA dispatch completion publishes the log through the private L2s
 	// and write-through MALL before the driver releases this allocation.
 	r.storagePages(out.Context, out.Address, uint64(out.ByteSize), func(offset, paddr, size uint64) {
@@ -202,6 +241,9 @@ func (r *Runtime) completeWaveClock(cmd Command) {
 			if begin == 0 || end < begin {
 				panic(fmt.Sprintf("wave clock launch %d: missing or invalid wave %d (%d..%d)",
 					cmd.ClockOrdinal, (offset+i)/16, begin, end))
+			}
+			if r.waveObserver != nil {
+				r.waveObserver(layout.sample(cmd.ClockOrdinal, (offset+i)/16, begin, end))
 			}
 			first, last = min(first, begin), max(last, end)
 		}

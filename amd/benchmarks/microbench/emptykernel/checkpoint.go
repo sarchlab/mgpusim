@@ -20,6 +20,7 @@ type State struct {
 	BlockSize        int
 	LaunchCount      int
 	LaunchSequence   string
+	HIPImage         bool // Preserve the archive image selection over restore.
 	FenceScope       string
 	SyncMode         string
 	ReleaseFence     string

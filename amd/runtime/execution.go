@@ -12,6 +12,20 @@ import (
 // QueueCount returns the number of registered streams for Driver's ordered scan.
 func (r *Runtime) QueueCount() int { return len(r.state.Queues) }
 
+// YoungerQueues counts streams created later for this process and device.
+// Runtime queues remain registered for the lifetime of the process.
+func (r *Runtime) YoungerQueues(q CommandQueue) int {
+	gpu, pid := r.queue(q).GPU, r.QueuePID(q)
+	n := 0
+	for i := int(q); i < len(r.state.Queues); i++ {
+		other := &r.state.Queues[i]
+		if other.GPU == gpu && r.context(other.Context).PID == pid {
+			n++
+		}
+	}
+	return n
+}
+
 // QueueContext returns the address-space handle used by an executing command.
 func (r *Runtime) QueueContext(q CommandQueue) Context { return r.queue(q).Context }
 

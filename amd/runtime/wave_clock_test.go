@@ -175,6 +175,11 @@ func checkClockReplay(t *testing.T, path, arch, storage string, original *insts.
 	if err := r.EnableWaveClock(path, arch); err != nil {
 		t.Fatal(err)
 	}
+	if !r.NextWaveClockSource([]byte("source")) || r.NextWaveClockSource([]byte("different")) {
+		t.Fatal("source match must use the archive identity")
+	}
+	var samples []WaveClockSample
+	r.SetWaveClockObserver(func(row WaveClockSample) { samples = append(samples, row) })
 	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
 	args := struct {
 		A      uint32
@@ -208,6 +213,11 @@ func checkClockReplay(t *testing.T, path, arch, storage string, original *insts.
 		t.Fatalf("expected two distinct launch buffers, got %d launches", len(launches))
 	}
 	completeClockLaunches(t, f, launches)
+	if r.NextWaveClockSource([]byte("source")) || len(samples) != 16 ||
+		samples[1] != (WaveClockSample{Ordinal: 2, Wave: 1, BeginTick: 24, EndTick: 31}) ||
+		samples[15] != (WaveClockSample{Ordinal: 1, X: 3, Wave: 1, BeginTick: 12, EndTick: 24}) {
+		t.Fatalf("unexpected samples after out-of-order completion: %v", samples)
+	}
 	checkClockReport(t, r)
 }
 
@@ -599,5 +609,18 @@ func TestWaveClockImageTarget(t *testing.T) {
 		if (err == nil) != (processor == "gfx942") {
 			t.Errorf("gfx942 ELF, target %s: %v", target, err)
 		}
+	}
+}
+
+func TestWaveClockSampleCoordinates(t *testing.T) {
+	l := waveLaunch{Grid: []uint32{24, 64, 2}, Group: []uint16{8, 16, 1}}
+	layout, _, err := l.layout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := layout.sample(19, 2*(1+3*(2+4*1))+1, 55, 71)
+	want := WaveClockSample{Ordinal: 19, X: 1, Y: 2, Z: 1, Wave: 1, BeginTick: 55, EndTick: 71}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

@@ -158,3 +158,50 @@ Asynchronous symbol updates and private scratch are unsupported. Different
 source builds, layouts, targets, launch counts and resource requirements
 are rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.
+
+## Compare individual waves
+
+For MI300X Empty Kernel the HIP collector can use the image with two kernel
+symbols even for one launch. The benchmark selects that embedded HIP image
+only when its source SHA-256 matches the manifest. Single-symbol archives
+and direct AQL dispatch retain the standalone image. Image, kernel and
+launch validation still run on every submission.
+
+To diagnose a replay add `-report-wave-clock -report-workgroup-placement`.
+The first flag streams the raw pairs into SQLite table `mgpusim_wave_clock`
+as each dispatch completes. With both flags the placement table adds
+`Ordinal`, the submission index from the replay. An ordinal of zero marks
+an internal dispatch outside the manifest. Ordinals distinguish launches
+that reused a packet address. The default `wave-clock.json` is unchanged.
+
+```sql
+SELECT w.Ordinal, w.X, w.Y, w.Z, w.Wave, p.CU,
+       (w.BeginTick - MIN(w.BeginTick) OVER (PARTITION BY w.Ordinal)) * 10 AS start_ns,
+       (MAX(w.EndTick) OVER (PARTITION BY w.Ordinal) -
+        MIN(w.BeginTick) OVER (PARTITION BY w.Ordinal)) * 10 AS span_ns
+FROM mgpusim_wave_clock w
+JOIN mgpusim_workgroup_placement p USING (Ordinal, X, Y, Z)
+ORDER BY w.Ordinal, w.Z, w.Y, w.X, w.Wave;
+```
+
+Check for missing or duplicate rows before scoring. Launch ordinals start
+at one, coordinates and waves within a group at zero. Use the same ELF and
+synchronization on both sides. For each hardware repetition first compute
+the relative starts and span independently. Pair the simulated wave with
+the median start at its exact launch, work-group and wave position. The
+Empty Kernel target requires an absolute error at most 2% of that launch's
+median hardware span for every wave, including waves with zero start.
+A 10 ns tick can exceed the entire tolerance. Report hardware repeatability
+separately and require exact group placement against an independent hardware
+probe.
+
+This criterion can be unattainable for a single deterministic replay.
+If the earliest wave changes across repetitions, every position's median
+can be positive. In a ten-run MI300X probe of 64 groups of 128 threads
+(three A launches, agent fences, synchronization after each launch), the
+third launch had a 525 ns median span and a minimum position median of
+70 ns. Any replay has at least one zero offset, so at least one wave
+must exceed the 10.5 ns bound. Keep these failures in the report.
+
+See [CDNA placement](cdna-hws.md) for initial cursors and the
+optional XCD delay model. Neither raw trace is required for default replay.
