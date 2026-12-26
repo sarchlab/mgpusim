@@ -4,10 +4,13 @@ The **AMD Release Calibration** workflow runs on stable MGPUSim releases at
 the commit referenced by the release tag. Run it manually for a preview; the
 optional benchmark parameter limits a manual run to one benchmark.
 
-Stable releases plan MI300X and MI355X independently. Manual runs default
-to MI300X and accept `mi355x` or `both` as the device choice. Each device
-has its own pool, worker matrices, deadline and finalization. Both share the
-same logical run (tag or preview ID) in the mgpusim project. A lab worker
+Stable releases and manual previews use one Actions concurrency group,
+`mi300x-release-calibration`, with `queue: max`. A new run waits for the
+active workflow to finish. This applies across branches and tags.
+Stable releases select both devices. Manual runs default to MI300X and
+accept `mi355x` or `both` as the device choice. Each device has its own
+pool, deadline and finalization. Both share a worker matrix and a logical
+run (tag or preview ID) in the mgpusim project. A lab worker
 uses the physical run key to load the right manifest and architecture.
 The historical schema name `mi300x` remains unchanged. No additional
 queue schema is needed. The report requires the device-aware writer from
@@ -26,20 +29,35 @@ secret. The workflow never performs DDL. Deleting a report cascades to its
 queue and runtime history. To retire this feature, switch the workflow back
 before removing the queue schema, after all workers have stopped.
 
-The plan opens the report, declares its total hardware dispatch count and
-inserts one task per configuration in one PostgreSQL transaction. A replay
+For each device the plan opens the report, declares its total hardware
+dispatch count and inserts one task per configuration in one PostgreSQL
+transaction. If planning one device fails, the other runs to completion
+and the workflow reports the failure at finalization. A replay
 must match the revision, ordered manifest and round count. The manual
 `rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
 releases use eight rounds. The hosted deadline is six hours per round
 from planning, including scheduling delays. A late runner shares that
 deadline. Cleanup and reporting may extend beyond it.
 
-Each round starts at most 40 standard Linux runners and at most one per
-eligible series. Only slot numbers travel through the Actions matrix. A
-round ends with a small gate job that releases expired claims and sizes
-the next matrix. Empty matrices skip all remaining rounds. Workers exit
-when only leased or blocked work remains. Workers holding leases can keep
-taking successors immediately, without waiting for other series.
+Each round starts one matrix of up to 40 standard Linux runners across
+both devices, capped by the combined eligible series count. Only slot
+numbers travel through the Actions matrix. Lab and SLAIM workers run
+outside this cap. A gate releases expired claims and sums the ready
+counts for the next round. Empty matrices skip all remaining rounds.
+
+Every hosted runner can claim from either device. Before each claim it
+draws a device at random, weighted by the remaining hosted configuration
+counts. For example, 46,984 MI300X and 3,056 MI355X configurations give
+MI355X about 6.1% of first choices. The actual split varies. Counts include
+successors waiting for earlier positions. They exclude live leases, finished
+or exhausted work, lab-only tasks and work outside the runner's budget,
+sample eligibility or pool deadline. Closed pools have zero weight.
+
+If the selected pool has no lockable, ready configuration, the runner
+immediately tries the other. Either device can use all 40 slots. A worker
+exits when neither device has eligible work. A claim retry reuses its
+original device and token so an ambiguous commit cannot trigger another
+draw.
 
 `pool_plan.py` uses one source series and its ascending x order, with stable
 ties for case-specific fields such as layout and ops_per_iter. Old
@@ -51,8 +69,8 @@ successful pool runs supply mean simulator wall times for matching
 benchmark, sample, arguments and x. The v5.6.5 FAST_SAMPLES list supplies
 a conservative 900-second fallback. Shorter estimates precede unknown
 costs. Every eighth pick per worker, staggered by slot, prefers the oldest
-eligible work. Each worker builds a sample once on demand and caches pinned
-fixtures in its own temporary directory.
+eligible work on the chosen device. Each worker builds a sample on demand and
+caches pinned fixtures in a separate temporary directory per device.
 
 ### Ownership, timeouts and progress
 
@@ -66,10 +84,12 @@ summary marks it exhausted. A lost heartbeat signals the worker to stop
 the simulator. The lease remains a strict fence even if no new owner has
 claimed the case. A longer outage than the lease can waste in-flight work.
 Hosted build or fixture errors return claims for recovery and exclude the affected
-sample on this runner. Other samples can continue. Matrix jobs tolerate
+sample for this device on this runner. Other samples and devices can
+continue. If a device's manifest or result publication fails, the worker
+serves the other device before exiting with an error. Matrix jobs tolerate
 individual runner failures so the gate can size the next round. The final
-queue summary determines success. Gate jobs allow 45 minutes for setup
-and the 30-minute database retry window.
+queue summary determines success. Gate and finalization jobs allow 75
+minutes for setup and a 30-minute database retry window per device.
 
 The six-hour GitHub job clock starts before checkout. Five minutes are
 reserved for upload and cleanup. A fresh claim with at least 340 minutes
@@ -206,23 +226,23 @@ The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
 Use only trusted nodes. Job inputs, commands and environment settings may
 be visible to other SLAIM users.
 
-One SLAIM job per device pool serves both Linux arm64 and x86_64 workers.
+One SLAIM job per device pool serves both arm64 and x86_64 workers.
 By default it requests Linux with no architecture or label constraint.
+For a new job, `--include-macos` also enables native macOS on either
+architecture. This removes the job's OS constraint. The current head
+supports Linux and macOS. Windows is unsupported.
 
-The example uses an ARM64 cluster. Follow the same prebuilt procedure
-on x86_64 or mixed Linux clusters. Supply both runtime archives even
-when only one architecture is online.
-
-For a Linux ARM64 cluster, install Go on the controller and point
+For prebuilt delivery, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. A newer
 dispatcher can run an older release only when the hardware references match
 in both trees. Keep existing pre-v1.4 MI300X pools on their matching pre-v1.4
 dispatcher. The v1.4 dispatcher rejects an older simulation root that lacks
 the matching v1.4 reference. For MI300X it also compares the gfx942
 archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
-Tier 5 reference. The controller builds each sample once per architecture
-per job (Go `arm64` and `amd64`). Each task uses `SLAIM_ARCH` to fetch just
-its matching runtime and executable alongside shared catalogs and helpers.
+Tier 5 reference. The controller builds each sample once per target in
+the job (Go `linux` or `darwin`, `arm64` or `amd64`). Each task uses
+`SLAIM_OS` and `SLAIM_ARCH` to fetch just its matching runtime and executable
+alongside shared catalogs and helpers.
 
 ```bash
 python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
@@ -235,15 +255,19 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
 ```
 
-- Supply two distinct, trusted, redistributable runtime tar archives in
-  **arm64, x86_64** order. Each needs `python.tar.gz`
-  (a relocatable Linux Python containing `python/bin/python3` and
-  `python/bin/python`) and matching unpackable `wheels/*.whl` for psycopg,
-  psycopg-binary, typing-extensions, PyYAML and zstandard. Match the ABI and
-  architecture of each archive yourself. The dispatcher checks the two
-  files are present and distinct. Each task checks SHA-256 for all inputs,
-  including cache hits. The nodes need a shell, Bash, curl, tar, gzip, sha256sum,
-  mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
+- For mixed Linux and macOS prebuilt jobs, add
+  `--include-macos --macos-runtime "$MACOS_ARM64_TAR" "$MACOS_X86_64_TAR"`
+  to the command above. Keep the two Linux archives in `--prebuilt-runtime`.
+  Supply both architectures for each OS even if only one is online.
+- Use distinct, trusted, redistributable runtime tar archives in
+  **arm64, x86_64** order for each OS. Each needs `python.tar.gz` (a
+  relocatable Python containing `python/bin/python3`) and matching
+  unpackable `wheels/*.whl` for psycopg, psycopg-binary, typing-extensions,
+  PyYAML and zstandard. Match the OS, ABI and architecture of each archive
+  yourself. The dispatcher checks the files are present and distinct. Each
+  task checks SHA-256 for all inputs, including cache hits. Nodes need
+  a shell, Bash, curl, tar, gzip, `sha256sum` or `shasum`, mktemp and
+  disk for the runtime and fixtures. AITER uses jq. Tier 5
   uses Git, venv and pip. Allow the pinned fixture downloads. The cache
   lives in `~/.cache/mgpusim-slaim`.
 - Bind to a private IPv4 address reachable by the workers. Use a dedicated
@@ -264,26 +288,28 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   before invoking fixture helpers or the simulator. Database leases, database
   credentials and the personal SLAIM token stay on the controller.
 - For nodes with Go and the lab Python dependencies installed, omit
-  `--prebuilt-runtime` and `--simulation-root` to build
-  from a Git archive of the checked-out pool revision on each node. Omit
-  all three `--upload-*` options for file collection only.
+  `--prebuilt-runtime`, `--macos-runtime` and `--simulation-root` to build
+  from a Git archive of the checked-out pool revision on each node.
+  Pass `--include-macos` for mixed source jobs. Omit all three
+  `--upload-*` options for file collection only.
 
 **Migration.** Leave running pools and dispatchers in place. Use the new
-command for a new job. Remove the old `--architecture` option and supply
-both runtimes for prebuilt delivery. Single-architecture jobs are no
-longer supported. If an old job needs recovery, use its original controller,
-arguments and state directory. The new dispatcher refuses old journals,
-including source builds. Never delete a live journal to bypass this check
-or start a second dispatcher for the same pool.
+command for a new job. Existing dual-architecture Linux journals, input
+names and caches remain compatible. Resume with the same OS selection,
+label, simulator revision, delivery mode, runtime contents and state
+directory. Use the original controller for older single-architecture jobs.
+Never delete a live journal to bypass a mismatch or start a second
+dispatcher for the same pool.
 
 #### Capacity and recovery
 
-- The dispatcher estimates capacity on Linux arm64 and x86_64 workers.
-  SLAIM controls placement and can still assign a task to a Linux node
-  outside that estimate or one running an older agent. Both source and
-  prebuilt tasks require a current agent that sets `SLAIM_ARCH` to
-  `arm64` or `x86_64`. A missing or unsupported value stops the task
-  before download and can cost the first configuration a retry. Use
+- The dispatcher estimates capacity across enabled platforms. SLAIM
+  controls placement and can assign tasks outside that estimate. Both
+  source and prebuilt tasks require `SLAIM_ARCH` to be `arm64` or `x86_64`.
+  Mixed jobs also require `SLAIM_OS` to be `linux` or `macos`. Linux-only
+  jobs accept older agents that omit `SLAIM_OS`. Missing required or
+  unsupported values stop the task before download and can cost the first
+  configuration a retry. Use
   `--label NAME` to restrict placement to trusted, compatible workers
   when needed.
 - On two-level heads, `--queue-depth` sets the target number of globally

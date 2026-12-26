@@ -9,7 +9,7 @@ import tempfile
 from threading import Event
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 import psycopg
@@ -60,6 +60,62 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(pool.slots(2, 8, 7), [1, 2])
         for active, cap, current in [(0, 8, 2), (10, 4, 4), (10, 8, 8)]:
             self.assertEqual(pool.slots(active, cap, current), [])
+
+    def test_hosted_draw_uses_current_remaining_counts_and_falls_back(self):
+        task = queue.Task(0, 0, 0, None, None, 600, False)
+        rng = Mock()
+        rng.choices.side_effect = [["a"], ["b"], ["b"]]
+        counts = [{"a": 46984, "b": 3056}, {"a": 2, "b": 3}, {"a": 1, "b": 2}]
+        with patch.object(report_db, "transaction", side_effect=counts), \
+                patch.object(queue, "claim", side_effect=[task, None, task, psycopg.DataError(), task]) as claim:
+            for _ in counts:
+                self.assertEqual(queue.claim_hosted(["a", "b"], 21000, rng=rng), ("a", task))
+            self.assertEqual([c.kwargs["weights"] for c in rng.choices.call_args_list],
+                             [[46984, 3056], [2, 3], [1, 2]])
+            self.assertEqual([c.args[0] for c in claim.call_args_list], ["a", "b", "a", "b", "a"])
+
+    def test_unknown_hosted_commit_does_not_claim_another_configuration(self):
+        with patch.object(report_db, "transaction", return_value={"a": 1, "b": 1}), \
+                patch.object(queue, "claim", side_effect=psycopg.OperationalError()) as claim:
+            with self.assertRaises(psycopg.OperationalError):
+                queue.claim_hosted(["a", "b"], 21000)
+            claim.assert_called_once()
+
+    def test_hosted_worker_isolates_deadlines_fixtures_and_deferral(self):
+        def reference(key):
+            return {"series": [dict(example(), device=key)]}
+
+        task = queue.Task(0, 0, 0, None, None, 600, False)
+        other = task._replace(seconds_left=20000)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp), \
+                patch.object(workflow, "pool_reference", side_effect=reference), \
+                patch.object(queue, "claim_hosted", side_effect=[("mi300x", task), ("mi355x", other),
+                                                                 ("mi355x", other), None]) as claim, \
+                patch.object(pool_worker, "process", side_effect=[False, True, True]) as process:
+            pool_worker.worker(["mi300x", "mi355x"], time.time(), 7)
+        calls = [call.args for call in process.call_args_list]
+        self.assertEqual([args[2]["device"] for args in calls], ["mi300x", "mi355x", "mi355x"])
+        self.assertNotEqual(calls[0][4], calls[1][4])
+        self.assertGreater(calls[1][5] - calls[0][5], 19000)
+        self.assertEqual([c.kwargs["oldest"] for c in claim.call_args_list], [False, True, False, False])
+
+    def test_hosted_failure_keeps_serving_peer_before_exit(self):
+        def acquire(keys, *args, **kwargs):
+            attempts.append(list(keys))
+            return (next(iter(keys)), task) if len(attempts) < 3 else None
+
+        task = queue.Task(0, 0, 0, None, None, 20000, False)
+        for error in (ValueError("pairing"), psycopg.OperationalError("publish"), OSError("build")):
+            attempts = []
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp), \
+                    patch.object(workflow, "pool_reference", return_value={"series": [example()]}), \
+                    patch.object(queue, "claim_hosted", side_effect=acquire), \
+                    patch.object(pool_worker, "process", side_effect=[error, True]) as process, \
+                    patch.object(report_db, "transaction", side_effect=TimeoutError("abandon")):
+                with self.assertRaises(ExceptionGroup):
+                    pool_worker.worker(["a", "b"], time.time(), 1)
+                self.assertEqual(attempts, [["a", "b"], ["b"], ["b"]])
+                self.assertEqual([c.args[0] for c in process.call_args_list], ["a", "b"])
 
     def test_timeout_discards_prefix_even_on_a_short_tail(self):
         series = example()
@@ -203,6 +259,61 @@ class QueueTest(unittest.TestCase):
         case = series["cases"][task.index]
         points = workflow.case_points(series, case, dict(status="failed", reason="test"))
         return report_db.transaction(lambda db: queue.finish(db, self.key, task, points, outcome, 99))
+
+    def test_hosted_weights_and_blocked_series_fallback(self):
+        self.seed(example(sizes=(1, 2, 3, 4, 5, 6)))
+        peer = self.key + "-peer"
+        report_db.transaction(lambda db: queue.seed(db, peer, {0: example()}, "test", "sha", 4))
+        keys = [self.key, peer]
+
+        def counts(exclude=None):
+            return report_db.transaction(lambda db: queue.hosted_weights(db, keys, 21000, exclude or {}))
+
+        self.assertEqual(counts(), {self.key: 6, peer: 2})
+        self.assertEqual(counts({self.key: {"instruction_cost"}}), {peer: 2})
+        rng = Mock()
+        rng.choices.return_value = [self.key]
+        first, held = queue.claim_hosted(keys, 21000, rng=rng)
+        self.assertEqual(first, self.key)
+        # The other five configurations carry weight but await the leased head.
+        second, other = queue.claim_hosted(keys, 21000, rng=rng)
+        self.assertEqual(second, peer)
+        self.assertNotEqual(held.token, other.token)
+        rng.choices.assert_called_with(keys, weights=[5, 2])
+        self.assertTrue(self.finish(held))
+        self.admin.execute("UPDATE mi300x.task SET attempts=3 WHERE run_key=%s AND position=4", (first,))
+        self.admin.execute("UPDATE mi300x.task SET lab_only=true WHERE run_key=%s AND position=5", (first,))
+        self.assertEqual(counts(), {first: 3, peer: 1})
+        self.admin.execute("UPDATE mi300x.task SET lease=now() WHERE token=%s", (other.token,))
+        self.assertEqual(counts(), {first: 3, peer: 2})
+        self.admin.execute("UPDATE mi300x.pool SET deadline=now() WHERE run_key=%s", (first,))
+        self.assertEqual(counts(), {peer: 2})
+        self.admin.execute("UPDATE mi300x.pool SET closed=true WHERE run_key=%s", (peer,))
+        self.assertEqual(counts(), {})
+        self.assertIsNone(queue.claim_hosted(keys, 21000))
+
+    def test_hosted_claim_replays_lost_commit_without_a_second_draw(self):
+        self.seed(example())
+        peer = self.key + "-peer"
+        report_db.transaction(lambda db: queue.seed(db, peer, {0: example()}, "test", "sha", 4))
+        transaction = report_db.transaction
+
+        def replay(operation, **options):
+            result = transaction(operation, **options)
+            if isinstance(result, list):
+                again = transaction(operation, **options)
+                self.assertEqual([task.token for task in result], [task.token for task in again])
+                return again
+            return result
+
+        rng = Mock()
+        rng.choices.return_value = [peer]
+        with patch.object(report_db, "transaction", side_effect=replay):
+            key, _ = queue.claim_hosted([self.key, peer], 21000, rng=rng)
+        self.assertEqual(key, peer)
+        rng.choices.assert_called_once()
+        self.assertEqual(self.admin.execute(
+            "SELECT sum(attempts) FROM mi300x.task WHERE run_key IN (%s,%s)", (self.key, peer)).fetchone()[0], 1)
 
     def test_concurrent_claim_fence_and_replay(self):
         self.seed(*[example(i) for i in range(1, 9)])

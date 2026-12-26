@@ -77,6 +77,8 @@ def task_spec(args, digest, series, tasks, certificate=None):
         raise ValueError("Single configuration exceeds command size limit")
     env = dict(digest, SAMPLE=sample, GOMAXPROCS=str(args.cores), MGPUSIM_BATCH=encoded)
     env["MGPUSIM_DELIVERY"] = "prebuilt" if args.prebuilt_runtime else "source"
+    if args.include_macos:
+        env["MGPUSIM_INCLUDE_MACOS"] = "1"
     if args.prebuilt_runtime and sample in ("smollm2_inference", "tinystories_inference"):
         env["MGPUSIM_TIER5_META"] = slaim_artifacts.tier5()
     if certificate:

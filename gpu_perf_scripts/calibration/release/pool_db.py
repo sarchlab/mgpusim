@@ -1,6 +1,7 @@
 """Short, retry-safe transactions against pool.sql and the report ingest API."""
 
 from collections import namedtuple
+import random
 import time
 import uuid
 
@@ -38,7 +39,7 @@ def seed(db, key, selected, version, revision, rounds):
                            (key,)).fetchone()
         if saved != (revision, manifest, False):
             raise ValueError("Cannot change or restart an existing pool")
-        return
+        return summary(db, key)[1]
     history = dict(db.execute("""
         SELECT fingerprint, avg(seconds) FROM mi300x.task
         WHERE outcome='complete' GROUP BY fingerprint
@@ -52,6 +53,7 @@ def seed(db, key, selected, version, revision, rounds):
             sample = selected[row[0]]["sample"]
             estimate = history.get(row[3], 900 if sample in workflow.FAST_SAMPLES else None)
             copy.write_row((key, *row, sample, estimate, now if row[1] == 0 else None))
+    return len(selected)
 
 
 def pool_revision(db, key, *, allow_closed=False):
@@ -66,6 +68,60 @@ def expire(db, key):
         UPDATE mi300x.task SET token=NULL,lease=NULL
         WHERE run_key=%s AND lease IS NOT NULL AND lease<=now()
     """, (key,))
+
+
+def hosted_weights(db, keys, remaining, exclude):
+    # Count configurations, including future positions in an ordered series.
+    # The actual claim still requires ready_at and a lockable head.
+    excluded = Json({key: list(exclude.get(key, ())) for key in keys})
+    return dict(db.execute("""
+        WITH budgets AS (
+            SELECT run_key, least(%s, extract(epoch FROM deadline-now())-%s) AS budget
+            FROM mi300x.pool WHERE run_key=ANY(%s) AND NOT closed
+        )
+        SELECT run_key, count(*) FROM mi300x.task t JOIN budgets USING (run_key)
+        WHERE budget>%s AND outcome IS NULL AND attempts<%s AND NOT lab_only
+          AND (lease IS NULL OR lease<=now())
+          AND (cause IS NOT NULL OR (
+               NOT ((%s::jsonb -> t.run_key) ? t.sample)
+               AND (budget>=%s OR (NOT needs_full AND (estimate IS NULL OR estimate<budget)))))
+        GROUP BY run_key
+    """, (remaining, GUARD, list(keys), MIN_START, MAX_ATTEMPTS, excluded, FULL)))
+
+
+def claim_hosted(keys, remaining, *, oldest=False, exclude=None, rng=random):
+    """Select once per acquisition, outside the replay-safe lease transaction."""
+    deadline = time.monotonic() + remaining
+    exclude = exclude or {}
+    order = list(keys)
+    if len(order) > 1:
+        counts = report_db.transaction(
+            lambda db: hosted_weights(db, order, remaining, exclude), deadline=deadline)
+        if not counts:
+            return None
+        first = rng.choices(order, weights=[counts.get(key, 0) for key in order])[0]
+        order = [first] + [key for key in order if key != first]
+
+    failure = None
+    for key in order:
+        left = deadline - time.monotonic()
+        if left <= MIN_START:
+            break
+        try:
+            task = claim(key, left, oldest=oldest, exclude=exclude.get(key, ()))
+        except report_db.psycopg.Error as error:
+            # After the fixed-token retries, a connection failure can still
+            # mean an unknown commit. Never claim a second task in that case.
+            if report_db.retryable(error):
+                raise
+            print(f"::warning::{key} claim unavailable: {error}", flush=True)
+            failure = error
+            continue
+        if task:
+            return key, task
+    if failure:
+        raise failure
+    return None
 
 
 def claim(key, remaining, *, oldest=False, exclude=(), lab=False):

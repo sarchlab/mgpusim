@@ -5,6 +5,7 @@ from hashlib import sha256
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -18,7 +19,10 @@ import psycopg
 
 import pool
 import pool_plan
+import pool_worker
+import report_db
 import workflow
+from test_pool import example
 
 HERE = Path(__file__).resolve().parent
 WORKFLOWS = HERE.parents[2]/".github/workflows"
@@ -95,15 +99,74 @@ class WorkflowTest(unittest.TestCase):
         env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION=tag, TAG=tag,
                    BENCHMARK="empty_kernel", GITHUB_RUN_ID="123")
         with patch.dict(os.environ, env), psycopg.connect(ADMIN) as db:
-            for device in ("mi300x", "mi355x"):
-                plan = cli("plan", "--device", device)
-                key = plan["run_key"]
+            plan = cli("plan", "--device", "both")
+            keys = json.loads(plan["run_keys"])
+            self.assertEqual(plan["failed"], "false")
+            self.assertEqual(len(json.loads(plan["slots"])), 40)
+            for device, key in zip(("mi300x", "mi355x"), keys, strict=True):
                 self.assertEqual(key, f"mgpusim-{device}-{tag}")
                 self.assertEqual(db.execute(
                     "SELECT logical_run, device_key FROM cr.runs WHERE key=%s",
                     (key,)).fetchone(), (tag, device.upper()))
                 self.assertGreater(db.execute(
                     "SELECT count(*) FROM mi300x.task WHERE run_key=%s", (key,)).fetchone()[0], 0)
+
+    @patch("sys.stderr", io.StringIO())
+    def test_partial_plan_failure_runs_and_finalizes_other_device(self):
+        env = dict(GITHUB_SHA="test", VERSION="test", TAG="", BENCHMARK="", GITHUB_RUN_ID="1")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, GITHUB_STEP_SUMMARY=tmp+"/summary"), \
+                patch.object(workflow, "pool_reference", side_effect=[ValueError("bad manifest"), {"series": [example()]}]), \
+                patch.object(report_db, "transaction", side_effect=[1, ({"state": "completed"}, 0)]) as tx:
+            plan = cli("plan", "--device", "both")
+            self.assertEqual(plan["failed"], "true")
+            self.assertEqual(json.loads(plan["run_keys"]), ["mgpusim-mi355x-preview-1"])
+            self.assertEqual(plan["slots"], "[1]")
+            os.environ.update(RUN_KEYS=plan["run_keys"], PLAN_FAILED=plan["failed"])
+            with self.assertRaisesRegex(SystemExit, "failed to open"):
+                cli("finalize")
+            self.assertEqual(tx.call_count, 2)
+
+    @patch("sys.stderr", io.StringIO())
+    def test_one_gate_or_summary_error_does_not_suppress_the_other(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUN_KEYS='["a", "b"]',
+                GITHUB_STEP_SUMMARY=tmp+"/summary"), patch.object(report_db, "transaction",
+                side_effect=[TimeoutError(), ({"queued": 2}, 2), ValueError(), ({"state": "completed"}, 0)]):
+            self.assertEqual(cli("gate")["slots"], "[1, 2]")
+            with self.assertRaisesRegex(SystemExit, "for a"):
+                cli("finalize")
+            self.assertIn("completed", Path(tmp, "summary").read_text())
+
+    @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
+    def test_shared_worker_orders_claims_and_finalizes_despite_peer_exhaustion(self):
+        env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION="test", TAG="",
+                   BENCHMARK="", GITHUB_RUN_ID=uuid.uuid4().hex)
+
+        def reference(key):
+            row = example()
+            if key.startswith("mgpusim-mi355x-"):
+                row["device"] = "mi355x"
+            return {"series": [row]}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, RUNNER_TEMP=tmp,
+                GITHUB_STEP_SUMMARY=tmp+"/summary"), psycopg.connect(ADMIN, autocommit=True) as db, \
+                patch.object(workflow, "pool_reference", side_effect=reference), \
+                patch.object(pool_worker, "prepare", return_value=("binary", {})), \
+                patch.object(workflow, "run_case", return_value=dict(status="complete",
+                    launches=[["kernel", 1, 1, 1, 1, 1, 1, 88]])) as run:
+            plan = cli("plan", "--device", "both")
+            self.assertEqual(plan["slots"], "[1, 2]")
+            os.environ["RUN_KEYS"] = plan["run_keys"]
+            first, second = json.loads(plan["run_keys"])
+            db.execute("UPDATE mi300x.task SET attempts=3 WHERE run_key=%s AND position=1", (first,))
+            with patch("pool_db.random.choices", side_effect=[[first], [second], [second]]):
+                cli("worker", "--started", str(int(time.time())), "--slot", "1")
+            self.assertEqual([(call.kwargs["device"], call.args[1]["x"]) for call in run.call_args_list],
+                             [("mi300x", 1), ("mi355x", 1), ("mi355x", 2)])
+            self.assertEqual(cli("gate", "--round", "1")["slots"], "[]")
+            with self.assertRaisesRegex(SystemExit, first):
+                cli("finalize")
+            states = dict(db.execute("SELECT key,state FROM cr.runs WHERE key IN (%s,%s)", (first, second)))
+            self.assertEqual(states, {first: "failed", second: "completed"})
 
     def test_round_chain(self):
         try:
@@ -113,7 +176,10 @@ class WorkflowTest(unittest.TestCase):
         release = yaml.safe_load((WORKFLOWS/"mi300x_release_calibration.yml").read_text())
         job = release["jobs"]["calibration"]
         self.assertEqual(job["uses"], "./.github/workflows/mi300x_device_calibration.yml")
-        self.assertIn('["mi300x","mi355x"]', job["strategy"]["matrix"]["device"])
+        self.assertEqual(release["concurrency"], {"group": "mi300x-release-calibration", "queue": "max"})
+        self.assertNotIn("strategy", job)
+        self.assertIn("github.event_name == 'release' && 'both' || inputs.device", job["with"]["device"])
+        self.assertIn("!github.event.release.prerelease", job["if"])
         jobs = yaml.safe_load((WORKFLOWS/"mi300x_device_calibration.yml").read_text())["jobs"]
         batch = yaml.safe_load((WORKFLOWS/"mi300x_calibration_batch.yml").read_text())["jobs"]
         prev = "plan"
@@ -124,8 +190,12 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(f"needs.{prev}.outputs.slots", job["with"]["slots"])
             self.assertIn("!= '[]'", job["if"])
             self.assertEqual(job["with"]["round"], i)
+            self.assertIn("needs.plan.outputs.run_keys", job["with"]["run_keys"])
+            self.assertNotIn("strategy", job)
             self.assertIn(name, jobs["finalize"]["needs"])
             prev = name
+        self.assertEqual(set(batch["worker"]["strategy"]["matrix"]), {"slot"})
+        self.assertEqual(batch["worker"]["strategy"]["max-parallel"], 40)
         self.assertEqual(batch["worker"]["timeout-minutes"], 360)
         self.assertTrue(batch["worker"]["continue-on-error"])
         self.assertEqual(batch["gate"]["needs"], "worker")
@@ -186,6 +256,24 @@ with sqlite3.connect("timing.sqlite3") as db:
                 with psycopg.connect(ADMIN) as db:
                     self.assertEqual(db.execute("SELECT state FROM cr.runs WHERE key=%s",
                                                 (key,)).fetchone(), ("completed",))
+
+    def test_fixture_checks_downloads_with_shasum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = root/"amd/benchmarks/aiter/rope/kernels.json"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({"sha256": sha256(b"fixture").hexdigest()}))
+            for name in ("tr", "jq", "shasum"):
+                (root/name).symlink_to(shutil.which(name))
+            script(root/"curl", '#!/bin/sh\nprintf "%s" "$CONTENT" > "$5"\n')
+            command = ["/bin/bash", HERE/"pool_fixture.sh", "aiter_rope", "0", "0"]
+            env = dict(GITHUB_WORKSPACE=tmp, PATH=tmp)
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run(command, env=dict(env, CONTENT="corrupt"), cwd=root,
+                               check=True, capture_output=True)
+            self.assertFalse((root/"env").exists())
+            subprocess.run(command, env=dict(env, CONTENT="fixture"), cwd=root, check=True)
+            self.assertIn("AITER_ROPE_HSACO=", (root/"env").read_text())
 
     def test_tier5_sparse_checkout_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
