@@ -121,7 +121,10 @@ resource contention remains a modeling assumption.
 group of a partition can issue. A waiting queue leaves the issue port
 available to other queues. For a queue still resident in the same slot
 on this XCD the scheduler uses the reuse delay. A new occupant sees the
-first delay. The default keeps both delays at zero.
+first delay. Ordinary simulations keep both delays at zero by default.
+MI300X release and manual preview calibrations explicitly enable
+`-mi300x-xcd-skew` on GitHub Actions, lab and SLAIM workers.
+MI355X calibrations omit the flag.
 
 On one MI300X in SPX/NPS1 mode, we ran an eight-group HIP grid with
 64 threads per group, one queue, a 1,680 MHz cap and no Vector Add
