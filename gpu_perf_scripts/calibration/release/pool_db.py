@@ -1,6 +1,7 @@
 """Short, retry-safe transactions against pool.sql and the report ingest API."""
 
 from collections import namedtuple
+import random
 import time
 import uuid
 
@@ -19,16 +20,31 @@ Task = namedtuple("Task", "series position index token cause seconds_left full_b
 LEASE = "interval '15 minutes'"
 
 
-def seed(db, key, selected, version, revision, rounds):
+def seed(db, key, selected, version, revision, rounds, *, allow_completed=False):
     rows = list(pool_plan.tasks(selected))
     manifest = pool_plan.digest([rows, rounds])
     series = list(selected.values())
     device = series[0].get("device", "mi300x")
     logical = key.removeprefix(f"mgpusim-{device}-")
-    db.execute("SELECT cr.open_run(%s,%s,%s,%s,'mgpusim',%s,%s)", (
-        key, Json(workflow.report_header(version, revision, device)),
-        Json(workflow.benchmark_definitions(series)), Json(workflow.queued_progress(series)),
-        logical, device.upper()))
+    try:
+        # Keep the outer transaction usable if the writer reports a completed
+        # device on a dual-device retry. Ingest cannot read cr.runs directly.
+        with db.transaction():
+            db.execute("SELECT cr.open_run(%s,%s,%s,%s,'mgpusim',%s,%s)", (
+                key, Json(workflow.report_header(version, revision, device)),
+                Json(workflow.benchmark_definitions(series)), Json(workflow.queued_progress(series)),
+                logical, device.upper()))
+    except report_db.psycopg.errors.ObjectNotInPrerequisiteState as error:
+        if not allow_completed or error.diag.message_primary != f'run "{key}" is completed':
+            raise
+        drained = db.execute("""
+            SELECT count(*)=%s AND bool_and(outcome IS NOT NULL AND lease IS NULL)
+            FROM mi300x.task JOIN mi300x.pool USING (run_key)
+            WHERE run_key=%s AND revision=%s AND manifest=%s AND closed
+        """, (len(rows), key, revision, manifest)).fetchone()[0]
+        if not drained:
+            raise
+        return 0
     inserted = db.execute("""
         INSERT INTO mi300x.pool(run_key,revision,manifest,deadline)
         VALUES (%s,%s,%s,now()+%s*interval '6 hours') ON CONFLICT DO NOTHING
@@ -38,7 +54,7 @@ def seed(db, key, selected, version, revision, rounds):
                            (key,)).fetchone()
         if saved != (revision, manifest, False):
             raise ValueError("Cannot change or restart an existing pool")
-        return
+        return summary(db, key)[1]
     history = dict(db.execute("""
         SELECT fingerprint, avg(seconds) FROM mi300x.task
         WHERE outcome='complete' GROUP BY fingerprint
@@ -52,6 +68,7 @@ def seed(db, key, selected, version, revision, rounds):
             sample = selected[row[0]]["sample"]
             estimate = history.get(row[3], 900 if sample in workflow.FAST_SAMPLES else None)
             copy.write_row((key, *row, sample, estimate, now if row[1] == 0 else None))
+    return len(selected)
 
 
 def pool_revision(db, key, *, allow_closed=False):
@@ -66,6 +83,60 @@ def expire(db, key):
         UPDATE mi300x.task SET token=NULL,lease=NULL
         WHERE run_key=%s AND lease IS NOT NULL AND lease<=now()
     """, (key,))
+
+
+def hosted_weights(db, keys, remaining, exclude):
+    # Count configurations, including future positions in an ordered series.
+    # The actual claim still requires ready_at and a lockable head.
+    excluded = Json({key: list(exclude.get(key, ())) for key in keys})
+    return dict(db.execute("""
+        WITH budgets AS (
+            SELECT run_key, least(%s, extract(epoch FROM deadline-now())-%s) AS budget
+            FROM mi300x.pool WHERE run_key=ANY(%s) AND NOT closed
+        )
+        SELECT run_key, count(*) FROM mi300x.task t JOIN budgets USING (run_key)
+        WHERE budget>%s AND outcome IS NULL AND attempts<%s AND NOT lab_only
+          AND (lease IS NULL OR lease<=now())
+          AND (cause IS NOT NULL OR (
+               NOT ((%s::jsonb -> t.run_key) ? t.sample)
+               AND (budget>=%s OR (NOT needs_full AND (estimate IS NULL OR estimate<budget)))))
+        GROUP BY run_key
+    """, (remaining, GUARD, list(keys), MIN_START, MAX_ATTEMPTS, excluded, FULL)))
+
+
+def claim_hosted(keys, remaining, *, oldest=False, exclude=None, rng=random):
+    """Select once per acquisition, outside the replay-safe lease transaction."""
+    deadline = time.monotonic() + remaining
+    exclude = exclude or {}
+    order = list(keys)
+    if len(order) > 1:
+        counts = report_db.transaction(
+            lambda db: hosted_weights(db, order, remaining, exclude), deadline=deadline)
+        if not counts:
+            return None
+        first = rng.choices(order, weights=[counts.get(key, 0) for key in order])[0]
+        order = [first] + [key for key in order if key != first]
+
+    failure = None
+    for key in order:
+        left = deadline - time.monotonic()
+        if left <= MIN_START:
+            break
+        try:
+            task = claim(key, left, oldest=oldest, exclude=exclude.get(key, ()))
+        except report_db.psycopg.Error as error:
+            # After the fixed-token retries, a connection failure can still
+            # mean an unknown commit. Never claim a second task in that case.
+            if report_db.retryable(error):
+                raise
+            print(f"::warning::{key} claim unavailable: {error}", flush=True)
+            failure = error
+            continue
+        if task:
+            return key, task
+    if failure:
+        raise failure
+    return None
 
 
 def claim(key, remaining, *, oldest=False, exclude=(), lab=False):

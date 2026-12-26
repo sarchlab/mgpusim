@@ -1,4 +1,4 @@
-name: MI300X Calibration Round
+name: AMD Calibration Round
 on:
   workflow_call:
     inputs:
@@ -11,7 +11,7 @@ on:
       slots:
         type: string
         required: true
-      run_key:
+      run_keys:
         type: string
         required: true
     secrets:
@@ -24,7 +24,7 @@ on:
 env:
   CALIBRATION: gpu_perf_scripts/calibration/release/pool.py
   PSYCOPG: psycopg[binary]==3.2.13
-  RUN_KEY: ${{ inputs.run_key }}
+  RUN_KEYS: ${{ inputs.run_keys }}
 
 jobs:
   worker:
@@ -36,6 +36,7 @@ jobs:
     continue-on-error: true
     strategy:
       fail-fast: false
+      max-parallel: 40
       matrix:
         slot: ${{ fromJSON(inputs.slots) }}
     steps:
@@ -60,7 +61,7 @@ jobs:
     needs: worker
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     outputs:
       slots: ${{ steps.next.outputs.slots }}
     steps:
