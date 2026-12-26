@@ -31,6 +31,9 @@ type KernelCodeObject struct {
 	// SourceSHA256 identifies the complete source ELF when loaded from bytes.
 	// It is host provenance only, not part of the executable upload.
 	SourceSHA256 [32]byte
+	// LinkedReadOnlyData records that the host loader included .rodata.
+	// The entry offset can still be zero when the data follows the code.
+	LinkedReadOnlyData bool
 	*KernelCodeObjectMeta
 	Symbol  *elf.Symbol
 	Data    []byte // Instruction data only (no header)

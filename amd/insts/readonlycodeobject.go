@@ -58,6 +58,7 @@ func LoadCDNAKernelWithReadOnlyData(data []byte, name string, constantsByName ..
 	copy(image[section.Addr-base:], constants)
 	copy(image[entry-base:], code.Data)
 	code.SourceSHA256 = sha256.Sum256(data)
+	code.LinkedReadOnlyData = true
 	code.Data = image
 	code.KernelCodeEntryByteOffset = entry - base
 	return code

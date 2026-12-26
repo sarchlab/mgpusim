@@ -328,6 +328,12 @@ func TestWaveClockImageChecks(t *testing.T) {
 	if _, err := insts.LoadCDNAReplayImage(raw, "gfx950", "other"); err == nil {
 		t.Fatal("accepted other kernel")
 	}
+	// The probe is the first non-null ELF64 symbol at .dynsym + 24.
+	oversized := bytes.Clone(raw)
+	binary.LittleEndian.PutUint64(oversized[512+24+16:], 272) // .text is only 268 bytes.
+	if _, err := insts.LoadCDNAReplayImage(oversized, "gfx950", "probe"); err == nil {
+		t.Fatal("accepted an entry extending beyond .text")
+	}
 	// Break the entry offset, size, register layout and preload independently.
 	for _, off := range []int{16, 8, 52, 58} {
 		invalid := bytes.Clone(raw)
@@ -378,6 +384,13 @@ func TestWaveClockSourceABI(t *testing.T) {
 	original.KernelCodeEntryByteOffset = 256
 	mustPanic(t, "unsupported source image with linked data", bind)
 	original.KernelCodeEntryByteOffset = 0
+	original.LinkedReadOnlyData = true
+	for _, shared := range []bool{false, true} {
+		mustPanic(t, "unsupported source image with linked data", func() {
+			f.r.bindWaveClock(1, original, grid, group, shared)
+		})
+	}
+	original.LinkedReadOnlyData = false
 	original.KernargSegmentByteSize++
 	mustPanic(t, "source ABI or resource mismatch", bind)
 	original.KernargSegmentByteSize--

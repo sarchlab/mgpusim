@@ -100,10 +100,15 @@ Both targets validate the image's preload metadata. The dispatcher skips
 the 256-byte compatibility prologue only for a supported CDNA3 preload.
 On gfx950 the dispatcher still executes the software prologue.
 
-Each instrumented image is valid for one selected entry. Repeated dispatches
-reuse it. Different selected entries from a shared source image each use
-their own instrumented image. Images requiring device constant updates,
-linked read-only data or private scratch are unsupported. Different source
+Each instrumented image is valid for one selected entry. That entry must be
+self-contained, with no references to code or data outside the entry.
+This requirement also applies to entries from a shared text-only image.
+Each selected entry uses its own instrumented image, which repeated
+dispatches reuse.
+
+Replay rejects images loaded with linked read-only data, even when the
+entry offset is zero and the archive lists no constant updates. Device
+constant updates and private scratch are unsupported. Different source
 builds, layouts, targets, launch counts and resource requirements are
 rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.
