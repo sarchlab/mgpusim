@@ -104,7 +104,7 @@ func buildDispatchers(comp *Comp) []dispatching.Dispatcher {
 		alg = "round-robin"
 	}
 	builder := dispatching.MakeBuilder().WithSampler(comp.Resources.Sampler).
-		WithCP(comp).WithHWS(comp.Spec.HWS).
+		WithCP(comp).WithHWS(comp.Spec.HWS, comp.Spec.QueueStartXCD).
 		WithXCDDispatchPorts(comp.Ports.XCDDispatch, func() []int { return comp.State.XCDIssueCycles }).
 		WithAlg(alg).
 		WithNumDies(comp.Spec.NumDies).

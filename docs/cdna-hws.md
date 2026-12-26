@@ -6,8 +6,9 @@ assignment, asynchronous compute engines (ACEs), and the work-group issue
 limit of the shader processor input (SPI) together.
 
 For a launch with ten work-groups on eight XCDs, the CP sends eight
-partition requests. XCD 0 issues groups 0 and 8, XCD 1 issues groups 1
-and 9, and the others issue one group each. The indices are relative to
+partition requests. Logical stripe 0 issues groups 0 and 8, stripe 1
+issues groups 1 and 9, and the others issue one group each. Each CP link
+addresses a physical XCD. The indices are relative to
 the selected range of the grid. A smaller launch skips empty partitions.
 Each HWS returns a single completion after all its groups retire. The CP
 waits for every participating XCD before completing the launch.
@@ -54,18 +55,85 @@ the existing local CU numbers is as follows.
 | 3 | 9 | 19–27 | 10–14 |
 | 2 | 10 | 28–37 | 15–19 |
 
-The probe starts at different positions. The model starts each queue
-slot at SE 0 and CU 0 in each SE and keeps both cursors across launches.
-It retains the logical XCD numbering. The probe establishes the issue
-order for a single stream. Concurrent queues may interact differently.
+### Starting position
 
-Each grid starts a fresh sweep of the local CUs. For a larger grid the
-sweep repeats once all 38 CUs have been used. Within an SE, search from
-its next CU, then try the remaining SEs in turn. Prefer unused CUs and
-allow reuse if only previously visited CUs can accept the work-group.
+In a separate MI300X probe, we created four or eight HIP streams and
+selected one before launching five eight-group kernels, waiting after
+each launch. We set `GPU_MAX_HW_QUEUES` to the stream count and repeated
+each condition in 16 fresh processes. We also selected each of eight
+AQL queues. Each wave read `HW_REG_XCC_ID`. In creation order the eight
+queues started on XCDs 7, 0, 1, 2, 3, 4, 5 and 6. Four HIP streams started
+on 3, 4, 5 and 6. With one through seven AQL queues, selecting the last
+queue always gave XCD 6. The placement rule for these tests is
+
+```text
+first XCD = (6 - number of newer queues) mod 8
+physical XCD = (first XCD + group index) mod 8
+```
+
+The driver counts newer queues in the same process on the same device
+at submission. Each launch starts its stripes afresh. The HWS maintains
+the local rotation of each queue slot across launches. With no preceding
+copies, a probe in a new process started at SE 1 on each XCD and cycled
+through 1, 3, 2 and 0. A 4-byte copy advanced only XCD 6. A 16 KiB copy
+advanced XCDs 6 and 7. A copy that runs as a kernel advances the model's
+cursors in the same way as any other kernel. Concurrent queues and
+creating more queues mid-execution remain modeling assumptions.
+
+The starting CU in each SE depended on previous activity on the device.
+Use `-mi300x-cu-start` to initialize all 32 cursors from an independent
+probe. Supply comma-separated CU numbers in ascending XCD order, and
+within each XCD in **hardware SE order 0, 1, 2, 3**. The ranges are
+0–8, 0–9, 0–9 and 0–8. Account for work between that probe and the first
+simulated dispatch. Each slot starts with its own copy of these cursors.
+Without the flag the initial CU is zero in every SE. The simulator
+cannot infer the prior work on a physical GPU from the kernel binary.
+MI355X retains its stripe from XCD 0 and flat CU cursor.
+
+For a 512-group grid with 64 threads per group, each XCD receives
+64 groups. In the first of three successive launches, each XCD visited
+SEs 1, 3, 2 and 0 nine times, then 1 and 2 to cover the two remaining CUs.
+The next group returned to SE 1, the first SE of the launch. The remaining
+26 groups left the cursor at SE 2 for the second launch. On the third
+launch it started at SE 1 again. Using one independent 32-group probe
+before each of two runs, this rule reproduced all 3,072 group placements.
+
+Every sweep in a grid starts at its initial SE. Within an SE, search
+from its next CU, then try the remaining SEs in turn. Prefer unused CUs
+and allow reuse if only previously visited CUs can accept the work-group.
 If all are blocked, retry the same group without advancing either cursor.
-Checkpoints preserve both cursors and the current sweep. Multiple sweeps
-and contention are modeling assumptions beyond the measured grids.
+Checkpoints preserve both cursors and the current sweep. Behavior under
+resource contention remains a modeling assumption.
+
+### Experimental XCD readiness
+
+`-mi300x-xcd-skew` applies an empirical delay at the HWS before the first
+group of a partition can issue. A waiting queue leaves the issue port
+available to other queues. For a queue still resident in the same slot
+on this XCD the scheduler uses the reuse delay. A new occupant sees the
+first delay. The default keeps both delays at zero.
+
+On one MI300X in SPX/NPS1 mode, we ran an eight-group HIP grid with
+64 threads per group, one queue, a 1,680 MHz cap and no Vector Add
+warmup. Each of 16 independent processes made five launches and
+synchronized after each one. Each wave wrote two 100 MHz clock samples
+to HBM and recorded the XCD ID after the second read. We subtracted
+the earliest first sample in each launch and took a median per XCD
+over the 16 first launches and separately over the other 64 launches.
+
+| Relative first read (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 2000 | 0 | 215 | 630 | 605 | 845 | 770 | 270 |
+| Reuse | 560 | 0 | 305 | 275 | 360 | 380 | 335 | 340 |
+
+The profile estimates relative skew. These reads include instruction
+delivery and cannot isolate a physical scheduler delay. In an eight-group
+replay the first CU to take a group reached its clock read in about
+383 ns, while the others took 277–283 ns. Thus the measured 2,000 ns
+offset from XCD 1 to XCD 0 yielded a simulated 1,900 ns difference.
+The profile applies to every workload when enabled. AQL reuse, different
+synchronization modes and other devices may show different behavior.
+The model leaves the clock samples unmodified.
 
 ### Instruction and scalar cache sharing
 
@@ -92,8 +160,7 @@ sharing boundaries, cache hit rates or launch latency.
 MI355X and custom geometries use uniform arrays. Explicitly selecting
 19 two-CU arrays per XCD on MI300X preserves the previous flat cache
 pairing and the same SE rotation. Other custom widths or CU counts use
-the flat cursor. Launch latency and issue rates stay the same. Different
-cache reuse can change simulated kernel times.
+the flat cursor. Different cache reuse can change simulated kernel times.
 
 ## Dispatch queues
 
