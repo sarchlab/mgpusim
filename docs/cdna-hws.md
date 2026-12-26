@@ -72,7 +72,9 @@ physical XCD = (first XCD + group index) mod 8
 ```
 
 The driver counts newer queues in the same process on the same device
-at submission. Each launch starts its stripes afresh. The HWS maintains
+at submission. This assumes one hardware queue per HIP stream. It does
+not model a runtime multiplexing several streams onto one queue.
+Each launch starts its stripes afresh. The HWS maintains
 the local rotation of each queue slot across launches. With no preceding
 copies, a probe in a new process started at SE 1 on each XCD and cycled
 through 1, 3, 2 and 0. A 4-byte copy advanced only XCD 6. A 16 KiB copy
@@ -98,7 +100,15 @@ The next group returned to SE 1, the first SE of the launch. The remaining
 launch it started at SE 1 again. Using one independent 32-group probe
 before each of two runs, this rule reproduced all 3,072 group placements.
 
-Every sweep in a grid starts at its initial SE. Within an SE, search
+A sweep starts at the grid's initial SE only if it belongs to that same
+grid. At a grid boundary the next launch instead starts at the successor
+of the last SE used. This holds even for exact multiples of 38 groups
+per XCD. With 304 or 608 groups, successive launches started at SEs 1, 0
+and 0 on all eight XCDs. With 305 groups, XCD 6 received one extra group
+and its three starting SEs changed to 1, 3 and 2. The other seven XCDs
+kept the 1, 0 and 0 sequence.
+
+Within an SE, search
 from its next CU, then try the remaining SEs in turn. Prefer unused CUs
 and allow reuse if only previously visited CUs can accept the work-group.
 If all are blocked, retry the same group without advancing either cursor.
@@ -115,11 +125,12 @@ first delay. The default keeps both delays at zero.
 
 On one MI300X in SPX/NPS1 mode, we ran an eight-group HIP grid with
 64 threads per group, one queue, a 1,680 MHz cap and no Vector Add
-warmup. Each of 16 independent processes made five launches and
-synchronized after each one. Each wave wrote two 100 MHz clock samples
-to HBM and recorded the XCD ID after the second read. We subtracted
-the earliest first sample in each launch and took a median per XCD
-over the 16 first launches and separately over the other 64 launches.
+warmup. Six independent processes made one launch each and another
+16 made five launches each, synchronizing after each launch. Each wave
+wrote two 100 MHz clock samples to HBM and recorded the XCD ID after
+the second read. We subtracted the earliest first sample in each launch
+and took a median per XCD over the 22 first launches and separately
+over the 64 subsequent launches.
 
 | Relative first read (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -131,6 +142,13 @@ delivery and cannot isolate a physical scheduler delay. In an eight-group
 replay the first CU to take a group reached its clock read in about
 383 ns, while the others took 277–283 ns. Thus the measured 2,000 ns
 offset from XCD 1 to XCD 0 yielded a simulated 1,900 ns difference.
+A single queue leaves physical XCD and stripe index confounded. In the
+eight-stream HIP probe above, seven selections moved group 2 away from
+XCD 0. XCD 0 read its clock later than group 2 in all 112 first launches
+across those selections. This supports a physical XCD effect. It does
+not establish the magnitude of every delay. Applying the single-queue
+values to multiple queues is an extrapolation.
+
 The profile applies to every workload when enabled. AQL reuse, different
 synchronization modes and other devices may show different behavior.
 The model leaves the clock samples unmodified.

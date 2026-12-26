@@ -387,6 +387,7 @@ func TestLaunchPublishesOnlyGPUWaveLogs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, false)
+			f.r.CreateCommandQueue(f.ctx)
 			header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone)
 			packet := kernels.HsaKernelDispatchPacket{
 				Header: header, GridSizeX: 64, GridSizeY: 1, GridSizeZ: 1,
@@ -402,6 +403,9 @@ func TestLaunchPublishesOnlyGPUWaveLogs(t *testing.T) {
 				t.Fatal("expected a single launch request")
 			}
 			req := f.c.State.RequestsToSend[0].Payload.(protocol.LaunchKernelReq)
+			if req.QueueID != uint64(f.q) || req.YoungerQueues != 1 || req.ClockOrdinal != tc.ordinal {
+				t.Fatalf("unexpected queue %d, younger %d, ordinal %d", req.QueueID, req.YoungerQueues, req.ClockOrdinal)
+			}
 			if req.PublishWaveLog != tc.publish || req.Packet.Header != header {
 				t.Fatalf("PublishWaveLog = %t, header = %#x, want %t, %#x",
 					req.PublishWaveLog, req.Packet.Header, tc.publish, header)
