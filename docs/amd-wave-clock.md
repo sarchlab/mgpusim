@@ -90,19 +90,26 @@ the replay position, validated code and pending launch buffers.
 
 ## Linked read-only data
 
-Replay places the selected instrumented entry and its linked `.rodata`
-at their original relative virtual addresses. This preserves PC-relative
-loads from static tables. The wave-clock-v1 `constant_ranges` and the
-trailing address and size pairs in the archive index must agree with the
-ELF objects in `.symtab` and `.dynsym`. Ranges are sorted and disjoint.
-Kernel descriptors are protected.
+In a linked wave-clock-v1 archive, the instrumented entry starts exactly
+256 bytes before the source entry, including when a preload prologue is
+present. The body retains its virtual address. A source loaded with linked
+data must have the same `.rodata` address and size as the archive. Replay
+preserves the relative placement of code and tables for PC-relative loads.
+
+The generator enumerates eligible read-only objects in both `.symtab` and
+`.dynsym`. The archive's `constant_ranges` and the trailing address and size
+pairs in its index must list all those ranges in sorted, disjoint order.
+Missing ranges abort replay. Kernel descriptors are protected. Standalone
+library images must be self-contained and contain no linked tables.
 
 For synchronous symbol initialization, use
 `insts.LoadCDNAKernelWithReadOnlyData` with one `ReadOnlyConstant` per
-write. Each launch starts with the archived image and applies only those
-named prefixes whose addresses and full symbol sizes match. Other entries
-in the same ELF may use the ordinary text loader. Checkpoints preserve
-the archived image, its validated symbol ranges and pending uploads.
+write. Each launch starts with the archived image. Replay aborts if a
+symbol name (including case), virtual address or full symbol size differs.
+A zero-length prefix still undergoes these checks and changes no bytes.
+All bytes outside the written prefixes come from the archived image.
+Other entries in the same ELF may use the ordinary text loader. Checkpoints
+preserve the archived image, its validated symbol ranges and pending uploads.
 
 ## Limits
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
@@ -107,39 +108,86 @@ func TestWaveClockReadOnlyLookup(t *testing.T) {
 			t.Fatalf("auxiliary entry on %s: %v", arch, err)
 		}
 		plain.Symbol.Value += 256
-		if err := data.Initialize(co, plain); err == nil {
-			t.Fatal("accepted mismatched source entry")
+		requireReadOnlyError(t, data.Initialize(co, plain), "unsupported source image with linked data")
+	}
+}
+
+func requireReadOnlyError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected error containing %q, got %v", want, err)
+	}
+}
+
+func TestWaveClockReadOnlyPrefixIdentity(t *testing.T) {
+	for arch, mach := range map[string]uint32{"gfx942": 0x4c, "gfx950": 0x4f} {
+		t.Run(arch, func(t *testing.T) {
+			checkReadOnlyPrefix(t, arch, mach)
+		})
+	}
+}
+
+func checkReadOnlyPrefix(t *testing.T, arch string, mach uint32) {
+	t.Helper()
+	source := linkedClockELF(t, mach, true)
+	raw := linkedClockELF(t, mach, false)
+	load := func(image []byte) (*insts.KernelCodeObject, insts.ReplayReadOnly) {
+		t.Helper()
+		co, data, err := insts.LoadCDNAReplayArchive(image, arch, "probe", [][]uint64{{1088, 8}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		empty := insts.LoadCDNAKernelWithReadOnlyData(source, "probe", insts.ReadOnlyConstant{Name: "table"})
-		if err := data.Initialize(co, empty); err == nil {
-			t.Fatal("accepted an empty symbol write")
-		}
-		original = insts.LoadCDNAKernelWithReadOnlyData(source, "probe",
-			insts.ReadOnlyConstant{Name: "table", Data: []byte{1}})
-		delete(data.Symbols, "table")
-		if err := data.Initialize(co, original); err == nil {
-			t.Fatal("initialized an unauthorized symbol")
+		return co, data
+	}
+	co, data := load(raw)
+	before := bytes.Clone(co.Data)
+	empty := insts.LoadCDNAKernelWithReadOnlyData(source, "probe", insts.ReadOnlyConstant{Name: "table"})
+	if err := data.Initialize(co, empty); err != nil || !bytes.Equal(co.Data, before) {
+		t.Fatalf("empty prefix must leave the entire image unchanged: %v", err)
+	}
+	co.Data = co.Data[:71] // The final byte of the eight-byte object is missing.
+	requireReadOnlyError(t, data.Initialize(co, empty), "truncated read-only object")
+
+	// The address and size match, but the archive only defines Table.
+	renamed := bytes.Replace(raw, []byte("\x00table\x00"), []byte("\x00Table\x00"), 1)
+	co, data = load(renamed)
+	write := insts.LoadCDNAKernelWithReadOnlyData(source, "probe",
+		insts.ReadOnlyConstant{Name: "table", Data: []byte{1}})
+	for _, original := range []*insts.KernelCodeObject{empty, write} {
+		requireReadOnlyError(t, data.Initialize(co, original), `invalid read-only initialization for "table"`)
+		if !bytes.Equal(co.Data, before) {
+			t.Fatal("a mismatched symbol changed the archived image")
 		}
 	}
 }
 
 func TestWaveClockInvalidReadOnlyRanges(t *testing.T) {
 	raw := linkedClockELF(t, 0x4c, false)
-	for _, ranges := range [][][]uint64{nil, {{1088}}, {{1088, 9}}, {{1088, 7}}, {{1088, 8}, {1088, 8}}} {
-		if _, _, err := insts.LoadCDNAReplayArchive(raw, "gfx942", "probe", ranges); err == nil {
-			t.Fatalf("accepted ranges %v", ranges)
-		}
+	for _, tc := range []struct {
+		ranges [][]uint64
+		want   string
+	}{
+		{nil, "constant ranges differ from ELF objects"},
+		{[][]uint64{{1088}}, "invalid or overlapping read-only constant range"},
+		{[][]uint64{{1088, 9}}, "invalid or overlapping read-only constant range"},
+		{[][]uint64{{1088, 7}}, "invalid or overlapping read-only constant range"},
+		{[][]uint64{{1088, 8}, {1088, 8}}, "constant ranges differ from ELF objects"},
+	} {
+		_, _, err := insts.LoadCDNAReplayArchive(raw, "gfx942", "probe", tc.ranges)
+		requireReadOnlyError(t, err, tc.want)
 	}
-	for _, change := range []func([]byte){
-		func(b []byte) { b[64+3*64+8] |= byte(elf.SHF_WRITE) },
-		func(b []byte) { b[64+4*64+4] = byte(elf.SHT_REL) },
-		func(b []byte) { binary.LittleEndian.PutUint64(b[len(b)-16:], 1084) },
+	for _, tc := range []struct {
+		change func([]byte)
+		want   string
+	}{
+		{func(b []byte) { b[64+3*64+8] |= byte(elf.SHF_WRITE) }, "unsupported writable object"},
+		{func(b []byte) { b[64+4*64+4] = byte(elf.SHT_REL) }, "requires a fully linked image"},
+		{func(b []byte) { binary.LittleEndian.PutUint64(b[len(b)-16:], 1084) }, "overlaps a kernel descriptor"},
 	} {
 		b := bytes.Clone(raw)
-		change(b)
+		tc.change(b)
 		start := binary.LittleEndian.Uint64(b[len(b)-16:])
-		if _, _, err := insts.LoadCDNAReplayArchive(b, "gfx942", "probe", [][]uint64{{start, 8}}); err == nil {
-			t.Fatal("accepted writable, relocated or descriptor-overlapping data")
-		}
+		_, _, err := insts.LoadCDNAReplayArchive(b, "gfx942", "probe", [][]uint64{{start, 8}})
+		requireReadOnlyError(t, err, tc.want)
 	}
 }

@@ -156,12 +156,12 @@ func (d ReplayReadOnly) Initialize(code, original *KernelCodeObject) error {
 	}
 	base := min(d.Address, code.Symbol.Value)
 	for _, u := range s.updates {
-		n := uint64(len(u.data))
-		if n == 0 || n > u.size || d.Symbols[u.name] != (ReadOnlyRange{u.address, u.size}) {
+		symbol, ok := d.Symbols[u.name]
+		if !ok || symbol != (ReadOnlyRange{u.address, u.size}) || uint64(len(u.data)) > u.size {
 			return fmt.Errorf("invalid read-only initialization for %q", u.name)
 		}
 		at := u.address - base
-		if at > uint64(len(code.Data)) || n > uint64(len(code.Data))-at {
+		if at > uint64(len(code.Data)) || u.size > uint64(len(code.Data))-at {
 			return fmt.Errorf("truncated read-only object %q", u.name)
 		}
 		copy(code.Data[at:], u.data)
