@@ -348,7 +348,7 @@ Path("tier5-10.2-gfx942.tar.gz").touch()
 Path("env").write_text("TIER5_BUNDLE=" + str(Path("gfx942").resolve()))
 Path("version").write_text("revision={revision}")
 """)
-            (root/"python").symlink_to(sys.executable)
+            (root/"python3").symlink_to(sys.executable)
             env = dict(os.environ, GITHUB_WORKSPACE=tmp, PIP_NO_INDEX="1", GIT_ALLOW_PROTOCOL="file",
                        GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
                        GIT_CONFIG_VALUE_0="https://github.com/sarchlab/gpu_benchmarks.git",
