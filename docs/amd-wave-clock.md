@@ -147,8 +147,14 @@ last instruction, so this mode cannot replay an archived full kernel.
 Each selected entry uses its own instrumented image, which repeated
 dispatches reuse.
 
-Linked data must be fully resolved. Writable globals, dynamic relocations,
-asynchronous symbol updates and private scratch are unsupported. Different
+Archives with linked constants must be fully resolved. For those archives
+the loader rejects writable global objects (except HIP's one-byte
+`__hip_cuid_` marker in `.bss`) and ELF relocation sections of type
+`SHT_REL` or `SHT_RELA`. For text-only replay the selected entry must be
+self-contained. Unrelated sections used by other entries can remain in the
+ELF. Replay does not load those sections or apply their relocations.
+
+Asynchronous symbol updates and private scratch are unsupported. Different
 source builds, layouts, targets, launch counts and resource requirements
 are rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.
