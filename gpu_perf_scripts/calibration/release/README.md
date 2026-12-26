@@ -32,9 +32,13 @@ before removing the queue schema, after all workers have stopped.
 For each device the plan opens the report, declares its total hardware
 dispatch count and inserts one task per configuration in one PostgreSQL
 transaction. If planning one device fails, the other runs to completion
-and the workflow reports the failure at finalization. A replay
-must match the revision, ordered manifest and round count. The manual
-`rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
+and the workflow reports the failure at finalization. To retry a partial
+plan, rerun all jobs of the same dual-device workflow with the same
+revision, ordered manifest and round count. A completed, closed device
+with every configuration accounted for contributes zero slots. Failed or
+incomplete closed pools and single-device restarts remain rejected.
+
+The manual `rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
 releases use eight rounds. The hosted deadline is six hours per round
 from planning, including scheduling delays. A late runner shares that
 deadline. Cleanup and reporting may extend beyond it.
@@ -362,7 +366,7 @@ dispatcher for the same pool.
   with the same arguments and `--state-dir` (default
   `~/.local/state/mgpusim`). Keep this directory private. The journal records
   the job, indices, lease tokens and uploaded digests. Retried appends
-  use the same batch ID. Keep both runtime archives unchanged for recovery.
+  use the same batch ID. Keep all supplied runtime archives unchanged for recovery.
   Restart promptly after an unclean shutdown. Expired owners cannot publish.
 - If the original controller or archives are unavailable, first confirm
   that the old dispatcher has stopped. Match the journal's SLAIM endpoint

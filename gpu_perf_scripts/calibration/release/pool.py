@@ -26,7 +26,8 @@ def plan(device, rounds):
         try:
             selected = pool_plan.select(workflow.pool_reference(key), env.get("BENCHMARK"))
             active += report_db.transaction(lambda db: pool_db.seed(
-                db, key, selected, env["VERSION"], env["GITHUB_SHA"], rounds))
+                db, key, selected, env["VERSION"], env["GITHUB_SHA"], rounds,
+                allow_completed=device == "both"))
         except Exception as error:
             if len(devices) == 1:
                 raise

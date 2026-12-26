@@ -137,6 +137,46 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("completed", Path(tmp, "summary").read_text())
 
     @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
+    @patch("sys.stderr", io.StringIO())
+    def test_dual_replan_skips_only_an_exact_completed_peer(self):
+        env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION="test", TAG="",
+                   BENCHMARK="", GITHUB_RUN_ID=uuid.uuid4().hex)
+        row = example(sizes=(1,))
+        refs = {"mi300x": {"series": [row]}, "mi355x": {"series": [dict(row, device="mi355x")]}}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, RUNNER_TEMP=tmp,
+                GITHUB_STEP_SUMMARY=tmp+"/summary"), psycopg.connect(ADMIN, autocommit=True) as db, \
+                patch.object(workflow, "pool_reference", side_effect=lambda key: refs[key.split("-")[1]]), \
+                patch.object(pool_worker, "prepare", return_value=("binary", {})), \
+                patch.object(workflow, "run_case", return_value=dict(status="complete",
+                    launches=[["kernel", 1, 1, 1, 1, 1, 1, 88]])):
+            missing = refs.pop("mi355x")
+            partial = cli("plan", "--device", "both")
+            first, = json.loads(partial["run_keys"])
+            os.environ.update(RUN_KEYS=partial["run_keys"], PLAN_FAILED=partial["failed"])
+            cli("worker", "--started", str(int(time.time())), "--slot", "1")
+            with self.assertRaisesRegex(SystemExit, "failed to open"):
+                cli("finalize")
+            snapshot = """
+                SELECT r.state, r.revision, p.closed, p.deadline, t.token, t.attempts, t.outcome
+                FROM cr.runs r JOIN mi300x.pool p ON p.run_key=r.key
+                JOIN mi300x.task t ON p.run_key=t.run_key WHERE r.key=%s
+            """
+            before = db.execute(snapshot, (first,)).fetchone()
+            self.assertEqual((before[0], before[2], before[-1]), ("completed", True, "complete"))
+            with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
+                cli("plan", "--device", "mi300x")
+            refs["mi355x"] = missing
+            plan = cli("plan", "--device", "both")
+            self.assertEqual(plan["failed"], "false")
+            self.assertEqual(plan["slots"], "[1]")
+            self.assertEqual(json.loads(plan["run_keys"]), [first, first.replace("mi300x", "mi355x")])
+            with self.assertRaisesRegex(SystemExit, "No calibration"):
+                cli("plan", "--device", "both", "--rounds", "1")
+            self.assertEqual(db.execute(snapshot, (first,)).fetchone(), before)
+            db.execute("UPDATE mi300x.task SET outcome=NULL WHERE run_key=%s", (first,))
+            self.assertEqual(cli("plan", "--device", "both")["failed"], "true")
+
+    @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
     def test_shared_worker_orders_claims_and_finalizes_despite_peer_exhaustion(self):
         env = dict(CALIBRATION_REPORT_DSN=INGEST, GITHUB_SHA="test", VERSION="test", TAG="",
                    BENCHMARK="", GITHUB_RUN_ID=uuid.uuid4().hex)
@@ -165,6 +205,11 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(cli("gate", "--round", "1")["slots"], "[]")
             with self.assertRaisesRegex(SystemExit, first):
                 cli("finalize")
+            with patch("sys.stderr", io.StringIO()):
+                retry = cli("plan", "--device", "both")
+            self.assertEqual(retry["failed"], "true")
+            self.assertEqual(json.loads(retry["run_keys"]), [second])
+            self.assertEqual(retry["slots"], "[]")
             states = dict(db.execute("SELECT key,state FROM cr.runs WHERE key IN (%s,%s)", (first, second)))
             self.assertEqual(states, {first: "failed", second: "completed"})
 

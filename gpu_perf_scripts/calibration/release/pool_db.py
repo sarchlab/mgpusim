@@ -20,16 +20,31 @@ Task = namedtuple("Task", "series position index token cause seconds_left full_b
 LEASE = "interval '15 minutes'"
 
 
-def seed(db, key, selected, version, revision, rounds):
+def seed(db, key, selected, version, revision, rounds, *, allow_completed=False):
     rows = list(pool_plan.tasks(selected))
     manifest = pool_plan.digest([rows, rounds])
     series = list(selected.values())
     device = series[0].get("device", "mi300x")
     logical = key.removeprefix(f"mgpusim-{device}-")
-    db.execute("SELECT cr.open_run(%s,%s,%s,%s,'mgpusim',%s,%s)", (
-        key, Json(workflow.report_header(version, revision, device)),
-        Json(workflow.benchmark_definitions(series)), Json(workflow.queued_progress(series)),
-        logical, device.upper()))
+    try:
+        # Keep the outer transaction usable if the writer reports a completed
+        # device on a dual-device retry. Ingest cannot read cr.runs directly.
+        with db.transaction():
+            db.execute("SELECT cr.open_run(%s,%s,%s,%s,'mgpusim',%s,%s)", (
+                key, Json(workflow.report_header(version, revision, device)),
+                Json(workflow.benchmark_definitions(series)), Json(workflow.queued_progress(series)),
+                logical, device.upper()))
+    except report_db.psycopg.errors.ObjectNotInPrerequisiteState as error:
+        if not allow_completed or error.diag.message_primary != f'run "{key}" is completed':
+            raise
+        drained = db.execute("""
+            SELECT count(*)=%s AND bool_and(outcome IS NOT NULL AND lease IS NULL)
+            FROM mi300x.task JOIN mi300x.pool USING (run_key)
+            WHERE run_key=%s AND revision=%s AND manifest=%s AND closed
+        """, (len(rows), key, revision, manifest)).fetchone()[0]
+        if not drained:
+            raise
+        return 0
     inserted = db.execute("""
         INSERT INTO mi300x.pool(run_key,revision,manifest,deadline)
         VALUES (%s,%s,%s,now()+%s*interval '6 hours') ON CONFLICT DO NOTHING
