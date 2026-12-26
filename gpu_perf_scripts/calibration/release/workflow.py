@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
+import empty_streams
 import report_db
 from benchmark_names import canonical_name
 
@@ -205,13 +206,25 @@ def report_group(series):
     return REPORT_GROUP_BY_KIND[kind]
 
 
-def read_reference(paths):
+def read_reference(paths, *, allow_pilot=False):
     # A series is identified by its position, so the order of the files and of
     # the series within each file must stay stable.
     series = []
+    streams = None
     for path in paths:
         with gzip.open(path, "rt") as file:
-            series += json.load(file)["series"]
+            data = json.load(file)
+        if data.get("format") == empty_streams.FORMAT:
+            if streams is not None:
+                raise ValueError("Duplicate Empty Kernel clock reference")
+            streams = empty_streams.series(data, allow_pilot=allow_pilot)
+        else:
+            series += data["series"]
+    if streams is not None:
+        # The new capture replaces the entire MI300X benchmark, including
+        # the direct AQL diagnostics, only when listed in the baseline.
+        series = [row for row in series if row["benchmark"] != "empty_kernel"
+                  or row.get("device", "mi300x") != "mi300x"] + streams
     kinds = {}
     for row in series:
         row["benchmark"] = canonical_name(row["benchmark"])
@@ -333,10 +346,19 @@ def interrupted_child(returncode):
 def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None,
              prefix=(), lab=False, device="mi300x", raise_on_interrupt=False):
     directory.mkdir()
+    clock = case.get("wave_clock")
     with (directory / "stdout.log").open("w+") as log:
+        indexed = any(arg.startswith("-stream-index=") for arg in case["args"])
+        if indexed != (clock is not None) or (indexed and device != "mi300x"):
+            return {"status": "failed", "reason": "Invalid fixed-stream clock configuration."}
+        flags = MI355X_FLAGS if device == "mi355x" else COMMON
+        command = [*prefix, str(binary), *flags, *case["args"]]
+        if clock is not None:
+            try:
+                command.append(empty_streams.prepare(clock, directory))
+            except (OSError, EOFError, KeyError, TypeError, ValueError) as exc:
+                return {"status": "failed", "reason": f"Invalid wave clock input: {exc}"}
         try:
-            flags = MI355X_FLAGS if device == "mi355x" else COMMON
-            command = [*prefix, str(binary), *flags, *case["args"]]
             with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
                                   stdout=log, stderr=subprocess.STDOUT) as process:
                 deadline = time.monotonic() + remaining
@@ -359,7 +381,7 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
                 "status": "timeout",
                 "reason": "Series budget expired during this configuration.",
             }
-            if recover_prefix and "-flush-kernel-dispatches" in case["args"]:
+            if clock is None and recover_prefix and "-flush-kernel-dispatches" in case["args"]:
                 try:
                     result["launches"] = simulated_launches(directory / "timing.sqlite3", recover=True)
                 except sqlite3.Error:
@@ -367,10 +389,18 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
             return result
         if (lab or raise_on_interrupt) and interrupted_child(process.returncode):
             raise subprocess.CalledProcessError(process.returncode, command)
-        try:
-            launches = simulated_launches(directory / "timing.sqlite3")
-        except sqlite3.Error:
-            launches = []
+        launches = []
+        if clock is not None:
+            if process.returncode == 0:
+                try:
+                    return empty_streams.results(clock, directory)
+                except (OSError, KeyError, TypeError, ValueError) as exc:
+                    return {"status": "verification_failed", "reason": f"Invalid wave clock report: {exc}"}
+        else:
+            try:
+                launches = simulated_launches(directory / "timing.sqlite3")
+            except sqlite3.Error:
+                pass
         if process.returncode == 0 and launches:
             return {"status": "complete", "launches": launches}
         log.seek(0)
@@ -496,6 +526,9 @@ def benchmark_definitions(series_list):
             },
         )
         definition["params"].update(params)
+        if bench == "empty_kernel" and "stream_index" in series["parameters"]:
+            definition["values"][device]["name"] = "MI300X wave-clock span (median)"
+            definition["values"]["mgpusim"]["name"] = "MGPUSim wave-clock span"
     for bench, definition in benchmarks.items():
         promote = PROMOTE.get(bench)
         is_mi300x_micro = bench in mi300x_micro
@@ -611,10 +644,11 @@ def case_points(series, case, result, *, non_scaling=()):
                             prefix=incremental and state == "timeout")
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
-    ordered = (bench == "dispatch_variants" or
+    ordered = ("wave_clock" in case or bench == "dispatch_variants" or
                bench == "empty_kernel" and "launch_sequence" in fixed or
                incremental and state != "timeout")
-    if ordered and any(value is None for value in paired):
+    if (("wave_clock" in case and result.get("timer") != empty_streams.ABI)
+            or ordered and any(value is None for value in paired)):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field
     # (e.g. launch_sequence) must stay absent for dispatch matching above.

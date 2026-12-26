@@ -411,6 +411,52 @@ timeouts, verification and pruning rules. Select `both` and `empty_kernel`
 for a small cross-device preview. Only matching workloads contribute to
 the cross-device chart.
 
+### MI300X fixed-stream Empty Kernel
+
+The next hardware-clock baseline can replace the entire MI300X `empty_kernel`
+sweep, including the direct AQL probes, by listing the generated file below
+in its `BASELINE_SOURCES` entry. The active v1.4 sources and MI355X stay
+unchanged. Both release and preview use the same reference reader. Generate
+the supplement from a trusted [GPU Benchmarks fixed-stream capture](https://github.com/sarchlab/gpu_benchmarks/pull/270).
+Keep the raw per-process dispatch and queue logs, metadata, lineage, scope
+checks and matching instrumented objects.
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python3 build_empty_streams_reference.py "$CAPTURE" mi300x-empty-streams.json.gz \
+    --objects "$OBJECTS"
+```
+
+The capture root contains `single/` from standalone Empty Kernel
+`collect-dispatches`, `relaunch/` and `sequences/` from the three-launch
+collector with both synchronization modes. Supply the shared wave-clock
+objects directory. Each case runs five fresh processes with Vector Add
+warmup disabled. The builder checks queue creation order and launch identity,
+then recomputes medians from the raw clock spans at each launch position.
+For isolated checks only, `--pilot` accepts a paired subset and permits
+`cases.json` in place of the relaunch metadata and scope checks. Read this
+with `workflow.read_reference([path], allow_pilot=True)`. Release and preview
+reject pilot files.
+
+The full grid has 374 single-launch, 544 repeated and 3,264 named-sequence
+cases (4,182 configurations, 11,798 launch positions). The horizontal axis is
+`num_blocks`. At fixed block size, `stream_index` selects independent curves
+for the second and fourth queues among eight created before the first kernel.
+The index identifies queue creation order. It does not identify a particular
+CU or guarantee a latency. The repeated cases retain synchronization after
+each launch or only at the end. Named sequences also retain AAA, ABA or BAA
+and the agent or system fence scope.
+
+The [wave-clock replay](../../../docs/amd-wave-clock.md) records the latest
+end clock minus the earliest start clock in each dispatch, in nanoseconds.
+Both hosted and SLAIM workers receive the instrumented ELF and the launch
+manifest for the selected case. The runtime verifies the source and replay
+hashes. A missing or mismatched clock report fails the case. The legacy
+dispatch timing path remains available for historical references. A
+standalone replay uses, for example, `-stream-index=4 -num-blocks=64
+-block-size=128 -mi300x-xcd-skew` in addition to the wave-clock flags.
+Omit `-stream-index` or set it to zero for the legacy queue.
+
 ### MI300X v1.4
 
 `BASELINE_VERSION` in [workflow.py](workflow.py) selects the ordered
