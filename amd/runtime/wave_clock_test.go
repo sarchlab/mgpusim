@@ -21,7 +21,7 @@ import (
 // Build only the parts of a linked image consumed by the loader. The
 // submission tests inject pairs at completion rather than executing this
 // fixture. No ROCm tools, downloads, or binary artifacts are needed.
-func clockELF(t *testing.T, mach uint32) []byte {
+func clockELF(t *testing.T, mach uint32, waveSize, align int) []byte {
 	t.Helper()
 	var raw bytes.Buffer
 	put := func(v any) {
@@ -33,8 +33,8 @@ func clockELF(t *testing.T, mach uint32) []byte {
 	at := func(s string) uint32 { return uint32(strings.Index(names, s)) }
 	md, err := msgpack.Marshal(map[string]any{
 		"amdhsa.kernels": []map[string]any{{".name": "probe", ".symbol": "probe.kd",
-			".kernarg_segment_size": 48, ".kernarg_segment_align": 16,
-			".wavefront_size": 64, ".sgpr_count": 48, ".vgpr_count": 8}},
+			".kernarg_segment_size": 48, ".kernarg_segment_align": align,
+			".wavefront_size": waveSize, ".sgpr_count": 48, ".vgpr_count": 8}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,11 @@ func clockELF(t *testing.T, mach uint32) []byte {
 
 func makeClockArchive(t *testing.T, dir string) (string, *insts.KernelCodeObject) {
 	t.Helper()
-	raw := clockELF(t, 0x4c)
+	return makeClockImageArchive(t, dir, clockELF(t, 0x4c, 64, 16))
+}
+
+func makeClockImageArchive(t *testing.T, dir string, raw []byte) (string, *insts.KernelCodeObject) {
+	t.Helper()
 	original := &insts.KernelCodeObject{
 		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
 			GroupSegmentByteSize: 8, KernargSegmentByteSize: 12, KernargPreloadLength: 2},
@@ -313,7 +317,7 @@ func TestWaveClockLayout(t *testing.T) {
 }
 
 func TestWaveClockImageChecks(t *testing.T) {
-	raw := clockELF(t, 0x4f)
+	raw := clockELF(t, 0x4f, 64, 16)
 	co, err := insts.LoadCDNAReplayImage(raw, "gfx950", "probe")
 	if err != nil || co.KernargPreloadLength != 2 || co.KernargSegmentByteSize != 48 {
 		t.Fatalf("gfx950 preload: %v, error %v", co, err)
@@ -357,5 +361,63 @@ func TestWaveClockManifestChecks(t *testing.T) {
 		if err := newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942"); err == nil {
 			t.Fatalf("accepted manifest mutation %v", change)
 		}
+	}
+}
+
+func TestWaveClockSourceABI(t *testing.T) {
+	f := newRuntimeFixture(t)
+	path, original := makeClockArchive(t, t.TempDir())
+	if err := f.r.EnableWaveClock(path, "gfx942"); err != nil {
+		t.Fatal(err)
+	}
+	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
+	bind := func() { f.r.bindWaveClock(1, original, grid, group, false) }
+	original.SourceSHA256[0] ^= 1
+	mustPanic(t, "differs from archive source", bind)
+	original.SourceSHA256[0] ^= 1
+	original.KernelCodeEntryByteOffset = 256
+	mustPanic(t, "unsupported source image with linked data", bind)
+	original.KernelCodeEntryByteOffset = 0
+	original.KernargSegmentByteSize++
+	mustPanic(t, "source ABI or resource mismatch", bind)
+	original.KernargSegmentByteSize--
+	mustPanic(t, "arguments do not fit 12 bytes", func() {
+		f.r.EnqueueLaunchKernel(f.q, original, grid, group, &[4]uint32{})
+	})
+}
+
+func TestWaveClockRejectsIncompatibleMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		waveSize, align int
+		want            string
+	}{
+		{32, 16, "inconsistent HSA metadata"},
+		{64, 32, "ELF and archive kernarg layouts differ"},
+	} {
+		raw := clockELF(t, 0x4c, tc.waveSize, tc.align)
+		path, _ := makeClockImageArchive(t, t.TempDir(), raw)
+		err := newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("wave size %d, alignment %d: got %v, want %q", tc.waveSize, tc.align, err, tc.want)
+		}
+	}
+}
+
+func TestWaveClockRejectsDeviceConstants(t *testing.T) {
+	dir := t.TempDir()
+	raw := clockELF(t, 0x4c, 64, 16)
+	path, _ := makeClockImageArchive(t, dir, raw)
+	name := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256(raw)))
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"constant_ranges":null`), []byte(`"constant_ranges":[[1100,8]]`), 1)
+	if err := os.WriteFile(name, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942")
+	if err == nil || !strings.Contains(err.Error(), "device constant updates") {
+		t.Fatalf("accepted unsupported globals or failed for a different reason: %v", err)
 	}
 }

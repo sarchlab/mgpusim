@@ -46,10 +46,10 @@ lowercase 64-digit SHA-256 values and use the recorded argument placement.
 - Use exact ELF symbols, including C++ mangling. Grid dimensions count
   work-items. Workgroup dimensions count work-items per group. Segment
   sizes are the dispatch packet values in bytes, including dynamic LDS.
-- Exclude DMA and simulator-internal transfers, including helper kernels
-  that implement host copies. If hardware has additional application
-  launches, pair only a workload that reproduces that launch sequence.
-  An unmatched launch or a missing image fails replay.
+- Exclude DMA and internal host-copy helpers. `EnqueueMemCopyD2D` submits
+  a regular `LaunchKernel` command, so each device-to-device copy needs a
+  matching manifest row and a compatible instrumented image of that exact
+  copy kernel. An unmatched launch or a missing image fails replay.
 
 Run the corresponding sample in a clean working directory. From the root
 of this repository the preceding example uses
@@ -78,9 +78,12 @@ CDNA3 ISA §8.2.5 and CDNA4 ISA p. 81. It makes no separate latency
 assumption for the clock read.
 
 The runtime supplies the original arguments and the aligned 32-byte
-wave-clock-v1 trailer. The GPU writes a start/end tick pair into each
-wave's slot in a zeroed CPU buffer. At completion the runtime rejects
-missing, reversed or overflowing records and a nonpositive overall span.
+wave-clock-v1 trailer. The encoded workload arguments, including any
+explicitly supplied hidden fields, must fit in the archive's `copy_size`
+bytes. The runtime zero-fills any unused space. The GPU writes a start/end
+tick pair into each wave's slot in a zeroed CPU buffer. At completion the
+runtime rejects missing, reversed or overflowing records and a nonpositive
+overall span.
 It reports `10 × (max(end) − min(start))` ns and releases the scratch
 buffer. The report contains no per-wave logs. A saved simulation includes
 the replay position, validated code and pending launch buffers.
@@ -92,6 +95,10 @@ at most 2 GiB of wave records per launch are supported. A final partial
 wave is allowed. The argument allocation follows the recorded CPU or GPU
 owner. Fine/coarse grain and optional pool flags are retained as metadata.
 MGPUSim uses the platform's existing memory paths for each owner.
+
+Both targets validate the image's preload metadata. The dispatcher skips
+the 256-byte compatibility prologue only for a supported CDNA3 preload.
+On gfx950 the dispatcher still executes the software prologue.
 
 Each instrumented image is valid for one selected entry. Repeated dispatches
 reuse it. Different selected entries from a shared source image each use
