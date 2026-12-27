@@ -1,14 +1,13 @@
 # Executed by /bin/sh in a fresh task directory. Keep only the compact result.
 set -eu
 umask 077
-# Only Linux-only jobs can run on older agents that omit SLAIM_OS.
 case "${SLAIM_ARCH:-}" in
     arm64|x86_64) target=$SLAIM_ARCH ;;
     *) echo "Missing or unsupported SLAIM_ARCH" >&2; exit 1 ;;
 esac
-case "${MGPUSIM_INCLUDE_MACOS:-0}:${SLAIM_OS:-}" in
-    0:|0:linux|1:linux) ;;
-    1:macos) target="macos_$target" ;;
+case "${SLAIM_OS:-}" in
+    linux) ;;
+    macos) target="macos_$target" ;;
     *) echo "Missing or unsupported SLAIM_OS" >&2; exit 1 ;;
 esac
 case "$target" in

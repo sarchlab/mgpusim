@@ -66,12 +66,9 @@ class Client:
     def start(self, key, revision, args):
         runtimes = slaim_artifacts.runtimes(args)
         archive = slaim_artifacts.source(revision, args)
-        constraints = {} if args.include_macos else {"os": "linux"}
-        if args.label:
-            constraints["labels"] = [args.label]
         spec = {
             "name": key, "open": True, "hold": True,
-            "constraints": constraints,
+            "constraints": {"labels": [args.label]} if args.label else {},
             "resources": {"cores": args.cores, "memoryMb": args.memory_mb, "diskMb": args.disk_mb},
         }
         if args.priority:

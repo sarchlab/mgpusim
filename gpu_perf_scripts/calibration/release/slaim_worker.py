@@ -24,6 +24,9 @@ import slaim_batch
 import slaim_upload
 import workflow
 
+# Unacknowledged appends must replay the same worker command and environment.
+JOURNAL_LAYOUT = "linux-macos-v2"
+
 
 def memory_setting(text):
     sample, _, value = text.partition("=")
@@ -38,10 +41,9 @@ def arguments(parser):
     group.add_argument("--label", default="", help="Optional required worker label")
     group.add_argument("--simulation-root", type=Path)
     group.add_argument("--prebuilt-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
-                       help="Linux Python and wheels archives for both architectures, in this order")
-    group.add_argument("--include-macos", action="store_true", help="Allow native macOS alongside Linux")
+                       help="Linux Python and wheels archives, required with --macos-runtime")
     group.add_argument("--macos-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
-                       help="Matching macOS archives when using --include-macos with --prebuilt-runtime")
+                       help="macOS Python and wheels archives, required with --prebuilt-runtime")
     group.add_argument("--upload-url", help="Private HTTPS listener, e.g. https://10.0.0.1:8443")
     group.add_argument("--upload-cert", type=Path)
     group.add_argument("--upload-key", type=Path)
@@ -62,10 +64,9 @@ def arguments(parser):
 
 def free_slots(machines, args, samples):
     """Estimate free slots. SLAIM makes the actual placement decisions."""
-    systems = ("linux", "macos") if args.include_macos else ("linux",)
     ready = [m for m in machines if m["status"] == "ready" and not m["draining"]
-             and m.get("os") in systems and (not args.label or args.label in m["labels"])
-             and m.get("arch") in slaim_artifacts.GOARCH
+             and m.get("os") in ("linux", "macos") and m.get("arch") in ("arm64", "x86_64")
+             and (not args.label or args.label in m["labels"])
              and m["capacity"]["cores"] >= args.cores
              and (m["freeDiskMb"] or 0) >= args.disk_mb]
     largest = max((m["capacity"]["memoryMb"] for m in ready), default=0)
@@ -140,7 +141,6 @@ class Dispatcher:
     def __init__(self, args, api, series):
         self.args, self.api, self.series = args, api, series
         self.key = args.run_key
-        self.layout = "linux-macos-v1" if args.include_macos else "mixed-linux-v1"
         self.definitions = workflow.benchmark_definitions(series)
         self.samples = {s["sample"] for s in series}
         self.active = {}  # SLAIM task index -> ordered list of private leases
@@ -161,20 +161,22 @@ class Dispatcher:
         # Store the claim before POST. Replaying an unacknowledged batch is safe.
         tmp = self.journal.with_suffix(".tmp")
         with open(tmp, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-            json.dump(dict(layout=self.layout, revision=self.revision, label=self.args.label,
+            json.dump(dict(layout=JOURNAL_LAYOUT, revision=self.revision, label=self.args.label,
                            url=self.api.base, path=self.path, digest=self.digest,
                            active=self.active, pending=self.pending, skips=self.skips,
                            binaries=self.binaries), stream, default=str)
         tmp.replace(self.journal)
 
+    def read_journal(self):
+        data = json.loads(self.journal.read_text())
+        if data.get("layout") != JOURNAL_LAYOUT:
+            raise ValueError("Incompatible SLAIM journal. Resume with the original dispatcher.")
+        return data
+
     def restore(self):
         def task(row):
             return pool_db.Task(*row)._replace(token=uuid.UUID(row[3]))
-        data = json.loads(self.journal.read_text())
-        # Existing jobs have immutable constraints and input names. Never
-        # append mixed tasks to a legacy job or cancel it during recovery.
-        if data.get("layout") != self.layout:
-            raise ValueError("Incompatible SLAIM journal. Resume with the original dispatcher.")
+        data = self.read_journal()
         if data["url"] != self.api.base or not re.fullmatch("jobs/[0-9]+", data["path"]):
             raise ValueError("Unexpected SLAIM endpoint in dispatcher state")
         if data["revision"] != self.revision or data["label"] != self.args.label:
@@ -235,7 +237,7 @@ class Dispatcher:
                 sample = self.series[group[0].series]["sample"]
                 if sample not in self.binaries:
                     binaries = {}
-                    for target in slaim_artifacts.targets(self.args):
+                    for target in slaim_artifacts.TARGETS:
                         print(f"Building {target} sample {sample}", flush=True)
                         data = slaim_artifacts.build(self.args, self.revision, sample, target)
                         binaries[f"BIN_SHA_{target.upper()}"] = slaim_artifacts.send(
@@ -498,10 +500,14 @@ def main(args):
     args.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with dispatcher.journal.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Reject old job formats before contacting the pool or SLAIM.
+        resume = dispatcher.journal.exists()
+        if resume:
+            dispatcher.read_journal()
         # A controller that died before the pool closed must still be able
         # to cancel its stranded job. tick() checks closure before claiming.
         root = slaim_artifacts.checkout(args)
-        revision = lab_worker.validate_checkout(args, allow_closed=dispatcher.journal.exists(), root=root)
+        revision = lab_worker.validate_checkout(args, allow_closed=resume, root=root)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda *_: dispatcher.stop.set())
         dispatcher.run(revision)
