@@ -10,3 +10,5 @@ import (
 func (c Config) installHooks(*sim.Simulation, *runtime.Runtime) (func() error, error) {
 	return func() error { return nil }, nil
 }
+
+func reportPlacementLaunchID() bool { return false }

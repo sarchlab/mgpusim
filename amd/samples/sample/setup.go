@@ -28,6 +28,8 @@ type Config struct {
 	MI300XMemoryBytes                          uint64
 	MI300XL2DirIssueWindow                     int
 	MI300XProfilerPass                         bool
+	MI300XXCDSkew                              bool
+	MI300XCUStart                              [8][4]int
 	GPUIDs                                     []int
 	// WaferMeshWidth and WaferMeshHeight set the mesh of a waferscale GPU.
 	// Zero keeps the default mesh.
@@ -155,7 +157,8 @@ func (r *assembly) buildTimingPlatform() {
 		WithGPUType(r.GPUType).
 		WithMI300XMemoryBytes(r.MI300XMemoryBytes).
 		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow).
-		WithMI300XProfilerPass(r.MI300XProfilerPass)
+		WithMI300XProfilerPass(r.MI300XProfilerPass).
+		WithMI300XPlacement(r.MI300XCUStart, r.MI300XXCDSkew)
 
 	if r.WaferMeshWidth != 0 && r.WaferMeshHeight != 0 {
 		b = b.WithWaferScaleMesh(r.WaferMeshWidth, r.WaferMeshHeight)

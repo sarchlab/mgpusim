@@ -150,11 +150,19 @@ type waveSpan struct {
 	BeginTick, EndTick uint64
 }
 
-func (r *waveReplay) complete(rt *runtime.Runtime, done runtime.KernelCompletion) {
+func (r *waveHook) complete(rt *runtime.Runtime, done runtime.KernelCompletion) {
 	id := done.LaunchID
 	out, ok := r.Pending[id]
 	if !ok || done.Queue != out.Queue || out.ByteSize == 0 || out.ByteSize%16 != 0 {
 		panic(fmt.Sprintf("wave clock launch %d: missing or duplicate output", id))
+	}
+	var layout waveTrailer
+	if r.samples != nil {
+		var err error
+		layout, _, err = r.Launches[id-1].layout()
+		if err != nil {
+			panic(err)
+		}
 	}
 	first, last := uint64(math.MaxUint64), uint64(0)
 	ctx := rt.QueueContext(out.Queue)
@@ -165,6 +173,10 @@ func (r *waveReplay) complete(rt *runtime.Runtime, done runtime.KernelCompletion
 			if begin == 0 || end < begin {
 				panic(fmt.Sprintf("wave clock launch %d: missing or invalid wave %d (%d..%d)",
 					id, (offset+uint64(i))/16, begin, end))
+			}
+			if r.samples != nil {
+				sample := layout.sample(id, (offset+uint64(i))/16, begin, end)
+				r.samples.InsertData(waveSampleTable, sample)
 			}
 			first, last = min(first, begin), max(last, end)
 		}

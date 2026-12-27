@@ -384,6 +384,7 @@ func TestLaunchPreservesTrailingReleaseAndPacket(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, false)
+			f.r.CreateCommandQueue(f.ctx)
 			header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone)
 			packet := kernels.HsaKernelDispatchPacket{
 				Header: header, GridSizeX: 64, GridSizeY: 1, GridSizeZ: 1,
@@ -391,14 +392,17 @@ func TestLaunchPreservesTrailingReleaseAndPacket(t *testing.T) {
 			}
 			f.enqueue(f.q, gpuruntime.Command{
 				Kind: gpuruntime.LaunchKernel, GPUs: []int{1},
-				TrailingRelease: tc.release,
-				Packets:         []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
+				LaunchID: 3, TrailingRelease: tc.release,
+				Packets: []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
 			})
 			tickDriver(f.c)
 			if len(f.c.State.RequestsToSend) != 1 {
 				t.Fatal("expected a single launch request")
 			}
 			req := f.c.State.RequestsToSend[0].Payload.(protocol.LaunchKernelReq)
+			if req.QueueID != uint64(f.q) || req.YoungerQueues != 1 || req.LaunchID != 3 {
+				t.Fatalf("unexpected queue %d, younger %d, launch %d", req.QueueID, req.YoungerQueues, req.LaunchID)
+			}
 			if req.TrailingRelease != tc.release || req.Packet.Header != header {
 				t.Fatalf("TrailingRelease = %t, header = %#x, want %t, %#x",
 					req.TrailingRelease, req.Packet.Header, tc.release, header)

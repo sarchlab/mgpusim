@@ -5,6 +5,16 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
 
+// firstXCD rotates only at the physical link boundary. The CP still
+// counts both submissions and completions by logical stripe.
+func (d *DispatcherImpl) firstXCD(younger int) int {
+	if d.queueStartXCD == 0 {
+		return 0
+	}
+	n := len(d.hws)
+	return (d.queueStartXCD + n - younger%n) % n
+}
+
 // Every active XCD owns a disjoint subset. A stalled link does not block its peers.
 func (d *DispatcherImpl) submitPartitions() bool {
 	s := d.state()
@@ -13,13 +23,17 @@ func (d *DispatcherImpl) submitPartitions() bool {
 	}
 	launch := s.Dispatching.Payload.(protocol.LaunchKernelReq)
 	progress := false
-	for i, port := range d.xcdPorts {
+	first := d.firstXCD(launch.YoungerQueues)
+	for i := range d.xcdPorts {
+		die := (first + i) % len(d.xcdPorts)
+		port := d.xcdPorts[die]
 		p := &s.Algorithm.Partitions[i]
 		if p.Count == p.Dispatched || !port.CanSend() {
 			continue
 		}
-		req := messaging.Msg{ID: d.cp.NewID(), Src: port.AsRemote(), Dst: d.hws[i],
-			Payload: protocol.XCDLaunch{QueueID: launch.QueueID, PID: launch.PID, Grid: p.Grid, Preload: launch.Preload}}
+		req := messaging.Msg{ID: d.cp.NewID(), Src: port.AsRemote(), Dst: d.hws[die],
+			Payload: protocol.XCDLaunch{QueueID: launch.QueueID, PID: launch.PID,
+				FirstXCD: first, LaunchID: launch.LaunchID, Grid: p.Grid, Preload: launch.Preload}}
 		s.WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, s.LaunchTaskID)
 		s.XCDRequests[i] = req.ID
 		port.Send(req)

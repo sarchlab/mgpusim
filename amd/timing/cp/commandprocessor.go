@@ -41,7 +41,10 @@ type Spec struct {
 	DataMover          messaging.RemotePort   `json:"data_mover"`
 
 	HWS []messaging.RemotePort `json:"hws,omitempty"`
-	CUs []resource.CUConfig    `json:"cus"`
+	// QueueStartXCD sets the first die of the newest queue. A zero
+	// setting keeps the legacy stripe from die zero on every queue.
+	QueueStartXCD int                 `json:"queue_start_xcd"`
+	CUs           []resource.CUConfig `json:"cus"`
 
 	Freq           timing.Freq `json:"freq"`
 	NumDispatchers int         `json:"num_dispatchers"`

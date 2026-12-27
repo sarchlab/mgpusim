@@ -5,7 +5,7 @@ Build the sample with `-tags calibration` and run with
 MI300X (`gfx942`) or MI355X (`gfx950`). Ordinary sample builds have no
 `-wave-clock` flag or dependency on `amd/calibration`. The workload still
 uses its usual arguments, synchronization, setup kernels and output checks.
-Default timing reports and release calibration retain their existing measurements.
+The active v1.4 release reference still uses dispatch intervals.
 
 The calibration build registers an Akita hook on the AMD runtime when a
 manifest is supplied. At `HookPosBeforeKernelLaunch`, the hook checks the
@@ -187,3 +187,52 @@ Asynchronous symbol updates and private scratch are unsupported. Different
 source builds, layouts, targets, launch counts and resource requirements
 are rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.
+
+## Compare individual waves
+
+For MI300X Empty Kernel, the HIP collector uses the two-symbol image even
+for one launch. Selecting `-stream-index=2` or `-stream-index=4` creates
+eight queues and launches on the corresponding queue. A legacy replay
+without a stream index can select the HIP image by its source SHA-256.
+Single-symbol archives and direct AQL dispatch retain the standalone image.
+The launch hook checks the source, instrumented object and launch metadata
+on every submission.
+
+Add `-report-wave-clock -report-workgroup-placement` to the calibration
+command to diagnose placement. The first flag streams raw pairs to
+`mgpusim$wave_clock` as each dispatch completes. With both flags the
+placement table includes the same `LaunchID` as `mgpusim$kernel_wave_spans`.
+The ID distinguishes launches that reuse a packet address. Internal
+dispatches have ID zero. Treat raw traces as diagnostics and use them
+only after the process succeeds and publishes all expected spans.
+
+```sql
+SELECT w.LaunchID, w.X, w.Y, w.Z, w.Wave, p.CU,
+       (w.BeginTick - MIN(w.BeginTick) OVER (PARTITION BY w.LaunchID)) * 10 AS start_ns,
+       (MAX(w.EndTick) OVER (PARTITION BY w.LaunchID) -
+        MIN(w.BeginTick) OVER (PARTITION BY w.LaunchID)) * 10 AS span_ns
+FROM "mgpusim$wave_clock" w
+JOIN mgpusim_workgroup_placement p USING (LaunchID, X, Y, Z)
+ORDER BY w.LaunchID, w.Z, w.Y, w.X, w.Wave;
+```
+
+Check for missing or duplicate rows before scoring. Launch IDs start at
+one. Coordinates and wave indices within a group start at zero. Use the
+same ELF and synchronization on both sides. Check exact group placement
+against an independent hardware probe. For each hardware repetition,
+compute the relative starts and span independently. Pair each simulated
+wave with the median start at its exact launch, work-group and wave
+position. Report hardware repeatability alongside the observed errors.
+
+The original experiment tested a 2% bound on every wave's start error
+relative to the launch's median hardware span. We retired this bound.
+A deterministic simulation always has at least one wave at zero, but the
+earliest wave can change across hardware repetitions. In a ten-run MI300X
+probe of 64 groups of 128 threads (three A launches, agent fences, sync
+after each launch), the third launch had a 525 ns median span. Even the
+smallest position median was 70 ns. At least one wave therefore missed the
+10.5 ns bound regardless of how the simulator scheduled it.
+
+See [CDNA placement](cdna-hws.md) for initial cursors, the optional XCD
+delay model and observed regressions. Default replay requires only the
+verified launch spans.

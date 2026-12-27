@@ -47,12 +47,17 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) install(path, arch string) {
 	f.t.Helper()
-	publish, err := InstallWaveClock(f.s, f.r, path, arch)
+	f.installWithTrace(path, arch, false)
+}
+
+func (f *fixture) installWithTrace(path, arch string, trace bool) {
+	f.t.Helper()
+	publish, err := InstallWaveClockWithTrace(f.s, f.r, path, arch, trace)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.publish = publish
-	f.replay = f.r.Hooks()[0].(*waveReplay)
+	f.replay = f.r.Hooks()[0].(*waveHook).waveReplay
 }
 
 // Simulate the driver's small uploads and kernel writes using the same

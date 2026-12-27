@@ -22,7 +22,9 @@ type LaunchKernelReq struct {
 	// empty until the command processor fetches the slot at PacketPA.
 	Doorbell, PacketPA uint64
 	QueueID            uint64 // Stable runtime stream identity for XCD queue placement.
+	YoungerQueues      int    // Number of newer streams on this process and device.
 	InternalCopy       bool   // Driver dispatch, excluded from application kernel timing.
+	LaunchID           int    // One-based application launch across queues. Zero for internal work.
 	TrailingRelease    bool   // Request a release after the dispatch without changing its AQL packet.
 	PID                vm.PID
 

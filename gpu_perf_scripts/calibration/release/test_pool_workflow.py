@@ -42,6 +42,19 @@ def script(path, content):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_calibration_xcd_skew_by_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script(root/"probe", '#!/bin/sh\nprintf "%s\\n" "$@" > arguments\n')
+            for device, expected in (("mi300x", 1), ("mi355x", 0)):
+                with self.subTest(device=device):
+                    out = root/device
+                    workflow.run_case(root/"probe", {"args": ["-num-blocks=8"]}, out, 10, device=device)
+                    flags = (out/"arguments").read_text().splitlines()
+                    self.assertIn(f"-gpu={device}", flags)
+                    self.assertEqual(flags.count("-mi300x-xcd-skew"), expected)
+                    self.assertEqual(flags[-1], "-num-blocks=8")
+
     def test_mi355x_manifest(self):
         key = workflow.run_key("v5.8.0", "123", "mi355x")
         self.assertEqual(key, "mgpusim-mi355x-v5.8.0")

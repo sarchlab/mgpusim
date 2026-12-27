@@ -29,7 +29,7 @@ def prepare(root, task, sample, case, deadline, slot=None, *, lab=False):
     prefix = lab_memory.prefix(slot)
     binary = root / sample
     if not binary.exists():
-        subprocess.run(prefix + ["go", "build", "-o", binary, f"./amd/samples/{sample}"],
+        subprocess.run(prefix + ["go", "build", "-o", binary, "-tags=calibration", f"./amd/samples/{sample}"],
                        check=True, env=env, start_new_session=lab, timeout=max(1, deadline-time.monotonic()))
 
     tier5 = sample in INFERENCE

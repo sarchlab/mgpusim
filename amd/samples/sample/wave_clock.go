@@ -14,8 +14,16 @@ import (
 var waveClock = flag.String("wave-clock", "",
 	"Replay a wave-clock-v1 manifest with -timing -verify. See docs/amd-wave-clock.md.")
 
+var reportWaveClock = flag.Bool("report-wave-clock", false,
+	"With -wave-clock, stream raw per-wave clock readings to SQLite.")
+
+func reportPlacementLaunchID() bool { return *reportWaveClock }
+
 func (c Config) installHooks(s *sim.Simulation, r *runtime.Runtime) (func() error, error) {
 	if *waveClock == "" {
+		if *reportWaveClock {
+			return nil, fmt.Errorf("-report-wave-clock requires -wave-clock")
+		}
 		return func() error { return nil }, nil
 	}
 	if !c.Timing || !c.Verify || len(c.GPUIDs) != 1 || *unifiedGPUFlag != "" ||
@@ -26,5 +34,5 @@ func (c Config) installHooks(s *sim.Simulation, r *runtime.Runtime) (func() erro
 	if c.GPUType == gpuTypeMI355X {
 		arch = "gfx950"
 	}
-	return calibration.InstallWaveClock(s, r, *waveClock, arch)
+	return calibration.InstallWaveClockWithTrace(s, r, *waveClock, arch, *reportWaveClock)
 }

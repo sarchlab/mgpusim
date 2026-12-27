@@ -14,9 +14,12 @@ import slaim_upload
 def config(series, task):
     row = series[task.series]
     case = row["cases"][task.index]
-    return dict(series=task.series, index=task.index, sample=row["sample"],
-                case=case.get("case"), args=case["args"], budget=task.seconds_left,
-                device=row.get("device", "mi300x"))
+    payload = dict(series=task.series, index=task.index, sample=row["sample"],
+                   case=case.get("case"), args=case["args"], budget=task.seconds_left,
+                   device=row.get("device", "mi300x"))
+    if "wave_clock" in case:
+        payload["wave_clock"] = case["wave_clock"]
+    return payload
 
 
 def pack(args, series, tasks, slots, *, spread=0):

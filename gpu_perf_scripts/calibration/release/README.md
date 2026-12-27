@@ -242,8 +242,13 @@ in both trees. Keep existing pre-v1.4 MI300X pools on their matching pre-v1.4
 dispatcher. The v1.4 dispatcher rejects an older simulation root that lacks
 the matching v1.4 reference. For MI300X it also compares the gfx942
 archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
-Tier 5 reference. The controller builds each sample once per target in
-the job (Go `linux` or `darwin`, `arm64` or `amd64`). Each task uses
+Tier 5 reference. Before claiming MI300X work, the dispatcher checks for
+the `-mi300x-xcd-skew` declaration in the pinned sample's `flag.go`. Older
+checkouts can have the same v1.4 references and still lack this flag. Use
+the original dispatcher for those pools. MI355X skips the flag check.
+
+The controller builds each sample once per target in the job (Go `linux`
+or `darwin`, `arm64` or `amd64`). Each task uses
 `SLAIM_OS` and `SLAIM_ARCH` to fetch just its matching runtime and executable
 alongside shared catalogs and helpers.
 
@@ -410,6 +415,63 @@ only. All 3,056 configurations are scheduled, subject to the normal worker
 timeouts, verification and pruning rules. Select `both` and `empty_kernel`
 for a small cross-device preview. Only matching workloads contribute to
 the cross-device chart.
+
+### MI300X fixed-stream Empty Kernel
+
+The next hardware-clock baseline can replace the entire MI300X `empty_kernel`
+sweep, including the direct AQL probes, by listing the generated file below
+in its `BASELINE_SOURCES` entry. The active v1.4 sources and MI355X stay
+unchanged. Both release and preview use the same reference reader. Generate
+the supplement from a trusted [GPU Benchmarks fixed-stream capture](https://github.com/sarchlab/gpu_benchmarks/pull/270).
+Keep the raw per-process dispatch and queue logs, metadata, lineage, scope
+checks and matching instrumented objects.
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python3 build_empty_streams_reference.py "$CAPTURE" mi300x-empty-streams.json.gz \
+    --objects "$OBJECTS"
+```
+
+The capture root contains `single/` from standalone Empty Kernel
+`collect-dispatches`, `relaunch/` and `sequences/` from the three-launch
+collector with both synchronization modes. Supply the shared wave-clock
+objects directory. Each case runs five fresh processes with Vector Add
+warmup disabled. The builder checks queue creation order and launch identity,
+then recomputes medians from the raw clock spans at each launch position.
+The `collectors` field records the single-launch benchmark revision and the
+host executable SHA-256 for each of the two three-launch captures.
+For isolated checks only, `--pilot` accepts a paired subset and permits
+`cases.json` in place of the relaunch metadata and scope checks. Pilot files
+omit collector hashes where this metadata was unavailable. Read this
+with `workflow.read_reference([path], allow_pilot=True)`. Release and preview
+reject pilot files.
+
+The full grid has 374 single-launch, 544 repeated and 3,264 named-sequence
+cases (4,182 configurations, 11,798 launch positions). The horizontal axis is
+`num_blocks`. At fixed block size, `stream_index` selects independent curves
+for the second and fourth queues among eight created before the first kernel.
+The index identifies queue creation order. It does not identify a particular
+CU or guarantee a latency. The repeated cases retain synchronization after
+each launch or only at the end. Named sequences also retain AAA, ABA or BAA
+and the agent or system fence scope.
+
+The [wave-clock replay](../../../docs/amd-wave-clock.md) records the latest
+end clock minus the earliest start clock in each dispatch, in nanoseconds.
+Hosted and SLAIM workers build the sample with `-tags=calibration`,
+including prebuilt binaries for Linux and macOS on ARM64 and x86_64.
+The worker unpacks the instrumented ELF and launch manifest for the
+selected case. The calibration hook verifies the source and replay hashes.
+After successful verification the worker reads `mgpusim$kernel_wave_spans`
+in `timing.sqlite3` by `LaunchID`. It checks the launch count, symbols,
+target, hashes, layout and segment sizes, then verifies that each duration
+equals the tick difference times 10 ns. A missing or mismatched span fails
+the case. Historical references retain dispatch timing.
+
+All MI300X release and preview workers enable `-mi300x-xcd-skew`.
+Ordinary samples leave the option off by default. MI355X keeps its
+existing settings. A standalone replay uses, for example, `-stream-index=4 -num-blocks=64
+-block-size=128 -mi300x-xcd-skew` in addition to the wave-clock flags.
+Omit `-stream-index` or set it to zero for the legacy queue.
 
 ### MI300X v1.4
 

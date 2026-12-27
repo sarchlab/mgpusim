@@ -175,7 +175,11 @@ func checkClockReplay(t *testing.T, path, arch, storage string, original *insts.
 	r := f.r
 	second := r.CreateCommandQueue(f.ctx)
 	r.SelectGPU(f.ctx, 2) // Both queues still dispatch on GPU 1.
-	f.install(path, arch)
+	trace := arch == "gfx942" && storage == gpuWaveLog
+	f.installWithTrace(path, arch, trace)
+	if !NextWaveClockSource(r, []byte("source")) || NextWaveClockSource(r, []byte("different")) {
+		t.Fatal("source match must use the archive identity")
+	}
 	if _, err := InstallWaveClock(f.s, r, path, arch); err == nil {
 		t.Fatal("installed duplicate hook")
 	}
@@ -203,7 +207,11 @@ func checkClockReplay(t *testing.T, path, arch, storage string, original *insts.
 		t.Fatal("concurrent launches aliased their log buffers")
 	}
 	completeClockLaunches(t, f, []runtime.Command{first, other})
+	if NextWaveClockSource(r, []byte("source")) {
+		t.Fatal("matched a source beyond the last launch")
+	}
 	checkClockReport(t, f)
+	checkClockSamples(t, f, trace)
 }
 
 func completeClockLaunches(t *testing.T, f *fixture, launches []runtime.Command) {
@@ -354,7 +362,7 @@ func TestWaveClockRejectsBadRecords(t *testing.T) {
 		if err := f.r.WriteHost(out, pairs); err != nil {
 			t.Fatal(err)
 		}
-		mustPanic(t, "wave clock launch 1", func() { replay.complete(f.r, done) })
+		mustPanic(t, "wave clock launch 1", func() { (&waveHook{waveReplay: &replay}).complete(f.r, done) })
 		if replay.Spans[0].EndTick != 0 {
 			t.Fatal("accepted invalid pair")
 		}
@@ -559,5 +567,55 @@ func TestWaveClockImageTarget(t *testing.T) {
 		if (err == nil) != (processor == "gfx942") {
 			t.Errorf("gfx942 ELF, target %s: %v", target, err)
 		}
+	}
+}
+
+func TestWaveClockSampleCoordinates(t *testing.T) {
+	l := waveLaunch{Grid: []uint32{24, 64, 2}, Group: []uint16{8, 16, 1}}
+	layout, _, err := l.layout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := layout.sample(19, 2*(1+3*(2+4*1))+1, 55, 71)
+	want := waveSample{LaunchID: 19, X: 1, Y: 2, Z: 1, Wave: 1, BeginTick: 55, EndTick: 71}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func checkClockSamples(t *testing.T, f *fixture, trace bool) {
+	t.Helper()
+	db, err := sql.Open("sqlite", f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var tables int
+	const query = "SELECT COUNT(*) FROM sqlite_master WHERE name = ?"
+	err = db.QueryRowContext(t.Context(), query, waveSampleTable).Scan(&tables)
+	if err != nil || (tables == 1) != trace {
+		t.Fatalf("wave trace enabled=%v, tables=%d: %v", trace, tables, err)
+	}
+	if !trace {
+		return
+	}
+	rows, err := db.QueryContext(t.Context(), `SELECT LaunchID,X,Y,Z,Wave,BeginTick,EndTick
+        FROM "mgpusim$wave_clock" ORDER BY LaunchID DESC,X,Wave`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var samples []waveSample
+	for rows.Next() {
+		var row waveSample
+		if err := rows.Scan(&row.LaunchID, &row.X, &row.Y, &row.Z, &row.Wave, &row.BeginTick, &row.EndTick); err != nil {
+			t.Fatal(err)
+		}
+		samples = append(samples, row)
+	}
+	if err := rows.Err(); err != nil || len(samples) != 16 ||
+		samples[1] != (waveSample{LaunchID: 2, Wave: 1, BeginTick: 24, EndTick: 31}) ||
+		samples[15] != (waveSample{LaunchID: 1, X: 3, Wave: 1, BeginTick: 12, EndTick: 24}) {
+		t.Fatalf("unexpected samples after out-of-order completion: %v, %v", samples, err)
 	}
 }

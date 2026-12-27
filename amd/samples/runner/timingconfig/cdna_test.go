@@ -95,6 +95,9 @@ func checkScheduler(t *testing.T, m *hws.Comp, tc cdnaTopology, schedulers map[i
 		t.Fatalf("unexpected HWS topology for %s", m.Name())
 	}
 	schedulers[s.Die] = true
+	if s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 {
+		t.Fatal("XCD timing must be opt-in")
+	}
 
 	// KFD cache siblings in HWS issue order. Engines 0 and 3 each end
 	// with one active CU. MI355X uses uniform pairs and the flat cursor.
@@ -141,6 +144,48 @@ func TestCDNAPlatformOverrides(t *testing.T) {
 		b.adjustConfigForGPUType()
 		if b.gpuMemSize != 8*mem.GB || b.cpuMemSize != b.gpuMemSize || b.log2PageSize != 12 {
 			t.Fatalf("%s did not preserve device range and page size overrides", model)
+		}
+	}
+}
+
+func TestMI300XPlacementOverride(t *testing.T) {
+	first := [8]uint64{830, 0, 270, 400, 360, 640, 540, 370}
+	reuse := [8]uint64{560, 0, 305, 275, 360, 380, 335, 340}
+	var starts [8][4]int
+	for xcd := range starts {
+		starts[xcd] = [4]int{xcd, 4, 9, 6}
+	}
+	for _, model := range []string{"mi300x", "mi355x"} {
+		p := buildMigrationPlatform(t, model, func(b Builder) Builder {
+			return b.WithNumGPUs(1).WithMI300XPlacement(starts, true)
+		})
+		seen := make(map[int]bool)
+		for _, c := range p.sim.Components() {
+			m, ok := c.(*hws.Comp)
+			if !ok {
+				continue
+			}
+			s := m.Spec
+			if s.Die < 0 || s.Die >= len(first) || seen[s.Die] {
+				t.Fatalf("%s: unexpected XCD %d", model, s.Die)
+			}
+			seen[s.Die] = true
+			if model == "mi355x" {
+				if len(s.FirstCU) != 0 || s.FirstSE != 0 || s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 {
+					t.Fatal("MI300X placement changed MI355X")
+				}
+				continue
+			}
+			if s.FirstSE != 1 || !slices.Equal(s.FirstCU, []int{s.Die, 4, 6, 9}) {
+				t.Fatalf("XCD %d initial rotation %+v", s.Die, s.FirstCU)
+			}
+			if s.FirstDelayNS != first[s.Die] || s.ReuseDelayNS != reuse[s.Die] {
+				t.Fatalf("XCD %d first/reuse delays %d/%d ns, want %d/%d ns",
+					s.Die, s.FirstDelayNS, s.ReuseDelayNS, first[s.Die], reuse[s.Die])
+			}
+		}
+		if len(seen) != len(first) {
+			t.Fatalf("%s: got %d XCD schedulers, want %d", model, len(seen), len(first))
 		}
 	}
 }

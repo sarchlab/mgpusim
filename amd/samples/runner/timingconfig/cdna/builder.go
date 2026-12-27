@@ -73,6 +73,10 @@ const (
 type Device struct {
 	NumACEs             int
 	QueuesPerACE        int
+	QueueStartXCD       int
+	FirstSE             int // Index in issue order.
+	FirstDelayNS        [NumXCD]uint64
+	ReuseDelayNS        [NumXCD]uint64
 	CUsPerSE            [4]int // In issue order. Zero selects the shader-array stride.
 	ISA                 arch.Type
 	Freq                timing.Freq
@@ -109,6 +113,8 @@ type Builder struct {
 	name                           string
 	l2DirIssueWindow               int
 	profilerPass                   bool
+	xcdSkew                        bool
+	firstCU                        [NumXCD][4]int
 	numMemoryBank                  int
 	log2CacheLineSize              uint64
 	log2DataCacheLineSize          uint64
@@ -312,6 +318,13 @@ func (b Builder) WithL2CacheSize(size uint64) Builder {
 // or the local HBM connection for packet reads.
 func (b Builder) WithAQLFetch(prefetch int, host bool) Builder {
 	b.aqlPrefetch, b.aqlHost = prefetch, host
+	return b
+}
+
+// WithPlacement sets initial CU cursors in issue order. The measured
+// first and reuse delays are optional, independently of CU placement.
+func (b Builder) WithPlacement(firstCU [NumXCD][4]int, skew bool) Builder {
+	b.firstCU, b.xcdSkew = firstCU, skew
 	return b
 }
 
@@ -1515,13 +1528,25 @@ func (d Device) shaderEngineSizes(activePerXCD int) []int {
 
 func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 	n := len(cpSpec.CUs) / NumXCD
+	sizes := b.device.shaderEngineSizes(n)
+	if len(sizes) != 0 {
+		cpSpec.QueueStartXCD = b.device.QueueStartXCD
+	}
 	for die := range NumXCD {
 		spec := hws.DefaultSpec()
 		spec.Die, spec.NumDies = die, NumXCD
 		spec.NumACEs, spec.QueuesPerACE = b.device.NumACEs, b.device.QueuesPerACE
 		spec.Freq = b.device.Freq
 		spec.CUs = cpSpec.CUs[die*n : (die+1)*n]
-		spec.CUsPerSE = b.device.shaderEngineSizes(n)
+		spec.CUsPerSE = sizes
+		if len(sizes) != 0 {
+			spec.FirstSE = b.device.FirstSE
+			spec.FirstCU = b.firstCU[die][:]
+			if b.xcdSkew {
+				spec.FirstDelayNS = b.device.FirstDelayNS[die]
+				spec.ReuseDelayNS = b.device.ReuseDelayNS[die]
+			}
+		}
 		spec.CursorStride = cpSpec.PerDieCursorStride
 		spec.MinWGCycles = cpSpec.MinWorkGroupDispatchCycles
 		spec.WaveCycles = cpSpec.WavefrontDispatchCycles

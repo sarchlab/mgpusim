@@ -28,8 +28,13 @@ func MakeBuilder() Builder {
 		NumACEs: 4, QueuesPerACE: 8,
 		// HW_ID samples on MI300X visit SE 0, 1, 3, 2 in order.
 		// See docs/cdna-hws.md for the placement probe and mapping.
-		CUsPerSE: [4]int{9, 10, 9, 10},
-		ISA:      arch.CDNA3,
+		CUsPerSE:      [4]int{9, 10, 9, 10},
+		QueueStartXCD: 6, FirstSE: 1,
+		// Opt-in HWS delays by physical XCD. The first launch fit shares
+		// one profile across queues. See docs/cdna-hws.md.
+		FirstDelayNS: [NumXCD]uint64{830, 0, 270, 400, 360, 640, 540, 370},
+		ReuseDelayNS: [NumXCD]uint64{560, 0, 305, 275, 360, 380, 335, 340},
+		ISA:          arch.CDNA3,
 		// The MI300X measurements capped the core clock at 1,680 MHz.
 		Freq:                1680 * timing.MHz,
 		NumCUPerShaderArray: NumCUPerShaderArray,

@@ -116,6 +116,7 @@ with sqlite3.connect('timing.sqlite3') as db:
 set -eu
 test -z "${SLAIM_JOB_TOKEN:-}"
 test -z "${CALIBRATION_REPORT_DSN:-}"
+test "$4" = "-tags=calibration"
 cat > "$3" <<'PROGRAM'
 """ + sample + """PROGRAM
 chmod +x "$3"
@@ -409,6 +410,22 @@ assert prefix + os.environ['SLAIM_ARCH'] == {target!r}
                 dest.symlink_to(slaim_artifacts.ROOT/item)
             with self.assertRaisesRegex(ValueError, "aiter/"):
                 slaim_artifacts.checkout(args)
+
+            # Matching catalogs alone cannot guarantee support for the worker flags.
+            root = Path(tmp).resolve()
+            (root/"amd/benchmarks/aiter").symlink_to(slaim_artifacts.ROOT/"amd/benchmarks/aiter")
+            flags = root/"amd/samples/sample/flag.go"
+            flags.parent.mkdir(parents=True)
+            flags.write_text('// var skew = flag.Bool("mi300x-xcd-skew", false, "old")')
+            with self.assertRaisesRegex(ValueError, "mi300x-xcd-skew.*original dispatcher"):
+                slaim_artifacts.checkout(args)
+            with patch.object(args, "run_key", "mgpusim-mi355x-release"):
+                ref = Path("gpu_perf_scripts/calibration/mi355x/reference.json.gz")
+                (root/ref).parent.mkdir(parents=True)
+                (root/ref).symlink_to(slaim_artifacts.ROOT/ref)
+                self.assertEqual(slaim_artifacts.checkout(args), root)
+            flags.write_bytes((slaim_artifacts.ROOT/"amd/samples/sample/flag.go").read_bytes())
+            self.assertEqual(slaim_artifacts.checkout(args), root)
 
     def test_pack_uses_history_and_preserves_ready_order(self):
         args = options("--batch-size", "3")

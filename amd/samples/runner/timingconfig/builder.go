@@ -59,6 +59,8 @@ type Builder struct {
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
 	mi300xProfilerPass     bool
+	mi300xSkew             bool
+	mi300xCU               [cdna.NumXCD][4]int
 
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
@@ -159,6 +161,16 @@ func (b Builder) WithMI300XMemoryBytes(size uint64) Builder {
 // Zero uses the preset. Other GPU types ignore it.
 func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
 	b.mi300xL2DirIssueWindow = window
+	return b
+}
+
+// WithMI300XPlacement takes the next CU in each XCD and SE, both in
+// hardware ID order. The scheduler numbers SEs in issue order instead.
+func (b Builder) WithMI300XPlacement(first [cdna.NumXCD][4]int, skew bool) Builder {
+	for i, cu := range first {
+		b.mi300xCU[i] = [4]int{cu[0], cu[1], cu[3], cu[2]}
+	}
+	b.mi300xSkew = skew
 	return b
 }
 
@@ -377,7 +389,9 @@ func (b *Builder) buildPort(
 func (b *Builder) cdnaFactory() func() cdna.Builder {
 	switch b.gpuType {
 	case "mi300x":
-		return mi300x.MakeBuilder
+		return func() cdna.Builder {
+			return mi300x.MakeBuilder().WithPlacement(b.mi300xCU, b.mi300xSkew)
+		}
 	case "mi355x":
 		return mi355x.MakeBuilder
 	default:

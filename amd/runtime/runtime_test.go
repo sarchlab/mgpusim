@@ -32,3 +32,16 @@ func newRuntimeFixture(t *testing.T) *runtimeFixture {
 	ctx := r.Init()
 	return &runtimeFixture{r: r, ctx: ctx, q: r.CreateCommandQueue(ctx)}
 }
+
+func TestYoungerQueuesOnlyCountsSameProcessAndDevice(t *testing.T) {
+	f := newRuntimeFixture(t)
+	other := f.r.Init()
+	f.r.CreateCommandQueue(other)
+	f.r.SelectGPU(f.ctx, 2)
+	secondGPU := f.r.CreateCommandQueue(f.ctx)
+	f.r.SelectGPU(f.ctx, 1)
+	last := f.r.CreateCommandQueue(f.ctx)
+	if f.r.YoungerQueues(f.q) != 1 || f.r.YoungerQueues(secondGPU) != 0 || f.r.YoungerQueues(last) != 0 {
+		t.Fatal("unexpected queue order across devices or processes")
+	}
+}
