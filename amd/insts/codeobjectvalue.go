@@ -97,3 +97,19 @@ func (v CodeObjectValue) Metadata() CodeObjectMetadata {
 	return CodeObjectMetadata{Present: v.Present, HasMeta: v.HasMeta, Meta: v.Meta,
 		HasSymbol: v.HasSymbol, Symbol: v.Symbol, Version: v.Version}
 }
+
+// Clone makes a private launch copy, including host-only provenance. The
+// original loader's immutable record of symbol updates may be shared.
+func (o *KernelCodeObject) Clone() *KernelCodeObject {
+	clone := *o
+	clone.Data = slices.Clone(o.Data)
+	if o.KernelCodeObjectMeta != nil {
+		meta := *o.KernelCodeObjectMeta
+		clone.KernelCodeObjectMeta = &meta
+	}
+	if o.Symbol != nil {
+		symbol := *o.Symbol
+		clone.Symbol = &symbol
+	}
+	return &clone
+}

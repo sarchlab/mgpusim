@@ -1,11 +1,20 @@
 # Replaying AMD wave clocks
 
-Use `-wave-clock=run.json` with `-timing -verify` to measure an instrumented
-kernel on a single MI300X (`gfx942`) or MI355X (`gfx950`). The workload
-still submits its usual arguments, synchronization, setup kernels and
-output checks. The runtime replaces each submitted kernel with the exact
-clocked entry from the hardware run. The default timing reports and release
-calibration continue to use their existing measurements.
+Build the sample with `-tags calibration` and run with
+`-wave-clock=run.json -timing -verify` to replay a measurement on a single
+MI300X (`gfx942`) or MI355X (`gfx950`). Ordinary sample builds have no
+`-wave-clock` flag or dependency on `amd/calibration`. The workload still
+uses its usual arguments, synchronization, setup kernels and output checks.
+Default timing reports and release calibration retain their existing measurements.
+
+The calibration build registers an Akita hook on the AMD runtime when a
+manifest is supplied. At `HookPosBeforeKernelLaunch`, the hook checks the
+image identity and replaces a private copy of the code and arguments with
+the archived instrumented entry and its matching parameter layout. After
+code placement, the hook's argument finalizer allocates the timestamp
+buffer and fills its address before the runtime stages arguments and SGPR
+preloads. At `HookPosKernelCompleted`, the hook checks the published wave
+records and releases its buffer. No additional host sync is inserted.
 
 ## Prepare one configuration
 
@@ -33,13 +42,19 @@ lowercase 64-digit SHA-256 values and use the recorded argument placement.
       "object_sha256": "<instrumented ELF SHA-256>",
       "private_segment_size": 0,
       "group_segment_size": 0,
-      "kernarg_storage": "cpu-fine-kernarg"
+      "kernarg_storage": "cpu-fine-kernarg",
+      "wave_log_storage": "gpu-coarse"
     }
   ]
 }
 ```
 
 - Relative object paths resolve from the manifest directory.
+- Copy `wave_log_storage` from each measured launch. The value
+  `gpu-coarse` must agree with the object's JSON metadata. Placement is
+  independent of `kernarg_storage`. Older runs omit this launch field and
+  their object metadata specifies `cpu-fine-grained-kernarg`. A run cannot
+  mix the two placements, even if the instrumented ELF hashes match.
 - List every application kernel in submission order, including primers.
   Repeat a row for each repetition of the same kernel in the program.
   A separate hardware measurement repetition is a separate run.
@@ -51,24 +66,37 @@ lowercase 64-digit SHA-256 values and use the recorded argument placement.
   matching manifest row and a compatible instrumented image of that exact
   copy kernel. An unmatched launch or a missing image fails replay.
 
-Run the corresponding sample in a clean working directory. From the root
+Run the corresponding sample. From the root
 of this repository the preceding example uses
 
 ```sh
-go run ./amd/samples/dispatch_variants -gpu=mi300x -timing -verify \
+go run -tags calibration ./amd/samples/dispatch_variants -gpu=mi300x -timing -verify \
     -variant=bare -launch-count=1 -grid-side=4 -block-side=16 \
-    -wave-clock=run.json
+    -wave-clock=run.json -metric-file-name=measurement
 ```
 
 ## Read the measurement
 
-On success `wave-clock.json` contains the ABI, architecture and ordered
-`launches`. Each row repeats its input fields and adds a one-based
-`ordinal` and integer `duration_ns`. The sample refuses to overwrite an
-existing report. Require exit status zero and a complete report before
-comparing to the corresponding measured launch. The optional
-`-report-kernel-dispatches` SQLite report measures the full CP interval
-separately.
+On a verified run, Akita's DataRecorder writes one row per application
+launch to `mgpusim$kernel_wave_spans` in the existing simulation database.
+The example uses `measurement.sqlite3`. Use a fresh output name since
+`-metric-file-name` replaces an existing database. The input manifest
+remains JSON. There is no separate JSON result file.
+
+```sql
+SELECT LaunchID, Kernel, BeginTick, EndTick, DurationNS, ObjectSHA256
+FROM "mgpusim$kernel_wave_spans"
+ORDER BY LaunchID;
+```
+
+`LaunchID` starts at 1 and follows submission across all queues, including
+repeated launches and primers. Completion may occur out of order. Each
+row carries `ABI`, `Arch`, `SourceSHA256`, `ObjectSHA256`, `Kernel`,
+`GridX/Y/Z`, `GroupX/Y/Z` (three columns each), `PrivateSegmentSize`,
+`GroupSegmentSize`, `KernargStorage` and `WaveLogStorage`. The last field
+is empty for legacy CPU logs. Check the process exit status, row count
+and identities before comparing against hardware. The optional
+`-report-kernel-dispatches` table measures the full CP interval separately.
 
 Each wave reads the same 100 MHz counter at both probe sites. The timing
 CU samples simulation time, in picoseconds divided by 10,000, when the
@@ -77,16 +105,56 @@ before the next instruction. This models the counter defined in the AMD
 CDNA3 ISA §8.2.5 and CDNA4 ISA p. 81. It makes no separate latency
 assumption for the clock read.
 
-The runtime supplies the original arguments and the aligned 32-byte
+The hook supplies the original arguments and the aligned 32-byte
 wave-clock-v1 trailer. The encoded workload arguments, including any
 explicitly supplied hidden fields, must fit in the archive's `copy_size`
-bytes. The runtime zero-fills any unused space. The GPU writes a start/end
-tick pair into each wave's slot in a zeroed CPU buffer. At completion the
-runtime rejects missing, reversed or overflowing records and a nonpositive
-overall span.
+bytes. The hook zero-fills any unused space.
+
+The trailer's reserved final word remains zero, so XOR with a stamp is
+neutral on images that support it. Replay retains zero initialization
+for missing-record detection, including for collectors that skip this
+initialization on hardware. This can affect launch timing on recycled pages.
+
+Each launch owns a zeroed 16-byte slot per wave on its queue's physical
+GPU. Legacy runs place the slots in CPU memory. Recycled GPU allocations
+use the driver's coherent upload path to clear stale records. The GPU writes
+one start/end pair into each slot. The CDNA command processor publishes the
+writes through private L2 and the write-through MALL at completion. For an
+explicit no-release packet, replay models the collector's separate release
+barrier at the end of that dispatch, leaving the packet itself unchanged.
+Replay reduces the published records directly without a readback kernel or
+a timed host copy.
+
+The hook rejects missing, reversed or overflowing records and a
+nonpositive overall span.
 It reports `10 × (max(end) − min(start))` ns and releases the scratch
 buffer. The report contains no per-wave logs. A saved simulation includes
-the replay position, validated code and pending launch buffers.
+the replay position, validated code and pending launch buffers in a
+separate Akita checkpoint resource. Rebuild with the same calibration
+configuration before loading a checkpoint.
+
+## Linked read-only data
+
+In a linked wave-clock-v1 archive, the instrumented entry starts exactly
+256 bytes before the source entry, including when a preload prologue is
+present. The body retains its virtual address. A source loaded with linked
+data must have the same `.rodata` address and size as the archive. Replay
+preserves the relative placement of code and tables for PC-relative loads.
+
+The generator enumerates eligible read-only objects in both `.symtab` and
+`.dynsym`. The archive's `constant_ranges` and the trailing address and size
+pairs in its index must list all those ranges in sorted, disjoint order.
+Missing ranges abort replay. Kernel descriptors are protected. Standalone
+library images must be self-contained and contain no linked tables.
+
+For synchronous symbol initialization, use
+`insts.LoadCDNAKernelWithReadOnlyData` with one `ReadOnlyConstant` per
+write. Each launch starts with the archived image. Replay aborts if a
+symbol name (including case), virtual address or full symbol size differs.
+A zero-length prefix still undergoes these checks and changes no bytes.
+All bytes outside the written prefixes come from the archived image.
+Other entries in the same ELF may use the ordinary text loader. Checkpoints
+preserve the archived image, its validated symbol ranges and pending uploads.
 
 ## Limits
 
@@ -101,16 +169,21 @@ the 256-byte compatibility prologue only for a supported CDNA3 preload.
 On gfx950 the dispatcher still executes the software prologue.
 
 Each instrumented image is valid for one selected entry. That entry must be
-unmodified and self-contained, with no references to code or data outside
-the entry. This also applies to entries from a shared text-only image.
+unmodified and self-contained apart from the linked tables described
+above. Calls into other entries in a shared image are unsupported.
 The `code_fetch_latency` option `-warmer-image` redirects the warmer to its
 last instruction, so this mode cannot replay an archived full kernel.
 Each selected entry uses its own instrumented image, which repeated
 dispatches reuse.
 
-Replay rejects images loaded with linked read-only data, even when the
-entry offset is zero and the archive lists no constant updates. Device
-constant updates and private scratch are unsupported. Different source
-builds, layouts, targets, launch counts and resource requirements are
-rejected. No image is rebuilt and there is no fallback to a different
+Archives with linked constants must be fully resolved. For those archives
+the loader rejects writable global objects (except HIP's one-byte
+`__hip_cuid_` marker in `.bss`) and ELF relocation sections of type
+`SHT_REL` or `SHT_RELA`. For text-only replay the selected entry must be
+self-contained. Unrelated sections used by other entries can remain in the
+ELF. Replay does not load those sections or apply their relocations.
+
+Asynchronous symbol updates and private scratch are unsupported. Different
+source builds, layouts, targets, launch counts and resource requirements
+are rejected. No image is rebuilt and there is no fallback to a different
 timer or binary.

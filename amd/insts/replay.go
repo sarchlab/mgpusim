@@ -8,10 +8,16 @@ import (
 	"strings"
 )
 
-// LoadCDNAReplayImage loads the selected entry from a linked, instrumented
-// wave64 image. Unlike legacy loaders, it requires the published dynamic
-// symbols and matching HSA metadata. No symbol or descriptor inference.
-func LoadCDNAReplayImage(raw []byte, arch, name string) (*KernelCodeObject, error) {
+type replayELF struct {
+	*elf.File
+	symbols    []elf.Symbol
+	mach       uint32
+	arch       string
+	descriptor []byte
+	address    uint64
+}
+
+func openReplayELF(raw []byte, arch string) (*replayELF, error) {
 	f, err := elf.NewFile(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -26,6 +32,11 @@ func LoadCDNAReplayImage(raw []byte, arch, name string) (*KernelCodeObject, erro
 	if err != nil {
 		return nil, err
 	}
+	return &replayELF{File: f, symbols: symbols, mach: mach, arch: arch}, nil
+}
+
+func (image *replayELF) entry(name string) (*KernelCodeObject, error) {
+	f, symbols, mach, arch := image.File, image.symbols, image.mach, image.arch
 	entry, code, err := replaySymbol(f, symbols, name, ".text")
 	if err != nil {
 		return nil, err
@@ -50,9 +61,7 @@ func LoadCDNAReplayImage(raw []byte, arch, name string) (*KernelCodeObject, erro
 	meta := parseV5KernelDescriptor(desc, mach)
 	applyAMDGPUNotes(meta, note, mach)
 	meta.KernelCodeEntryByteOffset = 0
-	if err := checkReplayRegisters(meta, desc, len(code)); err != nil {
-		return nil, err
-	}
+	image.descriptor, image.address = desc, kd.Value
 	return &KernelCodeObject{KernelCodeObjectMeta: meta, Version: CodeObjectV5, Symbol: &entry, Data: code}, nil
 }
 
@@ -81,25 +90,4 @@ func replaySymbol(f *elf.File, symbols []elf.Symbol, name, section string) (elf.
 	}
 	i := found.Value - sec.Addr
 	return found, data[i : i+found.Size], nil
-}
-
-func checkReplayRegisters(meta *KernelCodeObjectMeta, desc []byte, codeSize int) error {
-	// The probes consume a kernarg pointer in s[0:1], preloaded SGPRs,
-	// all three workgroup IDs and packed work-item IDs in v0.
-	le := binary.LittleEndian
-	rsrc2 := le.Uint32(desc[52:])
-	preload := le.Uint16(desc[58:])
-	length, offset := uint8(preload&127), preload>>7
-	if le.Uint16(desc[56:]) != 8 || rsrc2&0x1f81 != 0x1380 ||
-		(rsrc2>>1)&31 != 2+uint32(length) || length > 14 {
-		return fmt.Errorf("unsupported clock probe register layout")
-	}
-	if length > 0 {
-		if codeSize <= KernargPrologueBytes || uint64(offset+uint16(length))*4 > meta.KernargSegmentByteSize {
-			return fmt.Errorf("invalid kernarg preload")
-		}
-		// Preserve explicit gfx950 requests for these validated images too.
-		meta.KernargPreloadLength, meta.KernargPreloadOffset = length, offset
-	}
-	return nil
 }

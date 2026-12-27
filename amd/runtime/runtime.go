@@ -7,6 +7,7 @@ import (
 
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/vm"
+	"github.com/sarchlab/akita/v5/sim/hooking"
 	"github.com/sarchlab/akita/v5/sim/modeling"
 	"github.com/sarchlab/akita/v5/sim/tasks"
 	"github.com/sarchlab/akita/v5/sim/timing"
@@ -17,6 +18,7 @@ import (
 // Runtime is the host API and the shared command resource. It never advances
 // simulation time and retains no component, engine, or host-result pointers.
 type Runtime struct {
+	hooking.HookableBase
 	name        string
 	config      RuntimeSpec
 	storage     *mem.Storage
@@ -35,7 +37,7 @@ type codeAddress struct {
 	Address Ptr
 }
 type runtimeState struct {
-	Clock                    waveReplay
+	NextLaunch               int
 	SimulationTask           uint64
 	TraceStarted, TraceEnded bool
 	NextPID                  uint64
@@ -502,8 +504,11 @@ func (r *Runtime) CompleteCommand(q CommandQueue, c Command, now timing.VTimeInP
 	if queue.Unfinished == 0 {
 		panic("runtime: duplicate completion")
 	}
-	if c.ClockOrdinal != 0 {
-		r.completeWaveClock(c)
+	if c.Kind == LaunchKernel && r.NumHooks() != 0 {
+		r.InvokeHook(hooking.HookCtx{
+			Domain: r, Pos: HookPosKernelCompleted,
+			Item: KernelCompletion{LaunchID: c.LaunchID, Queue: q, CommandID: c.ID},
+		})
 	}
 	queue.Unfinished--
 	if c.Kind == CopyH2D {

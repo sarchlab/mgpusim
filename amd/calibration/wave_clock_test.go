@@ -1,8 +1,9 @@
-package runtime
+package calibration
 
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
+	"github.com/sarchlab/mgpusim/v5/amd/runtime"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -89,32 +91,50 @@ func makeClockArchive(t *testing.T, dir string) (string, *insts.KernelCodeObject
 
 func makeClockImageArchive(t *testing.T, dir string, raw []byte) (string, *insts.KernelCodeObject) {
 	t.Helper()
-	original := &insts.KernelCodeObject{
+	original := clockSource()
+	return writeClockArchive(t, dir, raw, original, nil, "gfx942", legacyWaveLog), original
+}
+
+func clockSource() *insts.KernelCodeObject {
+	return &insts.KernelCodeObject{
 		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
 			GroupSegmentByteSize: 8, KernargSegmentByteSize: 12, KernargPreloadLength: 2},
 		Data: []byte{0, 0, 0x81, 0xbf}, Symbol: &elf.Symbol{Name: "probe"},
 		SourceSHA256: sha256.Sum256([]byte("source")), Version: insts.CodeObjectV5,
 	}
+}
+
+func writeClockArchive(
+	t *testing.T, dir string, raw []byte, original *insts.KernelCodeObject, ranges [][]uint64,
+	arch, storage string,
+) string {
+	t.Helper()
 	m := waveObject{
-		ABI: waveABI, Arch: "gfx942", Object: fmt.Sprintf("%x", sha256.Sum256(raw)),
+		ABI: waveABI, Arch: arch, Object: fmt.Sprintf("%x", sha256.Sum256(raw)),
 		Source: fmt.Sprintf("%x", original.SourceSHA256), Generator: strings.Repeat("a", 64),
 		Kernel: "probe", Symbol: "probe.kd", Descriptor: 1024, OriginalSize: 12, CopySize: 12,
 		Alignment: 16, TrailerOffset: 16, KernargSize: 48, Preload: 256, Exits: 1,
-		Storage: "cpu-fine-grained-kernarg",
+		Storage: storage, Constants: ranges,
+	}
+	index := fmt.Appendf(nil, "%s 1024 %s %s %s 12 12 16 48 16 probe.kd", m.Source, arch, m.Generator, m.Object)
+	for _, pair := range ranges {
+		index = fmt.Appendf(index, " %d %d", pair[0], pair[1])
 	}
 	files := map[string][]byte{
-		m.Object + ".hsaco": raw,
-		m.Source + "-1024-" + m.Generator + ".idx": fmt.Appendf(nil, "%s 1024 gfx942 %s %s 12 12 16 48 16 probe.kd\n",
-			m.Source, m.Generator, m.Object),
+		m.Object + ".hsaco":                        raw,
+		m.Source + "-1024-" + m.Generator + ".idx": append(index, '\n'),
 	}
 	l := waveLaunch{Kernel: "probe", Source: m.Source, Object: m.Object, Grid: []uint32{32, 16, 1},
 		Group: []uint16{8, 16, 1}, Local: 40, Storage: "cpu-fine-kernarg"}
+	if storage != legacyWaveLog {
+		l.LogStorage = storage
+	}
 	second := l
 	second.Storage = "gpu-coarse"
 	for name, value := range map[string]any{
 		m.Object + ".json": m,
 		"run.json": map[string]any{
-			"abi": waveABI, "arch": "gfx942", "objects": ".", "launches": []waveLaunch{l, second},
+			"abi": waveABI, "arch": arch, "objects": ".", "launches": []waveLaunch{l, second},
 		},
 	} {
 		data, err := json.Marshal(value)
@@ -128,57 +148,69 @@ func makeClockImageArchive(t *testing.T, dir string, raw []byte) (string, *insts
 			t.Fatal(err)
 		}
 	}
-	return filepath.Join(dir, "run.json"), original
+	return filepath.Join(dir, "run.json")
 }
 
 func TestWaveClockReplay(t *testing.T) {
-	f := newPageFixture(t, 12, func(s *RuntimeSpec) { s.AQLSlots = 64; s.AQLHost = true })
-	path, original := makeClockArchive(t, t.TempDir())
+	for _, tc := range []struct {
+		arch, storage string
+		mach          uint32
+	}{
+		{"gfx942", legacyWaveLog, 0x4c},
+		{"gfx942", gpuWaveLog, 0x4c},
+		{"gfx950", gpuWaveLog, 0x4f},
+	} {
+		t.Run(tc.arch+"/"+tc.storage, func(t *testing.T) {
+			original := clockSource()
+			raw := clockELF(t, tc.mach, 64, 16)
+			path := writeClockArchive(t, t.TempDir(), raw, original, nil, tc.arch, tc.storage)
+			checkClockReplay(t, path, tc.arch, tc.storage, original)
+		})
+	}
+}
+
+func checkClockReplay(t *testing.T, path, arch, storage string, original *insts.KernelCodeObject) {
+	t.Helper()
+	f := newFixture(t)
 	r := f.r
-	if err := r.EnableWaveClock(path, "gfx942"); err != nil {
-		t.Fatal(err)
+	second := r.CreateCommandQueue(f.ctx)
+	r.SelectGPU(f.ctx, 2) // Both queues still dispatch on GPU 1.
+	f.install(path, arch)
+	if _, err := InstallWaveClock(f.s, r, path, arch); err == nil {
+		t.Fatal("installed duplicate hook")
 	}
 	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
 	args := struct {
 		A      uint32
-		Local  LocalPtr
+		Local  runtime.LocalPtr
 		Hidden uint32
 	}{123, 32, 456}
-	shared := *original
-	meta := *original.KernelCodeObjectMeta
-	meta.KernelCodeEntryByteOffset = 256
-	shared.KernelCodeObjectMeta = &meta
+	shared := original.Clone()
+	shared.KernelCodeEntryByteOffset = 256
 	shared.Data = append(make([]byte, 256), original.Data...)
-	r.EnqueueLaunchKernelWithSharedImage(f.q, &shared, grid, group, &args,
+	r.EnqueueLaunchKernelWithSharedImage(f.q, shared, grid, group, &args,
 		kernels.FenceScopeSystem, kernels.FenceScopeAgent)
-	r.EnqueueLaunchKernelWithFenceScopes(f.q, original, grid, group, &args,
+	r.EnqueueLaunchKernelWithFenceScopes(second, original, grid, group, &args,
 		kernels.FenceScopeSystem, kernels.FenceScopeAgent)
 	if args.Local != 32 {
 		t.Fatal("mutated source arguments")
 	}
-	roundTripClock(t, r)
-	var launches []Command
-	for cmd, ok := r.TakeCommand(f.q); ok; cmd, ok = r.TakeCommand(f.q) {
-		if cmd.Kind == CopyH2D {
-			r.writeBytes(f.ctx, cmd.Dst, r.readBytes(f.ctx, cmd.Src, uint64(cmd.ByteSize)))
-			r.CompleteCommand(f.q, cmd, 0)
-			continue
-		}
-		verifyClockLaunch(t, f, cmd, len(launches))
-		launches = append(launches, cmd)
+	f.roundTrip()
+	first, other := f.takeKernel(f.q), f.takeKernel(second)
+	verifyClockLaunch(t, f, first, 0, storage == gpuWaveLog)
+	verifyClockLaunch(t, f, other, 1, storage == gpuWaveLog)
+	if f.replay.Pending[1].Address == f.replay.Pending[2].Address {
+		t.Fatal("concurrent launches aliased their log buffers")
 	}
-	if len(launches) != 2 || launches[0].ClockOutput == launches[1].ClockOutput {
-		t.Fatalf("expected two distinct launch buffers, got %d launches", len(launches))
-	}
-	completeClockLaunches(t, f, launches)
-	checkClockReport(t, r)
+	completeClockLaunches(t, f, []runtime.Command{first, other})
+	checkClockReport(t, f)
 }
 
-func completeClockLaunches(t *testing.T, f *pageFixture, launches []Command) {
+func completeClockLaunches(t *testing.T, f *fixture, launches []runtime.Command) {
 	t.Helper()
 	r := f.r
 	for i := 1; i >= 0; i-- {
-		if _, err := r.WaveClockReport(); err == nil {
+		if err := f.publish(); err == nil {
 			t.Fatal("published an incomplete run")
 		}
 		var logs [8][2]uint64
@@ -186,111 +218,168 @@ func completeClockLaunches(t *testing.T, f *pageFixture, launches []Command) {
 			logs[j] = [2]uint64{24, 24}
 		}
 		logs[7][0], logs[1][1] = 12, 30+uint64(i)
-		if err := r.WriteHost(launches[i].ClockOutput, logs); err != nil {
+		out := f.replay.Pending[i+1]
+		if !bytes.Equal(f.read(out.Address, out.ByteSize), make([]byte, out.ByteSize)) {
+			t.Fatal("nonzero wave records at dispatch")
+		}
+		encoded, err := binary.Append(nil, binary.LittleEndian, logs)
+		if err != nil {
 			t.Fatal(err)
 		}
-		r.CompleteCommand(f.q, launches[i], 0)
+		f.write(out.Address, encoded)
+		r.CompleteCommand(out.Queue, launches[i], 0)
+		if r.FreeMemory(f.ctx, out.Address) == nil {
+			t.Fatal("completed launch left a live wave log")
+		}
 	}
-	if _, err := r.WaveClockReport(); err == nil {
+	if err := f.publish(); err == nil {
 		t.Fatal("published before final host verification")
 	}
 	r.EndSimulationTrace(nil)
 }
 
-func roundTripClock(t *testing.T, r *Runtime) {
+func checkClockReport(t *testing.T, f *fixture) {
 	t.Helper()
-	var checkpoint bytes.Buffer
-	if err := r.SaveCheckpoint(&checkpoint); err != nil {
+	if err := f.publish(); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.LoadCheckpoint(&checkpoint); err != nil {
+	if err := f.s.Terminate(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func checkClockReport(t *testing.T, r *Runtime) {
-	t.Helper()
-	data, err := r.WaveClockReport()
+	db, err := sql.Open("sqlite", f.path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result struct {
-		Launches []struct {
-			Ordinal  int    `json:"ordinal"`
-			Duration uint64 `json:"duration_ns"`
-			Object   string `json:"object_sha256"`
-		} `json:"launches"`
+	defer db.Close()
+	rows, err := db.QueryContext(t.Context(), `SELECT LaunchID,BeginTick,EndTick,DurationNS,ObjectSHA256,WaveLogStorage
+        FROM "mgpusim$kernel_wave_spans" ORDER BY LaunchID`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &result); err != nil || len(result.Launches) != 2 {
-		t.Fatalf("%s: %v", data, err)
-	}
-	for i, row := range result.Launches {
-		if row.Ordinal != i+1 || row.Duration != 180+uint64(i)*10 || row.Object != r.state.Clock.Launches[i].Object {
-			t.Errorf("wrong result %s", data)
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var row waveRow
+		err := rows.Scan(&row.LaunchID, &row.BeginTick, &row.EndTick, &row.DurationNS, &row.ObjectSHA256, &row.WaveLogStorage)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if i >= 2 || row.LaunchID != i+1 || row.BeginTick != 12 || row.EndTick != 30+uint64(i) ||
+			row.DurationNS != 180+uint64(i)*10 || row.ObjectSHA256 != f.replay.Launches[i].Object ||
+			row.WaveLogStorage != f.replay.Launches[i].LogStorage {
+			t.Fatalf("wrong result %+v", row)
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil || i != 2 {
+		t.Fatalf("read %d launches: %v", i, err)
 	}
 }
 
-func verifyClockLaunch(t *testing.T, f *pageFixture, c Command, i int) {
+func verifyClockLaunch(t *testing.T, f *fixture, c runtime.Command, i int, gpu bool) {
 	t.Helper()
 	p := c.Packets[0]
-	if c.ClockOrdinal != i+1 || c.ClockOutput.ByteSize != 128 || p.Packet.GroupSegmentSize != 40 ||
+	out := f.replay.Pending[c.LaunchID]
+	var owner uint64
+	if gpu {
+		owner = 1
+	}
+	if c.LaunchID != i+1 || out.ByteSize != 128 || p.Packet.GroupSegmentSize != 40 ||
 		p.Packet.Header != kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeAgent) ||
-		p.Preload.Dwords != 2 || len(c.Code.Data) != 268 || f.page(c.ClockOutput.Address).DeviceID != 0 {
+		p.Preload.Dwords != 2 || len(c.Code.Data) != 268 || c.TrailingRelease != gpu ||
+		f.page(out.Address).DeviceID != owner {
 		t.Fatalf("bad launch metadata for launch %d", i+1)
 	}
-	ptr := Ptr(p.Packet.KernargAddress)
-	segment := f.r.readBytes(f.ctx, ptr, 48)
+	ptr := runtime.Ptr(p.Packet.KernargAddress)
+	segment := f.read(ptr, 48)
 	if int(f.page(ptr).DeviceID) != i || !bytes.Equal(p.Preload.Data[:8], segment[:8]) ||
 		!bytes.Equal(segment[:16], []byte{123, 0, 0, 0, 8, 0, 0, 0, 200, 1, 0, 0, 0, 0, 0, 0}) {
 		t.Fatalf("wrong placement or arguments %x", segment)
 	}
 	var trailer waveTrailer
 	_, err := binary.Decode(segment[16:], binary.LittleEndian, &trailer)
-	if err != nil || trailer != (waveTrailer{uint64(c.ClockOutput.Address), 4, 4, 2, 8, 128, 0}) {
+	if err != nil || trailer != (waveTrailer{uint64(out.Address), 4, 4, 2, 8, 128, 0}) {
 		t.Fatalf("wrong trailer %+v: %v", trailer, err)
 	}
 }
 
+func TestWaveClockLogPlacement(t *testing.T) {
+	dir := t.TempDir()
+	path := writeClockArchive(t, dir, clockELF(t, 0x4c, 64, 16), clockSource(), nil, "gfx942", gpuWaveLog)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows struct {
+		Launches []json.RawMessage `json:"launches"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	replay := waveReplay{Arch: "gfx942", Images: make(map[string]waveImage)}
+	if err := replay.addLaunch(rows.Launches[0], dir); err != nil {
+		t.Fatal(err)
+	}
+	// Cached images must be checked against every subsequent launch.
+	for _, value := range []string{"", `null`, `""`, `"cpu-fine-grained-kernarg"`, `"gpu-fine"`} {
+		var replacement string
+		if value != "" {
+			replacement = `"wave_log_storage":` + value + ","
+		}
+		bad := bytes.Replace(rows.Launches[1], []byte(`"wave_log_storage":"gpu-coarse",`), []byte(replacement), 1)
+		if err := replay.addLaunch(bad, dir); err == nil {
+			t.Fatalf("accepted GPU object with wave_log_storage %q", value)
+		}
+	}
+	legacy := t.TempDir()
+	makeClockArchive(t, legacy)
+	if err := new(waveReplay).load(filepath.Join(legacy, "run.json"), "gfx942"); err != nil {
+		t.Fatal(err)
+	}
+	other := waveReplay{Arch: "gfx942", Images: make(map[string]waveImage)}
+	if err := other.addLaunch(rows.Launches[0], legacy); err == nil {
+		t.Fatal("accepted legacy CPU image for a GPU launch")
+	}
+}
+
 func TestWaveClockRejectsBadRecords(t *testing.T) {
-	f := newRuntimeFixture(t)
+	f := newFixture(t)
 	out := f.r.AllocateHostBuffer(f.q, 32)
-	cmd := Command{ClockOrdinal: 1, ClockOutput: out}
-	f.r.state.Clock.Durations = []uint64{0}
+	replay := waveReplay{Pending: map[int]waveBuffer{1: {Queue: f.q, Address: out.Address, ByteSize: 32}},
+		Spans: make([]waveSpan, 1)}
+	done := runtime.KernelCompletion{LaunchID: 1, Queue: f.q}
 	for _, pairs := range [][2][2]uint64{
 		{{0, 0}, {12, 15}}, {{11, 12}, {13, 12}}, {{56, 56}, {56, 56}}, {{1, 2}, {3, math.MaxUint64}},
 	} {
 		if err := f.r.WriteHost(out, pairs); err != nil {
 			t.Fatal(err)
 		}
-		mustPanic(t, "wave clock launch 1", func() { f.r.completeWaveClock(cmd) })
-		if f.r.state.Clock.Durations[0] != 0 {
+		mustPanic(t, "wave clock launch 1", func() { replay.complete(f.r, done) })
+		if replay.Spans[0].EndTick != 0 {
 			t.Fatal("accepted invalid pair")
 		}
 	}
 }
 
 func TestWaveClockRejectsMismatches(t *testing.T) {
-	f := newRuntimeFixture(t)
+	f := newFixture(t)
 	path, original := makeClockArchive(t, t.TempDir())
-	if err := f.r.EnableWaveClock(path, "gfx950"); err == nil {
+	if err := new(waveReplay).load(path, "gfx950"); err == nil {
 		t.Fatal("accepted wrong target")
 	}
-	if err := f.r.EnableWaveClock(path, "gfx942"); err != nil {
-		t.Fatal(err)
-	}
-	bind := f.r.bindWaveClock
+	f.install(path, "gfx942")
+	bind := f.replay.bindWaveClock
 	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
-	mustPanic(t, "expected probe", func() { bind(1, original, [3]uint32{16, 32, 1}, group, false) })
+	mustPanic(t, "expected probe", func() { bind(original, [3]uint32{16, 32, 1}, group, false) })
 	bad := *original
 	bad.SourceSHA256 = [32]byte{}
-	mustPanic(t, "embedded ELF", func() { bind(1, &bad, grid, group, false) })
+	mustPanic(t, "embedded ELF", func() { bind(&bad, grid, group, false) })
 	bad = *original
 	bad.Symbol = &elf.Symbol{Name: "other"}
-	mustPanic(t, "got other", func() { bind(1, &bad, grid, group, false) })
-	bind(1, original, grid, group, false)
-	bind(1, original, grid, group, false)
-	mustPanic(t, "unexpected launch 3", func() { bind(1, original, grid, group, false) })
+	mustPanic(t, "got other", func() { bind(&bad, grid, group, false) })
+	bind(original, grid, group, false)
+	bind(original, grid, group, false)
+	mustPanic(t, "unexpected launch 3", func() { bind(original, grid, group, false) })
 	for _, ext := range []string{".hsaco", ".idx", ".json"} {
 		dir := t.TempDir()
 		path, _ := makeClockArchive(t, dir)
@@ -301,7 +390,7 @@ func TestWaveClockRejectsMismatches(t *testing.T) {
 		if err := os.WriteFile(name[0], []byte("corrupt"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942"); err == nil {
+		if err := new(waveReplay).load(path, "gfx942"); err == nil {
 			t.Fatalf("accepted bad %s", ext)
 		}
 	}
@@ -322,27 +411,27 @@ func TestWaveClockLayout(t *testing.T) {
 
 func TestWaveClockImageChecks(t *testing.T) {
 	raw := clockELF(t, 0x4f, 64, 16)
-	co, err := insts.LoadCDNAReplayImage(raw, "gfx950", "probe")
+	co, _, err := loadClockArchive(raw, "gfx950", "probe", nil)
 	if err != nil || co.KernargPreloadLength != 2 || co.KernargSegmentByteSize != 48 {
 		t.Fatalf("gfx950 preload: %v, error %v", co, err)
 	}
-	if _, err := insts.LoadCDNAReplayImage(raw, "gfx942", "probe"); err == nil {
+	if _, _, err := loadClockArchive(raw, "gfx942", "probe", nil); err == nil {
 		t.Fatal("accepted other GPU")
 	}
-	if _, err := insts.LoadCDNAReplayImage(raw, "gfx950", "other"); err == nil {
+	if _, _, err := loadClockArchive(raw, "gfx950", "other", nil); err == nil {
 		t.Fatal("accepted other kernel")
 	}
 	// The probe is the first non-null ELF64 symbol at .dynsym + 24.
 	oversized := bytes.Clone(raw)
 	binary.LittleEndian.PutUint64(oversized[512+24+16:], 272) // .text is only 268 bytes.
-	if _, err := insts.LoadCDNAReplayImage(oversized, "gfx950", "probe"); err == nil {
+	if _, _, err := loadClockArchive(oversized, "gfx950", "probe", nil); err == nil {
 		t.Fatal("accepted an entry extending beyond .text")
 	}
 	// Break the entry offset, size, register layout and preload independently.
 	for _, off := range []int{16, 8, 52, 58} {
 		invalid := bytes.Clone(raw)
 		invalid[584+off] ^= 1
-		if _, err := insts.LoadCDNAReplayImage(invalid, "gfx950", "probe"); err == nil {
+		if _, _, err := loadClockArchive(invalid, "gfx950", "probe", nil); err == nil {
 			t.Fatalf("accepted corrupt descriptor at offset %d", off)
 		}
 	}
@@ -368,20 +457,18 @@ func TestWaveClockManifestChecks(t *testing.T) {
 		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942"); err == nil {
+		if err := new(waveReplay).load(path, "gfx942"); err == nil {
 			t.Fatalf("accepted manifest mutation %v", change)
 		}
 	}
 }
 
 func TestWaveClockSourceABI(t *testing.T) {
-	f := newRuntimeFixture(t)
+	f := newFixture(t)
 	path, original := makeClockArchive(t, t.TempDir())
-	if err := f.r.EnableWaveClock(path, "gfx942"); err != nil {
-		t.Fatal(err)
-	}
+	f.install(path, "gfx942")
 	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
-	bind := func() { f.r.bindWaveClock(1, original, grid, group, false) }
+	bind := func() { f.replay.bindWaveClock(original, grid, group, false) }
 	original.SourceSHA256[0] ^= 1
 	mustPanic(t, "differs from archive source", bind)
 	original.SourceSHA256[0] ^= 1
@@ -391,7 +478,7 @@ func TestWaveClockSourceABI(t *testing.T) {
 	original.LinkedReadOnlyData = true
 	for _, shared := range []bool{false, true} {
 		mustPanic(t, "unsupported source image with linked data", func() {
-			f.r.bindWaveClock(1, original, grid, group, shared)
+			f.replay.bindWaveClock(original, grid, group, shared)
 		})
 	}
 	original.LinkedReadOnlyData = false
@@ -413,14 +500,14 @@ func TestWaveClockRejectsIncompatibleMetadata(t *testing.T) {
 	} {
 		raw := clockELF(t, 0x4c, tc.waveSize, tc.align)
 		path, _ := makeClockImageArchive(t, t.TempDir(), raw)
-		err := newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942")
+		err := new(waveReplay).load(path, "gfx942")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("wave size %d, alignment %d: got %v, want %q", tc.waveSize, tc.align, err, tc.want)
 		}
 	}
 }
 
-func TestWaveClockRejectsDeviceConstants(t *testing.T) {
+func TestWaveClockRejectsUnindexedConstants(t *testing.T) {
 	dir := t.TempDir()
 	raw := clockELF(t, 0x4c, 64, 16)
 	path, _ := makeClockImageArchive(t, dir, raw)
@@ -433,20 +520,18 @@ func TestWaveClockRejectsDeviceConstants(t *testing.T) {
 	if err := os.WriteFile(name, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = newRuntimeFixture(t).r.EnableWaveClock(path, "gfx942")
-	if err == nil || !strings.Contains(err.Error(), "device constant updates") {
-		t.Fatalf("accepted unsupported globals or failed for a different reason: %v", err)
+	err = new(waveReplay).load(path, "gfx942")
+	if err == nil || !strings.Contains(err.Error(), "archive index") {
+		t.Fatalf("accepted unindexed constants or failed for a different reason: %v", err)
 	}
 }
 
 func TestWaveClockDynamicLDS(t *testing.T) {
-	f := newRuntimeFixture(t)
+	f := newFixture(t)
 	path, original := makeClockArchive(t, t.TempDir())
-	if err := f.r.EnableWaveClock(path, "gfx942"); err != nil {
-		t.Fatal(err)
-	}
+	f.install(path, "gfx942")
 	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
-	args := struct{ Local LocalPtr }{}
+	args := struct{ Local runtime.LocalPtr }{}
 	launch := func() { f.r.EnqueueLaunchKernel(f.q, original, grid, group, &args) }
 	original.GroupSegmentByteSize = 7
 	mustPanic(t, "source ABI or resource mismatch", launch)
@@ -454,12 +539,11 @@ func TestWaveClockDynamicLDS(t *testing.T) {
 	// directly in the launch metadata, matching the 40-byte packet.
 	original.GroupSegmentByteSize = 40
 	launch()
-	cmd := f.r.queue(f.q).Pending
-	got := cmd[len(cmd)-1]
+	got := f.takeKernel(f.q)
 	if got.Packets[0].Packet.GroupSegmentSize != 40 || got.Code.Meta.GroupSegmentByteSize != 40 {
 		t.Fatal("lost dynamic LDS reserved in launch metadata")
 	}
-	clock := f.r.state.Clock
+	clock := f.replay
 	if clock.Images[clock.Launches[0].Object].Code.Meta.GroupSegmentByteSize != 8 {
 		t.Fatal("modified shared archive descriptor")
 	}
@@ -471,7 +555,7 @@ func TestWaveClockImageTarget(t *testing.T) {
 	for _, processor := range []string{"gfx942", "gfx950", "gfx90a"} {
 		target := "amdgcn-amd-amdhsa--" + processor + ":sramecc+:xnack-"
 		raw := clockELF(t, 0x4c, 64, 16, target)
-		_, err := insts.LoadCDNAReplayImage(raw, "gfx942", "probe")
+		_, _, err := loadClockArchive(raw, "gfx942", "probe", nil)
 		if (err == nil) != (processor == "gfx942") {
 			t.Errorf("gfx942 ELF, target %s: %v", target, err)
 		}

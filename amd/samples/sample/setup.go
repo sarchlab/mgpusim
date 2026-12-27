@@ -64,19 +64,12 @@ func (c *Config) Build() (*simulation.Simulation, *gpuruntime.Runtime, func() er
 	a.createUnifiedGPUs()
 	c.GPUIDs = a.GPUIDs
 	s, r, report := a.simulation, a.gpuDriver, a.reporter
-	if *waveClock != "" {
-		if err := c.enableWaveClock(r, *waveClock); err != nil {
-			panic(err)
-		}
+	publish, err := c.installHooks(s, r)
+	if err != nil {
+		panic(err)
 	}
 	return s, r, sync.OnceValue(func() error {
-		if err := finishSimulation(s, report); err != nil {
-			return err
-		}
-		if *waveClock == "" {
-			return nil
-		}
-		return writeWaveClock(r)
+		return errors.Join(publish(), finishSimulation(s, report))
 	})
 }
 

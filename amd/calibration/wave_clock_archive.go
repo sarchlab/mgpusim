@@ -1,8 +1,9 @@
-package runtime
+package calibration
 
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -14,7 +15,11 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
-const waveABI = "wave-clock-v1"
+const (
+	waveABI       = "wave-clock-v1"
+	gpuWaveLog    = "gpu-coarse"
+	legacyWaveLog = "cpu-fine-grained-kernarg"
+)
 
 var (
 	waveDigest  = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -24,30 +29,34 @@ var (
 // The complete replay state is checkpointed. No file or ELF handles survive
 // initialization, and a restore never re-reads a mutable archive.
 type waveReplay struct {
-	Arch      string
-	Images    map[string]waveImage
-	Launches  []waveLaunch
-	Next      int
-	Durations []uint64
+	Arch     string
+	Images   map[string]waveImage
+	Launches []waveLaunch
+	Next     int
+	Spans    []waveSpan
+	Pending  map[int]waveBuffer
 }
 
 type waveImage struct {
 	Code          insts.CodeObjectValue
+	ReadOnly      insts.ReplayReadOnly
 	CopySize      uint64
 	OriginalSize  uint64
 	TrailerOffset uint64
 	Source        string
+	LogStorage    string
 }
 
 type waveLaunch struct {
-	Kernel  string   `json:"kernel_symbol"`
-	Source  string   `json:"source_sha256"`
-	Object  string   `json:"object_sha256"`
-	Storage string   `json:"kernarg_storage"`
-	Grid    []uint32 `json:"grid"`
-	Group   []uint16 `json:"workgroup"`
-	Private uint32   `json:"private_segment_size"`
-	Local   uint32   `json:"group_segment_size"`
+	Kernel     string   `json:"kernel_symbol"`
+	Source     string   `json:"source_sha256"`
+	Object     string   `json:"object_sha256"`
+	Storage    string   `json:"kernarg_storage"`
+	LogStorage string   `json:"wave_log_storage,omitempty"`
+	Grid       []uint32 `json:"grid"`
+	Group      []uint16 `json:"workgroup"`
+	Private    uint32   `json:"private_segment_size"`
+	Local      uint32   `json:"group_segment_size"`
 }
 
 type waveObject struct {
@@ -77,6 +86,11 @@ func decodeClockJSON(data []byte, target any, required ...string) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
+	// Only a missing field can identify a legacy launch. Explicit null
+	// and empty strings must not silently opt in to CPU placement.
+	if v := string(fields["wave_log_storage"]); v == "null" || v == `""` {
+		return fmt.Errorf("invalid wave_log_storage")
+	}
 	for _, key := range required {
 		if fields[key] == nil || string(fields[key]) == "null" {
 			return fmt.Errorf("missing %s", key)
@@ -87,13 +101,8 @@ func decodeClockJSON(data []byte, target any, required ...string) error {
 	return decoder.Decode(target)
 }
 
-// EnableWaveClock binds the expected physical launches of one timing run.
-// The archive is trusted executable input. All object identities and layouts
-// are checked before accepting the first launch.
-func (r *Runtime) EnableWaveClock(path, arch string) error {
-	if r.state.NextCommand != 0 || r.state.Clock.Arch != "" {
-		return fmt.Errorf("wave clock must be configured once before submission")
-	}
+// Validate all object identities and layouts before accepting any launches.
+func (r *waveReplay) load(path, arch string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -120,8 +129,9 @@ func (r *Runtime) EnableWaveClock(path, arch string) error {
 			return fmt.Errorf("wave clock launch %d: %w", i+1, err)
 		}
 	}
-	replay.Durations = make([]uint64, len(replay.Launches))
-	r.state.Clock = replay
+	replay.Spans = make([]waveSpan, len(replay.Launches))
+	replay.Pending = make(map[int]waveBuffer)
+	*r = replay
 	return nil
 }
 
@@ -145,6 +155,15 @@ func (r *waveReplay) addLaunch(data []byte, dir string) error {
 			return fmt.Errorf("image %s: %w", l.Object, err)
 		}
 		r.Images[l.Object] = image
+	}
+	// Legacy launches predate the placement column. Their object still
+	// explicitly identifies a CPU log. Validate cache hits too.
+	if !((l.LogStorage == "" && image.LogStorage == legacyWaveLog) ||
+		(l.LogStorage == gpuWaveLog && image.LogStorage == gpuWaveLog)) {
+		return fmt.Errorf("wave_log_storage mismatch for %s", l.Kernel)
+	}
+	if len(r.Launches) > 0 && r.Launches[0].LogStorage != l.LogStorage {
+		return fmt.Errorf("mixed wave log storage placements")
 	}
 	if image.Source != l.Source || image.Code.Symbol.Name != l.Kernel {
 		return fmt.Errorf("manifest source or symbol mismatch for %s (archive %s, %s)",
@@ -178,9 +197,12 @@ func loadWaveImage(dir, arch, digest string) (waveImage, error) {
 	if fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
 		return waveImage{}, fmt.Errorf("HSACO SHA-256 mismatch")
 	}
-	co, err := insts.LoadCDNAReplayImage(raw, arch, m.Kernel)
+	co, readOnly, err := loadClockArchive(raw, arch, m.Kernel, m.Constants)
 	if err != nil {
 		return waveImage{}, err
+	}
+	if len(m.Constants) != 0 && readOnly.Descriptor != m.Descriptor {
+		return waveImage{}, fmt.Errorf("linked descriptor address differs from archive")
 	}
 	var preload uint64
 	if co.KernargPreloadLength != 0 {
@@ -190,21 +212,19 @@ func loadWaveImage(dir, arch, digest string) (waveImage, error) {
 		preload != m.Preload || 4*(uint64(co.KernargPreloadLength)+uint64(co.KernargPreloadOffset)) > m.CopySize {
 		return waveImage{}, fmt.Errorf("ELF and archive kernarg layouts differ")
 	}
-	return waveImage{Code: insts.CodeObjectSnapshot(co), Source: m.Source,
-		CopySize: m.CopySize, OriginalSize: m.OriginalSize, TrailerOffset: m.TrailerOffset}, nil
+	return waveImage{Code: insts.CodeObjectSnapshot(co), Source: m.Source, ReadOnly: readOnly,
+		LogStorage: m.Storage,
+		CopySize:   m.CopySize, OriginalSize: m.OriginalSize, TrailerOffset: m.TrailerOffset}, nil
 }
 
 func (m waveObject) validate(dir, arch, digest string) error {
 	if m.ABI != waveABI || m.Arch != arch || m.Object != digest || !waveDigest.MatchString(m.Generator) ||
 		!waveDigest.MatchString(m.Source) || m.Kernel == "" || m.Symbol != m.Kernel+".kd" ||
-		m.Descriptor == 0 || m.Storage != "cpu-fine-grained-kernarg" || m.Exits <= 0 ||
+		m.Descriptor == 0 || (m.Storage != legacyWaveLog && m.Storage != gpuWaveLog) || m.Exits <= 0 ||
 		m.Alignment < 16 || m.Alignment > 4096 || m.Alignment&(m.Alignment-1) != 0 ||
 		m.OriginalSize > math.MaxUint32 || m.CopySize > m.OriginalSize ||
 		m.TrailerOffset != (m.OriginalSize+15)&^15 || m.KernargSize != m.TrailerOffset+32 {
 		return fmt.Errorf("inconsistent wave clock metadata")
-	}
-	if len(m.Constants) != 0 {
-		return fmt.Errorf("replay of device constant updates is unsupported for %s", m.Kernel)
 	}
 	key := fmt.Sprintf("%s-%d-%s.idx", m.Source, m.Descriptor, m.Generator)
 	index, err := os.ReadFile(filepath.Join(dir, key))
@@ -214,8 +234,59 @@ func (m waveObject) validate(dir, arch, digest string) error {
 	expected := fmt.Sprintf("%s %d %s %s %s %d %d %d %d %d %s",
 		m.Source, m.Descriptor, m.Arch, m.Generator, m.Object, m.CopySize,
 		m.OriginalSize, m.TrailerOffset, m.KernargSize, m.Alignment, m.Symbol)
+	for _, pair := range m.Constants {
+		if len(pair) != 2 {
+			return fmt.Errorf("invalid constant range for %s", m.Kernel)
+		}
+		expected += fmt.Sprintf(" %d %d", pair[0], pair[1])
+	}
 	if strings.Join(strings.Fields(string(index)), " ") != expected {
 		return fmt.Errorf("archive index %s differs from metadata", key)
+	}
+	return nil
+}
+
+func loadClockArchive(
+	raw []byte, arch, name string, ranges [][]uint64,
+) (*insts.KernelCodeObject, insts.ReplayReadOnly, error) {
+	image, err := insts.LoadCDNAImage(raw, arch, name, ranges)
+	if err != nil {
+		return nil, insts.ReplayReadOnly{}, err
+	}
+	co := image.Code
+	if err := checkReplayRegisters(co.KernelCodeObjectMeta, image.Descriptor, co.Symbol.Size); err != nil {
+		return nil, insts.ReplayReadOnly{}, err
+	}
+	return co, image.ReadOnly, nil
+}
+
+func initializeClockImage(d insts.ReplayReadOnly, code, original *insts.KernelCodeObject) error {
+	// wave-clock-v1 inserts a 256-byte probe before the original body.
+	// The entry moves even when the preload prologue precedes the probe.
+	const probeBytes = 256
+	if len(d.Symbols) == 0 || original.Symbol.Value < probeBytes || original.Symbol.Value-probeBytes != code.Symbol.Value {
+		return fmt.Errorf("unsupported source image with linked data")
+	}
+	return d.Initialize(code, original)
+}
+
+func checkReplayRegisters(meta *insts.KernelCodeObjectMeta, desc []byte, codeSize uint64) error {
+	// The probes consume a kernarg pointer in s[0:1], preloaded SGPRs,
+	// all three workgroup IDs and packed work-item IDs in v0.
+	le := binary.LittleEndian
+	rsrc2 := le.Uint32(desc[52:])
+	preload := le.Uint16(desc[58:])
+	length, offset := uint8(preload&127), preload>>7
+	if le.Uint16(desc[56:]) != 8 || rsrc2&0x1f81 != 0x1380 ||
+		(rsrc2>>1)&31 != 2+uint32(length) || length > 14 {
+		return fmt.Errorf("unsupported clock probe register layout")
+	}
+	if length > 0 {
+		if codeSize <= insts.KernargPrologueBytes || uint64(offset+uint16(length))*4 > meta.KernargSegmentByteSize {
+			return fmt.Errorf("invalid kernarg preload")
+		}
+		// Preserve explicit gfx950 requests for these validated images too.
+		meta.KernargPreloadLength, meta.KernargPreloadOffset = length, offset
 	}
 	return nil
 }
