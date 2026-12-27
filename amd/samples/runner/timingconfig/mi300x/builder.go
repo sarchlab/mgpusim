@@ -30,9 +30,9 @@ func MakeBuilder() Builder {
 		// See docs/cdna-hws.md for the placement probe and mapping.
 		CUsPerSE:      [4]int{9, 10, 9, 10},
 		QueueStartXCD: 6, FirstSE: 1,
-		// Relative to the earliest wave in an eight-XCD dispatch.
-		// The measured skew is opt-in. See docs/cdna-hws.md.
-		FirstDelayNS: [NumXCD]uint64{2000, 0, 215, 630, 605, 845, 770, 270},
+		// Opt-in HWS delays by physical XCD. The first launch fit shares
+		// one profile across queues. See docs/cdna-hws.md.
+		FirstDelayNS: [NumXCD]uint64{830, 0, 270, 400, 360, 640, 540, 370},
 		ReuseDelayNS: [NumXCD]uint64{560, 0, 305, 275, 360, 380, 335, 340},
 		ISA:          arch.CDNA3,
 		// The MI300X measurements capped the core clock at 1,680 MHz.

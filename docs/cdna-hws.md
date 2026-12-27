@@ -126,31 +126,64 @@ MI300X release and manual preview calibrations explicitly enable
 `-mi300x-xcd-skew` on GitHub Actions, lab and SLAIM workers.
 MI355X calibrations omit the flag.
 
-On one MI300X in SPX/NPS1 mode, we ran an eight-group HIP grid with
-64 threads per group, one queue, a 1,680 MHz cap and no Vector Add
-warmup. Six independent processes made one launch each and another
+| HWS delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 830 | 0 | 270 | 400 | 360 | 640 | 540 | 370 |
+| Reuse | 560 | 0 | 305 | 275 | 360 | 380 | 335 | 340 |
+
+**Original measurements.** On one MI300X in SPX/NPS1 mode, we ran an
+eight-group HIP grid with 64 threads per group, one queue, a 1,680 MHz cap
+and no Vector Add warmup. Six processes made one launch each and another
 16 made five launches each, synchronizing after each launch. Each wave
 wrote two 100 MHz clock samples to HBM and recorded the XCD ID after
 the second read. We subtracted the earliest first sample in each launch
-and took a median per XCD over the 22 first launches and separately
-over the 64 subsequent launches.
+and took a median per XCD. The 64 subsequent launches still supply
+the reuse row. The 22 first launches supplied the original first row
+(`2000, 0, 215, 630, 605, 845, 770, 270` ns), used as the baseline below.
+In the separate eight-stream probe, seven stream selections moved group 2
+away from XCD 0. XCD 0 read its clock later than group 2 in all 112 first
+launches across those selections. This motivated indexing delays by XCD.
 
-| Relative first read (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First | 2000 | 0 | 215 | 630 | 605 | 845 | 770 | 270 |
-| Reuse | 560 | 0 | 305 | 275 | 360 | 380 | 335 | 340 |
+**First launch fit.** Clearing the GPU clock log before dispatch changed
+the observed first wave times. We measured Empty Kernel without that clear
+or Vector Add warmup on HIP streams 2 and 4 of eight, in creation order.
+Each stream ran grids of 8, 16, 64, 256 and 1,024 groups of 128 threads,
+with five fresh processes per configuration and one launch per process.
+The single-group control was excluded. The 1,680 MHz setting did not
+guarantee a steady core clock. We used the `gpu_benchmarks` host program
+at `c547b26840ed` and collector at `34b0d697cf55` with host-side logging
+of queue order and wave records. MGPUSim `0b8ebae26b55` replayed the same
+instrumented image (SHA-256 prefix `6a9aaff5faee`).
 
-The profile estimates relative skew. These reads include instruction
-delivery and cannot isolate a physical scheduler delay. In an eight-group
-replay the first CU to take a group reached its clock read in about
-383 ns, while the others took 277–283 ns. Thus the measured 2,000 ns
-offset from XCD 1 to XCD 0 yielded a simulated 1,900 ns difference.
-A single queue leaves physical XCD and stripe index confounded. In the
-eight-stream HIP probe above, seven selections moved group 2 away from
-XCD 0. XCD 0 read its clock later than group 2 in all 112 first launches
-across those selections. This supports a physical XCD effect. It does
-not establish the magnitude of every delay. Applying the single-queue
-values to multiple queues is an extrapolation.
+We inferred XCDs from the queue rule above. For each launch we subtracted
+the earliest clock read from each wave's first read. We paired the hardware
+median at each group and wave index with the corresponding simulated start.
+For each XCD, we averaged hardware minus baseline simulation over its waves
+within each configuration, then equally over the ten configurations.
+We added these corrections to the original first row, subtracted the
+smallest value and rounded to 10 ns. Both streams use the same delays.
+Clock reads include instruction delivery and cannot isolate HWS latency.
+
+**Validation.** A launch spans the earliest start to the latest end.
+Against the median hardware span, the median error (longer span divided
+by shorter span minus one) fell from 117.3% to 10.5% on the fit data.
+Refitting with both streams of one grid size held out at a time gave
+10.25% across the ten held-out predictions. Only 674 of 5,472 wave starts
+in those predictions were within 2% of the reference span. No configuration
+met that tolerance for every wave.
+
+**Other small kernels.** We compared `d1664f07` and the fitted table with
+XCD skew enabled. We used the same MI300X collector (`34b0d697cf55`)
+without clearing the log and ran five fresh processes per configuration.
+Both models replayed the same instrumented images as hardware, with
+temporary source-to-image bindings for Jacobi2D, FDTD2D, Parboil Stencil
+and SHOC Stencil2D. We tested 18 small configurations across those
+applications and 14 Dispatch Variants configurations (seven variants at
+both one and 16 launches), covering 577 launch positions per model.
+First-launch error increased in all 32 configurations. Error in the sum
+of launch spans increased in 28 of 32, including 17 of 18 application
+cases. The median for those 18 rose from 8.11% to 17.26%. This sample
+does not establish how the fit transfers to larger workloads.
 
 The profile applies to every workload when enabled. AQL reuse, different
 synchronization modes and other devices may show different behavior.
