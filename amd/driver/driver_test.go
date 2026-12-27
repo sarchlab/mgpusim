@@ -374,6 +374,39 @@ func TestKernelSubmitAndCompletion(t *testing.T) {
 	}
 }
 
+func TestLaunchPreservesTrailingReleaseAndPacket(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release bool
+	}{
+		{"ordinary", false},
+		{"trailing release", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, false)
+			header := kernels.OrderedDispatchHeader(kernels.FenceScopeSystem, kernels.FenceScopeNone)
+			packet := kernels.HsaKernelDispatchPacket{
+				Header: header, GridSizeX: 64, GridSizeY: 1, GridSizeZ: 1,
+				WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1,
+			}
+			f.enqueue(f.q, gpuruntime.Command{
+				Kind: gpuruntime.LaunchKernel, GPUs: []int{1},
+				TrailingRelease: tc.release,
+				Packets:         []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
+			})
+			tickDriver(f.c)
+			if len(f.c.State.RequestsToSend) != 1 {
+				t.Fatal("expected a single launch request")
+			}
+			req := f.c.State.RequestsToSend[0].Payload.(protocol.LaunchKernelReq)
+			if req.TrailingRelease != tc.release || req.Packet.Header != header {
+				t.Fatalf("TrailingRelease = %t, header = %#x, want %t, %#x",
+					req.TrailingRelease, req.Packet.Header, tc.release, header)
+			}
+		})
+	}
+}
+
 func TestUnifiedGPULaunchScope(t *testing.T) {
 	f := newFixture(t, false)
 	ptr := f.r.AllocateUnifiedMemory(f.ctx, 4096)

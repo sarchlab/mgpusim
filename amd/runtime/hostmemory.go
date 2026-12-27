@@ -60,20 +60,20 @@ func (r *Runtime) ReadHost(b HostBuffer, dst any) error {
 }
 func (r *Runtime) readBytes(h Context, addr Ptr, size uint64) []byte {
 	out := make([]byte, size)
-	r.hostPages(h, addr, size, func(offset, paddr, n uint64) { copy(out[offset:offset+n], r.storage.Read(paddr, n)) })
+	r.storagePages(h, addr, size, func(offset, paddr, n uint64) { copy(out[offset:offset+n], r.storage.Read(paddr, n)) })
 	return out
 }
 func (r *Runtime) writeBytes(h Context, addr Ptr, data []byte) {
-	r.hostPages(h, addr, uint64(len(data)), func(offset, paddr, n uint64) {
+	r.storagePages(h, addr, uint64(len(data)), func(offset, paddr, n uint64) {
 		r.storage.Write(paddr, data[offset:offset+n])
 	})
 }
-func (r *Runtime) hostPages(h Context, addr Ptr, size uint64, visit func(uint64, uint64, uint64)) {
+func (r *Runtime) storagePages(h Context, addr Ptr, size uint64, visit func(uint64, uint64, uint64)) {
 	pid := r.context(h).PID
 	for offset := uint64(0); offset < size; {
 		page, ok := r.pageTable.Find(pid, uint64(addr)+offset)
 		if !ok {
-			panic("runtime: host page not found")
+			panic("runtime: storage page not found")
 		}
 		inPage := uint64(addr) + offset - page.VAddr
 		n := min(page.PageSize-inPage, size-offset)
@@ -101,4 +101,53 @@ func (r *Runtime) stageHostBuffer(q CommandQueue, dst Ptr, b HostBuffer) Command
 		cmd.Owned = []Ptr{b.Address}
 	}
 	return r.enqueue(q, cmd)
+}
+
+// AllocateZeroedBuffer reserves scratch storage in the queue's address
+// space. Recycled GPU pages may still have cached lines. Initialize them
+// with a coherent upload ordered before subsequent work on this queue.
+// The caller owns the returned address until FreeMemory.
+func (r *Runtime) AllocateZeroedBuffer(q CommandQueue, size int, host bool) Ptr {
+	if size <= 0 {
+		panic("runtime: expected positive buffer size")
+	}
+	ctx := r.QueueContext(q)
+	if host {
+		ptr := r.AllocateHostBuffer(q, size).Address
+		r.clearBuffer(ctx, ptr, uint64(size))
+		return ptr
+	}
+	device := r.queue(q).GPU
+	if device > r.GetNumGPUs() {
+		panic("runtime: scratch storage requires a physical GPU")
+	}
+	c := r.context(ctx)
+	gpu := c.GPU
+	c.GPU = device
+	defer func() { c.GPU = gpu }()
+	ptr := r.AllocateMemory(ctx, uint64(size))
+	if r.NeedsFlush(ctx, ptr, uint64(size)) {
+		staging := r.AllocateHostBuffer(q, size)
+		r.clearBuffer(ctx, staging.Address, uint64(size))
+		r.recordFirstUpload(q, ptr, r.stageHostBuffer(q, ptr, staging))
+	} else {
+		r.clearBuffer(ctx, ptr, uint64(size))
+	}
+	return ptr
+}
+
+func (r *Runtime) clearBuffer(ctx Context, address Ptr, size uint64) {
+	zero := make([]byte, min(size, r.pageSize()))
+	r.storagePages(ctx, address, size, func(_, paddr, n uint64) {
+		r.storage.Write(paddr, zero[:n])
+	})
+}
+
+// InspectMemory visits the backing memory page by page without simulating
+// a transfer. Only inspect published writes after the appropriate fence.
+// This operation neither waits for producers nor snoops dirty cache lines.
+func (r *Runtime) InspectMemory(ctx Context, address Ptr, size uint64, visit func(offset uint64, page []byte)) {
+	r.storagePages(ctx, address, size, func(offset, paddr, n uint64) {
+		visit(offset, r.storage.Read(paddr, n))
+	})
 }

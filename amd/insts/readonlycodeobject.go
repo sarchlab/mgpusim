@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"debug/elf"
+	"fmt"
 	"log"
 )
 
@@ -47,21 +48,44 @@ func LoadCDNAKernelWithReadOnlyData(data []byte, name string, constantsByName ..
 	if err != nil {
 		log.Panicf("read CDNA constants: %v", err)
 	}
-	applyReadOnlyConstants(executable, section, constants, constantsByName)
+	updates := applyReadOnlyConstants(executable, section, constants, constantsByName)
+	if err := code.linkReadOnly(section, constants, len(data)); err != nil {
+		log.Panic(err)
+	}
+	code.SourceSHA256 = sha256.Sum256(data)
+	code.readOnly = &readOnlySource{section.Addr, section.Size, code.KernelCodeEntryByteOffset, updates}
+	return code
+}
+
+// linkReadOnly keeps PC-relative references intact even when instrumentation
+// moves the entry point. Each upload gets its own section and instruction bytes.
+func (code *KernelCodeObject) linkReadOnly(section *elf.Section, constants []byte, elfSize int) error {
 	entry := code.Symbol.Value
 	base := min(section.Addr, entry)
 	end := max(section.Addr+uint64(len(constants)), entry+uint64(len(code.Data)))
-	if end < base || end-base > uint64(len(data))*4 {
-		log.Panicf("invalid linked range for CDNA kernel %q", name)
+	if section.Addr+section.Size < section.Addr || entry+uint64(len(code.Data)) < entry ||
+		end-base > uint64(elfSize)*4 ||
+		(section.Addr < entry+uint64(len(code.Data)) && entry < section.Addr+section.Size) {
+		return fmt.Errorf("invalid linked range for CDNA kernel %q", code.Symbol.Name)
 	}
 	image := make([]byte, end-base)
 	copy(image[section.Addr-base:], constants)
 	copy(image[entry-base:], code.Data)
-	code.SourceSHA256 = sha256.Sum256(data)
 	code.LinkedReadOnlyData = true
 	code.Data = image
 	code.KernelCodeEntryByteOffset = entry - base
-	return code
+	return nil
+}
+
+type readOnlySource struct {
+	address, size, entryOffset uint64
+	updates                    []readOnlyUpdate
+}
+
+type readOnlyUpdate struct {
+	name          string
+	address, size uint64
+	data          []byte
 }
 
 // ReadOnlyConstant initializes a named .rodata object before a code image is
@@ -71,9 +95,12 @@ type ReadOnlyConstant struct {
 	Data []byte
 }
 
-func applyReadOnlyConstants(file *elf.File, section *elf.Section, data []byte, patches []ReadOnlyConstant) {
+func applyReadOnlyConstants(
+	file *elf.File, section *elf.Section, data []byte, patches []ReadOnlyConstant,
+) []readOnlyUpdate {
+	var updates []readOnlyUpdate
 	if len(patches) == 0 {
-		return
+		return nil
 	}
 	symbols, err := file.Symbols()
 	if err != nil {
@@ -94,5 +121,7 @@ func applyReadOnlyConstants(file *elf.File, section *elf.Section, data []byte, p
 			log.Panicf("invalid CDNA read-only constant %q", patch.Name)
 		}
 		copy(data[target.Value-section.Addr:], patch.Data)
+		updates = append(updates, readOnlyUpdate{patch.Name, target.Value, target.Size, bytes.Clone(patch.Data)})
 	}
+	return updates
 }

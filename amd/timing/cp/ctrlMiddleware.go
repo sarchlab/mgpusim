@@ -454,8 +454,11 @@ func (m *ctrlMiddleware) execKernelStartStep(step int) int {
 // Explicit none supports store-free diagnostics: skipping the fence can
 // leave dirty writes unpublished to other XCDs until a later release or flush.
 func (m *ctrlMiddleware) releaseDispatch(req messaging.Msg, task uint64) bool {
-	packet := req.Payload.(protocol.LaunchKernelReq).Packet
-	if scope, explicit := packet.ReleaseFence(); explicit && scope == kernels.FenceScopeNone {
+	// A requested trailing release can share the dispatch fence. Preserve
+	// the packet, including an explicit no-release field.
+	launch := req.Payload.(protocol.LaunchKernelReq)
+	scope, explicit := launch.Packet.ReleaseFence()
+	if explicit && scope == kernels.FenceScopeNone && !launch.TrailingRelease {
 		return true
 	}
 	return m.releaseKernel(req.ID, task)

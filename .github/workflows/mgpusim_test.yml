@@ -62,6 +62,9 @@ jobs:
           args: --timeout=10m
           skip-cache: true
 
+      - name: Lint AMD calibration build
+        run: golangci-lint run --build-tags calibration ./amd/samples/sample ./amd/calibration --timeout=10m
+
   unit_test:
     name: Unit Test
     runs-on: ubuntu-latest
@@ -95,6 +98,16 @@ jobs:
         env:
           GOTOOLCHAIN: local
         run: go test ./internal/architecture -count=1 -v
+
+      - name: AMD calibration build
+        shell: bash
+        run: |
+          deps=$(go list -deps ./amd/samples/...)
+          if grep -Fxq 'github.com/sarchlab/mgpusim/v5/amd/calibration' <<< "$deps"; then
+            echo "Ordinary AMD samples must build without amd/calibration" >&2
+            exit 1
+          fi
+          go test -tags calibration ./amd/samples/sample
 
       # The page-migration scenarios build and run full multi-GPU simulations;
       # they have their own jobs below.
