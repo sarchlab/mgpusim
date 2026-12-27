@@ -116,6 +116,7 @@ with sqlite3.connect('timing.sqlite3') as db:
 set -eu
 test -z "${SLAIM_JOB_TOKEN:-}"
 test -z "${CALIBRATION_REPORT_DSN:-}"
+test "$4" = "-tags=calibration"
 cat > "$3" <<'PROGRAM'
 """ + sample + """PROGRAM
 chmod +x "$3"

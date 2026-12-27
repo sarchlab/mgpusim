@@ -40,7 +40,7 @@ func checkPartitionLinks(t *testing.T, groups int) {
 		WithHWS(peers, 6).WithXCDDispatchPorts(links, nil).WithCUResourcePool(pool).
 		WithConstantKernelOverhead(3).Build("dispatcher").(*DispatcherImpl)
 	d.StartDispatching(messaging.Msg{ID: testNewID(), Payload: protocol.LaunchKernelReq{
-		QueueID: 2, YoungerQueues: 1, ClockOrdinal: 65,
+		QueueID: 2, YoungerQueues: 1, LaunchID: 65,
 		Packet: kernels.HsaKernelDispatchPacket{GridSizeX: uint32(groups * 64), GridSizeY: 1, GridSizeZ: 1,
 			WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1},
 	}})
@@ -52,7 +52,7 @@ func checkPartitionLinks(t *testing.T, groups int) {
 		die := (stripe + 5) % 8
 		msg := sent[die]
 		req, ok := msg.Payload.(protocol.XCDLaunch)
-		if !ok || req.QueueID != 2 || req.FirstXCD != 5 || req.ClockOrdinal != 65 ||
+		if !ok || req.QueueID != 2 || req.FirstXCD != 5 || req.LaunchID != 65 ||
 			msg.Dst != peers[die] || string(msg.Src) != fmt.Sprintf("CP%d", die) || req.Grid.NumWG != groups {
 			t.Fatalf("wrong partition metadata on XCD %d", die)
 		}

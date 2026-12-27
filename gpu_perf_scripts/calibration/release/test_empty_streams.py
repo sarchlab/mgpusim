@@ -6,6 +6,8 @@ import gzip
 import hashlib
 from itertools import product
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ from unittest.mock import patch
 import build_empty_streams_reference as capture
 import empty_streams as streams
 import pool_plan
+import slaim_artifacts
 import slaim_batch
 import workflow
 
@@ -28,6 +31,25 @@ def write_csv(path, rows):
         writer = csv.DictWriter(file, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
+
+
+def write_trace(directory, launches):
+    with closing(sqlite3.connect(directory / "timing.sqlite3")) as db:
+        db.execute('DROP TABLE IF EXISTS "mgpusim$kernel_wave_spans"')
+        db.execute("""
+            CREATE TABLE "mgpusim$kernel_wave_spans" (
+              LaunchID, ABI, Arch, Kernel, SourceSHA256, ObjectSHA256, KernargStorage, WaveLogStorage,
+              GridX, GridY, GridZ, GroupX, GroupY, GroupZ, PrivateSegmentSize, GroupSegmentSize,
+              BeginTick, EndTick, DurationNS)
+        """)
+        # Dispatches can finish out of order.
+        for i, entry in reversed(list(enumerate(launches, 1))):
+            row = [i, streams.ABI, streams.ARCH, entry["kernel_symbol"], entry["source_sha256"],
+                   entry["object_sha256"], entry["kernarg_storage"], entry["wave_log_storage"],
+                   *entry["grid"], *entry["workgroup"], entry["private_segment_size"],
+                   entry["group_segment_size"], 11, 11 + 5*i, 50*i]
+            db.execute('INSERT INTO "mgpusim$kernel_wave_spans" VALUES (' + ','.join('?'*len(row)) + ')', row)
+        db.commit()
 
 
 def reference(configs, *, pilot=True):
@@ -225,11 +247,10 @@ class EmptyStreamsTest(unittest.TestCase):
             self.assertIn("-fence-scope=system", command)
             manifest = json.loads(Path(command[-1].split("=", 1)[1]).read_text())
             self.assertEqual(manifest.pop("objects"), ".")
-            for i, entry in enumerate(manifest["launches"], 1):
+            for entry in manifest["launches"]:
                 image = cwd / (entry["object_sha256"] + ".hsaco")
                 self.assertEqual(image.read_text(), entry["kernel_symbol"])
-                entry.update(ordinal=i, duration_ns=50*i)
-            (cwd / "wave-clock.json").write_text(json.dumps(manifest))
+            write_trace(cwd, manifest["launches"])
             return process
 
         with patch("workflow.simulated_launches", side_effect=AssertionError("CP fallback")), \
@@ -253,14 +274,42 @@ class EmptyStreamsTest(unittest.TestCase):
     def test_reject_misordered_or_malformed_simulator_trace(self):
         case = streams.series(reference(self.configs), allow_pilot=True)[0]["cases"][0]
         clock = case["wave_clock"]
-        original = [dict(entry, ordinal=i, duration_ns=50) for i, entry in enumerate(clock["launches"], 1)]
-        for delta in (dict(ordinal=3), dict(kernel_symbol="wrong"), dict(object_sha256="0"*64),
-                      dict(grid=[10, 1, 1]), dict(duration_ns=0), dict(duration_ns=25)):
-            launches = [original[0], dict(original[1], **delta), original[2]]
-            report = dict(abi=streams.ABI, arch=streams.ARCH, launches=launches)
-            (self.root / "wave-clock.json").write_text(json.dumps(report))
-            with self.subTest(delta=delta), self.assertRaises(ValueError):
+        write_trace(self.root, clock["launches"])
+        self.assertEqual(streams.results(clock, self.root)["timer"], streams.ABI)
+        with closing(sqlite3.connect(self.root / "timing.sqlite3")) as db:
+            for change in (
+                "LaunchID = 3", "LaunchID = 2.0", "ABI = 'wrong'", "Arch = 'gfx950'", "Kernel = 'wrong'",
+                "SourceSHA256 = 'bad'", "ObjectSHA256 = 'bad'", "KernargStorage = 'cpu-coarse'",
+                "WaveLogStorage = 'cpu-fine-grained-kernarg'", "GridX = 10", "GroupZ = 2",
+                "PrivateSegmentSize = 8", "GroupSegmentSize = 1", "BeginTick = 0", "EndTick = 11",
+                "EndTick = 10", "EndTick = 22", "DurationNS = 0", "DurationNS = 25", "DurationNS = 10",
+                "DurationNS = NULL", "BeginTick = 2000000000000000000, EndTick = 2000000000000000010",
+            ):
+                with self.subTest(change=change):
+                    db.execute(f'UPDATE "mgpusim$kernel_wave_spans" SET {change} WHERE LaunchID = 2')
+                    db.commit()
+                    with self.assertRaises(ValueError):
+                        streams.results(clock, self.root)
+                    write_trace(self.root, clock["launches"])
+        for count in (0, 2, 4):
+            write_trace(self.root, (clock["launches"]*2)[:count])
+            with self.subTest(count=count), self.assertRaises(ValueError):
                 streams.results(clock, self.root)
+
+    def test_prebuilt_samples_support_calibration_on_all_platforms(self):
+        def build(cmd, *, env, **kwargs):
+            self.assertIn("-tags=calibration", cmd)
+            self.assertEqual(cmd[-1], "./amd/samples/empty_kernel")
+            self.assertEqual((env["GOOS"], env["GOARCH"]), platform)
+            Path(cmd[cmd.index("-o")+1]).write_bytes(b"sample")
+
+        args = SimpleNamespace(simulation_root=self.root)
+        for target, platform in slaim_artifacts.TARGETS.items():
+            with self.subTest(target=target), \
+                    patch("slaim_artifacts.subprocess.check_output", side_effect=["head", b""]), \
+                    patch("slaim_artifacts.subprocess.run", side_effect=build):
+                data = slaim_artifacts.build(args, "head", "empty_kernel", target)
+                self.assertEqual(gzip.decompress(data), b"sample")
 
     def test_hardware_queue_order_and_launch_identity(self):
         cfg = self.configs[1]

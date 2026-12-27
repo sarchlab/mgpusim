@@ -33,7 +33,7 @@ func (d *DispatcherImpl) submitPartitions() bool {
 		}
 		req := messaging.Msg{ID: d.cp.NewID(), Src: port.AsRemote(), Dst: d.hws[die],
 			Payload: protocol.XCDLaunch{QueueID: launch.QueueID, PID: launch.PID,
-				FirstXCD: first, ClockOrdinal: launch.ClockOrdinal, Grid: p.Grid, Preload: launch.Preload}}
+				FirstXCD: first, LaunchID: launch.LaunchID, Grid: p.Grid, Preload: launch.Preload}}
 		s.WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, s.LaunchTaskID)
 		s.XCDRequests[i] = req.ID
 		port.Send(req)

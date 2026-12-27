@@ -393,7 +393,7 @@ func TestLaunchPreservesTrailingReleaseAndPacket(t *testing.T) {
 			f.enqueue(f.q, gpuruntime.Command{
 				Kind: gpuruntime.LaunchKernel, GPUs: []int{1},
 				LaunchID: 3, TrailingRelease: tc.release,
-				Packets:         []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
+				Packets: []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
 			})
 			tickDriver(f.c)
 			if len(f.c.State.RequestsToSend) != 1 {

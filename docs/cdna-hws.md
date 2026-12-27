@@ -170,7 +170,9 @@ by shorter span minus one) fell from 117.3% to 10.5% on the fit data.
 Refitting with both streams of one grid size held out at a time gave
 10.25% across the ten held-out predictions. Only 674 of 5,472 wave starts
 in those predictions were within 2% of the reference span. No configuration
-met that tolerance for every wave.
+met that tolerance for every wave. We retain this comparison as a diagnostic.
+The [wave-clock example](amd-wave-clock.md#compare-individual-waves) explains
+why the per-wave bound was retired.
 
 **Other small kernels.** We compared `d1664f07` and the fitted table with
 XCD skew enabled. We used the same MI300X collector (`34b0d697cf55`)

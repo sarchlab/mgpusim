@@ -59,7 +59,7 @@ type Slot struct {
 	QueueID       uint64
 	Stripe        int
 	Ready         timing.VTimeInPicoSec
-	ClockOrdinal  int
+	LaunchID      int
 	Request, Task uint64
 	Reply         messaging.RemotePort
 	PID           vm.PID
@@ -162,10 +162,10 @@ func (m *scheduler) accept() bool {
 	slot.Rotation.StartGrid()
 	*slot = Slot{Request: msg.ID, Reply: msg.Src, PID: launch.PID, Preload: launch.Preload,
 		Stripe: stripe, QueueID: launch.QueueID, Ready: ready,
-		ClockOrdinal: launch.ClockOrdinal,
-		Task:         c.TaskTracker().StartReqIn(c, msg),
-		Rotation:     slot.Rotation,
-		Partition:    dispatching.PartitionState{Grid: launch.Grid, Count: n, NextCU: slot.NextStart}}
+		LaunchID:  launch.LaunchID,
+		Task:      c.TaskTracker().StartReqIn(c, msg),
+		Rotation:  slot.Rotation,
+		Partition: dispatching.PartitionState{Grid: launch.Grid, Count: n, NextCU: slot.NextStart}}
 	c.Ports.ToCP.RetrieveIncoming()
 	return true
 }
@@ -209,7 +209,7 @@ func (m *scheduler) send(i, j int, loc dispatching.Location) {
 	loc.WG.Packet.Preload = slot.Preload
 	req := messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCUs.AsRemote(), Dst: loc.CU,
 		Payload: protocol.MapWGReq{WorkGroup: loc.WG, PID: slot.PID,
-			ClockOrdinal: slot.ClockOrdinal, Wavefronts: loc.Locations}}
+			LaunchID: slot.LaunchID, Wavefronts: loc.Locations}}
 	c.State.Pending[req.ID] = Work{ACE: i, Slot: j, Location: loc, Task: c.TaskTracker().StartReqOut(c, req, slot.Task)}
 	c.Ports.ToCUs.Send(req)
 	width := c.Spec.WavesPerPeriod

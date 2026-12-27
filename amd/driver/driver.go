@@ -167,7 +167,7 @@ func (m *executionMW) launch(e *Execution) {
 		req := protocol.LaunchKernelReq{
 			QueueID: uint64(e.Queue), YoungerQueues: r.YoungerQueues(e.Queue),
 			PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
-			LaunchID: cmd.LaunchID,
+			LaunchID:        cmd.LaunchID,
 			TrailingRelease: cmd.TrailingRelease,
 			CodeObject:      cmd.Code.Metadata(),
 			Packet:          cmd.Packets[i].Packet,

@@ -18,6 +18,14 @@ func TestWaveClockFlagGating(t *testing.T) {
 	if option == nil || option.DefValue != "" {
 		t.Fatal("wave clock replay must be opt-in")
 	}
+	if flag.Lookup("report-wave-clock") == nil || reportPlacementLaunchID() {
+		t.Fatal("wave tracing must be opt-in")
+	}
+	*reportWaveClock = true
+	t.Cleanup(func() { *reportWaveClock = false })
+	if _, err := (Config{}).installHooks(nil, nil); err == nil || !reportPlacementLaunchID() {
+		t.Fatal("accepted a wave trace without a manifest")
+	}
 	oldPath := *waveClock
 	*waveClock = "missing.json"
 	t.Cleanup(func() { *waveClock = oldPath })

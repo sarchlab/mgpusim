@@ -168,7 +168,7 @@ func sendLaunch(c *Comp, queue uint64, groups uint32, first, ordinal int) {
 		Packet: &kernels.HsaKernelDispatchPacket{GridSizeX: groups * 64, GridSizeY: 1, GridSizeZ: 1,
 			WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1}})
 	c.Ports.ToCP.Deliver(messaging.Msg{ID: c.NewID(), Src: "CP.ToHWS", Dst: c.Ports.ToCP.AsRemote(),
-		Payload: protocol.XCDLaunch{QueueID: queue, FirstXCD: first, ClockOrdinal: ordinal, Grid: grid.Snapshot()}})
+		Payload: protocol.XCDLaunch{QueueID: queue, FirstXCD: first, LaunchID: ordinal, Grid: grid.Snapshot()}})
 }
 
 func checkIssues(t *testing.T, s *sim.Simulation, c *Comp, want ...int) {
@@ -201,7 +201,7 @@ func checkDone(t *testing.T, s *sim.Simulation, c *Comp) {
 	}
 }
 
-func TestRotatedPartialStripeAndClockOrdinal(t *testing.T) {
+func TestRotatedPartialStripeAndLaunchID(t *testing.T) {
 	spec := DefaultSpec()
 	spec.NumDies, spec.Die = 8, 7
 	spec.CUsPerSE = []int{1, 2, 1, 2}
@@ -226,8 +226,8 @@ func TestRotatedPartialStripeAndClockOrdinal(t *testing.T) {
 				t.Fatalf("ordinal %d: got %s, want CU %d", ordinal+1, req.Dst, want)
 			}
 			wg := req.Payload.(protocol.MapWGReq)
-			if wg.ClockOrdinal != ordinal+1 || wg.WorkGroup.IDX != 1+8*j {
-				t.Fatalf("unexpected ordinal %d or grid index %d", wg.ClockOrdinal, wg.WorkGroup.IDX)
+			if wg.LaunchID != ordinal+1 || wg.WorkGroup.IDX != 1+8*j {
+				t.Fatalf("unexpected ordinal %d or grid index %d", wg.LaunchID, wg.WorkGroup.IDX)
 			}
 			c.Ports.ToCUs.Deliver(messaging.Msg{ID: c.NewID(), Src: req.Dst, Dst: req.Src,
 				Payload: protocol.WGCompletionMsg{RspToIDs: []uint64{req.ID}}})

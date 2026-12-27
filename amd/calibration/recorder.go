@@ -49,3 +49,19 @@ func (r *waveReplay) record(rt *runtime.Runtime, rec datarecording.DataRecorder)
 	}
 	return nil
 }
+
+const waveSampleTable = "mgpusim$wave_clock"
+
+type waveSample struct {
+	LaunchID, X, Y, Z, Wave int
+	BeginTick, EndTick      uint64
+}
+
+func (t waveTrailer) sample(id int, index, begin, end uint64) waveSample {
+	group := int(index) / int(t.WavesPerGroup)
+	return waveSample{
+		LaunchID: id, X: group % int(t.GroupsX), Y: group % int(t.GroupsXY) / int(t.GroupsX),
+		Z: group / int(t.GroupsXY), Wave: int(index) % int(t.WavesPerGroup),
+		BeginTick: begin, EndTick: end,
+	}
+}

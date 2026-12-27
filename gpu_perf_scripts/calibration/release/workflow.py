@@ -394,7 +394,7 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
             if process.returncode == 0:
                 try:
                     return empty_streams.results(clock, directory)
-                except (OSError, KeyError, TypeError, ValueError) as exc:
+                except (OSError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
                     return {"status": "verification_failed", "reason": f"Invalid wave clock report: {exc}"}
         else:
             try:
@@ -647,7 +647,8 @@ def case_points(series, case, result, *, non_scaling=()):
     ordered = ("wave_clock" in case or bench == "dispatch_variants" or
                bench == "empty_kernel" and "launch_sequence" in fixed or
                incremental and state != "timeout")
-    if (("wave_clock" in case and result.get("timer") != empty_streams.ABI)
+    if (("wave_clock" in case and (state != "complete" or result.get("timer") != empty_streams.ABI
+                                   or not all(empty_streams.valid_ns(row[-1]) for row in simulated)))
             or ordered and any(value is None for value in paired)):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field

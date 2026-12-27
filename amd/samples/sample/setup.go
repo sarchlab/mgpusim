@@ -70,17 +70,6 @@ func (c *Config) Build() (*simulation.Simulation, *gpuruntime.Runtime, func() er
 	if err != nil {
 		panic(err)
 	}
-	if *reportWaveClock {
-		if *waveClock == "" {
-			panic("-report-wave-clock requires -wave-clock")
-		}
-		const table = "mgpusim_wave_clock"
-		recorder := s.DataRecorder()
-		recorder.CreateTable(table, gpuruntime.WaveClockSample{})
-		r.SetWaveClockObserver(func(sample gpuruntime.WaveClockSample) {
-			recorder.InsertData(table, sample)
-		})
-	}
 	return s, r, sync.OnceValue(func() error {
 		return errors.Join(publish(), finishSimulation(s, report))
 	})

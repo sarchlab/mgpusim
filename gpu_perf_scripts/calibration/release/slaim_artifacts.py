@@ -90,7 +90,7 @@ def build(args, revision, sample, target):
     env.update(GOWORK="off", CGO_ENABLED="0", GOOS=goos, GOMAXPROCS="3", GOARCH=goarch)
     with TemporaryDirectory() as tmp:
         binary = Path(tmp)/"sample"
-        subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,
+        subprocess.run(["go", "build", "-tags=calibration", "-trimpath", "-ldflags=-s -w", "-o", binary,
                         "./amd/samples/" + sample], env=env, cwd=root, check=True, timeout=600)
         return gzip.compress(binary.read_bytes(), compresslevel=2, mtime=0)
 

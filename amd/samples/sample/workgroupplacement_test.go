@@ -45,12 +45,12 @@ func TestPlacementRecordsCoordinatesAndDispatchAtReceivingCU(t *testing.T) {
 	if len(data.rows) != 1 || data.rows[0] != want {
 		t.Fatalf("recorded %v, want [%v]", data.rows, want)
 	}
-	trace.withClock = true
+	trace.withLaunchID = true
 	for _, ordinal := range []int{1, 65} {
-		msg.Payload = protocol.MapWGReq{PID: 2, WorkGroup: wg, ClockOrdinal: ordinal}
+		msg.Payload = protocol.MapWGReq{PID: 2, WorkGroup: wg, LaunchID: ordinal}
 		trace.TaskStarted(tasks.Task{Kind: tasks.KindReqIn, Detail: msg})
 	}
-	if len(data.waveRows) != 2 || data.waveRows[0].Ordinal != 1 || data.waveRows[1].Ordinal != 65 ||
+	if len(data.waveRows) != 2 || data.waveRows[0].LaunchID != 1 || data.waveRows[1].LaunchID != 65 ||
 		data.waveRows[1].CU != trace.cuName || data.waveRows[1].PacketAddress != 4096 || len(data.rows) != 1 {
 		t.Fatalf("placement lost packet reuse identity: %v", data.waveRows)
 	}

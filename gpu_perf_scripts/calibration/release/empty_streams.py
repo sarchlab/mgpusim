@@ -5,6 +5,8 @@ import gzip
 import hashlib
 import json
 import re
+import sqlite3
+from contextlib import closing
 from typing import NamedTuple
 
 from build_empty_kernel_relaunch_reference import (
@@ -123,13 +125,25 @@ def prepare(clock, directory):
 
 
 def results(clock, directory):
-    trace = json.loads((directory / "wave-clock.json").read_text())
-    if trace["abi"] != ABI or trace["arch"] != ARCH or len(trace["launches"]) != len(clock["launches"]):
-        raise ValueError("Wrong clock ABI, architecture or launch count")
+    """Accept only a complete set of verified, instrumented dispatches."""
+    uri = (directory / "timing.sqlite3").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        trace = db.execute("""
+            SELECT LaunchID, ABI, Arch, Kernel, SourceSHA256, ObjectSHA256,
+                   KernargStorage, WaveLogStorage, GridX, GridY, GridZ, GroupX, GroupY, GroupZ,
+                   PrivateSegmentSize, GroupSegmentSize, BeginTick, EndTick, DurationNS
+            FROM "mgpusim$kernel_wave_spans" ORDER BY LaunchID
+        """).fetchall()
+    if not trace or len(trace) != len(clock["launches"]):
+        raise ValueError("Wrong clocked launch count")
     rows = []
-    for i, (entry, actual) in enumerate(zip(clock["launches"], trace["launches"], strict=True), 1):
-        ns = actual.pop("duration_ns")
-        if not valid_ns(ns) or actual != dict(entry, ordinal=i):
+    for i, (entry, actual) in enumerate(zip(clock["launches"], trace, strict=True), 1):
+        identity = (i, ABI, ARCH, entry["kernel_symbol"], entry["source_sha256"], entry["object_sha256"],
+                    entry["kernarg_storage"], entry["wave_log_storage"], *entry["grid"], *entry["workgroup"],
+                    entry["private_segment_size"], entry["group_segment_size"])
+        begin, end, ns = actual[-3:]
+        if (actual[:-3] != identity or any(type(v) is not int for v in (actual[0], *actual[8:]))
+                or not 0 < begin < end <= (2**64 - 1) // 10 or ns != 10 * (end - begin)):
             raise ValueError(f"Unexpected clocked launch or duration at position {i}")
         rows.append([entry["kernel_symbol"], *entry["grid"], *entry["workgroup"], ns])
     return dict(status="complete", launches=rows, timer=ABI)

@@ -95,7 +95,7 @@ func (b *Benchmark) setup() {
 	// The HIP collector embeds both symbols even for a single launch.
 	// Older archives and the direct AQL probe use the standalone image.
 	b.HIPImage = b.Arch == arch.CDNA3 && b.LaunchSequence == "" && b.ReleaseFence == "" &&
-		(b.StreamIndex != 0 || b.rt.NextWaveClockSource(cdna3SequenceHSACOBytes))
+		(b.StreamIndex != 0 || b.replayHIPImage())
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])

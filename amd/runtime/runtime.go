@@ -28,8 +28,6 @@ type Runtime struct {
 	allocator   internal.MemoryAllocator
 	devices     []*internal.Device
 	state       runtimeState
-
-	waveObserver func(WaveClockSample)
 }
 type codeAddress struct {
 	Queue   CommandQueue

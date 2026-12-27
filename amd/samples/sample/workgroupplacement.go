@@ -25,26 +25,26 @@ type wavePlacementRow struct {
 	Kernel, CU                      string
 	X, Y, Z                         int
 	StartPS                         int64
-	Ordinal                         int
+	LaunchID                        int
 }
 
 type workgroupPlacementRecorder struct {
 	tasks.NopObserver
-	recorder  datarecording.DataRecorder
-	cuName    string
-	withClock bool
+	recorder     datarecording.DataRecorder
+	cuName       string
+	withLaunchID bool
 }
 
 func (r *reporter) injectWorkgroupPlacementRecorder(s *simulation.Simulation) {
 	var row any = workgroupPlacementRow{}
-	if *reportWaveClock {
+	if reportPlacementLaunchID() {
 		row = wavePlacementRow{}
 	}
 	r.dataRecorder.CreateTable(workgroupPlacementTable, row)
 	for _, component := range s.Components() {
 		if computeUnit, ok := component.(*cu.Comp); ok {
 			observer := &workgroupPlacementRecorder{
-				recorder: r.dataRecorder, cuName: computeUnit.Name(), withClock: *reportWaveClock,
+				recorder: r.dataRecorder, cuName: computeUnit.Name(), withLaunchID: reportPlacementLaunchID(),
 			}
 			s.TaskTracker().Subscribe(observer, computeUnit)
 		}
@@ -69,11 +69,11 @@ func (r *workgroupPlacementRecorder) TaskStarted(task tasks.Task) {
 		Kernel: wg.CodeObject.Symbol.Name, CU: r.cuName,
 		X: wg.IDX, Y: wg.IDY, Z: wg.IDZ, StartPS: int64(task.StartTime),
 	}
-	if r.withClock {
+	if r.withLaunchID {
 		r.recorder.InsertData(workgroupPlacementTable, wavePlacementRow{
 			PID: row.PID, PacketAddress: row.PacketAddress, WorkgroupID: row.WorkgroupID,
 			Kernel: row.Kernel, CU: row.CU, X: row.X, Y: row.Y, Z: row.Z, StartPS: row.StartPS,
-			Ordinal: req.ClockOrdinal,
+			LaunchID: req.LaunchID,
 		})
 		return
 	}

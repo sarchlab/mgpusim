@@ -452,11 +452,19 @@ and the agent or system fence scope.
 
 The [wave-clock replay](../../../docs/amd-wave-clock.md) records the latest
 end clock minus the earliest start clock in each dispatch, in nanoseconds.
-Both hosted and SLAIM workers receive the instrumented ELF and the launch
-manifest for the selected case. The runtime verifies the source and replay
-hashes. A missing or mismatched clock report fails the case. The legacy
-dispatch timing path remains available for historical references. A
-standalone replay uses, for example, `-stream-index=4 -num-blocks=64
+Hosted and SLAIM workers build the sample with `-tags=calibration`,
+including prebuilt binaries for Linux and macOS on ARM64 and x86_64.
+The worker unpacks the instrumented ELF and launch manifest for the
+selected case. The calibration hook verifies the source and replay hashes.
+After successful verification the worker reads `mgpusim$kernel_wave_spans`
+in `timing.sqlite3` by `LaunchID`. It checks the launch count, symbols,
+target, hashes, layout and segment sizes, then verifies that each duration
+equals the tick difference times 10 ns. A missing or mismatched span fails
+the case. Historical references retain dispatch timing.
+
+All MI300X release and preview workers enable `-mi300x-xcd-skew`.
+Ordinary samples leave the option off by default. MI355X keeps its
+existing settings. A standalone replay uses, for example, `-stream-index=4 -num-blocks=64
 -block-size=128 -mi300x-xcd-skew` in addition to the wave-clock flags.
 Omit `-stream-index` or set it to zero for the legacy queue.
 

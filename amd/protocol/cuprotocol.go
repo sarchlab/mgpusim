@@ -19,12 +19,12 @@ type WfDispatchLocation struct {
 // XCDLaunch submits one strided slice of a grid. Each participating XCD
 // receives the same grid and derives its stripe relative to FirstXCD.
 type XCDLaunch struct {
-	FirstXCD     int
-	ClockOrdinal int
-	QueueID      uint64
-	PID          vm.PID
-	Grid         kernels.GridBuilderState
-	Preload      kernels.KernargPreload
+	FirstXCD int
+	LaunchID int
+	QueueID  uint64
+	PID      vm.PID
+	Grid     kernels.GridBuilderState
+	Preload  kernels.KernargPreload
 }
 
 // XCDDone reports local retirement, not global completion or fence release.
@@ -34,10 +34,10 @@ type XCDDone struct {
 
 // MapWGReq is a request that dispatches a work-group to a compute unit.
 type MapWGReq struct {
-	ClockOrdinal int
-	WorkGroup    kernels.WorkGroupValue
-	PID          vm.PID
-	Wavefronts   []WfDispatchLocation
+	LaunchID   int
+	WorkGroup  kernels.WorkGroupValue
+	PID        vm.PID
+	Wavefronts []WfDispatchLocation
 }
 
 // WGCompletionMsg notifies the dispatcher that work-groups have completed
