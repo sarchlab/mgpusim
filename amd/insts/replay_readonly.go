@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// ReplayReadOnly describes the authorized .rodata objects in a wave-clock
-// archive. Virtual addresses survive checkpoints independently of host ELF
+// ReplayReadOnly describes initialized .rodata objects from a linked
+// image. Virtual addresses survive checkpoints independently of host ELF
 // handles and of the device address chosen for any particular upload.
 type ReplayReadOnly struct {
 	Address, Size uint64
@@ -20,54 +20,54 @@ type ReadOnlyRange struct {
 	Address, Size uint64
 }
 
-// LoadCDNAReplayArchive validates the archive ranges against both symbol tables.
-// Only the captured .rodata is linked. The original image can have different
-// instructions and descriptors, even inside the same read-only segment.
-func LoadCDNAReplayArchive(
-	raw []byte, arch, name string, ranges [][]uint64,
-) (*KernelCodeObject, ReplayReadOnly, error) {
+// CDNAImage holds one linked wave64 entry and its unmodified kernel
+// descriptor. Consumers can check their ABI before uploading the image.
+type CDNAImage struct {
+	Code       *KernelCodeObject
+	Descriptor []byte
+	ReadOnly   ReplayReadOnly
+}
+
+// LoadCDNAImage requires matching dynamic symbols and HSA metadata. The
+// supplied .rodata ranges must match both ELF symbol tables exactly.
+func LoadCDNAImage(raw []byte, arch, name string, ranges [][]uint64) (*CDNAImage, error) {
 	f, err := openReplayELF(raw, arch)
 	if err != nil {
-		return nil, ReplayReadOnly{}, err
+		return nil, err
 	}
 	code, err := f.entry(name)
 	if err != nil {
-		return nil, ReplayReadOnly{}, err
+		return nil, err
 	}
 	section := f.Section(".rodata")
 	if section == nil || section.Addr+section.Size < section.Addr {
-		return nil, ReplayReadOnly{}, fmt.Errorf("invalid replay .rodata")
+		return nil, fmt.Errorf("invalid replay .rodata")
 	}
 	symbols, err := f.replayObjects(section, ranges)
 	if err != nil {
-		return nil, ReplayReadOnly{}, err
+		return nil, err
 	}
+	image := &CDNAImage{Code: code, Descriptor: f.descriptor}
 	if len(symbols) == 0 {
-		return code, ReplayReadOnly{}, nil
+		return image, nil
 	}
 	if section.Type != elf.SHT_PROGBITS || section.Flags&(elf.SHF_ALLOC|elf.SHF_WRITE) != elf.SHF_ALLOC {
-		return nil, ReplayReadOnly{}, fmt.Errorf("expected allocated read-only replay data")
+		return nil, fmt.Errorf("expected allocated read-only replay data")
 	}
 	for _, s := range f.Sections {
 		if s.Type == elf.SHT_REL || s.Type == elf.SHT_RELA { //nolint:misspell // ELF relocation section.
-			return nil, ReplayReadOnly{}, fmt.Errorf("replay of read-only data requires a fully linked image")
+			return nil, fmt.Errorf("replay of read-only data requires a fully linked image")
 		}
 	}
 	data, err := section.Data()
 	if err != nil {
-		return nil, ReplayReadOnly{}, err
+		return nil, err
 	}
 	if err := code.linkReadOnly(section, data, len(raw)); err != nil {
-		return nil, ReplayReadOnly{}, err
+		return nil, err
 	}
-	d := ReplayReadOnly{Address: section.Addr, Size: section.Size, Symbols: symbols}
-	for _, s := range f.symbols {
-		if s.Name == name+".kd" {
-			d.Descriptor = s.Value
-			break
-		}
-	}
-	return code, d, nil
+	image.ReadOnly = ReplayReadOnly{Address: section.Addr, Size: section.Size, Descriptor: f.address, Symbols: symbols}
+	return image, nil
 }
 
 func (f *replayELF) replayObjects(
@@ -139,12 +139,6 @@ func validateReadOnlyRanges(
 // Initialize copies only the prefixes written by the host loader. The caller
 // provides a private restored copy of the archived image for this launch.
 func (d ReplayReadOnly) Initialize(code, original *KernelCodeObject) error {
-	// wave-clock-v1 inserts a 256-byte probe before the original body.
-	// The entry moves even when the preload prologue precedes the probe.
-	const probeBytes = 256
-	if len(d.Symbols) == 0 || original.Symbol.Value < probeBytes || original.Symbol.Value-probeBytes != code.Symbol.Value {
-		return fmt.Errorf("unsupported source image with linked data")
-	}
 	if !original.LinkedReadOnlyData {
 		// Other entries from this ELF can use the ordinary text loader.
 		return nil

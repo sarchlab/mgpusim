@@ -1,8 +1,9 @@
-package runtime
+package calibration
 
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -28,11 +29,12 @@ var (
 // The complete replay state is checkpointed. No file or ELF handles survive
 // initialization, and a restore never re-reads a mutable archive.
 type waveReplay struct {
-	Arch      string
-	Images    map[string]waveImage
-	Launches  []waveLaunch
-	Next      int
-	Durations []uint64
+	Arch     string
+	Images   map[string]waveImage
+	Launches []waveLaunch
+	Next     int
+	Spans    []waveSpan
+	Pending  map[int]waveBuffer
 }
 
 type waveImage struct {
@@ -99,13 +101,8 @@ func decodeClockJSON(data []byte, target any, required ...string) error {
 	return decoder.Decode(target)
 }
 
-// EnableWaveClock binds the expected physical launches of one timing run.
-// The archive is trusted executable input. All object identities and layouts
-// are checked before accepting the first launch.
-func (r *Runtime) EnableWaveClock(path, arch string) error {
-	if r.state.NextCommand != 0 || r.state.Clock.Arch != "" {
-		return fmt.Errorf("wave clock must be configured once before submission")
-	}
+// Validate all object identities and layouts before accepting any launches.
+func (r *waveReplay) load(path, arch string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -132,8 +129,9 @@ func (r *Runtime) EnableWaveClock(path, arch string) error {
 			return fmt.Errorf("wave clock launch %d: %w", i+1, err)
 		}
 	}
-	replay.Durations = make([]uint64, len(replay.Launches))
-	r.state.Clock = replay
+	replay.Spans = make([]waveSpan, len(replay.Launches))
+	replay.Pending = make(map[int]waveBuffer)
+	*r = replay
 	return nil
 }
 
@@ -199,7 +197,7 @@ func loadWaveImage(dir, arch, digest string) (waveImage, error) {
 	if fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
 		return waveImage{}, fmt.Errorf("HSACO SHA-256 mismatch")
 	}
-	co, readOnly, err := insts.LoadCDNAReplayArchive(raw, arch, m.Kernel, m.Constants)
+	co, readOnly, err := loadClockArchive(raw, arch, m.Kernel, m.Constants)
 	if err != nil {
 		return waveImage{}, err
 	}
@@ -244,6 +242,51 @@ func (m waveObject) validate(dir, arch, digest string) error {
 	}
 	if strings.Join(strings.Fields(string(index)), " ") != expected {
 		return fmt.Errorf("archive index %s differs from metadata", key)
+	}
+	return nil
+}
+
+func loadClockArchive(
+	raw []byte, arch, name string, ranges [][]uint64,
+) (*insts.KernelCodeObject, insts.ReplayReadOnly, error) {
+	image, err := insts.LoadCDNAImage(raw, arch, name, ranges)
+	if err != nil {
+		return nil, insts.ReplayReadOnly{}, err
+	}
+	co := image.Code
+	if err := checkReplayRegisters(co.KernelCodeObjectMeta, image.Descriptor, co.Symbol.Size); err != nil {
+		return nil, insts.ReplayReadOnly{}, err
+	}
+	return co, image.ReadOnly, nil
+}
+
+func initializeClockImage(d insts.ReplayReadOnly, code, original *insts.KernelCodeObject) error {
+	// wave-clock-v1 inserts a 256-byte probe before the original body.
+	// The entry moves even when the preload prologue precedes the probe.
+	const probeBytes = 256
+	if len(d.Symbols) == 0 || original.Symbol.Value < probeBytes || original.Symbol.Value-probeBytes != code.Symbol.Value {
+		return fmt.Errorf("unsupported source image with linked data")
+	}
+	return d.Initialize(code, original)
+}
+
+func checkReplayRegisters(meta *insts.KernelCodeObjectMeta, desc []byte, codeSize uint64) error {
+	// The probes consume a kernarg pointer in s[0:1], preloaded SGPRs,
+	// all three workgroup IDs and packed work-item IDs in v0.
+	le := binary.LittleEndian
+	rsrc2 := le.Uint32(desc[52:])
+	preload := le.Uint16(desc[58:])
+	length, offset := uint8(preload&127), preload>>7
+	if le.Uint16(desc[56:]) != 8 || rsrc2&0x1f81 != 0x1380 ||
+		(rsrc2>>1)&31 != 2+uint32(length) || length > 14 {
+		return fmt.Errorf("unsupported clock probe register layout")
+	}
+	if length > 0 {
+		if codeSize <= insts.KernargPrologueBytes || uint64(offset+uint16(length))*4 > meta.KernargSegmentByteSize {
+			return fmt.Errorf("invalid kernarg preload")
+		}
+		// Preserve explicit gfx950 requests for these validated images too.
+		meta.KernargPreloadLength, meta.KernargPreloadOffset = length, offset
 	}
 	return nil
 }

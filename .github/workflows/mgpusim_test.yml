@@ -96,6 +96,9 @@ jobs:
           GOTOOLCHAIN: local
         run: go test ./internal/architecture -count=1 -v
 
+      - name: AMD calibration build
+        run: go test -tags calibration ./amd/samples/sample
+
       # The page-migration scenarios build and run full multi-GPU simulations;
       # they have their own jobs below.
       - name: Unit Test

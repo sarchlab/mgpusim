@@ -1,4 +1,4 @@
-package runtime
+package calibration
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
 // Add a local, static-only object to the existing synthetic ELF. A target
@@ -60,38 +61,27 @@ func TestWaveClockLinkedReadOnly(t *testing.T) {
 	}
 	first := load("XYZ")
 	path := writeClockArchive(t, t.TempDir(), target, first, [][]uint64{{1088, 8}}, "gfx942", gpuWaveLog)
-	f := newPageFixture(t, 12, func(s *RuntimeSpec) { s.CodeAtImageOffset = true })
-	r := f.r
-	if err := r.EnableWaveClock(path, "gfx942"); err != nil {
-		t.Fatal(err)
-	}
+	f := newFixture(t)
+	f.install(path, "gfx942")
 	grid, group := [3]uint32{32, 16, 1}, [3]uint16{8, 16, 1}
-	launch := func(co *insts.KernelCodeObject) Command {
-		args := struct{ Local LocalPtr }{32}
-		r.EnqueueLaunchKernel(f.q, co, grid, group, &args)
-		q := r.queue(f.q)
-		return q.Pending[len(q.Pending)-1]
-	}
-	launch(first)
-	pending := len(r.queue(f.q).Pending)
-	roundTripClock(t, r)
-	restored := r.queue(f.q).Pending
-	if len(restored) != pending || pending == 0 || restored[pending-1].ClockOrdinal != 1 {
-		t.Fatal("checkpoint did not preserve the first queued launch")
-	}
-	firstCmd := restored[pending-1]
-	secondCmd := launch(load("!"))
-	for i, cmd := range []Command{firstCmd, secondCmd} {
+	args := struct{ Local runtime.LocalPtr }{32}
+	f.r.EnqueueLaunchKernel(f.q, first, grid, group, &args)
+	f.roundTrip()
+	firstCmd := f.takeKernel(f.q)
+	f.r.EnqueueLaunchKernel(f.q, load("!"), grid, group, &args)
+	secondCmd := f.takeKernel(f.q)
+	for i, cmd := range []runtime.Command{firstCmd, secondCmd} {
 		start := cmd.Code.Meta.KernelCodeEntryByteOffset
 		pc := cmd.Packets[0].Packet.KernelObject + start
 		want := []string{"XYZdefgh", "!bcdefgh"}[i]
-		if start != 256 || pc%r.pageSize() != 1280 || !bytes.Equal(cmd.Code.Data[start:], target[648:916]) ||
+		if cmd.LaunchID != i+1 || start != 256 || pc%4096 != 1280 || !bytes.Equal(cmd.Code.Data[start:], target[648:916]) ||
 			string(cmd.Code.Data[64:72]) != want || binary.LittleEndian.Uint32(cmd.Code.Data[8:]) != 48 {
 			t.Fatalf("incorrect linked upload %d at PC %#x", i, pc)
 		}
 	}
-	image := r.state.Clock.Images[r.state.Clock.Launches[0].Object]
-	if string(image.Code.Data[64:72]) != "abcdefgh" || len(r.state.Codes) != 2 {
+	image := f.replay.Images[f.replay.Launches[0].Object]
+	if string(image.Code.Data[64:72]) != "abcdefgh" ||
+		firstCmd.Packets[0].Packet.KernelObject == secondCmd.Packets[0].Packet.KernelObject {
 		t.Fatal("updates aliased a cached image")
 	}
 }
@@ -99,22 +89,22 @@ func TestWaveClockLinkedReadOnly(t *testing.T) {
 func TestWaveClockReadOnlyLookup(t *testing.T) {
 	for arch, mach := range map[string]uint32{"gfx942": 0x4c, "gfx950": 0x4f} {
 		raw := linkedClockELF(t, mach, false)
-		co, data, err := insts.LoadCDNAReplayArchive(raw, arch, "probe", [][]uint64{{1088, 8}})
+		co, data, err := loadClockArchive(raw, arch, "probe", [][]uint64{{1088, 8}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		source := linkedClockELF(t, mach, true)
 		original := insts.LoadCDNAKernelWithReadOnlyData(source, "probe")
-		if err := data.Initialize(co, original); err != nil || data.Descriptor != 1024 ||
+		if err := initializeClockImage(data, co, original); err != nil || data.Descriptor != 1024 ||
 			string(co.Data[64:72]) != "abcdefgh" {
 			t.Fatalf("lost static table on %s: %v", arch, err)
 		}
 		plain := insts.LoadKernelCodeObjectFromBytes(source, "probe")
-		if err := data.Initialize(co, plain); err != nil {
+		if err := initializeClockImage(data, co, plain); err != nil {
 			t.Fatalf("auxiliary entry on %s: %v", arch, err)
 		}
 		plain.Symbol.Value += 256
-		requireReadOnlyError(t, data.Initialize(co, plain), "unsupported source image with linked data")
+		requireReadOnlyError(t, initializeClockImage(data, co, plain), "unsupported source image with linked data")
 	}
 }
 
@@ -139,7 +129,7 @@ func checkReadOnlyPrefix(t *testing.T, arch string, mach uint32) {
 	raw := linkedClockELF(t, mach, false)
 	load := func(image []byte) (*insts.KernelCodeObject, insts.ReplayReadOnly) {
 		t.Helper()
-		co, data, err := insts.LoadCDNAReplayArchive(image, arch, "probe", [][]uint64{{1088, 8}})
+		co, data, err := loadClockArchive(image, arch, "probe", [][]uint64{{1088, 8}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,11 +138,11 @@ func checkReadOnlyPrefix(t *testing.T, arch string, mach uint32) {
 	co, data := load(raw)
 	before := bytes.Clone(co.Data)
 	empty := insts.LoadCDNAKernelWithReadOnlyData(source, "probe", insts.ReadOnlyConstant{Name: "table"})
-	if err := data.Initialize(co, empty); err != nil || !bytes.Equal(co.Data, before) {
+	if err := initializeClockImage(data, co, empty); err != nil || !bytes.Equal(co.Data, before) {
 		t.Fatalf("empty prefix must leave the entire image unchanged: %v", err)
 	}
 	co.Data = co.Data[:71] // The final byte of the eight-byte object is missing.
-	requireReadOnlyError(t, data.Initialize(co, empty), "truncated read-only object")
+	requireReadOnlyError(t, initializeClockImage(data, co, empty), "truncated read-only object")
 
 	// The address and size match, but the archive only defines Table.
 	renamed := bytes.Replace(raw, []byte("\x00table\x00"), []byte("\x00Table\x00"), 1)
@@ -160,7 +150,7 @@ func checkReadOnlyPrefix(t *testing.T, arch string, mach uint32) {
 	write := insts.LoadCDNAKernelWithReadOnlyData(source, "probe",
 		insts.ReadOnlyConstant{Name: "table", Data: []byte{1}})
 	for _, original := range []*insts.KernelCodeObject{empty, write} {
-		requireReadOnlyError(t, data.Initialize(co, original), `invalid read-only initialization for "table"`)
+		requireReadOnlyError(t, initializeClockImage(data, co, original), `invalid read-only initialization for "table"`)
 		if !bytes.Equal(co.Data, before) {
 			t.Fatal("a mismatched symbol changed the archived image")
 		}
@@ -179,7 +169,7 @@ func TestWaveClockInvalidReadOnlyRanges(t *testing.T) {
 		{[][]uint64{{1088, 7}}, "invalid or overlapping read-only constant range"},
 		{[][]uint64{{1088, 8}, {1088, 8}}, "constant ranges differ from ELF objects"},
 	} {
-		_, _, err := insts.LoadCDNAReplayArchive(raw, "gfx942", "probe", tc.ranges)
+		_, _, err := loadClockArchive(raw, "gfx942", "probe", tc.ranges)
 		requireReadOnlyError(t, err, tc.want)
 	}
 	for _, tc := range []struct {
@@ -193,7 +183,7 @@ func TestWaveClockInvalidReadOnlyRanges(t *testing.T) {
 		b := bytes.Clone(raw)
 		tc.change(b)
 		start := binary.LittleEndian.Uint64(b[len(b)-16:])
-		_, _, err := insts.LoadCDNAReplayArchive(b, "gfx942", "probe", [][]uint64{{start, 8}})
+		_, _, err := loadClockArchive(b, "gfx942", "probe", [][]uint64{{start, 8}})
 		requireReadOnlyError(t, err, tc.want)
 	}
 }

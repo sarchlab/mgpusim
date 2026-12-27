@@ -374,16 +374,13 @@ func TestKernelSubmitAndCompletion(t *testing.T) {
 	}
 }
 
-func TestLaunchPublishesOnlyGPUWaveLogs(t *testing.T) {
+func TestLaunchPreservesTrailingReleaseAndPacket(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		ordinal int
-		output  gpuruntime.WaveClockBuffer
-		publish bool
+		release bool
 	}{
-		{"ordinary", 0, gpuruntime.WaveClockBuffer{}, false},
-		{"legacy CPU log", 1, gpuruntime.WaveClockBuffer{Address: 4096, ByteSize: 16}, false},
-		{"GPU log", 1, gpuruntime.WaveClockBuffer{Address: 4096, ByteSize: 16, GPU: true}, true},
+		{"ordinary", false},
+		{"trailing release", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, false)
@@ -394,17 +391,17 @@ func TestLaunchPublishesOnlyGPUWaveLogs(t *testing.T) {
 			}
 			f.enqueue(f.q, gpuruntime.Command{
 				Kind: gpuruntime.LaunchKernel, GPUs: []int{1},
-				ClockOrdinal: tc.ordinal, ClockOutput: tc.output,
-				Packets: []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
+				TrailingRelease: tc.release,
+				Packets:         []kernels.PacketValue{{Packet: packet}}, PacketAddresses: []gpuruntime.Ptr{0},
 			})
 			tickDriver(f.c)
 			if len(f.c.State.RequestsToSend) != 1 {
 				t.Fatal("expected a single launch request")
 			}
 			req := f.c.State.RequestsToSend[0].Payload.(protocol.LaunchKernelReq)
-			if req.PublishWaveLog != tc.publish || req.Packet.Header != header {
-				t.Fatalf("PublishWaveLog = %t, header = %#x, want %t, %#x",
-					req.PublishWaveLog, req.Packet.Header, tc.publish, header)
+			if req.TrailingRelease != tc.release || req.Packet.Header != header {
+				t.Fatalf("TrailingRelease = %t, header = %#x, want %t, %#x",
+					req.TrailingRelease, req.Packet.Header, tc.release, header)
 			}
 		})
 	}

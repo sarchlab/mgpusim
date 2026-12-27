@@ -23,7 +23,7 @@ type LaunchKernelReq struct {
 	Doorbell, PacketPA uint64
 	QueueID            uint64 // Stable runtime stream identity for XCD queue placement.
 	InternalCopy       bool   // Driver dispatch, excluded from application kernel timing.
-	PublishWaveLog     bool   // Publish GPU probe stores even for an explicit no-release packet.
+	TrailingRelease    bool   // Request a release after the dispatch without changing its AQL packet.
 	PID                vm.PID
 
 	Packet        kernels.HsaKernelDispatchPacket
