@@ -242,8 +242,13 @@ in both trees. Keep existing pre-v1.4 MI300X pools on their matching pre-v1.4
 dispatcher. The v1.4 dispatcher rejects an older simulation root that lacks
 the matching v1.4 reference. For MI300X it also compares the gfx942
 archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
-Tier 5 reference. The controller builds each sample once per target in
-the job (Go `linux` or `darwin`, `arm64` or `amd64`). Each task uses
+Tier 5 reference. Before claiming MI300X work, the dispatcher checks for
+the `-mi300x-xcd-skew` declaration in the pinned sample's `flag.go`. Older
+checkouts can have the same v1.4 references and still lack this flag. Use
+the original dispatcher for those pools. MI355X skips the flag check.
+
+The controller builds each sample once per target in the job (Go `linux`
+or `darwin`, `arm64` or `amd64`). Each task uses
 `SLAIM_OS` and `SLAIM_ARCH` to fetch just its matching runtime and executable
 alongside shared catalogs and helpers.
 

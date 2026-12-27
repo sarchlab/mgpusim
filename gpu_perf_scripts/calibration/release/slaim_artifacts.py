@@ -45,9 +45,9 @@ def checkout(args):
             raise ValueError("--simulation-root requires prebuilt delivery")
         if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
             raise ValueError("Use a clean dispatcher checkout")
-        references = ([RELEASE.parent / "mi355x/reference.json.gz"]
-                      if args.run_key.startswith("mgpusim-mi355x-") else workflow.REFERENCES)
-        if not args.run_key.startswith("mgpusim-mi355x-"):
+        mi355x = args.run_key.startswith("mgpusim-mi355x-")
+        references = [RELEASE.parent / "mi355x/reference.json.gz"] if mi355x else workflow.REFERENCES
+        if not mi355x:
             # The binary embeds release catalogs while helpers consume copies
             # from the dispatcher archive. They must agree before we claim.
             references = [*references, RELEASE / "mi300x-tier5.json.gz", RELEASE / "prepare_gfx942.py",
@@ -58,6 +58,13 @@ def checkout(args):
             pinned = root / ref.relative_to(ROOT)
             if not pinned.is_file() or ref.read_bytes() != pinned.read_bytes():
                 raise ValueError(f"Reference mismatch for {ref.relative_to(ROOT)}")
+        if not mi355x:
+            # Every MI300X case passes this flag, even with the v1.4 reference.
+            flags = root / "amd/samples/sample/flag.go"
+            skew = r'(?m)^\s*(?:var\s+)?\w+\s*=\s*flag\.Bool\(\s*"mi300x-xcd-skew"\s*,'
+            if not flags.is_file() or not re.search(skew, flags.read_text()):
+                raise ValueError("MI300X --simulation-root lacks -mi300x-xcd-skew. "
+                                 "Use the original dispatcher for this pool.")
     return root
 
 

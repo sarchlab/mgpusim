@@ -19,6 +19,7 @@ import empty_streams as streams
 import pool_plan
 import slaim_artifacts
 import slaim_batch
+import slaim_worker
 import workflow
 
 
@@ -260,6 +261,11 @@ class EmptyStreamsTest(unittest.TestCase):
             run.side_effect = launch
             for n, input_case in enumerate((case, packed)):
                 result = workflow.run_case("empty_kernel", input_case, self.root / str(n), 60)
+                if input_case is packed:
+                    payload = dict(run="run", series=task.series, index=task.index, result=result, seconds=1)
+                    result, state, _ = slaim_worker.unpack(json.loads(json.dumps(payload)), "run", task)
+                    self.assertEqual(state, "complete")
+                    self.assertEqual(result["timer"], streams.ABI)
                 points = workflow.case_points(rows[1], case, result)
                 self.assertEqual([p["values"]["mgpusim"] for p in points], [50, 100, 150])
                 self.assertEqual([p["values"]["mi300x"] for p in points], [10, 20, 30])
@@ -270,6 +276,19 @@ class EmptyStreamsTest(unittest.TestCase):
             self.assertEqual(bad["status"], "verification_failed")
             del packed["wave_clock"]
             self.assertEqual(workflow.run_case("empty_kernel", packed, self.root / "legacy", 60)["status"], "failed")
+
+    def test_corrupt_compressed_image_fails_only_its_case(self):
+        case = streams.series(reference(self.configs), allow_pilot=True)[0]["cases"][0]
+        image = next(iter(case["wave_clock"]["images"].values()))
+        name, encoded = next(iter(image["files"].items()))
+        raw = bytearray(base64.b64decode(encoded))
+        raw[10] |= 0x06  # Reserved DEFLATE block type after the gzip header.
+        image["files"][name] = base64.b64encode(raw).decode()
+        with patch("workflow.subprocess.Popen") as run:
+            result = workflow.run_case("empty_kernel", case, self.root / "corrupt", 60)
+            run.assert_not_called()
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("Invalid wave clock input", result["reason"])
 
     def test_reject_misordered_or_malformed_simulator_trace(self):
         case = streams.series(reference(self.configs), allow_pilot=True)[0]["cases"][0]

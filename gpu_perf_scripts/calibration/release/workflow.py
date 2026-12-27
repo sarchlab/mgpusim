@@ -11,6 +11,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+import zlib
 from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
@@ -356,7 +357,7 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
         if clock is not None:
             try:
                 command.append(empty_streams.prepare(clock, directory))
-            except (OSError, EOFError, KeyError, TypeError, ValueError) as exc:
+            except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error) as exc:
                 return {"status": "failed", "reason": f"Invalid wave clock input: {exc}"}
         try:
             with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
