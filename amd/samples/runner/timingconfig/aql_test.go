@@ -1,6 +1,7 @@
 package timingconfig
 
 import (
+	"bytes"
 	"os"
 	"testing"
 
@@ -136,5 +137,51 @@ func checkAQLStream(t *testing.T, launches []tasks.Task, at timing.VTimeInPicoSe
 	}
 	if at < launches[4].EndTime || at > launches[5].StartTime {
 		t.Fatal("event crossed dispatch")
+	}
+}
+
+// Launch a real store kernel as application work. The packet itself asks
+// for no release. Only the second submission requests a trailing fence.
+func TestTrailingReleasePublishesStoresToCompletionHook(t *testing.T) {
+	p := buildMigrationPlatform(t, "mi300x", func(b Builder) Builder {
+		return b.WithNumGPUs(1).WithAQLQueue(3, 2, true)
+	})
+	image, err := os.ReadFile("../../../runtime/kernels/host_copy.hsaco")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := insts.LoadKernelCodeObjectFromBytes(image, "host_copy_1")
+	r := p.driver.Resources.Runtime
+	ctx := r.Init()
+	q := r.CreateCommandQueue(ctx)
+	const n = 512
+	src := r.AllocateHostBuffer(q, 2*n)
+	first, second := bytes.Repeat([]byte{0x6b}, n), bytes.Repeat([]byte{0xc4}, n)
+	if err := r.WriteHost(src, append(first, second...)); err != nil {
+		t.Fatal(err)
+	}
+	dst := r.AllocateZeroedBuffer(q, n, false)
+	var seen [][]byte
+	r.AcceptHook(&fenceProbe{func(h hooking.HookCtx) {
+		switch h.Pos {
+		case rt.HookPosBeforeKernelLaunch:
+			launch := h.Item.(*rt.KernelLaunch)
+			launch.TrailingRelease = launch.LaunchID == 2
+		case rt.HookPosKernelCompleted:
+			var got []byte
+			r.InspectMemory(ctx, dst, n, func(_ uint64, page []byte) { got = append(got, page...) })
+			seen = append(seen, got)
+		}
+	}})
+	for i := range 2 {
+		r.EnqueueLaunchKernelWithReleaseFence(q, code, [3]uint32{n, 1, 1}, [3]uint16{n, 1, 1},
+			&[2]rt.Ptr{src.Address + rt.Ptr(i*n), dst}, kernels.FenceScopeNone)
+	}
+	p.driver.TickLater()
+	if err := p.sim.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || !bytes.Equal(seen[0], make([]byte, n)) || !bytes.Equal(seen[1], second) {
+		t.Fatal("expected private writes at the first completion and published bytes at the second")
 	}
 }

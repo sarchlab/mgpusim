@@ -11,7 +11,9 @@ import (
 
 // The runtime fires these hooks once per application kernel, including device
 // copy kernels but excluding the internal helpers for host copies. Register
-// hooks before submission. Hooks must not recursively submit commands or advance simulation.
+// hooks before submission. Hooks must not recursively submit application
+// commands or advance simulation. Runtime staging helpers such as
+// AllocateZeroedBuffer may enqueue internal uploads during launch preparation.
 var (
 	HookPosBeforeKernelLaunch = &hooking.HookPos{Name: "BeforeKernelLaunch"}
 	HookPosKernelCompleted    = &hooking.HookPos{Name: "KernelCompleted"}
@@ -94,7 +96,9 @@ func (r *Runtime) captureLaunch(cmd *Command, l KernelLaunch, args any) (KernelL
 func (r *Runtime) applyLaunchHooks(l *KernelLaunch, args any) {
 	l.CodeObject = l.CodeObject.Clone()
 	if args != nil {
-		encoded, err := binary.Append(nil, binary.LittleEndian, args)
+		// An empty struct supplies zero explicit bytes for an implicit-only
+		// segment. Preserve the distinction from a missing argument pointer.
+		encoded, err := binary.Append([]byte{}, binary.LittleEndian, args)
 		if err != nil {
 			panic(fmt.Sprintf("runtime: kernel arguments cannot be encoded: %v", err))
 		}

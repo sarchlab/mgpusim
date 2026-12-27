@@ -58,6 +58,21 @@ func TestLaunchHookStagesPrivateArgumentsAfterCode(t *testing.T) {
 	}
 }
 
+func TestPassiveLaunchHookPreservesImplicitOnlyArguments(t *testing.T) {
+	co := &insts.KernelCodeObject{Data: []byte{0, 0, 0x81, 0xbf},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 64}}
+	for _, hook := range []*launchHook{nil, {func(hooking.HookCtx) {}}} {
+		f := newPageFixture(t, 12, keepSpec)
+		if hook != nil {
+			f.r.AcceptHook(hook)
+		}
+		_, _, data := f.stagedKernarg(co, &struct{}{})
+		if !bytes.Equal(data, make([]byte, 64)) {
+			t.Fatalf("expected 64 zero bytes for implicit arguments, got %x", data)
+		}
+	}
+}
+
 func TestLaunchHookRejectsInvalidInput(t *testing.T) {
 	co := &insts.KernelCodeObject{Data: []byte{0, 0, 0x81, 0xbf},
 		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernargSegmentByteSize: 4}}
