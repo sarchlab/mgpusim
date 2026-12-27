@@ -230,11 +230,10 @@ The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
 Use only trusted nodes. Job inputs, commands and environment settings may
 be visible to other SLAIM users.
 
-One SLAIM job per device pool serves both arm64 and x86_64 workers.
-By default it requests Linux with no architecture or label constraint.
-For a new job, `--include-macos` also enables native macOS on either
-architecture. This removes the job's OS constraint. The current head
-supports Linux and macOS. Windows is unsupported.
+One SLAIM job per device pool serves native Linux and macOS workers on
+both arm64 and x86_64. The dispatcher sets no OS or architecture constraint.
+Use `--label NAME` to restrict placement to trusted, compatible workers
+when needed. Windows is unsupported.
 
 For prebuilt delivery, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. A newer
@@ -252,6 +251,7 @@ alongside shared catalogs and helpers.
 python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   --run-key "$RUN_KEY" --simulation-root "$RELEASE_CHECKOUT" \
   --prebuilt-runtime "$ARM64_RUNTIME_TAR" "$X86_64_RUNTIME_TAR" \
+  --macos-runtime "$MACOS_ARM64_TAR" "$MACOS_X86_64_TAR" \
   --upload-url "https://$PRIVATE_IP:18746" \
   --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
   --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
@@ -259,10 +259,10 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
 ```
 
-- For mixed Linux and macOS prebuilt jobs, add
-  `--include-macos --macos-runtime "$MACOS_ARM64_TAR" "$MACOS_X86_64_TAR"`
-  to the command above. Keep the two Linux archives in `--prebuilt-runtime`.
-  Supply both architectures for each OS even if only one is online.
+- Prebuilt jobs require all four runtime archives even if only one platform
+  is online. Pass the two Linux archives to `--prebuilt-runtime` and the two
+  macOS archives to `--macos-runtime`. The dispatcher checks the set before
+  contacting the pool or creating a job.
 - Use distinct, trusted, redistributable runtime tar archives in
   **arm64, x86_64** order for each OS. Each needs `python.tar.gz` (a
   relocatable Python containing `python/bin/python3`) and matching
@@ -294,28 +294,25 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
 - For nodes with Go and the lab Python dependencies installed, omit
   `--prebuilt-runtime`, `--macos-runtime` and `--simulation-root` to build
   from a Git archive of the checked-out pool revision on each node.
-  Pass `--include-macos` for mixed source jobs. Omit all three
-  `--upload-*` options for file collection only.
+  Omit all three `--upload-*` options for file collection only.
 
-**Migration.** Leave running pools and dispatchers in place. Use the new
-command for a new job. Existing dual-architecture Linux journals, input
-names and caches remain compatible. Resume with the same OS selection,
-label, simulator revision, delivery mode, runtime contents and state
-directory. Use the original controller for older single-architecture jobs.
+**Migration.** Leave running pools and dispatchers in place. Resume older
+jobs with the original dispatcher and arguments. The new task command and
+environment differ even for jobs that previously enabled macOS, so the new
+dispatcher refuses older journals without changing the job or its leases.
+For new jobs remove `--include-macos` and supply both pairs of runtime
+archives for prebuilt delivery. Source delivery needs neither pair.
 Never delete a live journal to bypass a mismatch or start a second
 dispatcher for the same pool.
 
 #### Capacity and recovery
 
-- The dispatcher estimates capacity across enabled platforms. SLAIM
+- The dispatcher estimates capacity across all four platforms. SLAIM
   controls placement and can assign tasks outside that estimate. Both
-  source and prebuilt tasks require `SLAIM_ARCH` to be `arm64` or `x86_64`.
-  Mixed jobs also require `SLAIM_OS` to be `linux` or `macos`. Linux-only
-  jobs accept older agents that omit `SLAIM_OS`. Missing required or
-  unsupported values stop the task before download and can cost the first
-  configuration a retry. Use
-  `--label NAME` to restrict placement to trusted, compatible workers
-  when needed.
+  source and prebuilt tasks require `SLAIM_ARCH` to be `arm64` or `x86_64`
+  and `SLAIM_OS` to be `linux` or `macos`. Update older agents that omit
+  `SLAIM_OS` before using them. Missing or unsupported values stop the task
+  before download and can cost the first configuration a retry.
 - On two-level heads, `--queue-depth` sets the target number of globally
   `queued` tasks for this job (default 16). Once the policy agent assigns
   a task to a machine's `pending` queue, it frees a place in that reserve.
@@ -362,11 +359,11 @@ dispatcher for the same pool.
   On recovery it checks ownership before using results. Leases expire after
   15 minutes without renewal. If an unacknowledged batch loses a lease, the
   dispatcher cancels the job to avoid replaying work owned by another worker.
-- After an interruption restart
-  with the same arguments and `--state-dir` (default
-  `~/.local/state/mgpusim`). Keep this directory private. The journal records
-  the job, indices, lease tokens and uploaded digests. Retried appends
-  use the same batch ID. Keep all supplied runtime archives unchanged for recovery.
+- After an interruption restart with the original dispatcher and arguments.
+  Keep the label, simulator revision, delivery mode, runtime archive contents
+  and `--state-dir` (default `~/.local/state/mgpusim`) unchanged. Keep this
+  directory private. The journal records the job, indices, lease tokens and
+  uploaded digests. Retried appends use the same batch ID.
   Restart promptly after an unclean shutdown. Expired owners cannot publish.
 - If the original controller or archives are unavailable, first confirm
   that the old dispatcher has stopped. Match the journal's SLAIM endpoint
