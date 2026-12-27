@@ -27,7 +27,8 @@ def runtimes(args):
     if not args.prebuilt_runtime and not args.macos_runtime:
         return {}
     if not args.prebuilt_runtime or not args.macos_runtime:
-        raise ValueError("Prebuilt delivery requires both --prebuilt-runtime and --macos-runtime")
+        raise ValueError("Prebuilt delivery requires both --prebuilt-runtime and --macos-runtime. "
+                         "Resume older jobs with the original dispatcher.")
     archives = [*args.prebuilt_runtime, *args.macos_runtime]
     for path in archives:
         if not path.is_file() or not path.stat().st_size:

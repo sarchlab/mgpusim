@@ -232,8 +232,9 @@ assert prefix + os.environ['SLAIM_ARCH'] == {target!r}
             linux = ["--prebuilt-runtime", f"{tmp}/arm", f"{tmp}/x86"]
             macos = ["--macos-runtime", f"{tmp}/mac-arm", f"{tmp}/mac-x86"]
             for flags in (linux, macos):
-                with self.assertRaisesRegex(ValueError, "both --prebuilt-runtime and --macos-runtime"):
+                with self.assertRaisesRegex(ValueError, "both --prebuilt-runtime and --macos-runtime") as error:
                     feeder.main(options("--poll-seconds", "30", *flags))
+                self.assertIn("Resume older jobs with the original dispatcher", str(error.exception))
             args = options("--poll-seconds", "30", *linux, *macos)
             arm, x86, mac_arm, mac_x86 = [*args.prebuilt_runtime, *args.macos_runtime]
             for archive in (arm, x86, mac_arm):
