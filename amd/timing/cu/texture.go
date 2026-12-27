@@ -39,6 +39,9 @@ type TextureSpec struct {
 	// WideQuads issues a load or store of two to four dwords per lane in
 	// groups of four consecutive lanes, also when the lanes are contiguous.
 	WideQuads bool `json:"wide_quads"`
+	// PackedStoreQuads lets a SIMD16 slice of aligned, consecutive dword
+	// quads gather its stores by line before the address and data paths split.
+	PackedStoreQuads bool `json:"packed_store_quads"`
 	// DescendingGroups gives the highest interleaved lane group priority
 	// within each SIMD16 slice. Contiguous quads keep their lane order.
 	DescendingGroups bool `json:"descending_groups"`

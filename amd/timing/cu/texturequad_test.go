@@ -1,9 +1,13 @@
 package cu
 
 import (
+	"bytes"
+	"encoding/binary"
 	"slices"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorbatch"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/internal/vectorcacheprotocol"
 )
 
@@ -155,6 +159,153 @@ func TestDescendingGroupsOnlyReordersInterleavedBatches(t *testing.T) {
 				if lanes := loadLanes(b); !slices.Equal(lanes, want) {
 					t.Fatalf("descending %t, stride %d, batch %d: %v vs %v", desc, tc.stride, i, lanes, want)
 				}
+			}
+		}
+	}
+}
+
+func TestPackedStoreQuadsGatherInSlice(t *testing.T) {
+	for _, width := range []int{4, 8} {
+		f := newTextureFixture(t, 7)
+		s := &f.u.cu.comp.Spec.Texture
+		s.PackedStoreQuads, s.DescendingGroups, s.StoreReply = true, true, true
+		w := f.wave(28, ^uint64(0), 0, 4)
+		for lane := range 64 {
+			addr := lane/width*448 + (lane%width)*4
+			w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(addr))
+			w.emulation().WriteOperand(w.Inst().Data, lane, uint64(lane+1))
+		}
+		plan := f.u.plan(w)
+		if len(plan) != 4 {
+			t.Fatalf("width %d: got %d batches, want one per SIMD16", width, len(plan))
+		}
+		for i, batch := range plan {
+			if !batch.StoreReply || batch.Quad || len(batch.Members) != 16/width {
+				t.Fatalf("width %d: unexpected batch %d: %+v", width, i, batch)
+			}
+			for j, m := range batch.Members {
+				checkPackedStoreRow(t, m, i*16/width+j, width)
+			}
+		}
+	}
+}
+
+func checkPackedStoreRow(t *testing.T, m textureMember, row, width int) {
+	t.Helper()
+	addr := row * 448
+	off := addr % 128
+	req := m.Message.Payload.(memprotocol.WriteReq)
+	if req.Address != uint64(addr-off) || m.StoreLanes != width || len(m.Sectors) != 1 {
+		t.Fatalf("width %d, row %d: unexpected line or lane count", width, row)
+	}
+	sector := m.Sectors[0]
+	if sector.Offset != off || sector.Members != 1 || sector.Lanes != width || sector.StoreMembers != 64/width {
+		t.Fatalf("width %d, row %d: unexpected sector %+v", width, row, sector)
+	}
+	if len(req.DirtyMask) != 128 {
+		t.Fatalf("width %d, row %d: wrong mask length %d", width, row, len(req.DirtyMask))
+	}
+	for k, dirty := range req.DirtyMask {
+		if dirty != (k >= off && k < off+4*width) {
+			t.Fatalf("width %d, row %d: wrong dirty byte %d", width, row, k)
+		}
+	}
+	for k := range width {
+		got := binary.LittleEndian.Uint32(req.Data[off+4*k:])
+		if got != uint32(row*width+k+1) {
+			t.Fatalf("width %d, row %d: wrong value %d at column %d", width, row, got, k)
+		}
+	}
+}
+
+func TestPackedStoreQuadsPreserveOtherGrouping(t *testing.T) {
+	for _, mode := range []string{
+		"disabled", "masked", "pairs", "alias", "misaligned", "gap", "sparse", "sc1", "nt-load",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			f := newTextureFixture(t, 7)
+			f.u.cu.comp.Spec.Texture.PackedStoreQuads = mode != "disabled"
+			op := byte(28)
+			if mode == "nt-load" {
+				op = 20
+			}
+			w := f.wave(op, 0xffff, 0, 4)
+			w.Inst().SC1 = mode == "sc1"
+			w.Inst().NonTemporal = mode == "nt-load"
+			if mode == "masked" {
+				w.execution().EXEC &^= 1
+			}
+			for i := range 16 {
+				addr := i/4*256 + i%4*4
+				switch mode {
+				case "pairs":
+					addr = i/2*256 + i%2*4
+				case "alias":
+					addr = (i/4%2)*256 + i%4*4
+				case "misaligned":
+					addr += 4
+				case "gap":
+					addr = i/4*32 + i%4*4
+				case "sparse":
+					addr = i * 128
+				}
+				w.emulation().WriteOperand(w.Inst().Addr, i, uint64(addr))
+			}
+			if n := len(f.u.plan(w)); n != 4 {
+				t.Fatalf("got %d batches, want all four lane groups", n)
+			}
+		})
+	}
+}
+
+// Two slices repeat the same addresses. A checkpoint with both writes in
+// flight must preserve the policy, sector membership, data and slice order.
+func TestPackedStoreQuadsRepeatedNTStores(t *testing.T) {
+	f := newTextureFixture(t, 7)
+	f.u.cu.comp.Spec.Texture.PackedStoreQuads = true
+	w := f.wave(28, 0xffffffff, 0, 4)
+	w.Inst().NonTemporal = true
+	for lane := range 32 {
+		addr := lane%16/4*256 + (lane%4)*4
+		w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(addr))
+		w.emulation().WriteOperand(w.Inst().Data, lane, uint64(lane+1))
+	}
+	f.u.AcceptWave(w)
+	for cycle := range 3 {
+		f.at(cycle)
+		f.u.Run()
+	}
+	var saved bytes.Buffer
+	if err := f.u.cu.comp.SaveCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	next := newTextureFixture(t, 7)
+	if err := next.u.cu.comp.LoadCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	next.u.state().TA.BindClock(next.clock)
+	next.u.state().TD.BindClock(next.clock)
+	for cycle := 3; cycle < 30; cycle++ {
+		next.at(cycle)
+		next.u.Run()
+	}
+	if len(next.p.sent) != 2 {
+		t.Fatalf("got %d envelopes, want two", len(next.p.sent))
+	}
+	first := next.p.sent[0].Payload.(vectorbatch.SectorWriteReq)
+	for slice, msg := range next.p.sent {
+		b := msg.Payload.(vectorbatch.SectorWriteReq)
+		if !b.NonTemporal || len(b.Members) != 4 {
+			t.Fatalf("slice %d: unexpected NT batch %+v", slice, b)
+		}
+		for j, req := range vectorbatch.Requests(msg) {
+			sec := b.Sectors[j][0]
+			if sec.ID != first.Sectors[j][0].ID || sec.Members != 2 || sec.Lanes != 8 || sec.StoreMembers != 8 {
+				t.Fatalf("slice %d, line %d: wrong sector %+v", slice, j, sec)
+			}
+			data := req.Payload.(memprotocol.WriteReq).Data
+			if binary.LittleEndian.Uint32(data) != uint32(16*slice+j*4+1) {
+				t.Fatalf("slice %d, line %d: repeated store out of order", slice, j)
 			}
 		}
 	}

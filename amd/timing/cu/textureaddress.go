@@ -13,6 +13,7 @@ import (
 // Within a 16-lane slice, uniform and contiguous addresses coalesce together.
 // Other patterns group lanes i, i+4, i+8 and i+12. A temporal dword
 // load can still coalesce runs within individual lines of the slice.
+// PackedStoreQuads keeps aligned runs of four dword stores together.
 // With WideQuads an access of two to four dwords per lane does neither: it
 // issues the four consecutive lanes 4i to 4i+3 together, a quad.
 // Each member covers a real configured cache block, even for unaligned accesses.
@@ -22,14 +23,11 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 	size, words := textureAccessShape(op.Inst())
 	addrs, mask, zeros := u.addresses.readLaneAddresses(op)
 	quads := words > 1 && u.cu.comp.Spec.Texture.WideQuads
+	packedStore := u.cu.comp.Spec.Texture.PackedStoreQuads && size == 4 && words == 1 &&
+		!op.Inst().SC1 && !u.addresses.isLoadInst(op.Inst())
 	var batches []textureBatch
 	for base := 0; base < 64; base += 16 {
-		groups, step := 4, 4
-		if quads {
-			step = 1
-		} else if regularSlice(&addrs, mask, base, size*words) {
-			groups, step = 1, 1
-		}
+		groups, step := u.sliceGrouping(&addrs, mask, base, size*words, quads, packedStore)
 		start := len(batches)
 		for i := 0; i < groups; i++ {
 			first, last := textureGroupBounds(base, i, groups, quads, u.cu.comp.Spec.Texture.DescendingGroups)
@@ -75,6 +73,21 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	return batches
+}
+
+func (u *textureUnit) sliceGrouping(
+	addrs *[64]uint64, mask uint64, base, size int, quads, packedStore bool,
+) (groups, step int) {
+	switch {
+	case quads:
+		return 4, 1
+	case regularSlice(addrs, mask, base, size):
+		return 1, 1
+	case packedStore && u.packedStoreSlice(addrs, mask, base):
+		return 1, 1
+	default:
+		return 4, 4
+	}
 }
 
 // mergeReadRuns collects consecutive dwords of a line in one SIMD16 slice.
@@ -153,6 +166,30 @@ func regularSlice(addrs *[64]uint64, mask uint64, base, size int) bool {
 		contiguous = contiguous && addrs[lane] == addrs[first]+uint64(size*(lane-first))
 	}
 	return uniform || contiguous
+}
+
+// A complete SIMD16 slice can send four aligned 16-byte runs together.
+// Adjacent quads in a line must continue the same run. Leave masked,
+// overlapping or reordered stores to the original lane groups.
+func (u *textureUnit) packedStoreSlice(addrs *[64]uint64, mask uint64, base int) bool {
+	if uint16(mask>>base) != 0xffff {
+		return false
+	}
+	for i := base; i < base+16; i += 4 {
+		addr := addrs[i]
+		if addr%16 != 0 || (i > base && addr <= addrs[i-1]) {
+			return false
+		}
+		if i > base && u.addresses.isInSameCacheLine(addr, addrs[i-1]) && addr != addrs[i-1]+4 {
+			return false
+		}
+		for j := 1; j < 4; j++ {
+			if addrs[i+j] != addr+uint64(j*4) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // size is the bytes transferred per VGPR. Each destination, including a

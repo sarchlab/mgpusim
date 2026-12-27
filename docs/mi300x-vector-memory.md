@@ -16,9 +16,10 @@ requests per batch and 16 dword VGPR writes per CU per cycle.
    that line sends one request for the run. For example, two eight-lane
    rows in separate lines need two requests in one TA batch. Groups with
    no remaining requests do not enter TA. Sharing is local to one slice
-   of one instruction. Stores, SC1 and non-temporal accesses retain their
-   original groups.
-   A load or store of two to four dwords per lane does neither. It issues its
+   of one instruction. SC1 and non-temporal loads retain their original groups.
+   For a dword store, MI300X also collects [packed store quads](#packed-store-quads)
+   by line when the entire slice qualifies.
+   A load or store of two to four dwords per lane issues its
    lanes four at a time, lanes `4i` to `4i+3`, also when they are contiguous:
    16 batches for a full wave (see [Wide accesses](#wide-accesses)).
    One member covers one configured cache block. Each batch fits the ROB
@@ -351,6 +352,32 @@ stride, TA busy time is 64.0 cycles per wave per round on both MI300X
 and the model. The address stall portion is 34.8 cycles on MI300X and
 48.0 in the model. These slopes subtract the one-round count from the
 512-round count and divide by 511 and the wave count.
+
+### Packed store quads
+
+With `PackedStoreQuads`, each group of four consecutive lanes of a full
+SIMD16 slice must store four consecutive dwords starting at a 16-byte
+boundary. The groups must progress in address order with no overlap or
+gaps within a line. TA then sends one batch with one member per line.
+This applies to both temporal and non-temporal stores. SC1 stores and
+slices that fail the test keep their previous grouping. There is no
+sharing across slices, instructions or waves.
+
+The MI300X Strided Write tile sweep motivates this grouping. For 16 waves
+writing private rows four dwords wide at a 512 B pitch, the median clock
+spans were 880, 2,280, 13,480 and 101,360 ns for 1, 8, 64 and 512 writes
+per lane. A linear fit with an intercept gives 196.52 ns per round. With
+interleaved groups, each of four batches per slice sends four words at
+the same position in different lines. The payload path alone would need
+16 waves × 4 slices × 4 batches × 4 cycles, about 609 ns at 1.68 GHz.
+Gathering all four runs in a single batch lets the different dword
+positions progress together while retaining four lanes per cycle.
+
+The measurements constrain the model without identifying the hardware
+stage that gathers the writes. Halving the row width to two dwords raises
+the measured slope to 647.35 ns. Keeping four dwords and sharing the
+rows across waves gives 496.52 ns. The model keeps the interleaved groups
+for pairs and still subjects gathered stores to cache and port contention.
 
 ### Wide accesses
 

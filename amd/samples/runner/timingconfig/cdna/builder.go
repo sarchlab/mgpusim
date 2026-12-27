@@ -209,6 +209,7 @@ func MakeBuilder(device Device) Builder {
 		memAddrOffset:                  0,
 	}
 	if device.ISA == arch.CDNA3 {
+		b.texture.PackedStoreQuads = true
 		// Effective return window for SC1 reads through TA. Eight full
 		// waves of packed buffer_load_dwordx2 use 128 four-lane quads.
 		// Aligned global_load_dwordx2 uses the ordered path instead.

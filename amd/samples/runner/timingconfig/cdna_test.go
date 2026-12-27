@@ -57,6 +57,7 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 			cores++
 			checkCUCacheTargets(t, m, tc.cdna4)
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
+				m.Spec.Texture.PackedStoreQuads == tc.cdna4 ||
 				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq || m.Spec.Texture.SC1ReadLimit != tc.sc1 {
 				t.Fatalf("wrong resources for %s", m.Name())
 			}

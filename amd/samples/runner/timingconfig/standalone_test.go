@@ -387,7 +387,7 @@ func checkVectorBatchPath(t *testing.T, p standaloneGPU, mi300x bool) {
 
 func expectedMI300XTexture() cu.TextureSpec {
 	return cu.TextureSpec{
-		WideQuads: true, DescendingGroups: true,
+		WideQuads: true, DescendingGroups: true, PackedStoreQuads: true,
 		StorePairEntries: 1, StoreAddressEntries: 32, StoreDataEntries: 6, StoreDataWaitEntries: 16,
 		TALatency: 25, TDLatency: 25, BatchWidth: 4, WritebackWidth: 16,
 		L1ReadBanks: 8, L1ReadReplayCycles: 5,
