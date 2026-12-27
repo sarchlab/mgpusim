@@ -5,7 +5,9 @@ import (
 	"log"
 
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/emptykernel"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
@@ -82,13 +84,27 @@ func (b *Benchmark) exec() {
 var numWfPerWGFlag = flag.Int("num-wf-per-wg", 1, "The number of wavefronts in each workgroup")
 var numWGFlag = flag.Int("num-wg", 1, "The number of workgroups in total")
 
+func newBenchmark(rt *gpuruntime.Runtime, isa arch.Type) benchmarks.Benchmark {
+	// Manual GCN3 runs still use the original gfx803 fixture.
+	if isa == arch.GCN3 {
+		b := &Benchmark{State: &State{}, rt: rt}
+		b.Checkpoint = benchmarks.NewCheckpoint(b.State, func() error { b.loadProgram(); return nil })
+		return b
+	}
+
+	b := emptykernel.NewBenchmark(rt)
+	b.Arch = isa
+	b.NumBlocks = *numWGFlag
+	b.BlockSize = 64 * *numWfPerWGFlag
+	return b
+}
+
 func run() timing.VTimeInPicoSec {
 	config := sample.ParseConfig()
 	simulation, runtime, finish := config.Build()
 	defer finish()
 	r := runner.New(simulation, runtime)
-	b := &Benchmark{State: &State{}, rt: runtime}
-	b.Checkpoint = benchmarks.NewCheckpoint(b.State, func() error { b.loadProgram(); return nil })
+	b := newBenchmark(runtime, config.ArchType)
 	config.Configure(b)
 	r.AddBenchmark(b)
 	if err := simulation.Initialize(); err != nil {
