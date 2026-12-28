@@ -2,48 +2,7 @@
 
 ## Vector store contention at the private L2
 
-### MI300X store input rate
-
-Each of the 128 MI300X L2 store inputs runs at an effective 525 MHz.
-This sets the cadence of both requests and acknowledgements at the
-adapter. The shader array links still use the core clock, the L2 banks
-run at 1470 MHz, and reads bypass the store input. MI355X keeps 1050 MHz.
-
-We varied only the input rate on `f281895f` for ten selected groups of
-temporal `strided_write` stores with shared addresses across waves. We
-tested strides of 126–129 cache lines with one and 16 waves, plus 254
-lines with one wave and 129 lines with four waves. Each line is 128 B.
-For each group we fitted kernel span in ns against 1, 8, 64 and 512
-writes per lane with a free intercept. Hardware spans are medians of
-five runs. Replay used the same instrumented images and verified output.
-
-| Waves | Stride (lines) | Hardware slope | 1050 MHz | 525 MHz |
-|---:|---:|---:|---:|---:|
-| 1 | 126 | 250.96 | 259.42 | 261.80 |
-| 1 | 127 | 305.63 | 259.42 | 304.64 |
-| 1 | 128 | 253.14 | 259.42 | 261.78 |
-| 1 | 129 | 273.40 | 259.42 | 304.64 |
-| 1 | 254 | 314.03 | 259.42 | 304.64 |
-| 4 | 129 | 482.69 | 280.94 | 487.54 |
-| 16 | 126 | 1207.26 | 1218.57 | 1218.57 |
-| 16 | 127 | 1903.97 | 959.60 | 1919.24 |
-| 16 | 128 | 2583.46 | 2437.12 | 2437.12 |
-| 16 | 129 | 1924.62 | 974.85 | 1949.70 |
-
-Across the ten groups, median absolute slope error relative to hardware
-fell from 10.39% to 2.15%. Eight groups were within 5%, up from three.
-At 525 MHz the one-wave 129-line group was 11.43% high and the 16-wave
-128-line group remained 5.66% low. The observations constrain effective
-service under contention but do not identify a physical clock or queue depth.
-
-The same limit applies to packed stores. At 64 B per beat, the aggregate
-input ceiling falls from 8.60 to 4.30 TB/s. This risks underestimating
-the resident streaming bandwidth measured below. The selected groups
-do not validate streaming throughput or the full stride sweep.
-
-### Earlier streaming fit at 1050 MHz
-
-The streaming measurements below used the earlier model with 152 two-CU shader
+The measurements below used the earlier model with 152 two-CU shader
 arrays. The [current MI300X preset](cdna-hws.md#instruction-and-scalar-cache-sharing)
 has 160 array links serving the same 304 CUs. Both models have 128 L2
 store inputs.

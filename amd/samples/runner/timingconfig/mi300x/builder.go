@@ -46,9 +46,6 @@ func MakeBuilder() Builder {
 		L2CacheSize:   4 * mem.MB,
 		L2Freq:        1470 * timing.MHz,
 		L2BankLatency: 88,
-		// Effective service rate for stores concentrated on one slice.
-		// See docs/mi300x-streaming-calibration.md for the streaming tradeoff.
-		L2StoreInputFreq: 525 * timing.MHz,
 		// Calibrated against vector pointer chasing with 8–32 MiB working sets.
 		MALLCacheSize:   256 * mem.MB,
 		MALLBankLatency: 185,
