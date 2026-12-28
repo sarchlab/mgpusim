@@ -323,12 +323,20 @@ dispatcher for the same pool.
   controls placement and can assign tasks outside that estimate. Both
   source and prebuilt tasks require `SLAIM_ARCH` to be `arm64` or `x86_64`
   and `SLAIM_OS` to be `linux` or `macos`. Update older agents that omit
-  `SLAIM_OS` before using them. The task checks both values before unpacking.
+  `SLAIM_OS` before using them. In source mode the worker shell rejects
+  unsupported platforms before unpacking the archive.
 - SLAIM counts a transfer as running and requeues transient failures.
   If a required upload is missing, SLAIM reports a failed task with no
   exit code. The dispatcher collects other available results from that poll,
-  stops its job and refunds outstanding leases. Correct the missing input
-  before restarting. No simulation attempt is charged for the missing file.
+  stops its job and refunds outstanding leases. No simulation attempt is
+  charged for the missing file.
+- If a worker reports an architecture other than `arm64` or `x86_64`,
+  SLAIM cannot find a matching prebuilt runtime or executable. Assigning
+  a prebuilt task to that worker triggers the same missing-input stop
+  before the shell starts. Check the reported upload path and eligible
+  workers before restarting. For an architecture mismatch, start a new
+  job for the pool with `--label NAME` using an existing label shared
+  only by compatible workers.
 - On two-level heads, `--queue-depth` sets the target number of globally
   `queued` tasks for this job (default 16). Once the policy agent assigns
   a task to a machine's `pending` queue, it frees a place in that reserve.
