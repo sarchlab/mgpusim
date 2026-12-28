@@ -355,29 +355,49 @@ and the model. The address stall portion is 34.8 cycles on MI300X and
 
 ### Packed store quads
 
-With `PackedStoreQuads`, each group of four consecutive lanes of a full
-SIMD16 slice must store four consecutive dwords starting at a 16-byte
-boundary. The groups must progress in address order with no overlap or
-gaps within a line. TA then sends one batch with one member per line.
-This applies to both temporal and non-temporal stores. SC1 stores and
-slices that fail the test keep their previous grouping. There is no
-sharing across slices, instructions or waves.
+The MI300X Strided Write Tile sweep used temporal `global_store_dword`
+instructions. The table shows 16 waves in linear lane order. Each slope
+is in ns per round, fitted with an intercept to the median hardware clock
+spans or simulated spans at 1, 8, 64 and 512 writes per lane. Private
+waves have separate rows. Shared waves overwrite the same rows.
 
-The MI300X Strided Write tile sweep motivates this grouping. For 16 waves
-writing private rows four dwords wide at a 512 B pitch, the median clock
-spans were 880, 2,280, 13,480 and 101,360 ns for 1, 8, 64 and 512 writes
-per lane. A linear fit with an intercept gives 196.52 ns per round. With
-interleaved groups, each of four batches per slice sends four words at
-the same position in different lines. The payload path alone would need
+| Row width (dwords) | Pitch (B) | Rows | MI300X | Before (`4b6042c4`) | Packed store quads |
+|---:|---:|---|---:|---:|---:|
+| 2 | 384 | Private | 611.85 | 609.17 | 609.17 |
+| 2 | 384 | Shared | 611.98 | 609.28 | 609.28 |
+| 2 | 512 | Private | 647.35 | 609.17 | 609.17 |
+| 2 | 512 | Shared | 1859.84 | 1218.55 | 1218.55 |
+| 4 | 384 | Private | 198.65 | 609.16 | 173.73 |
+| 4 | 384 | Shared | 195.00 | 609.29 | 304.63 |
+| 4 | 512 | Private | 196.52 | 609.14 | 176.14 |
+| 4 | 512 | Shared | 496.52 | 609.28 | 609.27 |
+
+For four-dword rows, each interleaved batch sends four words at the same
+position in different lines. The modeled payload path alone would need
 16 waves × 4 slices × 4 batches × 4 cycles, about 609 ns at 1.68 GHz.
-Gathering all four runs in a single batch lets the different dword
-positions progress together while retaining four lanes per cycle.
+That exceeds the measured round time for private rows by a factor of
+three. Gathering four runs in one batch lets different dword positions
+progress together at four lanes per cycle. Two-dword rows retain the
+interleaved groups. The measurements do not identify the hardware stage
+that allows the four-dword speedup.
 
-The measurements constrain the model without identifying the hardware
-stage that gathers the writes. Halving the row width to two dwords raises
-the measured slope to 647.35 ns. Keeping four dwords and sharing the
-rows across waves gives 496.52 ns. The model keeps the interleaved groups
-for pairs and still subjects gathered stores to cache and port contention.
+The model applies `PackedStoreQuads` after checking for uniform or
+contiguous addresses. It requires all 16 lanes of a slice to be active.
+Each set of four consecutive lanes must store four consecutive dwords
+starting at a 16 B boundary. Runs must advance in address order without
+overlap or gaps within a line. TA sends one batch with one member per
+line. Full masks and 16 B alignment are conservative assumptions. The
+model also gathers qualifying non-temporal and MUBUF stores and excludes
+SC1 stores. The Tile sweep did not independently test these choices.
+There is no sharing across slices, instructions or waves.
+
+For the four-dword rows in the table, the model still underestimates
+private slopes by 10–13% and overestimates shared slopes by 56% at
+384 B and 23% at 512 B.
+Across all 124 Tile groups, the count within 5% of the measured slope
+fell from 39 to 22. In the 3DConv controls the model already ran too
+fast at sizes 32, 40 and 48. Gathering reduced the simulated spans by a
+further 70, 20 and 10 ns, respectively.
 
 ### Wide accesses
 

@@ -258,8 +258,44 @@ func TestPackedStoreQuadsPreserveOtherGrouping(t *testing.T) {
 	}
 }
 
-// Two slices repeat the same addresses. A checkpoint with both writes in
-// flight must preserve the policy, sector membership, data and slice order.
+func TestPackedStoreQuadsPreserveOtherStoreWidths(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opcode  byte
+		stride  int
+		quad    bool
+		members int
+	}{
+		// Use dword-spaced addresses so that only the access size rules
+		// out gathering these byte and halfword stores.
+		{"byte", 24, 4, false, 4},
+		{"halfword", 26, 4, false, 4},
+		{"dwordx2", 29, 8, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTextureFixture(t, 7)
+			s := &f.u.cu.comp.Spec.Texture
+			s.PackedStoreQuads, s.WideQuads = true, true
+			w := f.wave(tc.opcode, 0xffff, 0, tc.stride)
+			for lane := range 16 {
+				addr := lane/4*256 + lane%4*tc.stride
+				w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(addr))
+			}
+			plan := f.u.plan(w)
+			if len(plan) != 4 {
+				t.Fatalf("got %d batches, want four", len(plan))
+			}
+			for i, batch := range plan {
+				if batch.Quad != tc.quad || len(batch.Members) != tc.members {
+					t.Fatalf("batch %d: quad=%t, members=%d", i, batch.Quad, len(batch.Members))
+				}
+			}
+		})
+	}
+}
+
+// Two slices repeat the same addresses. Restore the gathered batches already
+// in flight and check their NT flag, sector membership, data and slice order.
 func TestPackedStoreQuadsRepeatedNTStores(t *testing.T) {
 	f := newTextureFixture(t, 7)
 	f.u.cu.comp.Spec.Texture.PackedStoreQuads = true
