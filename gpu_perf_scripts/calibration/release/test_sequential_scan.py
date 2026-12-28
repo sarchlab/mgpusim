@@ -29,15 +29,14 @@ class SequentialScanTest(unittest.TestCase):
                 case_ids.add(case["case"])
                 self.assertEqual(case["args"], [f"-array-bytes={case['x']}", f"-condition={condition}"])
                 prep = [[k, *GEOMETRY, 100] for k in CONDITIONS[condition]]
-                target = [READ, *GEOMETRY, 333]
-                point, = case_points(series, case, dict(status="complete", launches=prep + [target]))
-                self.assertEqual(point["values"]["mgpusim"], 333)
+                target = [READ, *GEOMETRY, 330]
+                point, = case_points(series, case, dict(status="complete", timer="wave-clock-v1", launches=prep + [target]))
+                self.assertEqual(point["values"]["mgpusim"], 330)
                 self.assertEqual(point["values"]["mi300x"], case["launches"][0][-1])
-                if case["repetitions"] < 7:
-                    self.assertIsNone(point["values"]["mi300x"])
-                    self.assertIn("mi300x", point["statuses"])
+                self.assertEqual(case["repetitions"], 5)
+                self.assertGreater(point["values"]["mi300x"], 0)
                 if prep:
-                    missing, = case_points(series, case, dict(status="complete", launches=[target]))
+                    missing, = case_points(series, case, dict(status="complete", timer="wave-clock-v1", launches=[target]))
                     self.assertIsNone(missing["values"]["mgpusim"])
         self.assertEqual(seen, {(c, n) for c in CONDITIONS for n in SIZES})
         self.assertEqual(len(seen), 156)

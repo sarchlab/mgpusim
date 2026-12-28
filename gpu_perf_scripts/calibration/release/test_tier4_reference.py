@@ -39,16 +39,16 @@ class Tier4Test(unittest.TestCase):
                 self.assertEqual(row["benchmark"], "dsl_" + entry["op"])
                 self.assertEqual(row["axis"], AXIS[entry["op"]])
                 self.assertEqual(row["parameters"], dict(dsl=entry["dsl"], **entry["params"]))
-                self.assertEqual((c["x"], c["repetitions"]), (entry["size"], 7))
+                self.assertEqual((c["x"], c["repetitions"]), (entry["size"], 5))
                 arg, digest = c["args"]
                 self.assertEqual(arg, f"-case={idx}")
                 self.assertRegex(digest, r"^-plan-sha256=[0-9a-f]{64}$")
-                sim = [[symbols[k.split("(", 1)[0]], *dims, 123] for k, *dims, duration in c["launches"]]
-                points = case_points(row, c, dict(status="complete", launches=sim))
+                sim = [[symbols[k.split("(", 1)[0]], *dims, 120] for k, *dims, duration in c["launches"]]
+                points = case_points(row, c, dict(status="complete", timer="wave-clock-v1", launches=sim))
                 for point, launch in zip(points, c["launches"], strict=True):
                     self.assertEqual(point["group"], "full")
                     self.assertGreater(launch[-1], 0)
-                    self.assertEqual(point["values"], {"mi300x": launch[-1], "mgpusim": 123})
+                    self.assertEqual(point["values"], {"mi300x": launch[-1], "mgpusim": 120})
         self.assertCountEqual(selected, range(len(cases)))
         self.assertEqual(sum(len(c["launches"]) for row in reference["series"] for c in row["cases"]), 3220)
 

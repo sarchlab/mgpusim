@@ -65,6 +65,7 @@ jobs:
       - name: Lint AMD calibration build
         run: >-
           golangci-lint run --build-tags calibration ./amd/samples/sample ./amd/calibration
+          ./amd/benchmarks/internal/clocksource ./amd/benchmarks/internal/cdnakernel ./amd/benchmarks/aiter
           ./amd/benchmarks/microbench/emptykernel ./amd/samples/empty_kernel --timeout=10m
 
   unit_test:
@@ -109,7 +110,8 @@ jobs:
             echo "Ordinary AMD samples must build without amd/calibration" >&2
             exit 1
           fi
-          go test -tags calibration ./amd/samples/sample ./amd/benchmarks/microbench/emptykernel ./amd/samples/empty_kernel
+          go test -tags calibration ./amd/samples/sample ./amd/benchmarks/microbench/emptykernel ./amd/samples/empty_kernel \
+            ./amd/benchmarks/internal/clocksource ./amd/benchmarks/internal/cdnakernel ./amd/benchmarks/aiter
 
       # The page-migration scenarios build and run full multi-GPU simulations;
       # they have their own jobs below.

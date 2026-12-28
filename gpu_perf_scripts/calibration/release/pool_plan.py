@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+import wave_reference
 from workflow import matrix_rows
 
 # Every series declares its scaling axis. Only these additional dimensions
@@ -52,7 +53,12 @@ def tasks(selected):
         ordered = sorted(enumerate(series["cases"]), key=lambda item: item[1]["x"])
         for pos, (index, case) in enumerate(ordered):
             family, axes = coordinates(i, series, case)
-            fingerprint = digest([bench, series["sample"], case["args"], case["x"]])
+            identity = [bench, series["sample"], case["args"], case["x"]]
+            if "wave_clock" in case:
+                identity.extend((case["wave_clock"], case["launches"]))
+                if "manifest" in case["wave_clock"]:
+                    identity.append(wave_reference.digest())
+            fingerprint = digest(identity)
             breadth = 0 if pos == 0 and i == minimum[bench][1] else pos + 1
             yield i, pos, index, fingerprint, family, axes, breadth
 

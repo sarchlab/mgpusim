@@ -41,7 +41,7 @@ class DispatchVariantsTest(unittest.TestCase):
     def test_default_mi300x_pool_and_report(self):
         ref = workflow.pool_reference("mgpusim-mi300x-test")
         selected = pool_plan.select(ref, "dispatch_variants")
-        self.assertEqual(list(selected), list(range(10299, 10306)))
+        self.assertEqual(list(selected), list(range(10038, 10045)))
         existing = {c["case"] for i, s in enumerate(ref["series"]) if i not in selected for c in s["cases"]}
         tasks = list(pool_plan.tasks(selected))
         self.assertEqual((len(selected), len(tasks), workflow.point_count(selected.values())), (7, 28, 30583))
@@ -65,10 +65,10 @@ class DispatchVariantsTest(unittest.TestCase):
             self.assertNotIn(case["case"], existing)
             self.assertNotIn(case["case"], planned)
             planned[case["case"]] = (variant, count)
-            trace = [(variant, 64, 64, 1, 16, 16, 1, n) for n in range(1, count + 1)]
-            points = workflow.case_points(series, case, dict(status="complete", launches=trace))
+            trace = [[variant, 64, 64, 1, 16, 16, 1, n*10] for n in range(1, count + 1)]
+            points = workflow.case_points(series, case, dict(status="complete", timer="wave-clock-v1", launches=trace))
             self.assertEqual([p["launch"]["index"] for p in points], list(range(1, count + 1)))
-            self.assertEqual([p["values"]["mgpusim"] for p in points], list(range(1, count + 1)))
+            self.assertEqual([p["values"]["mgpusim"] for p in points], list(range(10, 10*count + 1, 10)))
         self.assertEqual(planned, {2_500_000 + c["case"]: (c["parameters"]["variant"], c["x"])
                                    for c in capture.plan()})
         for version in ("v1.2", "v1.2-original"):

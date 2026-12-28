@@ -82,7 +82,7 @@ class Diagnostics(unittest.TestCase):
             kernel, gx, gy, gz, bx, by, bz, duration = launch
             self.assertEqual((gy, gz, by, bz), (1, 1, 1, 1))
             self.assertGreater(duration, 0)
-            self.assertEqual(case["repetitions"], 7)
+            self.assertEqual(case["repetitions"], 7 if check_scaling else 5)
             self.assertNotIn(case["case"], existing_ids)
             self.assertNotIn(case["case"], plan)
             params = {**series["parameters"], series["axis"]: case["x"]}

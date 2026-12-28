@@ -3,6 +3,7 @@ package cdnakernel
 
 import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/clocksource"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
 
@@ -11,12 +12,14 @@ import (
 type Program struct {
 	Data   []byte
 	target arch.Type
+	names  map[string]bool
 }
 
 func Select(target arch.Type, gfx942, gfx950 []byte) Program {
 	switch target {
 	case arch.CDNA3:
-		return Program{Data: gfx942, target: target}
+		data, names := clocksource.Embedded(gfx942)
+		return Program{Data: data, target: target, names: names}
 	case arch.CDNA4:
 		return Program{Data: gfx950, target: target}
 	default:
@@ -25,7 +28,7 @@ func Select(target arch.Type, gfx942, gfx950 []byte) Program {
 }
 
 func (p Program) symbol(gfx942, gfx950 string) string {
-	if p.target == arch.CDNA4 {
+	if p.target == arch.CDNA4 || (!p.names[gfx942] && p.names[gfx950]) {
 		return gfx950
 	}
 	return gfx942

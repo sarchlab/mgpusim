@@ -18,6 +18,8 @@ def replay_case(case):
     replay = case.copy()
     replay.pop("clock_warmup", None)
     replay.pop("vector_add_warmup", None)
+    replay.pop("wave_clock", None)
+    replay.pop("repetitions", None)
     replay["launches"] = [launch[:-1] for launch in case["launches"]]
     return replay
 

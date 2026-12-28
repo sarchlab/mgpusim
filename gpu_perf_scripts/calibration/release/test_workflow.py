@@ -466,8 +466,8 @@ class ReferenceTest(unittest.TestCase):
     def test_default_report_covers_all_five_tiers_in_two_groups(self):
         rows = read_reference(REFERENCES)["series"]
         self.assertEqual(Counter(row["kind"] for row in rows),
-                         {"micro": 9763, "full": 206, "library": 121, "dsl": 216})
-        for group, expected in (("micro", (40, 9763, 39789, 75976)), ("full", (62, 543, 7195, 868716))):
+                         {"micro": 10012, "full": 206, "library": 121, "dsl": 216})
+        for group, expected in (("micro", (40, 10012, 41874, 81857)), ("full", (62, 543, 7195, 868716))):
             selected = [row for row in rows if report_group(row) == group]
             benchmarks = {row["benchmark"] for row in selected}
             cases = [case for row in selected for case in row["cases"]]
@@ -481,8 +481,8 @@ class ReferenceTest(unittest.TestCase):
             for key, value in row["values"].items():
                 names.setdefault(key, set()).add(value["name"])
         self.assertEqual(names, {
-            "mi300x": {HARDWARE_VALUE_NAME},
-            "mgpusim": {"MGPUSim kernel time"},
+            "mi300x": {"MI300X wave-clock span (median)"},
+            "mgpusim": {"MGPUSim wave-clock span"},
         })
 
     def test_new_baseline_can_replace_one_measurement_and_reuse_sources(self):
@@ -946,12 +946,12 @@ class RunTest(unittest.TestCase):
     def test_single_series_upload_uses_parameters_from_other_collections(self):
         reference = read_reference(REFERENCES)
         # Sweep one series per parameter shape in isolation, including all
-        # historical empty-kernel variants and all strided-read grids.
+        # fixed-stream empty-kernel variants and all strided-read grids.
         examples = {}
         for i, series in enumerate(reference["series"]):
             if series["benchmark"] in ("empty_kernel", "strided_read"):
                 examples.setdefault((series["benchmark"], frozenset(series["parameters"])), i)
-        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 4, "strided_read": 4})
+        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 2, "strided_read": 4})
         for i in examples.values():
             series = reference["series"][i]
             fixed = series["parameters"].copy()
