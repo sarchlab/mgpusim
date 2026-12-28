@@ -2,6 +2,7 @@ package cu
 
 import (
 	"log"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/sim/tasks"
 )
@@ -64,12 +65,15 @@ func (du *DecodeUnit) Run() bool {
 	madeProgress := false
 
 	remaining := make([]waveHandle, 0, len(du.state().ToDecode))
-	for _, id := range du.state().ToDecode {
+	for i, id := range du.state().ToDecode {
 		wave := du.cu.wave(id)
 		simdID := wave.execution().SIMDID
 		execUnit := du.ExecUnits[simdID]
 
 		if execUnit.CanAcceptWave() {
+			if i == 0 && du == du.cu.VectorMemDecoder && du.cu.comp.Spec.Texture.OldestStoreFirst {
+				wave = du.preferOlderStore(wave)
+			}
 			inst := wave.InstID()
 			du.endDecodeSubtask(inst)
 			if inst != 0 && du.state().Done[inst] {
@@ -100,6 +104,41 @@ func (du *DecodeUnit) Run() bool {
 	}
 
 	return madeProgress
+}
+
+// The head wins the SIMD grant. Within that SIMD, use residency order
+// among stores already queued for TA. Stop at any other operation and
+// keep the relative order of all entries that remain in the decoder.
+func (du *DecodeUnit) preferOlderStore(head *Wavefront) *Wavefront {
+	q := du.state().ToDecode
+	if len(q) < 2 || !ordinaryGlobalStore(head) {
+		return head
+	}
+	pool := du.cu.WfPools[head.execution().SIMDID].ids()
+	if len(pool) < 2 || pool[0] == head.handle {
+		return head
+	}
+	end := 1
+	for end < len(q) && ordinaryGlobalStore(du.cu.wave(q[end])) {
+		end++
+	}
+	for _, id := range pool {
+		if i := slices.Index(q[:end], id); i >= 0 {
+			copy(q[1:i+1], q[:i])
+			q[0] = id
+			return du.cu.wave(id)
+		}
+	}
+	return head
+}
+
+func ordinaryGlobalStore(w *Wavefront) bool {
+	if w.InstID() == 0 {
+		return false
+	}
+	i := w.Inst()
+	return isFLATStore(i) && i.Segment == 2 && !i.SC1 &&
+		!i.GlobalLevelCoherent && !i.SystemLevelCoherent
 }
 
 func (du *DecodeUnit) startDecodeSubtask(inst uint64) {

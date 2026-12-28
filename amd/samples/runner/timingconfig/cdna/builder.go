@@ -218,6 +218,9 @@ func MakeBuilder(device Device) Builder {
 		// just the last NOP with an independent scalar move gives 24.
 		// A NOP after the move restores 20. Only that wave loses a turn.
 		b.issueTiming.ScalarToVMemCycles = 8
+		// MI300X ATT shows asymmetric progress between two resident
+		// stores on the same SIMD. See docs/mi300x-cu-issue.md.
+		b.texture.OldestStoreFirst = true
 	}
 	return b
 }

@@ -36,6 +36,9 @@ type TextureSpec struct {
 	// FairIssue serves wavefronts waiting to issue a vector memory instruction
 	// least-recently-served first instead of by SIMD turn and pool order.
 	FairIssue bool `json:"fair_issue"`
+	// OldestStoreFirst gives the oldest resident wave in a SIMD first
+	// choice among its ordinary GLOBAL stores waiting at the TA input.
+	OldestStoreFirst bool `json:"oldest_store_first"`
 	// WideQuads issues a load or store of two to four dwords per lane in
 	// groups of four consecutive lanes, also when the lanes are contiguous.
 	WideQuads bool `json:"wide_quads"`

@@ -19,6 +19,14 @@ func TestScalarToVMemDistanceOnlyOnMI300X(t *testing.T) {
 	}
 }
 
+func TestOldestStoreFirstOnlyOnMI300X(t *testing.T) {
+	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
+	mi355x := MakeBuilder(Device{ISA: arch.CDNA4})
+	if !mi300x.texture.OldestStoreFirst || mi355x.texture.OldestStoreFirst {
+		t.Fatal("unexpected vector store arbitration policy")
+	}
+}
+
 func TestIndependentScalarSectorsOnlyOnMI300X(t *testing.T) {
 	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
 	mi355x := MakeBuilder(Device{ISA: arch.CDNA4})

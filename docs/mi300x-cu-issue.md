@@ -154,6 +154,41 @@ The separate fair vector-memory arbiter still governs vector-memory
 admission. Only the ordering of the candidates for the current turn
 changes. Pool membership and order remain intact.
 
+### Store selection at the texture address input
+
+On MI300X, `TextureSpec.OldestStoreFirst` applies when the vector memory
+decoder hands a store to the texture address (TA) input. The queue head
+selects the SIMD. Among that SIMD's stores in the leading run of ordinary
+GLOBAL stores, the earliest resident wave wins. A wave still preparing
+its next instruction has no claim on the grant. All other entries retain
+their relative order. A blocked input leaves the queue intact. Loads,
+atomics, other address spaces and coherent or SC1 operations end the run.
+This rule leaves SIMD assignment, issue eligibility and L2 timing unchanged.
+
+The evidence comes from MI300X thread traces of one workgroup running
+`memory_level_bandwidth` with 5, 6 or 7 waves. Each wave swept its own
+512 KiB range 64 times using default-scope `global_store_dwordx4`, with
+16 stores per burst and a zero-count VMEM wait. We compared waves that
+occupied slots 0 and 1 of one SIMD, starting after every wave had entered
+its second sweep and ending at the earliest final payload store.
+
+For each store issue, we looked at the other slot's next store. We left
+out cases where that next store would start a burst. As a proxy for
+eligibility, we required that at least eight cycles had elapsed since
+the other wave issued its address-selecting `s_cselect_b64`.
+
+| Waves | Slot 0 issued while slot 1 met the proxy | Slot 1 issued while slot 0 met the proxy |
+| ---: | ---: | ---: |
+| 5 | 20,478 / 20,488 | 0 / 1,678 |
+| 6 | 37,944 / 38,089 | 0 / 4,365 |
+| 7 | 55,641 / 55,932 | 0 / 2,244 |
+
+The trace exposes instruction times and slot IDs. It does not expose the
+ready signal or the arbitration circuit. The simulation uses wave pool
+insertion order as a proxy for slot priority. It does not assign physical
+slot numbers. Applying this order to larger pools and other GLOBAL store
+widths is an extrapolation from the two-slot traces.
+
 ## Evidence and limits
 
 The [instruction sequence benchmark](../amd/samples/instruction_sequence/README.md)
