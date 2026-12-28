@@ -1,6 +1,7 @@
 package cu
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -41,6 +42,22 @@ func checkStoreGrant(t *testing.T, d *DecodeUnit, expected waveHandle, remaining
 	}
 }
 
+// Restore the queued stores and their pool membership in fresh storage.
+//
+//nolint:musttag // State uses Akita's default checkpoint field names.
+func roundTripStoreGrantState(t *testing.T, c *ComputeUnit) {
+	t.Helper()
+	data, err := json.Marshal(c.comp.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored State
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	c.comp.State = restored
+}
+
 func TestStoreGrantKeepsOtherEntriesInOrder(t *testing.T) {
 	d := newStoreDecoder()
 	older := residentStore(d, 0)
@@ -52,7 +69,7 @@ func TestStoreGrantKeepsOtherEntriesInOrder(t *testing.T) {
 	// A full TA must leave the decoder intact, including on a stalled tick.
 	d.cu.comp.State.Texture.Pending = []textureBatch{{}}
 	checkStoreGrant(t, d, 0, younger.handle, other.handle, older.handle)
-	replaceCUState(t, d.cu)
+	roundTripStoreGrantState(t, d.cu)
 	d.cu.comp.State.Texture.Pending = nil
 	checkStoreGrant(t, d, older.handle, younger.handle, other.handle)
 	d.cu.WfPools[0].RemoveWf(d.cu.wave(older.handle))
