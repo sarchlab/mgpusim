@@ -93,6 +93,8 @@ type Device struct {
 	DRAMSize            uint64
 	HBMFreq             timing.Freq
 	HBMPipelineDepth    int
+
+	CrossGroupWriteCycles int // Extra return cycles between SE and L2 slice groups.
 }
 
 // Builder assembles one CDNA GPU for timing simulation.
@@ -912,7 +914,7 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 	die := i / (b.device.NumShaderArray / NumXCD)
 	array := saBuilder.WithL1AddressMapper(&b.xcdL2[die])
 	if b.texture != (cu.TextureSpec{}) {
-		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdStores[die])).
+		array = array.WithL1VStoreTarget(b.buildStoreLink(saName, b.xcdStores[die], i)).
 			// Limit concurrent publications independently of the local L2.
 			// At roughly 90 GB/s per CU and a 110-120 ns round trip this
 			// corresponds to about 80 full lines. The depth is inferred.
@@ -931,13 +933,33 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 // One 64 B store beat per shader array per cycle. This is a hypothesis
 // from the change in per-CU throughput from 107 GB/s on an independent CU
 // to 54 GB/s with both CUs active. Reads still use their own return paths.
-func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.RemotePort {
+func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper, array int) messaging.RemotePort {
 	spec := lineadapter.DefaultSpec()
 	spec.Freq, spec.Width, spec.LowerMemory = b.device.Freq, 1, l2
 	// A complete L2 overwrite needs no read for ownership. Still charge
 	// one beat per 64 B, including the second beat of a packed line.
 	spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
+	b.configureStoreReturn(&spec, array)
 	return b.buildStoreAdapter(name+".StoreLink", spec)
+}
+
+// MI300X issues in SE order 0,1,3,2. Each SE has five shader arrays,
+// so the first half of each XCD belongs to SEs 0 and 1. Route by the
+// existing slice ports to keep the address fold and host fallback intact.
+func (b *Builder) configureStoreReturn(spec *lineadapter.Spec, array int) {
+	d := b.device
+	const arraysPerXCD = 20
+	if d.CrossGroupWriteCycles == 0 || !b.pairedL2() || d.NumCUPerShaderArray != 2 ||
+		d.NumShaderArray != arraysPerXCD*NumXCD {
+		return
+	}
+	ports := spec.LowerMemory.Destinations
+	if array%arraysPerXCD < arraysPerXCD/2 {
+		spec.DistantWritePorts = ports[l2SlicesPerXCD/2:]
+	} else {
+		spec.DistantWritePorts = ports[:l2SlicesPerXCD/2]
+	}
+	spec.WriteReturnCycles = d.CrossGroupWriteCycles
 }
 
 // Each private L2 slice has one shared store input. The 1050 MHz rate is

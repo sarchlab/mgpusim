@@ -46,6 +46,9 @@ func MakeBuilder() Builder {
 		L2CacheSize:   4 * mem.MB,
 		L2Freq:        1470 * timing.MHz,
 		L2BankLatency: 88,
+		// Effective round-trip difference, charged on the return path.
+		// See docs/mi300x-l2-folding.md for the ATT controls and limits.
+		CrossGroupWriteCycles: 29,
 		// Calibrated against vector pointer chasing with 8–32 MiB working sets.
 		MALLCacheSize:   256 * mem.MB,
 		MALLBankLatency: 185,

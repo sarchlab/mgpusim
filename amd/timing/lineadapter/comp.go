@@ -35,6 +35,11 @@ type Spec struct {
 	CombineWrites bool `json:"combine_writes"`
 	// A nonzero beat size serializes a write on a single-lane link.
 	WriteBeatBytes int `json:"write_beat_bytes"`
+
+	// Write acknowledgements from these lower ports cross an extra
+	// pipelined return link. Other replies use the direct path.
+	DistantWritePorts []messaging.RemotePort `json:"distant_write_ports"`
+	WriteReturnCycles int                    `json:"write_return_cycles"`
 }
 
 func DefaultSpec() Spec {
@@ -84,6 +89,10 @@ type State struct {
 	Parents        map[uint64]parentRequest
 	Fragments      map[uint64]fragment
 
+	// Writes from both paths share up to WriteReturnCycles pending replies.
+	WriteReturns [2][]writeReturn
+	ReturnCycle  uint64
+
 	// The fields below are used with Spec.CombineWrites. WriteInFlight maps a
 	// lower line to the unanswered write that was sent to it. Waiting holds
 	// the combined write of such a line. Ready lists the lines whose combined
@@ -124,6 +133,12 @@ func (m *Middlewares) Initialize(c *Comp) {
 	} else if c.Spec.Destination == "" {
 		panic("lineadapter: destination required")
 	}
+	if c.Spec.WriteReturnCycles < 0 || (c.Spec.WriteReturnCycles > 0) != (len(c.Spec.DistantWritePorts) > 0) {
+		panic("write return link requires both a delay and lower ports")
+	}
+	if c.Spec.WriteReturnCycles > 0 && (c.Spec.Width != 1 || c.Spec.CombineWrites) {
+		panic("write return link requires a single non-combining lane")
+	}
 	m.Forward = &forwarder{c}
 }
 
@@ -139,8 +154,12 @@ func spansDestinations(routes mem.AddressMapper, lower uint64) bool {
 func (m *forwarder) Handle(timing.Event) bool { return m.Tick() }
 func (m *forwarder) Tick() bool {
 	progress := false
-	for i := 0; i < m.c.Spec.Width && m.respond(); i++ {
-		progress = true
+	if m.c.Spec.WriteReturnCycles > 0 {
+		progress = m.returnWrites()
+	} else {
+		for i := 0; i < m.c.Spec.Width && m.respond(); i++ {
+			progress = true
+		}
 	}
 	if m.c.State.WriteBeatsLeft > 0 {
 		m.c.State.WriteBeatsLeft--
@@ -398,7 +417,17 @@ func (m *forwarder) respond() bool {
 	if group, combined := s.Combined[rsp.RspTo]; combined {
 		return m.respondCombined(rsp, group)
 	}
-	f, ok := s.Fragments[rsp.RspTo]
+	if !m.complete(rsp.RspTo, rsp.Payload) {
+		return false
+	}
+	c.Ports.Bottom.RetrieveIncoming()
+	return true
+}
+
+func (m *forwarder) complete(id uint64, payload any) bool {
+	c := m.c
+	s := &c.State
+	f, ok := s.Fragments[id]
 	if !ok {
 		panic("unknown lower-cache response")
 	}
@@ -406,7 +435,7 @@ func (m *forwarder) respond() bool {
 	if p.Remaining == 1 && !c.Ports.Top.CanSend() {
 		return false
 	}
-	switch r := rsp.Payload.(type) {
+	switch r := payload.(type) {
 	case memprotocol.DataReadyRsp:
 		if p.Data == nil || len(r.Data) != f.Size {
 			panic("invalid lower-cache read response")
@@ -426,11 +455,10 @@ func (m *forwarder) respond() bool {
 			directory.RecordFill(p.Src, f.Address)
 		}
 	}
-	c.Ports.Bottom.RetrieveIncoming()
 	c.TaskTracker().EndReqOut(f.SendTaskID)
-	delete(s.Fragments, rsp.RspTo)
+	delete(s.Fragments, id)
 	if c.Spec.CombineWrites {
-		m.writeAnswered(f.Address, rsp.RspTo)
+		m.writeAnswered(f.Address, id)
 	}
 	m.finish(f.ParentID, p)
 	return true

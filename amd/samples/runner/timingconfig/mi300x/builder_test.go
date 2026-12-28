@@ -12,6 +12,9 @@ import (
 func TestIndependentPresets(t *testing.T) {
 	a, b := mi300x.MakeBuilder(), mi355x.MakeBuilder()
 	beforeA, beforeB := a.Device(), b.Device()
+	if beforeA.CrossGroupWriteCycles != 29 || beforeB.CrossGroupWriteCycles != 0 {
+		t.Fatal("only MI300X should model cross-group store timing")
+	}
 	if beforeA.Log2PageSize != 21 || beforeB.Log2PageSize != 21 {
 		t.Fatal("expected 2 MiB system pages")
 	}

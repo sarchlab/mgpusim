@@ -24,6 +24,44 @@ selection remain unchanged. The combined mapping uses every set in every
 slice of an aligned 4 MiB footprint. The regression test enumerates all
 32,768 lines at multiple origins.
 
+## Store acknowledgements across slice groups
+
+On MI300X the model pairs shader engines 0 and 1 with local L2 slices
+0–7 and engines 2 and 3 with slices 8–15. A store to the other group
+has an extra 29 GPU cycles of round-trip transport, modeled entirely on
+the response path. The store link selects the path from the responding
+slice port. It performs no second lookup. The two FIFO paths release
+one acknowledgement per cycle in order of arrival at the merge. A tie
+favors the older, distant acknowledgement. Output backpressure stops
+the pipeline. Incoming direct replies can wait at the merge while an
+earlier distant acknowledgement leaves. The model retains the original
+request throughput, L2 service, read path and host fallback. The MI355X
+preset and custom geometries outside the measured layout omit this delay.
+
+The estimate comes from AMD Thread Trace on one MI300X, with the
+graphics clock limits set to 1680 MHz. One wave on CU 0 wrote a 512 KiB
+region 64 times. Each burst ended with `s_waitcnt vmcnt(0)` after eight
+1 KiB stores. We changed the CU mask on one queue and kept one allocation
+per XCD experiment. On XCD 6 the mean wait in the first 256 KiB minus
+the second was +28 cycles on SEs 0 and 1 and about -30 on SEs 2 and 3.
+A 2 KiB shift reversed the sign. The same reversal occurred on XCD 4.
+
+For each dispatch, group the waits by the last store's position relative
+to the aligned allocation. XOR bits 11 and 18 of that byte offset with
+the high bit of the local SE number. This tracks the two groups within
+the footprint, including the shifted bursts that cross 256 KiB. Exclude
+scan 1. Each group contributes 2,016 waits. The median of the ten
+differences between group means on XCD 6 was 28.81 cycles. Rounding
+gives the model parameter. Repeating on XCD 4 gave 29.72 cycles.
+
+This is a hypothesis about effective transport. The traces do not
+identify physical slices, the component causing the delay or its split
+between request and reply. The simulator uses the full physical address
+fold above. Unknown physical page bits can reverse the absolute phase
+between hardware and simulation even with the same virtual alignment.
+Overlapping store responses and queueing can also make the observed wait
+difference smaller than the modeled transport difference.
+
 ## Service and retention
 
 A vector L1 allocating read miss takes one set-port read turn. Coalesced
