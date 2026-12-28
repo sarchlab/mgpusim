@@ -51,21 +51,10 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	}
 	schedulers := make(map[int]bool)
 	cores, channels, malls := 0, 0, 0
-	storeInputs := 0
 	for _, c := range p.sim.Components() {
 		switch m := c.(type) {
 		case *hws.Comp:
 			checkScheduler(t, m, tc, schedulers)
-		case *lineadapter.Comp:
-			if strings.Contains(m.Name(), ".L2StoreInput[") {
-				storeInputs++
-				if m.Spec.Freq != tc.storeFreq || m.Spec.Width != 1 || m.Spec.WriteBeatBytes != 64 {
-					t.Fatalf("wrong L2 store service rate for %s", m.Name())
-				}
-			}
-			if strings.HasSuffix(m.Name(), ".StoreLink") && m.Spec.Freq != tc.freq {
-				t.Fatalf("%s does not run at the core frequency", m.Name())
-			}
 		case *cu.Comp:
 			cores++
 			checkCUCacheTargets(t, m, tc.cdna4)
@@ -96,11 +85,32 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	if len(schedulers) != 8 {
 		t.Fatalf("got %d XCD schedulers, want 8", len(schedulers))
 	}
-	if storeInputs != 128 {
-		t.Fatalf("got %d L2 store inputs, want 128", storeInputs)
-	}
 	if cores != tc.cores || channels != 128 || malls != 128 {
 		t.Fatalf("%d CUs, %d HBM channels and %d MALL slices", cores, channels, malls)
+	}
+	checkCDNAStoreRates(t, p, tc)
+}
+
+func checkCDNAStoreRates(t *testing.T, p migrationPlatform, tc cdnaTopology) {
+	t.Helper()
+	storeInputs := 0
+	for _, c := range p.sim.Components() {
+		m, ok := c.(*lineadapter.Comp)
+		if !ok {
+			continue
+		}
+		if strings.Contains(m.Name(), ".L2StoreInput[") {
+			storeInputs++
+			if m.Spec.Freq != tc.storeFreq || m.Spec.Width != 1 || m.Spec.WriteBeatBytes != 64 {
+				t.Fatalf("wrong L2 store service rate for %s", m.Name())
+			}
+		}
+		if strings.HasSuffix(m.Name(), ".StoreLink") && m.Spec.Freq != tc.freq {
+			t.Fatalf("%s does not run at the core frequency", m.Name())
+		}
+	}
+	if storeInputs != 128 {
+		t.Fatalf("got %d L2 store inputs, want 128", storeInputs)
 	}
 }
 

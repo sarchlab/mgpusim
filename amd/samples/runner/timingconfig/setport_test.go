@@ -76,14 +76,17 @@ func measureRounds(t *testing.T, fewer, more int,
 // number. A lane stride of one line spreads the 64 lines of a store over all
 // four sets, two lines over two and four lines puts all of them in one. The
 // port of a set takes a stored line every four cycles, so four waves of
-// stores need 256, 512 and 1024 cycles a round for the set work; with one
-// line a round is still the 432 cycles of an unloaded store. A non-temporal
-// store takes the same path. MI300X measures 426, 522 and 1027 cycles for the
-// temporal store at these strides and 431, 510 and 1002 for the non-temporal
-// one.
+// stores need 256, 512 and 1024 cycles a round for the set work. With a
+// one-line stride, the end-to-end store path limits the round to 442 cycles
+// at the 525 MHz L2 input rate. Check both the modeled cycle counts and
+// the measured MI300X temporal and non-temporal slopes.
 func TestMI300XStoreLinesOfOneSetTakeTurns(t *testing.T) {
 	for _, policy := range []string{"T", "NT"} {
-		for _, tc := range []struct{ strideLines, want int }{{1, 432}, {2, 512}, {4, 1024}} {
+		for _, tc := range []struct{ strideLines, want, temporal, nonTemporal int }{
+			{1, 442, 426, 431},
+			{2, 512, 522, 510},
+			{4, 1024, 1027, 1002},
+		} {
 			t.Run(fmt.Sprintf("%s/%d lines", policy, tc.strideLines), func(t *testing.T) {
 				got := roundCycles(t, func(rt *gpuruntime.Runtime, rounds int) benchmarks.Benchmark {
 					b := stridedstore.NewBenchmark(rt)
@@ -93,6 +96,13 @@ func TestMI300XStoreLinesOfOneSetTakeTurns(t *testing.T) {
 				})
 				if got < tc.want-8 || got > tc.want+8 {
 					t.Fatalf("a round of stores takes %d cycles, want %d", got, tc.want)
+				}
+				measured := tc.temporal
+				if policy == "NT" {
+					measured = tc.nonTemporal
+				}
+				if got*100 < measured*95 || got*100 > measured*105 {
+					t.Fatalf("a round of stores takes %d cycles, want within 5%% of %d", got, measured)
 				}
 			})
 		}
