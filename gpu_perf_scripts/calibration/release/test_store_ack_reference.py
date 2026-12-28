@@ -48,6 +48,30 @@ class StoreAckTest(unittest.TestCase):
                 self.assertEqual(case["launches"], [[capture.BENCH, *entry["grid"], *entry["workgroup"],
                                                     measured["duration_ns"]]])
 
+    def test_capture_clock_policy(self):
+        def record(event):
+            limits = (500, 2100) if event in ("before", "restored") else (1680, 1680)
+            domains = {f"GFX_{i}": dict(MIN_CLK=limits[0], MAX_CLK=limits[1]) for i in range(8)}
+            return dict(event=event, gpu="AMD Instinct MI300X VF", requested_mhz=1680, pci="0", domains=domains)
+
+        rows = [record(e) for e in ("before", "applied", "sample", "before_restore", "restored")]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"clocks.jsonl"
+
+            def check(events):
+                path.write_text("".join(json.dumps(r) + "\n" for r in events))
+                capture.validate_clock(path)
+
+            check(rows)
+            with self.assertRaisesRegex(ValueError, "Missing capture clock checks"):
+                check(rows[:-1])
+            with self.assertRaisesRegex(ValueError, "Unexpected GPU or clock policy"):
+                check([*rows[:2], dict(rows[2], requested_mhz=1600), *rows[3:]])
+            for index in (2, 4):
+                with patch.dict(rows[index]["domains"]["GFX_7"], MAX_CLK=1700):
+                    with self.assertRaisesRegex(ValueError, "Unexpected clock bounds"):
+                        check(rows)
+
     def test_capture_rejects_wrong_dispatch_and_result(self):
         ledger = self.data["physical_dispatches"][:3]
         rows = []

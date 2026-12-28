@@ -336,14 +336,17 @@ Its SHA-256 is `632aa2bb47155b7b8595a61681f169027d7f3b07514c8ca119561d193d3d3871
 
 ## Store Ack Latency
 
-The MI300X sample embeds seven original HSACOs from [GPU Benchmarks
-22fab130](https://github.com/sarchlab/gpu_benchmarks/tree/22fab13001abceffec80d3f2c96acdfe7f0c06c6/tier1/store_ack_latency/hip).
-To rebuild, set `MGPUSIM` to the simulator checkout and use ROCm 10.2.0
-in that GPU Benchmarks checkout.
+The MI300X sample embeds the seven original HSACOs used for the
+hardware capture with ROCm 10.2.0 and [GPU Benchmarks #272](https://github.com/sarchlab/gpu_benchmarks/pull/272)
+at [22fab130](https://github.com/sarchlab/gpu_benchmarks/tree/22fab13001abceffec80d3f2c96acdfe7f0c06c6/tier1/store_ack_latency/hip).
+Set `MGPUSIM` to the absolute path of the simulator checkout. Rebuild with
+ROCm 10.2.0 in that GPU Benchmarks checkout and check the entire objects
+against the measured files before replacing any embedded object.
 
 ```sh
-make -C tier1/store_ack_latency/hip PLATFORM=rocm all check-isa
-cp tier1/store_ack_latency/hip/store_ack_latency_k*.hsaco "$MGPUSIM/amd/benchmarks/microbench/storeacklatency/"
+make -B -C tier1/store_ack_latency/hip PLATFORM=rocm all check-isa &&
+  (cd "$MGPUSIM/amd/benchmarks/microbench/storeacklatency" && sha256sum store_ack_latency_k*.hsaco) |
+  (cd tier1/store_ack_latency/hip && sha256sum -c -)
 ```
 
 The release reference builder checks each embedded source SHA-256 against
