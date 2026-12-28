@@ -371,9 +371,13 @@ chmod +x "$3"
                 self.assertIn(name, files)
             for name in (*aiter, hip+"solutions.json.gz"):
                 self.assertEqual(bundle.extractfile(name).read(), (root/name).read_bytes())
-            self.assertTrue(all(name.endswith((".py", ".sh")) for name in files
+            artifacts = {scripts+p.name for p in slaim_artifacts.wave_reference.FILES}
+            self.assertTrue(artifacts <= files)
+            self.assertTrue(all(name.endswith((".py", ".sh")) for name in files - artifacts
                                 if name.startswith(scripts)))
-            self.assertFalse(any(name.endswith((".go", ".hsaco", ".sqlite3")) for name in files))
+            self.assertEqual({name for name in files if name.endswith(".hsaco")},
+                             set(slaim_artifacts.wave_reference.embedded_files()))
+            self.assertFalse(any(name.endswith((".go", ".sqlite3")) for name in files))
 
     def test_different_release_requires_identical_inputs(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.check_output", return_value=b""):
@@ -389,9 +393,10 @@ chmod +x "$3"
             with self.assertRaisesRegex(ValueError, "Reference mismatch"):
                 slaim_artifacts.checkout(args)
             changed.unlink()
-            for item in slaim_artifacts.workflow.REFERENCES:
+            for item in [*slaim_artifacts.workflow.REFERENCES, *slaim_artifacts.wave_reference.FILES]:
                 (Path(tmp)/item.relative_to(slaim_artifacts.ROOT)).symlink_to(item)
-            for item in ("gpu_perf_scripts/calibration/release/mi300x-tier5.json.gz",
+            for item in (*slaim_artifacts.wave_reference.embedded_files(),
+                         "gpu_perf_scripts/calibration/release/mi300x-tier5.json.gz",
                          "gpu_perf_scripts/calibration/release/prepare_gfx942.py",
                          "amd/benchmarks/hipblaslt/extract.py",
                          "amd/benchmarks/hipblaslt/solutions.json.gz"):

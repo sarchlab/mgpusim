@@ -11,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 import workflow
+import wave_reference
 
 RELEASE = Path(__file__).resolve().parent
 ROOT = RELEASE.parents[2]
@@ -50,7 +51,9 @@ def checkout(args):
         if not mi355x:
             # The binary embeds release catalogs while helpers consume copies
             # from the dispatcher archive. They must agree before we claim.
-            references = [*references, RELEASE / "mi300x-tier5.json.gz", RELEASE / "prepare_gfx942.py",
+            references = [*references, *wave_reference.FILES,
+                          *(ROOT / p for p in wave_reference.embedded_files()),
+                          RELEASE / "mi300x-tier5.json.gz", RELEASE / "prepare_gfx942.py",
                           ROOT / "amd/benchmarks/hipblaslt/extract.py",
                           ROOT / "amd/benchmarks/hipblaslt/solutions.json.gz",
                           *(ROOT / "amd/benchmarks/aiter").glob("*/kernels.json")]
@@ -77,6 +80,9 @@ def source(revision, args):
             "amd/benchmarks/hipblaslt/extract.py", "amd/benchmarks/hipblaslt/solutions.json.gz",
             "amd/benchmarks/aiter/*/kernels.json",
         ], cwd=ROOT, text=True).splitlines()
+        if not args.run_key.startswith("mgpusim-mi355x-"):
+            files.extend(str(p.relative_to(ROOT)) for p in wave_reference.FILES)
+            files.extend(wave_reference.embedded_files())
         return subprocess.check_output(["git", "archive", "--format=tar.gz", "HEAD",
                                         *(f for f in files if "/test" not in f)], cwd=ROOT)
     return subprocess.check_output([

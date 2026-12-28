@@ -51,8 +51,8 @@ counts for the next round. Empty matrices skip all remaining rounds.
 
 Every hosted runner can claim from either device. Before each claim it
 draws a device at random, weighted by the remaining hosted configuration
-counts. For example, 46,984 MI300X and 3,056 MI355X configurations give
-MI355X about 6.1% of first choices. The actual split varies. Counts include
+counts. For example, 49,069 MI300X and 3,056 MI355X configurations give
+MI355X about 5.9% of first choices. The actual split varies. Counts include
 successors waiting for earlier positions. They exclude live leases, finished
 or exhausted work, lab-only tasks and work outside the runner's budget,
 sample eligibility or pool deadline. Closed pools have zero weight.
@@ -238,14 +238,11 @@ when needed. Windows is unsupported.
 For prebuilt delivery, install Go on the controller and point
 `--simulation-root` to a clean checkout of the exact pool revision. A newer
 dispatcher can run an older release only when the hardware references match
-in both trees. Keep existing pre-v1.4 MI300X pools on their matching pre-v1.4
-dispatcher. The v1.4 dispatcher rejects an older simulation root that lacks
-the matching v1.4 reference. For MI300X it also compares the gfx942
-archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
-Tier 5 reference. Before claiming MI300X work, the dispatcher checks for
-the `-mi300x-xcd-skew` declaration in the pinned sample's `flag.go`. Older
-checkouts can have the same v1.4 references and still lack this flag. Use
-the original dispatcher for those pools. MI355X skips the flag check.
+in both trees. Keep existing MI300X pools on their matching dispatcher.
+The MI300X dispatcher checks both references, the wave manifest and image
+archive, gfx942 archive pins, hipBLASLt extractor and solutions, AITER kernel
+catalogs, Tier 5 reference, and the pinned sample's `-mi300x-xcd-skew`
+flag before claiming work. MI355X skips these MI300X-specific checks.
 
 New jobs require [SLAIM's input delivery](https://github.com/syifan/slaim/pull/38).
 The dispatcher creates a held, open job and uploads `source.tar.gz` before
@@ -435,13 +432,79 @@ timeouts, verification and pruning rules. Select `both` and `empty_kernel`
 for a small cross-device preview. Only matching workloads contribute to
 the cross-device chart.
 
+### MI300X hardware-clock baseline
+
+Release runs and manual previews select the same `wave-clock` sources.
+For each launch position, the hardware reference is the median of five
+independent processes. Each measures the latest wave end minus the earliest
+wave start, in 10 ns ticks converted to nanoseconds. This measures work
+between the instrumented instructions. The historical profiler measured
+dispatch intervals, so changes across this boundary also reflect the timer.
+
+| Report group | Benchmarks | Series | Configurations | Scored launches |
+|---|---:|---:|---:|---:|
+| Micro | 40 | 10,012 | 41,874 | 81,857 |
+| Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
+| Total | 102 | 10,555 | 49,069 | 950,573 |
+
+The sealed selection takes 38,866 configurations from GPU Benchmarks
+`34b0d697`, 6,021 independent-process replacements and additions from
+`804e0348`, and 4,182 fixed-stream cases from `12ef9d6a`. The reference
+records the exact collector revisions and SHA-256 of the selection.
+The 363 primers are replayed and checked before scoring. For each of the
+112 L2 placement probes, `replay_rep` identifies the round contributing the
+median and `-slot` uses its actual allocation. For 16 SpGEMM numeric cases
+the capture includes a preceding runtime `__amd_rocclr_copyBuffer`.
+`runtime_prefix` preserves its identity and time separately. Replay and
+scoring cover the numeric operator only. A device copy that is itself the
+benchmark, as in `memory_bandwidth`, is replayed and scored.
+
+Workers resolve a dispatch sequence from `mi300x-wave-manifests.json.gz`.
+The SLAIM source bundle carries the shared replay materials once per
+machine. An ordinary case passes an integer manifest key, independent of
+launch count. The two fixed-stream Empty Kernel images travel with those
+cases. Input files are identical on both worker paths.
+`mi300x-wave-images.zip` contains per-image differences against existing
+sample objects or the pinned inputs fetched by `pool_fixture.sh`. Each
+worker materializes only the selected case. Third-party libraries, weights
+and per-process traces remain external. The original copy kernel source
+and its AMD MIT notice are in
+[the native port](../../../amd/benchmarks/microbench/memorybandwidth/native/memory_bandwidth.cl).
+
+For 44 Tier 1 and 2 inputs and 14 rocFFT inputs, the measured ELF differs
+from the earlier sample build. [Source bindings](mi300x-wave-bindings.csv)
+identify both SHA-256 values. The worker checks the pinned input, restores
+and hashes the measured source, then reconstructs and hashes the exact
+instrumented object. Only a calibration-tagged MI300X run with the clock
+option uses the case-local bindings. The hook checks the loaded source,
+symbols, launch order and ABI against the measurement. The 72-byte AITER
+TopK entry receives only the declared explicit arguments. A mismatch or
+missing input fails the case. The calibration never substitutes a prior
+timing or an approximate kernel.
+
+To rebuild from the sealed private capture, extract the original, isolated,
+streams and manifests directories together. Supply a private ZIP with
+uncompressed source ELFs as members named by lowercase SHA-256. Include
+the original gfx942 benchmark objects extracted from the capture, the
+pinned and measured rocFFT inputs, and the Tier 3–5 inputs from the same
+fixture catalogs as the workers. The importer uses Python 3.12 and bsdtar.
+It verifies the pinned selection and each selected archive, checks the
+five-process seals and imports the verified per-position medians from
+`verified.jsonl.gz`. For fixed streams it recomputes medians from all five
+spans. It round-trips each image before publication. Keep these inputs outside the checkout.
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python3 build_wave_reference.py "$CAPTURE" "$SOURCES_ZIP"
+python3 -m unittest test_wave_reference
+```
+
 ### MI300X fixed-stream Empty Kernel
 
-The next hardware-clock baseline can replace the entire MI300X `empty_kernel`
-sweep, including the direct AQL probes, by listing the generated file below
-in its `BASELINE_SOURCES` entry. The active v1.4 sources and MI355X stay
-unchanged. Both release and preview use the same reference reader. Generate
-the supplement from a trusted [GPU Benchmarks fixed-stream capture](https://github.com/sarchlab/gpu_benchmarks/pull/270).
+`mi300x-empty-streams.json.gz` replaces all prior MI300X Empty Kernel
+configurations, including the direct AQL probes. For a standalone
+[GPU Benchmarks fixed-stream capture](https://github.com/sarchlab/gpu_benchmarks/pull/270),
+the supplement can also be built separately.
 Keep the raw per-process dispatch and queue logs, metadata, lineage, scope
 checks and matching instrumented objects.
 
@@ -492,15 +555,12 @@ existing settings. A standalone replay uses, for example, `-stream-index=4 -num-
 -block-size=128 -mi300x-xcd-skew` in addition to the wave-clock flags.
 Omit `-stream-index` or set it to zero for the legacy queue.
 
-### MI300X v1.4
+### Historical MI300X v1.4
 
-`BASELINE_VERSION` in [workflow.py](workflow.py) selects the ordered
-`BASELINE_SOURCES` and the report legend **MI300X v1.4 kernel time (median)**
-under the stable `mi300x` key. New MI300X release and preview runs, including
-hosted and lab workers, load [mi300x-v1.4.json.gz](mi300x-v1.4.json.gz)
-followed by the [dispatch variants supplement](mi300x-dispatch-variants.json.gz).
-Appending the seven new series preserves the indices of the primary capture.
-Use the matching checkout for every worker in a pool.
+Use `reference_paths("v1.4")` to read the archived
+[profiler reference](mi300x-v1.4.json.gz) followed by the
+[dispatch variants supplement](mi300x-dispatch-variants.json.gz).
+Their order and recorded timings are unchanged.
 
 The December 23–24, 2026 campaign used [GPU Benchmarks v1.4](https://github.com/sarchlab/gpu_benchmarks/commit/8653f894e3dec217005003f86076e9c98d885fb4)
 on an MI300X VF with ROCm 10.2.0. Both GFX clock limits were set to 1680 MHz.

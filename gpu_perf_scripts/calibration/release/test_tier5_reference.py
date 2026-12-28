@@ -95,9 +95,9 @@ class InferenceReferenceTest(unittest.TestCase):
                 revisions[case["plan_revision"]] += 1
         self.assertCountEqual(selected, range(264))
         self.assertEqual({m: (counts[m], totals[m]) for m in counts}, {
-            260000: (19044, 121740100), 15000000: (16016, 132351753),
-            42000000: (30948, 482691167), 110000000: (45748, 1046529929),
-            135000000: (143792, 2338432738), 360000000: (153264, 3940990068),
+            260000: (19044, 86142590), 15000000: (16016, 107681730),
+            42000000: (30948, 436848280), 110000000: (45748, 974447130),
+            135000000: (143792, 2130350080), 360000000: (153264, 3708960260),
         })
         self.assertEqual(revisions, {INITIAL_REVISION: 5, WEIGHTS_REVISION: 108, LT_REVISION: 151})
 
@@ -106,7 +106,7 @@ class InferenceReferenceTest(unittest.TestCase):
         self.assertEqual(row["benchmark"], spec["benchmark"])
         self.assertEqual(job["sample"], spec["benchmark"])
         self.assertEqual(row["parameters"], {k: spec[k] for k in ("precision", "batch", "context")})
-        self.assertEqual((case["x"], case["repetitions"], case["generated"]), (size, 7, spec["generated"]))
+        self.assertEqual((case["x"], case["repetitions"], case["generated"]), (size, 5, spec["generated"]))
         self.assertEqual(case["args"][:4], [f"-model-size={size}", f"-precision={spec['precision']}",
                                              f"-batch={spec['batch']}", f"-context={spec['context']}"])
         self.assertRegex(case["args"][4], r"^-plan-sha256=[a-f0-9]{64}$")
@@ -116,7 +116,7 @@ class InferenceReferenceTest(unittest.TestCase):
         self.assertTrue(launches)
         symbols = {trace: name for name, trace in row["kernel_symbols"].items()}
         sim = [[symbols[trace], *dims, 300] for trace, *dims, _ in launches]
-        points = case_points(row, case, dict(status="complete", launches=sim))
+        points = case_points(row, case, dict(status="complete", timer="wave-clock-v1", launches=sim))
         self.assertEqual(len(points), len(launches))
         for point, launch in zip(points, launches):
             self.assertEqual(point["group"], "full")

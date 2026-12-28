@@ -5,7 +5,8 @@ Build the sample with `-tags calibration` and run with
 MI300X (`gfx942`) or MI355X (`gfx950`). Ordinary sample builds have no
 `-wave-clock` flag or dependency on `amd/calibration`. The workload still
 uses its usual arguments, synchronization, setup kernels and output checks.
-The active v1.4 release reference still uses dispatch intervals.
+MI300X release and preview runs now use the [hardware-clock baseline](../gpu_perf_scripts/calibration/release/README.md#mi300x-hardware-clock-baseline).
+The archived v1.4 reference and MI355X still use dispatch intervals.
 
 The calibration build registers an Akita hook on the AMD runtime when a
 manifest is supplied. At `HookPosBeforeKernelLaunch`, the hook checks the
@@ -21,7 +22,8 @@ records and releases its buffer. No additional host sync is inserted.
 Use a trusted `gpu_benchmarks` wave-clock-v1 archive. Preserve the object
 directory containing each instrumented `.hsaco`, its `.json` metadata and
 the `<source>-<descriptor>-<generator>.idx` file. Use the exact unmodified
-source ELF that the sample embeds when preparing the hardware run. A build
+source ELF measured on hardware. The MI300X release worker reconstructs
+that source from a pinned input when it differs from the embedded one. A build
 from the same source code can have a different ELF hash.
 
 Create one manifest for one run of the application. This example shows the

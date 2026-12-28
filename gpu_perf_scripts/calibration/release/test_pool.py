@@ -36,12 +36,12 @@ class PoolTest(unittest.TestCase):
         baseline = workflow.pool_reference("mgpusim-mi300x-preview-1")
         selected = pool_plan.select(baseline, None)
         tasks = list(pool_plan.tasks(selected))
-        self.assertEqual(len(tasks), 46984)
+        self.assertEqual(len(tasks), 49069)
         self.assertEqual(len({r[3] for r in tasks}), len(tasks))
         self.assertEqual(len({(r[0], r[2]) for r in tasks}), len(tasks))
         self.assertEqual(sum(r[-1] == 0 for r in tasks), 102)
-        self.assertEqual(sum(r[1] == 0 for r in tasks), 10306)
-        self.assertEqual(workflow.point_count(selected.values()), 944692)
+        self.assertEqual(sum(r[1] == 0 for r in tasks), 10555)
+        self.assertEqual(workflow.point_count(selected.values()), 950573)
         last = {}
         for series, _, _, _, _, axes, _ in tasks:
             self.assertGreaterEqual(axes[0], last.get(series, 0))

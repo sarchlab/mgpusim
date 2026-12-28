@@ -19,6 +19,7 @@ from pathlib import Path
 
 import empty_streams
 import report_db
+import wave_reference
 from benchmark_names import canonical_name
 
 BUDGET_SECONDS = 5.5 * 60 * 60
@@ -64,7 +65,7 @@ REASON_BYTES = 1000
 RUN_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
 SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
 # One logical hardware baseline. Source files retain collection-specific provenance.
-BASELINE_VERSION = "v1.4"
+BASELINE_VERSION = "wave-clock"
 ORIGINAL_SOURCES = (
     "mi300x-v1.2.json.gz",
     "mi300x-code-fetch-latency.json.gz",
@@ -84,6 +85,7 @@ WARMED_REPLACEMENTS = {
     "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
 }
 BASELINE_SOURCES = {
+    "wave-clock": ("mi300x-wave-clock.json.gz", "mi300x-empty-streams.json.gz"),
     "v1.4": ("mi300x-v1.4.json.gz", "mi300x-dispatch-variants.json.gz"),
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
@@ -119,7 +121,7 @@ def reference_paths(version):
 
 
 REFERENCES = reference_paths(BASELINE_VERSION)
-HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
+HARDWARE_VALUE_NAME = "MI300X v1.4 kernel time (median)"
 # Preserve the collection kind in the reference. Only Tier 1 reports as Micro.
 REPORT_GROUP_BY_KIND = {"micro": "micro", "full": "full", "library": "full", "dsl": "full"}
 GROUPS = {
@@ -350,12 +352,14 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
     clock = case.get("wave_clock")
     with (directory / "stdout.log").open("w+") as log:
         indexed = any(arg.startswith("-stream-index=") for arg in case["args"])
-        if indexed != (clock is not None) or (indexed and device != "mi300x"):
+        if indexed != (clock is not None and "manifest" not in clock) or (clock is not None and device != "mi300x"):
             return {"status": "failed", "reason": "Invalid fixed-stream clock configuration."}
         flags = MI355X_FLAGS if device == "mi355x" else COMMON
         command = [*prefix, str(binary), *flags, *case["args"]]
         if clock is not None:
             try:
+                if not indexed:
+                    clock, env = wave_reference.prepare(clock, directory, env)
                 command.append(empty_streams.prepare(clock, directory))
             except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error) as exc:
                 return {"status": "failed", "reason": f"Invalid wave clock input: {exc}"}
@@ -527,7 +531,7 @@ def benchmark_definitions(series_list):
             },
         )
         definition["params"].update(params)
-        if bench == "empty_kernel" and "stream_index" in series["parameters"]:
+        if device == "mi300x" and series["cases"] and "wave_clock" in series["cases"][0]:
             definition["values"][device]["name"] = "MI300X wave-clock span (median)"
             definition["values"]["mgpusim"]["name"] = "MGPUSim wave-clock span"
     for bench, definition in benchmarks.items():
@@ -649,7 +653,7 @@ def case_points(series, case, result, *, non_scaling=()):
                bench == "empty_kernel" and "launch_sequence" in fixed or
                incremental and state != "timeout")
     if (("wave_clock" in case and (state != "complete" or result.get("timer") != empty_streams.ABI
-                                   or not all(empty_streams.valid_ns(row[-1]) for row in simulated)))
+                                   or not wave_reference.matches(case["wave_clock"], simulated)))
             or ordered and any(value is None for value in paired)):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field

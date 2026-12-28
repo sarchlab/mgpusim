@@ -11,14 +11,14 @@ import workflow
 class MI300XReferenceTest(unittest.TestCase):
     def test_capture(self):
         self.assertEqual(workflow.HARDWARE_VALUE_NAME, "MI300X v1.4 kernel time (median)")
-        source, supplement = workflow.REFERENCES
+        source, supplement = workflow.reference_paths("v1.4")
         self.assertEqual(supplement.name, "mi300x-dispatch-variants.json.gz")
         self.assertEqual(source.name, "mi300x-v1.4.json.gz")
         self.assertEqual(sha256(source.read_bytes()).hexdigest(),
                          "6893cb1284626c12522e9e90199aa217af73cc8d76068f4754c707ede2f1a357")
         with gzip.open(source) as stream:
             ref = json.load(stream)
-        self.assertEqual(ref["version"], workflow.BASELINE_VERSION)
+        self.assertEqual(ref["version"], "v1.4")
         self.assertEqual(ref["gpu"], "MI300X")
         self.assertEqual(ref["repetitions"], 7)
         self.assertIs(ref["vector_add_warmup"], False)
@@ -32,7 +32,7 @@ class MI300XReferenceTest(unittest.TestCase):
             self.assertTrue(all(type(d[-1]) is int and d[-1] > 0 for d in case["launches"]))
 
     def test_release_replays_each_selected_template_once(self):
-        reference = workflow.read_reference(workflow.REFERENCES)
+        reference = workflow.read_reference(workflow.reference_paths("v1.4"))
         selected = {}
         for batch in workflow.matrix_batches(workflow.matrix_jobs(reference, None)):
             for job in batch["jobs"]:
@@ -47,7 +47,7 @@ class MI300XReferenceTest(unittest.TestCase):
 
         # The main campaign reuses v1.2 templates. New benchmarks carry
         # their replay templates in the supplemental captures.
-        for source in (*workflow.reference_paths("v1.2"), *workflow.REFERENCES[1:]):
+        for source in (*workflow.reference_paths("v1.2"), *workflow.reference_paths("v1.4")[1:]):
             for old in workflow.read_reference([source])["series"]:
                 for template in old["cases"]:
                     key = old["benchmark"], template["case"]
