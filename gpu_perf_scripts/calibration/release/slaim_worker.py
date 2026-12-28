@@ -24,8 +24,8 @@ import slaim_batch
 import slaim_upload
 import workflow
 
-# Unacknowledged appends must replay the same worker command and environment.
-JOURNAL_LAYOUT = "linux-macos-v2"
+# Unacknowledged appends must replay the same command, environment and inputs.
+JOURNAL_LAYOUT = "native-inputs-v1"
 
 
 def memory_setting(text):
@@ -331,13 +331,17 @@ class Dispatcher:
         self.inbox.forget(self.active.pop(idx))
         self.unavailable.pop(idx, None)
 
+    def finish_harvests(self, *, wait=False):
+        for idx, future in list(self.harvesting.items()):
+            if (wait or future.done()) and self.harvesting.pop(idx).result():
+                self.forget(idx)
+
     def collect(self, owned, excluded, mode):
         backlog = ("queued",) if mode == "global" else ("pending", "queued", "lost")
         waiting = 0
+        start_failure = None
         before = len(self.active)
-        for idx, future in list(self.harvesting.items()):
-            if future.done() and self.harvesting.pop(idx).result():
-                self.forget(idx)
+        self.finish_harvests()
         indices = {idx: group for idx, group in self.active.items() if idx not in self.harvesting}
         rows = self.api.tasks(self.path, indices) if indices else {}
         for idx, remote in rows.items():
@@ -353,6 +357,11 @@ class Dispatcher:
                     continue
             if state not in ("succeeded", "failed", "cancelled"):
                 raise ValueError("Unknown SLAIM task state")
+            if state == "failed" and "exitCode" in remote and remote["exitCode"] is None:
+                # A missing upload can never run. Still collect the other
+                # results from this poll before stopping and refunding leases.
+                start_failure = f"SLAIM task {remote['id']} failed before start: {remote['errorLine']}"
+                continue
             if (state == "cancelled" and not remote.get("machine")
                     and not self.inbox.file(slaim_upload.identity(group)).exists()):
                 self.refund(group)
@@ -361,6 +370,11 @@ class Dispatcher:
                 self.harvesting[idx] = self.executor.submit(self.harvest, idx, remote, group)
             elif self.harvest(idx, remote, group):
                 self.forget(idx)
+        if start_failure:
+            # Normal shutdown cancels queued downloads. Drain them here while
+            # the heartbeat still renews leases, then refund unfinished work.
+            self.finish_harvests(wait=True)
+            raise RuntimeError(start_failure)
         if before != len(self.active):
             self.save()
         return waiting
