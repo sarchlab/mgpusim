@@ -14,10 +14,10 @@ import workflow
 
 RELEASE = Path(__file__).resolve().parent
 ROOT = RELEASE.parents[2]
-# SLAIM input names in CLI archive order, mapped to (GOOS, GOARCH).
+# SLAIM's {os}_{arch} in CLI archive order, mapped to (GOOS, GOARCH).
 TARGETS = {
-    "arm64": ("linux", "arm64"),
-    "x86_64": ("linux", "amd64"),
+    "linux_arm64": ("linux", "arm64"),
+    "linux_x86_64": ("linux", "amd64"),
     "macos_arm64": ("darwin", "arm64"),
     "macos_x86_64": ("darwin", "amd64"),
 }

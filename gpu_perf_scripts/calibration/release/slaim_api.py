@@ -68,9 +68,12 @@ class Client:
         archive = slaim_artifacts.source(revision, args)
         spec = {
             "name": key, "open": True, "hold": True,
+            "inputs": {"source.tar.gz": "source.tar.gz"},
             "constraints": {"labels": [args.label]} if args.label else {},
             "resources": {"cores": args.cores, "memoryMb": args.memory_mb, "diskMb": args.disk_mb},
         }
+        if runtimes:
+            spec["inputs"]["runtime.tar"] = "runtime-{os}_{arch}.tar"
         if args.priority:
             # Older SLAIM heads supported priority. New heads reject that key.
             spec["priority"] = args.priority

@@ -88,5 +88,9 @@ def task_spec(args, digest, series, tasks, certificate=None):
                           str(args.batch_seconds)])
     script = Path(__file__).with_name("slaim_run.sh").read_text()
     script += f'run_{sample}() {{ python3 gpu_perf_scripts/calibration/release/slaim_task.py "$@"; }}; {command}'
-    return dict(command=script, env=env,
+    spec = dict(command=script, env=env,
                 resources={"memoryMb": dict(args.sample_memory).get(sample, args.memory_mb)})
+    if args.prebuilt_runtime:
+        # The task inherits source.tar.gz and runtime.tar from the open job.
+        spec["inputs"] = {"sample.gz": sample + "-{os}_{arch}.gz"}
+    return spec

@@ -247,10 +247,16 @@ the `-mi300x-xcd-skew` declaration in the pinned sample's `flag.go`. Older
 checkouts can have the same v1.4 references and still lack this flag. Use
 the original dispatcher for those pools. MI355X skips the flag check.
 
-The controller builds each sample once per target in the job (Go `linux`
-or `darwin`, `arm64` or `amd64`). Each task uses
-`SLAIM_OS` and `SLAIM_ARCH` to fetch just its matching runtime and executable
-alongside shared catalogs and helpers.
+New jobs require [SLAIM's input delivery](https://github.com/syifan/slaim/pull/38).
+The dispatcher creates a held, open job and uploads `source.tar.gz` before
+starting it. For prebuilt jobs it also uploads the four runtime archives.
+The job's `inputs` give every task the shared archive and, in prebuilt
+mode, `runtime-{os}_{arch}.tar` as `runtime.tar`. For each prebuilt sample
+the controller builds and uploads the executable once per target (Go
+`linux` or `darwin`, `arm64` or `amd64`) before adding its first batch.
+Each prebuilt task adds `<sample>-{os}_{arch}.gz` as `sample.gz`. SLAIM substitutes the
+worker's OS and architecture, caches the files by content and gives each
+task its own copies before the command starts.
 
 ```bash
 python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
@@ -274,11 +280,11 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   unpackable `wheels/*.whl` for psycopg, psycopg-binary, typing-extensions,
   PyYAML and zstandard. Match the OS, ABI and architecture of each archive
   yourself. The dispatcher checks the files are present and distinct. Each
-  task checks SHA-256 for all inputs, including cache hits. Nodes need
-  a shell, Bash, curl, tar, gzip, `sha256sum` or `shasum`, mktemp and
-  disk for the runtime and fixtures. AITER uses jq. Tier 5
-  uses Git, venv and pip. Allow the pinned fixture downloads. The cache
-  lives in `~/.cache/mgpusim-slaim`.
+  task checks SHA-256 for all staged files before extraction and removes
+  its copies on exit. Nodes need a shell, Bash, tar, gzip, `sha256sum`
+  or `shasum`, mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
+  uses Git, venv and pip. Allow the pinned fixture downloads and provide
+  curl for fixtures that use it.
 - Bind to a private IPv4 address reachable by the workers. Use a dedicated
   self-signed certificate with that IP in its subject alternative names
   and keep its private key on the controller. For example, set
@@ -302,11 +308,12 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   Omit all three `--upload-*` options for file collection only.
 
 **Migration.** Leave running pools and dispatchers in place. Resume older
-jobs with the original dispatcher and arguments. The new task command and
-environment differ even for jobs that previously enabled macOS, so the new
-dispatcher refuses older journals without changing the job or its leases.
-For new jobs remove `--include-macos` and supply both pairs of runtime
-archives for prebuilt delivery. Source delivery needs neither pair.
+jobs with the original dispatcher and arguments. Use that dispatcher on
+older heads without `inputs` support too. The upload paths, commands and
+batch contents changed. The new dispatcher refuses earlier journals
+(including `linux-macos-v2`) before contacting the job or pool and leaves
+them intact. For new jobs remove `--include-macos` and supply both pairs
+of runtime archives for prebuilt delivery. Source delivery needs neither pair.
 Never delete a live journal to bypass a mismatch or start a second
 dispatcher for the same pool.
 
@@ -316,8 +323,20 @@ dispatcher for the same pool.
   controls placement and can assign tasks outside that estimate. Both
   source and prebuilt tasks require `SLAIM_ARCH` to be `arm64` or `x86_64`
   and `SLAIM_OS` to be `linux` or `macos`. Update older agents that omit
-  `SLAIM_OS` before using them. Missing or unsupported values stop the task
-  before download and can cost the first configuration a retry.
+  `SLAIM_OS` before using them. In source mode the worker shell rejects
+  unsupported platforms before unpacking the archive.
+- SLAIM counts a transfer as running and requeues transient failures.
+  If a required upload is missing, SLAIM reports a failed task with no
+  exit code. The dispatcher collects other available results from that poll,
+  stops its job and refunds outstanding leases. No simulation attempt is
+  charged for the missing file.
+- If a worker reports an architecture other than `arm64` or `x86_64`,
+  SLAIM cannot find a matching prebuilt runtime or executable. Assigning
+  a prebuilt task to that worker triggers the same missing-input stop
+  before the shell starts. Check the reported upload path and eligible
+  workers before restarting. For an architecture mismatch, start a new
+  job for the pool with `--label NAME` using an existing label shared
+  only by compatible workers.
 - On two-level heads, `--queue-depth` sets the target number of globally
   `queued` tasks for this job (default 16). Once the policy agent assigns
   a task to a machine's `pending` queue, it frees a place in that reserve.
