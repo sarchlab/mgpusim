@@ -80,6 +80,11 @@ var _ = Describe("Issue rotation", func() {
 		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[2], scalar}))
 	})
 
+	It("rejects negative scalar-to-VMEM distances", func() {
+		cfg := IssueTimingSpec{ScalarToVMemCycles: -1}
+		Expect(func() { cfg.validate(true, 32) }).To(PanicWith("cu: issue timing cycle counts must be non-negative"))
+	})
+
 	It("holds only the issuing wave's VMEM for the configured scalar distance", func() {
 		cu.comp.Spec.IssueTiming.ScalarToVMemCycles = 8
 		scalar := insts.NewInst()
