@@ -26,8 +26,8 @@ class WaveReferenceTest(unittest.TestCase):
         cls.cases = {(s["benchmark"], c["case"]): (s, c) for s in cls.series for c in s["cases"]}
 
     def test_identity_and_shapes(self):
-        self.assertEqual(len(self.cases), 49069)
-        self.assertEqual(len(self.series), 10555)
+        self.assertEqual(len(self.cases), 49167)
+        self.assertEqual(len(self.series), 10569)
         prefixes, images, streams = Counter(), set(), Counter()
         for (bench, _), (s, c) in self.cases.items():
             self.assertEqual(c["repetitions"], 5)
@@ -39,6 +39,8 @@ class WaveReferenceTest(unittest.TestCase):
             prefixes[bench] += prefix
             if bench == "empty_kernel":
                 streams[s["parameters"]["stream_index"]] += 1
+            elif bench == "store_ack_latency":
+                self.assertEqual(c["wave_clock"]["inline"], bench)
             else:
                 self.assertEqual(list(c["wave_clock"]), ["manifest"])
             images.update(e["object_sha256"] for e in entries)
@@ -46,17 +48,20 @@ class WaveReferenceTest(unittest.TestCase):
                                 for r, e in zip(hardware, entries[prefix:], strict=True)))
         self.assertEqual(streams, {2: 2091, 4: 2091})
         self.assertEqual(sum(prefixes.values()), 363)
-        self.assertEqual(len(images), 1835)
+        self.assertEqual(len(images), 1842)
+        supplemental = {e["object_sha256"] for (b, _), (_, case) in self.cases.items()
+                        if b == "store_ack_latency" for e in wave_reference.manifest(case["wave_clock"])}
+        self.assertEqual(len(supplemental), 7)
         with ZipFile(wave_reference.IMAGES) as archive:
             self.assertEqual({p[:-6] for p in archive.namelist() if p.endswith(".delta")},
-                             images - {e["sha256"] for e in self.empty_images()})
+                             images - supplemental - {e["sha256"] for e in self.empty_images()})
             index = json.loads(archive.read("sources.json"))
             self.assertEqual(len(index), 442)
             self.assertEqual(sum("offsets" in v for v in index.values()), 58)
 
     @staticmethod
     def empty_images():
-        with gzip.open(workflow.REFERENCES[-1]) as f:
+        with gzip.open(Path(__file__).with_name("mi300x-empty-streams.json.gz")) as f:
             return json.load(f)["images"].values()
 
     def test_special_cases(self):
@@ -112,7 +117,7 @@ class WaveReferenceTest(unittest.TestCase):
                             self.assertNotEqual(state, "complete")
                             self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
                         rejected.add(bench)
-        self.assertEqual((len(rejected), total), (102, 950573))
+        self.assertEqual((len(rejected), total), (103, 950671))
 
     def test_chase_must_have_both_launches(self):
         series, case = self.cases["pointer_chasing_scalar", 130]
