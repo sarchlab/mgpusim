@@ -12,26 +12,28 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 )
 
 type cdnaTopology struct {
-	model    string
-	cdna4    bool
-	cores    int
-	lds      int
-	freq     timing.Freq
-	dramSize uint64
-	hbmFreq  timing.Freq
-	depth    int
-	fills    int
-	window   int
-	sc1      int
+	model     string
+	cdna4     bool
+	cores     int
+	lds       int
+	freq      timing.Freq
+	dramSize  uint64
+	hbmFreq   timing.Freq
+	depth     int
+	fills     int
+	window    int
+	sc1       int
+	storeFreq timing.Freq
 }
 
 func TestCDNATopology(t *testing.T) {
 	for _, tc := range []cdnaTopology{
-		{"mi300x", false, 304, 64 << 10, 1680 * timing.MHz, 4 * mem.GB, 580 * timing.MHz, 56, 44, 64, 128},
-		{"mi355x", true, 256, 160 << 10, 1875 * timing.MHz, 288 * mem.GB, 976562500, 94, 512, 0, 0},
+		{"mi300x", false, 304, 64 << 10, 1680 * timing.MHz, 4 * mem.GB, 580 * timing.MHz, 56, 44, 64, 128, 525 * timing.MHz},
+		{"mi355x", true, 256, 160 << 10, 1875 * timing.MHz, 288 * mem.GB, 976562500, 94, 512, 0, 0, 1050 * timing.MHz},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			checkCDNATopology(t, tc)
@@ -49,10 +51,21 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	}
 	schedulers := make(map[int]bool)
 	cores, channels, malls := 0, 0, 0
+	storeInputs := 0
 	for _, c := range p.sim.Components() {
 		switch m := c.(type) {
 		case *hws.Comp:
 			checkScheduler(t, m, tc, schedulers)
+		case *lineadapter.Comp:
+			if strings.Contains(m.Name(), ".L2StoreInput[") {
+				storeInputs++
+				if m.Spec.Freq != tc.storeFreq || m.Spec.Width != 1 || m.Spec.WriteBeatBytes != 64 {
+					t.Fatalf("wrong L2 store service rate for %s", m.Name())
+				}
+			}
+			if strings.HasSuffix(m.Name(), ".StoreLink") && m.Spec.Freq != tc.freq {
+				t.Fatalf("%s does not run at the core frequency", m.Name())
+			}
 		case *cu.Comp:
 			cores++
 			checkCUCacheTargets(t, m, tc.cdna4)
@@ -82,6 +95,9 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	}
 	if len(schedulers) != 8 {
 		t.Fatalf("got %d XCD schedulers, want 8", len(schedulers))
+	}
+	if storeInputs != 128 {
+		t.Fatalf("got %d L2 store inputs, want 128", storeInputs)
 	}
 	if cores != tc.cores || channels != 128 || malls != 128 {
 		t.Fatalf("%d CUs, %d HBM channels and %d MALL slices", cores, channels, malls)

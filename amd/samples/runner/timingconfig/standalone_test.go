@@ -587,7 +587,7 @@ func checkStoreRoutes(t *testing.T, p standaloneGPU, links, inputs map[messaging
 		}
 		for i, dst := range writes.Destinations {
 			input := inputs[dst]
-			if input == nil || input.Spec.Freq != 1050*timing.MHz || input.Spec.Destination != reads.Destinations[i] {
+			if input == nil || input.Spec.Freq != 525*timing.MHz || input.Spec.Destination != reads.Destinations[i] {
 				t.Fatalf("%s: incorrect store input for L2 slice %d", l1.Name(), i)
 			}
 		}

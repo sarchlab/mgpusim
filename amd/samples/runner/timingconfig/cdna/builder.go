@@ -85,6 +85,7 @@ type Device struct {
 	Log2PageSize        uint64
 	L2CacheSize         uint64
 	L2Freq              timing.Freq
+	L2StoreInputFreq    timing.Freq // Per-slice store adapter. Zero keeps 1050 MHz.
 	L2BankLatency       int
 	MALLCacheSize       uint64
 	MALLBankLatency     int
@@ -936,14 +937,18 @@ func (b *Builder) buildStoreLink(name string, l2 mem.AddressMapper) messaging.Re
 	return b.buildStoreAdapter(name+".StoreLink", spec)
 }
 
-// Each private L2 slice has one shared store input. The 1050 MHz rate is
-// a throughput fit (8.60 TB/s total), see docs/mi300x-streaming-calibration.md.
+// Each private L2 slice has one shared store input, clocked independently
+// of the shader array links and the L2 bank.
 func (b *Builder) buildStoreInputs(die int) {
+	freq := b.device.L2StoreInputFreq
+	if freq == 0 {
+		freq = 1050 * timing.MHz
+	}
 	routes := b.xcdL2[die]
 	routes.Destinations = make([]messaging.RemotePort, l2SlicesPerXCD)
 	for slice, dst := range b.xcdL2[die].Destinations {
 		spec := lineadapter.DefaultSpec()
-		spec.Freq, spec.Width, spec.Destination = 1050*timing.MHz, 1, dst
+		spec.Freq, spec.Width, spec.Destination = freq, 1, dst
 		spec.LowerLineBytes, spec.WriteBeatBytes = 1<<b.log2DataCacheLineSize, 64
 		name := fmt.Sprintf("%s.XCD[%d].L2StoreInput[%d]", b.name, die, slice)
 		routes.Destinations[slice] = b.buildStoreAdapter(name, spec)
