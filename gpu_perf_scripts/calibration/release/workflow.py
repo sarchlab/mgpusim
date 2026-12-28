@@ -121,6 +121,7 @@ def reference_paths(version):
 
 
 REFERENCES = reference_paths(BASELINE_VERSION)
+# Compatibility label for the historical profiler path only. Clocked series override both names.
 HARDWARE_VALUE_NAME = "MI300X v1.4 kernel time (median)"
 # Preserve the collection kind in the reference. Only Tier 1 reports as Micro.
 REPORT_GROUP_BY_KIND = {"micro": "micro", "full": "full", "library": "full", "dsl": "full"}

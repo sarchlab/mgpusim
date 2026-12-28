@@ -33,7 +33,7 @@ func TestTokenGeometry(t *testing.T) {
 		if grid != [3]uint32{uint32(tc.blocks * tc.threads), 1, 1} || group != [3]uint16{uint16(tc.threads), 1, 1} {
 			t.Fatalf("shape %+v got %v/%v", p, grid, group)
 		}
-		args := p.packArgs(1, 2, 3, benchmarks.NewGFX942LaunchDimensions(grid, group))
+		args := p.packArgs(1, 2, 3, benchmarks.NewGFX942LaunchDimensions(grid, group), uint64(p.tokenArgSize()))
 		if p.Operation == Quant {
 			if len(args) != p.tokenArgSize() {
 				t.Fatal(len(args))

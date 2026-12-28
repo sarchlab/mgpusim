@@ -315,15 +315,17 @@ with sqlite3.connect("timing.sqlite3") as db:
                     self.assertEqual(db.execute("SELECT state FROM cr.runs WHERE key=%s",
                                                 (key,)).fetchone(), ("completed",))
 
-    def test_fixture_checks_downloads_with_shasum(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_fixture_checks_downloads_with_shasum_without_jq(self):
+        with tempfile.TemporaryDirectory(prefix="worker with spaces ") as tmp:
             root = Path(tmp)
             catalog = root/"amd/benchmarks/aiter/rope/kernels.json"
             catalog.parent.mkdir(parents=True)
-            catalog.write_text(json.dumps({"sha256": sha256(b"fixture").hexdigest()}))
-            for name in ("tr", "jq", "shasum"):
+            digest = sha256(b"fixture").hexdigest()
+            catalog.write_text(json.dumps({"sha256": digest}))
+            (root/"python3").symlink_to(sys.executable)
+            for name in ("tr", "shasum"):
                 (root/name).symlink_to(shutil.which(name))
-            script(root/"curl", '#!/bin/sh\nprintf "%s" "$CONTENT" > "$5"\n')
+            script(root/"curl", '#!/bin/sh\nprintf "%s" "$6" > url\nprintf "%s" "$CONTENT" > "$5"\n')
             command = ["/bin/bash", HERE/"pool_fixture.sh", "aiter_rope", "0", "0"]
             env = dict(GITHUB_WORKSPACE=tmp, PATH=tmp)
             with self.assertRaises(subprocess.CalledProcessError):
@@ -332,6 +334,12 @@ with sqlite3.connect("timing.sqlite3") as db:
             self.assertFalse((root/"env").exists())
             subprocess.run(command, env=dict(env, CONTENT="fixture"), cwd=root, check=True)
             self.assertIn("AITER_ROPE_HSACO=", (root/"env").read_text())
+            expected = "https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/"
+            self.assertEqual((root/"url").read_text(), expected+f"aiter-rope-gfx942-{digest[:12]}.hsaco")
+            upstream = "https://example.org/fixture.hsaco"
+            catalog.write_text(json.dumps({"sha256": digest, "upstream": upstream}))
+            subprocess.run(command, env=dict(env, CONTENT="fixture"), cwd=root, check=True)
+            self.assertEqual((root/"url").read_text(), upstream)
 
     def test_tier5_sparse_checkout_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

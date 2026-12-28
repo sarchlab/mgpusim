@@ -5,7 +5,6 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
-	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/clocksource"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/librarydata"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
@@ -70,15 +69,7 @@ func (b *Benchmark) submit() error {
 	}
 	launch := benchmarks.NewGFX942LaunchDimensions(grid, group)
 	if b.Operation == Quant || b.Operation == TopK {
-		args := b.tokenArgs(launch)
-		if clocksource.Active() && b.Operation == TopK && co.KernargSegmentByteSize == 72 {
-			// This entry declares only the explicit arguments. Do not
-			// append hidden launch dimensions outside its measured ABI.
-			if b.tokenArgSize() != 72 || len(args) != 96 {
-				return fmt.Errorf("unexpected TopK argument layout")
-			}
-			args = args[:72:72]
-		}
+		args := b.tokenArgs(launch, co.KernargSegmentByteSize)
 		if b.Operation == TopK && b.Experts == 8 {
 			// The kernel uses extern __shared__ storage, not a pointer argument.
 			co.GroupSegmentByteSize += uint32(b.rowsPerBlock() * b.Experts * 4)

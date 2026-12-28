@@ -144,7 +144,7 @@ Start one worker per Linux machine under a trusted account. Use a clean,
 dedicated checkout at the exact SHA recorded in the pool. Keep that checkout
 fixed until the worker exits. Use a virtual environment outside the checkout
 with Python 3.12, `psycopg[binary]==3.2.13` and `zstandard==0.23.0`, Go from go.mod, and the
-fixture tools used in Actions (including bash, jq, tar, curl and git). Set
+fixture tools used in Actions (including bash, tar, curl and git). Set
 `CALIBRATION_REPORT_DSN` privately in the environment. Do not pass it on the
 command line. Start in the repository root after the plan has been created.
 
@@ -279,7 +279,7 @@ python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
   yourself. The dispatcher checks the files are present and distinct. Each
   task checks SHA-256 for all staged files before extraction and removes
   its copies on exit. Nodes need a shell, Bash, tar, gzip, `sha256sum`
-  or `shasum`, mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
+  or `shasum`, mktemp and disk for the runtime and fixtures. Tier 5
   uses Git, venv and pip. Allow the pinned fixture downloads and provide
   curl for fixtures that use it.
 - Bind to a private IPv4 address reachable by the workers. Use a dedicated

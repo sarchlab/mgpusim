@@ -13,6 +13,7 @@ from zipfile import ZipFile
 
 import empty_streams
 import pool_plan
+import pool_worker
 import slaim_batch
 import wave_reference
 import workflow
@@ -78,6 +79,41 @@ class WaveReferenceTest(unittest.TestCase):
         self.assertEqual(len(copies), 16)
         self.assertEqual(len(placements), 112)
 
+    def test_pair_every_launch_and_reject_malformed_envelopes(self):
+        # Demangle once with the host's own c++filt, as on a real worker.
+        names = {entry["kernel_symbol"] for series, case in self.cases.values()
+                 if "kernel_symbols" not in series for entry in wave_reference.manifest(case["wave_clock"])}
+        decoded = workflow.kernel_names([[name] for name in names])
+        definitions = workflow.benchmark_definitions(self.series)
+        rejected = set()
+        total = 0
+        with patch.object(workflow, "kernel_names", new=lambda rows: decoded):
+            for i, series in enumerate(self.series):
+                bench = series["benchmark"]
+                for j, case in enumerate(series["cases"]):
+                    task = SimpleNamespace(series=i, index=j)
+                    entries = wave_reference.manifest(case["wave_clock"])
+                    trace = [[e["kernel_symbol"], *e["grid"], *e["workgroup"], n*10]
+                             for n, e in enumerate(entries, 1)]
+                    good = dict(status="complete", launches=trace, timer=empty_streams.ABI)
+                    _, points, state, _ = pool_worker.paired_record(
+                        task, series, definitions[bench], good, "complete", 0)
+                    self.assertEqual(state, "complete", (bench, case["case"]))
+                    count = len(case["launches"])
+                    self.assertEqual(len(points), count)
+                    self.assertTrue(all(p["values"] == {"mi300x": hw[-1], "mgpusim": sim[-1]}
+                                        for p, hw, sim in zip(points, case["launches"], trace[-count:], strict=True)))
+                    total += count
+                    if bench not in rejected:
+                        for bad in (dict(good, timer="dispatch"), dict(good, launches=trace[:-1]),
+                                    dict(good, launches=trace+trace[:1])):
+                            _, points, state, _ = pool_worker.paired_record(
+                                task, series, definitions[bench], bad, "complete", 0)
+                            self.assertNotEqual(state, "complete")
+                            self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
+                        rejected.add(bench)
+        self.assertEqual((len(rejected), total), (102, 950573))
+
     def test_chase_must_have_both_launches(self):
         series, case = self.cases["pointer_chasing_scalar", 130]
         entries = wave_reference.manifest(case["wave_clock"])
@@ -88,6 +124,24 @@ class WaveReferenceTest(unittest.TestCase):
             result = dict(status="complete", launches=rows, timer=timer)
             point, = workflow.case_points(series, case, result)
             self.assertEqual(point["values"]["mgpusim"], expected)
+
+    def test_measured_embedded_sources_retain_their_entry_names(self):
+        with ZipFile(wave_reference.IMAGES) as archive:
+            sources = json.loads(archive.read("sources.json"))
+            measured = {key: set() for key, info in sources.items() if "offsets" in info and "path" in info}
+            self.assertEqual(len(measured), 44)
+            with gzip.open(wave_reference.MANIFESTS) as f:
+                for entry in json.load(f)["symbols"]:
+                    if entry["source_sha256"] in measured:
+                        measured[entry["source_sha256"]].add(entry["kernel_symbol"])
+            for sha, symbols in measured.items():
+                info = sources[sha]
+                base = wave_reference.original_path(info, {}).read_bytes()
+                self.assertEqual(sha256(base).hexdigest(), info["sha256"])
+                raw = wave_reference.reconstruct(base, info["offsets"], archive.read(sha+".source"), sha)
+                self.assertTrue(symbols)
+                for name in symbols:
+                    self.assertTrue(name.encode()+b"\0" in raw, name)
 
     def test_worker_reconstructs_measured_source_and_image(self):
         series, case = next(pair for pair in self.cases.values() if pair[0]["sample"] == "fir")

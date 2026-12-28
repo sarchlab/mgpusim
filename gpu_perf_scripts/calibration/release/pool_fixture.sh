@@ -29,9 +29,14 @@ if [[ "$SAMPLE" == hipblaslt_gemm ]]; then
 elif [[ "$SAMPLE" == aiter_* ]]; then
   operation="${SAMPLE#aiter_}"
   catalog="$GITHUB_WORKSPACE/amd/benchmarks/aiter/$operation/kernels.json"
-  digest=$(jq -er .sha256 "$catalog")
+  # The prebuilt Python runtime is available even on nodes without jq.
+  metadata=$(python3 -c '
+import json, sys
+catalog = json.load(sys.stdin)
+print(catalog["sha256"], catalog.get("upstream") or "")
+' < "$catalog")
+  read -r digest url <<< "$metadata"
   image="$PWD/$SAMPLE.hsaco"
-  url=$(jq -r '.upstream // empty' "$catalog")
   if [ -z "$url" ]; then
     asset="${SAMPLE//_/-}-gfx942-${digest:0:12}.hsaco"
     url="https://github.com/sarchlab/gpu_benchmarks/releases/download/tier3-kernels-v1/$asset"

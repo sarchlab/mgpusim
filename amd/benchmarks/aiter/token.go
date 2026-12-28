@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/clocksource"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
@@ -69,7 +70,7 @@ func (p Parameters) tokenArgSize() int {
 	return 52
 }
 
-func (b *Benchmark) tokenArgs(launch benchmarks.GFX942LaunchDimensions) []byte {
+func (b *Benchmark) tokenArgs(launch benchmarks.GFX942LaunchDimensions, kernargSize uint64) []byte {
 	in := b.stage(b.tokenInput())
 	primary, secondary := b.outputSizes()
 	// Match the GPU host's sentinels so missing stores fail verification.
@@ -78,10 +79,12 @@ func (b *Benchmark) tokenArgs(launch benchmarks.GFX942LaunchDimensions) []byte {
 	} else {
 		b.Out, b.Aux = b.stage(make([]byte, primary)), b.stage(bytes.Repeat([]byte{0xff}, secondary))
 	}
-	return b.packArgs(in, b.Out, b.Aux, launch)
+	return b.packArgs(in, b.Out, b.Aux, launch, kernargSize)
 }
 
-func (p Parameters) packArgs(in, out, aux rt.Ptr, launch benchmarks.GFX942LaunchDimensions) []byte {
+func (p Parameters) packArgs(
+	in, out, aux rt.Ptr, launch benchmarks.GFX942LaunchDimensions, kernargSize uint64,
+) []byte {
 	args := make([]byte, p.tokenArgSize())
 	ptr := func(offset int, v rt.Ptr) { binary.LittleEndian.PutUint64(args[offset:], uint64(v)) }
 	word := func(offset, v int) { binary.LittleEndian.PutUint32(args[offset:], uint32(v)) }
@@ -113,7 +116,9 @@ func (p Parameters) packArgs(in, out, aux rt.Ptr, launch benchmarks.GFX942Launch
 		word(offset+8, int(math.Float32bits(1)))
 		word(offset+12, p.Experts) // gating stride
 	}
-	if p.Operation == Quant {
+	// An explicit-only TopK descriptor has no room for hidden launch
+	// dimensions. Match that measured ABI only on MI300X clock replay.
+	if p.Operation == Quant || (kernargSize == uint64(len(args)) && clocksource.Active()) {
 		return args
 	}
 	data, err := binary.Append(args, binary.LittleEndian, launch)

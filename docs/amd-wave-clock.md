@@ -26,6 +26,12 @@ source ELF measured on hardware. The MI300X release worker reconstructs
 that source from a pinned input when it differs from the embedded one. A build
 from the same source code can have a different ELF hash.
 
+For measured-source rebinding, pass an explicit `-gpu=mi300x` as well as
+`-wave-clock`. The worker sets `MGPUSIM_CLOCK_BINDINGS` to the path of a
+case-local JSON map from the pinned SHA-256 to the measured source SHA-256.
+The corresponding `<measured-sha256>.co` lives beside the map. Cases
+whose source is unchanged need no binding.
+
 Create one manifest for one run of the application. This example shows the
 shape for a single `bare` dispatch. Replace both placeholders with the actual
 lowercase 64-digit SHA-256 values and use the recorded argument placement.
