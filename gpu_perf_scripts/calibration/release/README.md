@@ -491,7 +491,16 @@ fixture catalogs as the workers. The importer uses Python 3.12 and bsdtar.
 It verifies the pinned selection and each selected archive, checks the
 five-process seals and imports the verified per-position medians from
 `verified.jsonl.gz`. For fixed streams it recomputes medians from all five
-spans. It round-trips each image before publication. Keep these inputs outside the checkout.
+spans. It round-trips each image before publication. Keep these inputs
+outside the checkout.
+
+The batch numbers in `build_wave_reference.py` belong to this sealed
+selection. The importer reads setup traces for Sequential Memory Scan
+(99), Instruction Startup (103), vector and scalar pointer chasing (104
+and 105), and H2D Overwrite (108). Both pointer chases have one untimed
+primer per configuration. Batch 107 supplies L2 placement slots and batch
+298 supplies the rocSPARSE runtime prefix records. Recheck these mappings
+when preparing a new capture.
 
 ```sh
 cd gpu_perf_scripts/calibration/release
@@ -637,8 +646,9 @@ order and timestamps in each process.
 The individual collection notes and rebuild commands below describe the
 historical source files. Their counts, clock warmers and per-repetition
 records apply to those captures. Use `reference_paths("v1.2")` for the
-previous release set or `reference_paths("v1.2-original")` for the original
-subset. The v1.4 table above gives the active release coverage.
+v1.2 release set or `reference_paths("v1.2-original")` for the original
+subset. For current release coverage, see the
+[MI300X hardware-clock baseline](#mi300x-hardware-clock-baseline).
 
 `mi300x-v1.2.json.gz` is the main v1.2 reference. It holds the GPU Benchmarks v1.2
 tier 1/2 collection, taken from GPU Benchmarks revision
