@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlsplit
 
 import pool_plan
 import task_artifacts
@@ -25,9 +24,7 @@ def declaration(key, device, selected, version, revision, binaries):
         for target in task_executor.TARGETS:
             name = f"{sample}-{target}.gz"
             spec = binaries[name]
-            url = urlsplit(spec["url"])
-            if (url.scheme != "https" or not url.hostname or url.username is not None
-                    or url.query or url.fragment or not re.fullmatch("[a-f0-9]{64}", spec["sha256"])):
+            if spec != {"url": task_artifacts.artifact_url(spec["sha256"]), "sha256": spec["sha256"]}:
                 raise ValueError(f"Invalid public artifact for {name}")
             files[name] = spec
     return {

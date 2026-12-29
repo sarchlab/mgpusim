@@ -37,6 +37,7 @@ def inputs():
     script = b"""from pathlib import Path
 import os, subprocess, sys
 assert 'SLAIM_JOB_TOKEN' not in os.environ
+assert 'SLAIM_ARTIFACT_TOKEN' not in os.environ
 assert 'CALIBRATION_REPORT_CI_TOKEN' not in os.environ
 assert os.environ['MGPU_SERIES'] == '0'
 assert os.environ['MGPUSIM_LAB_WORKER'] == '1'
@@ -92,7 +93,7 @@ class SourceTest(unittest.TestCase):
                 (root/name).write_bytes(payload)
         env = dict(run["env"], HOME=str(root), PATH=str(root)+os.pathsep+os.environ["PATH"],
                    SLAIM_OS=system, SLAIM_ARCH=arch,
-                   SLAIM_JOB_TOKEN="private", CALIBRATION_REPORT_CI_TOKEN="private")
+                   SLAIM_JOB_TOKEN="private", SLAIM_ARTIFACT_TOKEN="private", CALIBRATION_REPORT_CI_TOKEN="private")
         return subprocess.run(["/bin/sh", "-c", run["command"]], cwd=root, env=env,
                               capture_output=True, text=True, timeout=15)
 

@@ -83,7 +83,7 @@ class ProducerTest(unittest.TestCase):
                 patch.object(producer, "TaskAPI", return_value=api), \
                 redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             manifest = Path(tmp) / "samples.json"
-            files = {f"example-{target}.gz": {"url": f"https://example.org/{target}", "sha256": "b"*64}
+            files = {f"example-{target}.gz": {"url": producer.task_artifacts.artifact_url("b"*64), "sha256": "b"*64}
                      for target in producer.task_executor.TARGETS}
             manifest.write_text(json.dumps({"revision": build_revision, "files": files}))
             with patch("sys.argv", ["task_producer.py", *args, "--manifest", str(manifest)]):
@@ -136,9 +136,11 @@ class ProducerTest(unittest.TestCase):
         ci.post.assert_not_called()
 
     def test_incomplete_or_unpublished_build_does_not_create_a_pool(self):
-        files = {f"example-{target}.gz": {"url": f"https://example.org/{target}", "sha256": "b"*64}
+        files = {f"example-{target}.gz": {"url": producer.task_artifacts.artifact_url("b"*64), "sha256": "b"*64}
                  for target in producer.task_executor.TARGETS}
         for broken in (None, {"sha256": "b"*64}, {"url": "http://example.org/", "sha256": "b"*64},
+                       {"url": "https://example.org/", "sha256": "b"*64},
+                       {"url": producer.task_artifacts.artifact_url("c"*64), "sha256": "b"*64},
                        {"url": "https://user:secret@example.org/", "sha256": "b"*64},
                        {"url": "https://example.org/", "sha256": "bad"}):
             binaries = dict(files)

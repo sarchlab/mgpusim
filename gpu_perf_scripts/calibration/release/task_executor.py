@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TARGETS = ("linux_arm64", "linux_x86_64", "macos_arm64", "macos_x86_64")
 COMMAND = r"""set -eu
-unset SLAIM_JOB_TOKEN CALIBRATION_REPORT_CI_TOKEN CALIBRATION_REPORT_DSN
+unset SLAIM_JOB_TOKEN SLAIM_ARTIFACT_TOKEN CALIBRATION_REPORT_CI_TOKEN CALIBRATION_REPORT_DSN
 cleanup() {
     for file in stage.sh runtime.tar.gz source.tar.gz sample.gz; do
         if [ ! -L "$file" ] && [ -f "$file" ]; then rm -f "$file"; fi
@@ -195,8 +195,7 @@ def execute(cache, output, binary):
     row, case = selected(cache, os.environ)
     sample = row["sample"]
     task = SimpleNamespace(series=int(os.environ["MGPU_SERIES"]))
-    # Serialize fixture creation, never simulation. Keep
-    # builds in this task's process group so cancellation covers all children.
+    # Serialize fixture creation for a shared cache, never simulation.
     name = "tier5" if sample in sample_build.INFERENCE else sample
     with (cache / (name + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

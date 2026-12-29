@@ -1,7 +1,8 @@
 # Release calibration
 
 [AMD Release Calibration](../../../.github/workflows/mi300x_release_calibration.yml)
-uses one GitHub Actions job to publish tasks to
+uses one GitHub Actions job to cross-compile samples, upload them to SLAIM
+and publish tasks to
 [Calibration Report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim).
 SLAIM pulls and runs **all** configurations. The GitHub job ends after
 submission and links the live reports in its summary. A green check
@@ -34,10 +35,38 @@ belong to `mgpusim` before enabling the workflow. The submission API
 does not return the project key, so a valid CI token from another
 project could put the tasks in the wrong queue.
 
+On the **same SLAIM account that owns the task source**, go to **Account →
+API tokens**, set **Access** to **Artifact upload only**, and choose
+**Create token**. Save it once as the GitHub Actions secret
+`SLAIM_ARTIFACT_TOKEN`. The uploader checks that the account owns each
+file. SLAIM checks ownership again when the task source claims work.
+A token from another account can upload successfully but that source
+cannot use its files.
+
 Grant CI access only to trusted maintainers, branches and release
 workflows. A CI token authorizes commands on the connected lab machines.
-Keep both tokens out of task inputs, commands and logs. Revoke and
-replace them when their custodians change.
+Each GitHub secret is visible only to its corresponding step. Keep all
+three tokens out of task inputs, commands and logs. Revoke and replace
+them when their custodians change.
+
+### Building and delivering samples
+
+1. CI uses Go from `go.mod` to build each distinct selected sample once
+   per target with `-tags=calibration`. Targets are Linux and macOS, each
+   for ARM64 and x86-64. Both devices share the same binaries.
+2. CI verifies the compressed files against its build manifest. It sends
+   authenticated HEAD requests to
+   `https://slaim.huscarl.space/api/artifacts/<sha256>`. A matching ETag
+   and size renew the owner's reference. A 404 triggers a PUT of those
+   bytes. CI checks the returned digest and size before recording the
+   URL. A lost response restarts the check at HEAD. CI writes
+   `published.json` only after all four platforms are ready.
+3. The report planner includes only the samples needed by each device,
+   the public source archive for the same Git commit, the bootstrap
+   script and pinned CPython 3.14 runtimes. SLAIM resolves its own
+   artifact URLs internally. Each task receives the executable and
+   runtime matching its machine. Workers verify hashes before populating
+   their caches and never compile a fallback executable.
 
 Each device gets its own draft. The planner submits up to 1,000
 configurations per request, keeping all launches for a configuration
@@ -50,20 +79,29 @@ a new run key.
 
 Each task requests one CPU core, 8,192 MB memory and 8,192 MB disk by
 default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
-`--sample-memory SAMPLE=MB` overrides. SLAIM machines need native Linux
-or macOS, ARM64 or x86-64, Python 3.11.4 or later, a Go toolchain compatible
-with `go.mod`, bash, tar, curl, git, c++filt and sha256sum or shasum.
-Allow Python venv and pip for Tier 5. On Python 3.11–3.13, install
-`zstandard==0.23.0` for hipBLASLt. Python 3.14 includes zstd. The
-worker verifies the pinned source before executing a configuration.
-SLAIM delivers the source archive. Workers remove the per-task copy
-and reuse the source and build cache under
-`~/.cache/mgpusim-calibration/v1/<OS>-<arch>/<archive SHA>/`.
+`--sample-memory SAMPLE=MB` overrides. Workers need native Linux (glibc)
+or macOS, ARM64 or x86-64, bash, tar, curl, git, c++filt and sha256sum
+or shasum. CI supplies Python and the executable. Allow outbound access
+for fixture downloads and the Tier 5 Python virtual environment.
+Workers remove per-task copies and reuse the verified inputs under
+`~/.cache/mgpusim-calibration/v2/<OS>_<arch>/`. This worker cache is
+separate from SLAIM's artifact storage.
 Each simulation has a 24-hour timeout after setup.
 The report service accepts one ordered `result.json` per attempt. Reference
 values and launch identities come from the submitted point definitions.
 
 ### Progress and recovery
+
+SLAIM defaults to a 50 GiB quota per user. If an upload returns 413,
+check the file size and the owner's available storage before retrying.
+SLAIM can collect unreferenced uploads after seven days. Queued and
+running jobs protect files once SLAIM has taken the work. Tasks waiting
+only in Calibration Report do not protect uploads. Keep the source active.
+If an interruption exceeds the retention period, restore the **same
+bytes** under the same owner before retrying affected tasks. Rerunning
+the workflow checks all files again. A rebuild that changes a digest
+cannot resume an existing plan with different binaries. Use a new run
+key in that case.
 
 Use **Admin → Task pools** for leases, attempts, retries and worker
 statistics. Each configuration allows three attempts. A lost attempt
@@ -240,8 +278,8 @@ and the agent or system fence scope.
 
 The [wave-clock replay](../../../docs/amd-wave-clock.md) records the latest
 end clock minus the earliest start clock in each dispatch, in nanoseconds.
-SLAIM workers build the sample with `-tags=calibration` on native Linux
-or macOS, for ARM64 or x86_64.
+SLAIM workers execute the matching precompiled calibration sample on
+native Linux or macOS, for ARM64 or x86_64.
 The worker unpacks the instrumented ELF and launch manifest for the
 selected case. The calibration hook verifies the source and replay hashes.
 After successful verification the worker reads `mgpusim$kernel_wave_spans`

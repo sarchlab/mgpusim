@@ -2,9 +2,12 @@
 
 import argparse
 import hashlib
+from http.client import HTTPException, HTTPSConnection
 import json
 import os
 from pathlib import Path
+import re
+import time
 from types import SimpleNamespace
 
 from benchmark_names import canonical_name
@@ -66,12 +69,101 @@ def build(revision, names, output):
     (output / "manifest.json").write_text(json.dumps({"revision": revision, "files": files}, sort_keys=True))
 
 
+HOST = "slaim.huscarl.space"
+
+
+def artifact_url(digest):
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("Invalid artifact digest")
+    return f"https://{HOST}/api/artifacts/{digest}"
+
+
+def ensure_uploaded(token, digest, body):
+    """HEAD renews the owner's reference. Retry an ambiguous PUT from HEAD."""
+    path = f"/api/artifacts/{digest}"
+    delay = 0
+    for backoff in (2, 5, 15, None):
+        if delay:
+            time.sleep(delay)
+        delay = backoff
+        for method in ("HEAD", "PUT"):
+            connection = HTTPSConnection(HOST, timeout=180)
+            headers = {"Authorization": f"Bearer {token}"}
+            if method == "PUT":
+                headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(len(body))})
+            try:
+                connection.request(method, path, body if method == "PUT" else None, headers)
+                response = connection.getresponse()
+                status = response.status
+                if method == "HEAD" and status == 404:
+                    continue
+                if method == "HEAD" and status == 200:
+                    if (response.getheader("ETag") == f'"{digest}"'
+                            and response.getheader("Content-Length") == str(len(body))):
+                        return
+                    raise SystemExit("SLAIM artifact HEAD returned a different hash or size")
+                if method == "PUT" and status in (200, 201):
+                    obj = json.loads(response.read(4096))
+                    if isinstance(obj, dict) and obj.get("sha256") == digest and obj.get("size") == len(body):
+                        return
+                    raise SystemExit("SLAIM artifact PUT returned a different hash or size")
+                # Never follow a redirect with the token or log an error body.
+                if status == 413:
+                    raise SystemExit("SLAIM rejected the artifact. Check its size and the owner's storage quota.")
+                if status in (401, 403):
+                    raise SystemExit("SLAIM denied artifact access. Check SLAIM_ARTIFACT_TOKEN.")
+                if status not in (408, 429) and status < 500:
+                    raise SystemExit(f"SLAIM artifact {method} failed (HTTP {status})")
+                wait = response.getheader("Retry-After")
+                if wait and wait.isdecimal():
+                    if len(wait) > 3 or int(wait) > 120:
+                        raise SystemExit("SLAIM requested a long backoff. Retry the workflow later.")
+                    delay = max(delay or 0, int(wait))
+            except (HTTPException, OSError, ValueError):
+                pass
+            finally:
+                connection.close()
+            break
+    raise SystemExit("SLAIM artifact upload failed after retries. Retry the workflow to resume.")
+
+
+def upload(revision, names, output, token):
+    published = output / "published.json"
+    published.unlink(missing_ok=True)
+    if not token or not re.fullmatch("[!-~]+", token):
+        raise SystemExit("Missing or invalid SLAIM_ARTIFACT_TOKEN")
+    manifest = json.loads((output / "manifest.json").read_text())
+    expected = {f"{name}-{target}.gz" for name in names for target in slaim_artifacts.TARGETS}
+    if manifest["revision"] != revision or set(manifest["files"]) != expected or not expected:
+        raise ValueError("The build does not match this revision and sample selection")
+    for name in sorted(expected):
+        path = output / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Expected a regular build artifact for {name}")
+        body = path.read_bytes()
+        digest = hashlib.sha256(body).hexdigest()
+        if not body or manifest["files"][name] != {"sha256": digest}:
+            raise ValueError(f"Invalid build artifact for {name}")
+        print(f"Checking SLAIM artifact {name}", flush=True)
+        ensure_uploaded(token, digest, body)
+        manifest["files"][name]["url"] = artifact_url(digest)
+    pending = output / "published.tmp"
+    pending.write_text(json.dumps(manifest, sort_keys=True))
+    pending.replace(published)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("build", "upload"))
     parser.add_argument("--device", choices=("mi300x", "mi355x", "both"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    build(os.environ["GITHUB_SHA"], samples(args.device, os.environ.get("BENCHMARK")), args.output)
+    revision = os.environ["GITHUB_SHA"]
+    names = samples(args.device, os.environ.get("BENCHMARK"))
+    if args.command == "build":
+        build(revision, names, args.output)
+    else:
+        upload(revision, names, args.output, os.environ.pop("SLAIM_ARTIFACT_TOKEN", None))
 
 
 if __name__ == "__main__":
