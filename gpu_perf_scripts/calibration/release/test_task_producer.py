@@ -1,7 +1,8 @@
 """Offline checks for task-source submission and HTTP replay semantics."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
-import json
+from pathlib import Path
+import tempfile
 import os
 import unittest
 from unittest.mock import Mock, patch
@@ -17,7 +18,7 @@ class ClientTest(unittest.TestCase):
         conn = connect.return_value
         conn.getresponse.side_effect = [
             TimeoutError(), Mock(status=503),
-            Mock(status=200, read=lambda: b'{"queued":2}'), TimeoutError(),
+            Mock(status=200, read=lambda: b'{"queued":2}'),
         ]
         api = task_api.TaskAPI("private-test")
         self.assertEqual(api.post("submit", {"run": "trial"}), {"queued": 2})
@@ -25,11 +26,10 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(conn.request.call_args_list[0], conn.request.call_args_list[2])
         self.assertEqual(conn.request.call_args.args[1], "/api/tasks/submit")
         self.assertEqual(conn.request.call_args.args[3]["Authorization"], "Bearer private-test")
-        with self.assertRaises(task_api.TaskAPIError) as error:
+        with self.assertRaises(ValueError):
             api.post("claim", {"max": 1})
-        self.assertIsNone(error.exception.status)
-        self.assertEqual(conn.request.call_count, 4)
-        self.assertEqual(conn.close.call_count, 4)
+        self.assertEqual(conn.request.call_count, 3)
+        self.assertEqual(conn.close.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
     @patch("task_api.HTTPSConnection")
@@ -47,13 +47,6 @@ class ClientTest(unittest.TestCase):
                 self.assertEqual(error.exception.status, status)
                 self.assertNotIn("private", str(error.exception))
         self.assertEqual(connect.call_count, 3)
-
-    def test_token_preflight_fails_closed(self):
-        client = Mock()
-        for result in ({"project": "another"}, {"project": "mgpusim", "capabilities": ["labHandoff"]}):
-            client.post.return_value = result
-            with self.assertRaises(ValueError):
-                task_api.check_access(client, "ci-info")
 
 
 def row(device):
@@ -89,15 +82,13 @@ class ProducerTest(unittest.TestCase):
                 patch.object(producer, "TaskAPI", return_value=api), \
                 redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             producer.main()
-        return dict(line.split("=", 1) for line in output.getvalue().splitlines())
+        return output.getvalue()
 
     def test_dual_device_submission_is_replayable_and_keeps_all_launches(self):
         uploads = []
         def post(action, data):
-            if action == "ci-info":
-                return {"project": "mgpusim", "capabilities": ["workerRunKeys", "labHandoff"]}
             uploads.append((action, data))
-            return dict(run=data["run"], published=True, submitted=2, state="running", remainingGeneral=2,
+            return dict(run=data["run"], published=action == "publish", submitted=2, state="running",
                         queued=2, total=2, active=0, succeeded=0, failed=0, cancelled=0)
 
         def reference(key):
@@ -110,12 +101,12 @@ class ProducerTest(unittest.TestCase):
                 patch.object(producer.task_executor, "input_files", return_value=files):
             for _ in range(2):
                 outputs = self.run_cli(api, "plan", "--device", "both", "--sample-memory", "example=9000")
-        self.assertEqual(json.loads(outputs["slots"]), [1, 2, 3, 4])
-        self.assertEqual(outputs["failed"], "false")
-        self.assertEqual(uploads[:8], uploads[8:])
+        self.assertEqual(uploads[:6], uploads[6:])
         for i, device in enumerate(("mi300x", "mi355x")):
-            create, submit, publish, status = uploads[i*4:(i+1)*4]
-            self.assertEqual([create[0], submit[0], publish[0], status[0]], ["create", "submit", "publish", "status"])
+            create, submit, publish = uploads[i*3:(i+1)*3]
+            self.assertEqual([create[0], submit[0], publish[0]], ["create", "submit", "publish"])
+            self.assertIn(producer.workflow.SITE_URL + create[1]["run"], outputs)
+            self.assertTrue(all(task["labOnly"] for task in submit[1]["tasks"]))
             self.assertEqual(create[1]["logicalRun"], "preview-12")
             self.assertEqual(create[1]["device"], device.upper())
             self.assertEqual(create[1]["total"], 2)
@@ -127,41 +118,35 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual(second["points"][0]["non_scaling_params"]["special"], producer.workflow.UNSPECIFIED)
             self.assertNotIn("statuses", first["points"][0])
 
-    def test_gate_observes_hosted_eligibility_and_round_limit(self):
-        api = Mock()
-        key = "mgpusim-mi300x-v5.8.2"
-        summary = dict(run=key, published=True, submitted=100, state="running", remainingGeneral=95,
-                       total=100, queued=100, active=0, succeeded=0, failed=0, cancelled=0)
-        api.post.side_effect = lambda action, data: (summary if action == "status" else
-            {"project": "mgpusim", "capabilities": ["workerRunKeys", "labHandoff"]})
-        for count, current, expected in [(95, 1, 40), (3, 1, 3), (0, 2, 0), (2, 8, 0)]:
-            summary["remainingGeneral"] = count
-            got = self.run_cli(api, "gate", "--round", str(current), RUN_KEYS=json.dumps([key]))
-            self.assertEqual(len(json.loads(got["slots"])), expected)
-        summary.update(failed=1, queued=99)
-        with self.assertRaises(SystemExit):
-            self.run_cli(api, "finalize", RUN_KEYS=json.dumps([key]))
+    def test_release_partial_failure_still_links_the_successful_device(self):
+        key = "mgpusim-mi355x-v5.8.2"
+        summary = dict(run=key, state="running", published=True, submitted=1,
+                       total=1, queued=1, active=0, succeeded=0, failed=0, cancelled=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary"
+            with patch.object(producer, "publish", side_effect=[task_api.TaskAPIError("submit", 409), summary]):
+                with self.assertRaisesRegex(SystemExit, "mgpusim-mi300x-v5.8.2"):
+                    self.run_cli(Mock(), "plan", "--device", "both", TAG="v5.8.2", GITHUB_STEP_SUMMARY=str(path))
+            self.assertIn(producer.workflow.SITE_URL + key, path.read_text())
 
-    def test_release_partial_plan_keeps_available_device_and_marks_final_failure(self):
-        ci = Mock()
-        summary = dict(run="mgpusim-mi355x-v5.8.2", state="running", published=True, remainingGeneral=1,
-                       submitted=1, total=1, queued=1, active=0, succeeded=0, failed=0, cancelled=0)
-        ci.post.side_effect = lambda action, data: (summary if action == "status" else
-            {"project": "mgpusim", "capabilities": ["workerRunKeys", "labHandoff"]})
-        with patch.object(producer, "publish", side_effect=[task_api.TaskAPIError("submit", 409), summary]):
-            got = self.run_cli(ci, "plan", "--device", "both", TAG="v5.8.2")
-        self.assertEqual(got["failed"], "true")
-        self.assertEqual(json.loads(got["run_keys"]), [summary["run"]])
-        self.assertEqual(got["slots"], "[1]")
-        with self.assertRaises(SystemExit):
-            self.run_cli(ci, "finalize", RUN_KEYS=got["run_keys"], PLAN_FAILED="true")
-        self.run_cli(ci, "cancel", RUN_KEYS=got["run_keys"])
-        ci.post.assert_called_with("cancel", {"run": summary["run"]})
+    def test_mismatched_draft_and_incomplete_publication_fail_closed(self):
+        key = "mgpusim-mi300x-preview-12"
+        for responses, actions in (
+            ([{"run": key, "project": "other"}], ["create"]),
+            ([{"run": key}, {}, {"run": key, "published": True, "submitted": 1}], ["create", "submit", "publish"]),
+        ):
+            ci = Mock()
+            ci.post.side_effect = responses
+            with patch.object(producer.workflow, "pool_reference", return_value={"series": [row("mi300x")]}), \
+                    patch.object(producer.task_executor, "input_files", return_value={"source.tar.gz": {"sha256": "a"*64}}):
+                with self.assertRaisesRegex(SystemExit, key):
+                    self.run_cli(ci, "plan")
+            self.assertEqual([call.args[0] for call in ci.post.call_args_list], actions)
 
-    def test_cancel_rejects_empty_or_foreign_run_keys(self):
-        ci = Mock()
-        ci.post.return_value = {"project": "mgpusim", "capabilities": ["workerRunKeys", "labHandoff"]}
-        for keys in ([], ["foreign"], ["mgpusim-mi300x-release", "other"]):
-            with self.assertRaises(ValueError):
-                self.run_cli(ci, "cancel", RUN_KEYS=json.dumps(keys))
-        self.assertEqual([call.args[0] for call in ci.post.call_args_list], ["ci-info"] * 3)
+    def test_failed_or_cancelled_replay_is_a_failed_submission(self):
+        for state in ("failed", "cancelled"):
+            summary = dict(state=state, total=1, queued=0, active=0, succeeded=0, failed=0, cancelled=0)
+            summary[state] = 1
+            with patch.object(producer, "publish", return_value=summary):
+                with self.assertRaisesRegex(SystemExit, "mgpusim-mi300x-preview-12"):
+                    self.run_cli(Mock(), "plan")

@@ -1,4 +1,4 @@
-"""Project-token client for the hosted Calibration Report task source."""
+"""Project-token client for publishing to Calibration Report."""
 
 from http.client import HTTPException, HTTPSConnection
 import json
@@ -34,15 +34,13 @@ class TaskAPI:
         self._token = token
 
     def post(self, action, data):
-        if not re.fullmatch("[a-z-]+", action):
+        if action not in ("create", "submit", "publish"):
             raise ValueError("Invalid task API action")
         body = encode(data)
         if len(body) > BODY_LIMIT:
             raise ValueError(f"Calibration Report {action} request exceeds {BODY_LIMIT} bytes")
-        # A lost claim response cannot be replayed safely. Its lease will expire.
-        # Everything else has a stable task, run or attempt identity.
-        delays = (0,) if action == "claim" else (0, 2, 5, 15)
-        for delay in delays:
+        # All three CI operations are idempotent for an unchanged plan.
+        for delay in (0, 2, 5, 15):
             if delay:
                 time.sleep(delay)
             connection = HTTPSConnection(self._url.hostname, self._url.port, timeout=90)
@@ -64,11 +62,3 @@ class TaskAPI:
             finally:
                 connection.close()
         raise TaskAPIError(action, status)
-
-
-def check_access(api, action):
-    info = api.post(action, {})
-    if info.get("project") != "mgpusim":
-        raise ValueError("Token does not belong to the mgpusim project")
-    if not {"workerRunKeys", "labHandoff"}.issubset(info.get("capabilities", [])):
-        raise ValueError("Report service lacks scoped worker claims or lab handoff")
