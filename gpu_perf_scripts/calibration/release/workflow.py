@@ -85,7 +85,7 @@ WARMED_REPLACEMENTS = {
     "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
 }
 BASELINE_SOURCES = {
-    "wave-clock": ("mi300x-wave-clock.json.gz", "mi300x-empty-streams.json.gz"),
+    "wave-clock": ("mi300x-wave-clock.json.gz", "mi300x-empty-streams.json.gz", "mi300x-store-ack.json.gz"),
     "v1.4": ("mi300x-v1.4.json.gz", "mi300x-dispatch-variants.json.gz"),
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
@@ -141,6 +141,8 @@ COMMON = ["-arch=cdna3", "-gpu=mi300x", "-mi300x-xcd-skew", *SHARED_FLAGS]
 MI355X_FLAGS = ["-arch=cdna4", "-gpu=mi355x", *SHARED_FLAGS]
 UNSPECIFIED = "(unspecified)"
 UNITS = {
+    "offset_bytes": "B",
+    "kib_per_wave": "KiB",
     "loop_head_offset": "B",
     "array_bytes": "B",
     "payload_bytes": "B",
@@ -213,7 +215,7 @@ def report_group(series):
 def read_reference(paths, *, allow_pilot=False):
     # A series is identified by its position, so the order of the files and of
     # the series within each file must stay stable.
-    series = []
+    sources = []
     streams = None
     for path in paths:
         with gzip.open(path, "rt") as file:
@@ -222,13 +224,14 @@ def read_reference(paths, *, allow_pilot=False):
             if streams is not None:
                 raise ValueError("Duplicate Empty Kernel clock reference")
             streams = empty_streams.series(data, allow_pilot=allow_pilot)
+            sources.append(streams)
         else:
-            series += data["series"]
-    if streams is not None:
-        # The new capture replaces the entire MI300X benchmark, including
-        # the direct AQL diagnostics, only when listed in the baseline.
-        series = [row for row in series if row["benchmark"] != "empty_kernel"
-                  or row.get("device", "mi300x") != "mi300x"] + streams
+            sources.append(data["series"])
+    # Replace legacy MI300X Empty Kernel in place in the list of sources.
+    # Later supplements must not move the fixed-stream series IDs.
+    series = [row for source in sources for row in source
+              if streams is None or source is streams or row["benchmark"] != "empty_kernel"
+              or row.get("device", "mi300x") != "mi300x"]
     kinds = {}
     for row in series:
         row["benchmark"] = canonical_name(row["benchmark"])
@@ -353,14 +356,19 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
     clock = case.get("wave_clock")
     with (directory / "stdout.log").open("w+") as log:
         indexed = any(arg.startswith("-stream-index=") for arg in case["args"])
-        if indexed != (clock is not None and "manifest" not in clock) or (clock is not None and device != "mi300x"):
+        fixed_stream = isinstance(clock, dict) and set(clock) == {"launches", "images"}
+        if indexed != fixed_stream or (clock is not None and device != "mi300x"):
             return {"status": "failed", "reason": "Invalid fixed-stream clock configuration."}
         flags = MI355X_FLAGS if device == "mi355x" else COMMON
         command = [*prefix, str(binary), *flags, *case["args"]]
         if clock is not None:
             try:
                 if not indexed:
-                    clock, env = wave_reference.prepare(clock, directory, env)
+                    if set(clock) == {"manifest"}:
+                        clock, env = wave_reference.prepare(clock, directory, env)
+                    elif (set(clock) != {"inline", "images", "launches"}
+                          or clock["inline"] != "store_ack_latency"):
+                        raise ValueError("Unknown wave clock format")
                 command.append(empty_streams.prepare(clock, directory))
             except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error) as exc:
                 return {"status": "failed", "reason": f"Invalid wave clock input: {exc}"}

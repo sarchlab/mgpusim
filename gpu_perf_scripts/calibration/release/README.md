@@ -51,7 +51,7 @@ counts for the next round. Empty matrices skip all remaining rounds.
 
 Every hosted runner can claim from either device. Before each claim it
 draws a device at random, weighted by the remaining hosted configuration
-counts. For example, 49,069 MI300X and 3,056 MI355X configurations give
+counts. For example, 49,167 MI300X and 3,056 MI355X configurations give
 MI355X about 5.9% of first choices. The actual split varies. Counts include
 successors waiting for earlier positions. They exclude live leases, finished
 or exhausted work, lab-only tasks and work outside the runner's budget,
@@ -443,11 +443,11 @@ dispatch intervals, so changes across this boundary also reflect the timer.
 
 | Report group | Benchmarks | Series | Configurations | Scored launches |
 |---|---:|---:|---:|---:|
-| Micro | 40 | 10,012 | 41,874 | 81,857 |
+| Micro | 41 | 10,026 | 41,972 | 81,955 |
 | Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
-| Total | 102 | 10,555 | 49,069 | 950,573 |
+| Total | 103 | 10,569 | 49,167 | 950,671 |
 
-The sealed selection takes 38,866 configurations from GPU Benchmarks
+The original sealed selection takes 38,866 configurations from GPU Benchmarks
 `34b0d697`, 6,021 independent-process replacements and additions from
 `804e0348`, and 4,182 fixed-stream cases from `12ef9d6a`. The reference
 records the exact collector revisions and SHA-256 of the selection.
@@ -458,6 +458,31 @@ the capture includes a preceding runtime `__amd_rocclr_copyBuffer`.
 `runtime_prefix` preserves its identity and time separately. Replay and
 scoring cover the numeric operator only. A device copy that is itself the
 benchmark, as in `memory_bandwidth`, is replayed and scored.
+
+The [Store Ack Latency](../../../docs/gfx942-kernel-build.md#store-ack-latency)
+supplement adds 98 cases from GPU Benchmarks `22fab130`. Each series fixes
+one workgroup of 1–7 waves and a 0 or 2,048 byte offset from a 2 MiB
+aligned virtual base. Each wave streams 64 times over its own 512 KiB.
+The horizontal axis K is the number of stores before each VMEM wait.
+A larger K can reduce execution time, so each K has an independent
+timeout family. All K values share a chart label. The exact ELF and
+kernel symbol are checked separately before pairing results.
+
+Rebuild from the original verified output of `scripts/collect_rocm.py`.
+Run from this directory, with `CAPTURE` set to the directory containing
+`clocks.jsonl` and `collection/`.
+
+```sh
+python3 build_store_ack_reference.py "$CAPTURE/collection" mi300x-store-ack.json.gz
+```
+
+The physical ledger retains all 294 positional medians and their identities.
+Two ROCclr copy dispatches bracket the target in each of the five processes.
+The simulator transfers the same guarded buffers through its runtime.
+Only dispatch 2 contributes to the operator score. The clocked image
+travels with each case. This sweep leaves placement to the scheduler
+and measures the wave-clock span. It does not identify a physical L2 partition
+or time an individual acknowledgement.
 
 Workers resolve a dispatch sequence from `mi300x-wave-manifests.json.gz`.
 The SLAIM source bundle carries the shared replay materials once per
