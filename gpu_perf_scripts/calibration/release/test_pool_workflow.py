@@ -242,7 +242,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(inputs["device"]["options"], ["mi300x", "mi355x", "both"])
         self.assertEqual(inputs["device"]["default"], "mi300x")
         self.assertEqual(release["permissions"], {"contents": "read"})
-        self.assertEqual(release["concurrency"], {"group": "mi300x-release-calibration", "queue": "max"})
+        self.assertEqual(release["concurrency"], {
+            "group": "mi300x-calibration-${{ github.event_name }}-${{ github.event.release.tag_name || github.run_id }}",
+            "queue": "max",
+        })
         self.assertEqual(set(release["jobs"]), {"plan"})
         plan = release["jobs"]["plan"]
         self.assertIn("!github.event.release.prerelease", plan["if"])

@@ -13,10 +13,10 @@ submission. Full-release elapsed time has not yet been measured.
 Stable releases submit both MI300X and MI355X at the release commit.
 For a preview, run the workflow manually. Choose `mi300x` (default),
 `mi355x` or `both` and optionally restrict it to one benchmark.
-Each device has its own pool within the same logical run. The Actions
-concurrency group `mi300x-release-calibration` uses `queue: max` to
-serialize submissions across branches and tags. Previously submitted
-work can continue in SLAIM while the next plan is published.
+Each device has its own pool within the same logical run. Different
+release tags and separate manual previews can submit concurrently.
+Actions groups submissions by event and release tag or preview run ID.
+With `queue: max`, retries for the same group wait their turn.
 
 ## Deployment and scheduling
 
