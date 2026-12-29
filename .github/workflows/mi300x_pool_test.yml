@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: sarchlab/calibration-report
-          ref: 55c1bf4a3d4a0384a8ff5b920a428fe0e0f025a7
+          ref: 878393d1be066a414b65d838c6204bbcbd9c8ca0
           path: report-fixtures
           sparse-checkout: netlify/database/migrations
           persist-credentials: false

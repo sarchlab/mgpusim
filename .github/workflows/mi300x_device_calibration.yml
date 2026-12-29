@@ -12,20 +12,22 @@ on:
       benchmark:
         type: string
     secrets:
-      CALIBRATION_REPORT_DSN:
+      CALIBRATION_REPORT_CI_TOKEN:
+        required: true
+      CALIBRATION_REPORT_WORKER_TOKEN:
         required: true
 
 permissions:
   contents: read
 
 env:
-  CALIBRATION: gpu_perf_scripts/calibration/release/pool.py
-  PSYCOPG: psycopg[binary]==3.2.13
+  PRODUCER: gpu_perf_scripts/calibration/release/task_producer.py
   VERSION: ${{ github.event.release.tag_name || github.ref_name }}
 
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     outputs:
       run_keys: ${{ steps.plan.outputs.run_keys }}
       slots: ${{ steps.plan.outputs.slots }}
@@ -37,18 +39,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install "$PSYCOPG"
-      - id: plan
-        name: Open calibration report runs
+      - name: Verify the project worker before publishing
         env:
-          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+          CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
+        run: python "$PRODUCER" worker-info
+      - id: plan
+        name: Publish calibration task pools
+        env:
+          CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
           DEVICE: ${{ inputs.device }}
           BENCHMARK: ${{ inputs.benchmark }}
           ROUNDS: ${{ inputs.rounds || '8' }}
           TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python "$CALIBRATION" plan --device "$DEVICE" --rounds "$ROUNDS" > plan.txt
-          cat plan.txt >> "$GITHUB_OUTPUT"
+        run: python "$PRODUCER" plan --device "$DEVICE" --rounds "$ROUNDS" >> "$GITHUB_OUTPUT"
 
   round_1:
     needs: plan
@@ -60,7 +63,8 @@ jobs:
       slots: ${{ needs.plan.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_2:
     needs: [plan, round_1]
@@ -72,7 +76,8 @@ jobs:
       slots: ${{ needs.round_1.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_3:
     needs: [plan, round_2]
@@ -84,7 +89,8 @@ jobs:
       slots: ${{ needs.round_2.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_4:
     needs: [plan, round_3]
@@ -96,7 +102,8 @@ jobs:
       slots: ${{ needs.round_3.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_5:
     needs: [plan, round_4]
@@ -108,7 +115,8 @@ jobs:
       slots: ${{ needs.round_4.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_6:
     needs: [plan, round_5]
@@ -120,7 +128,8 @@ jobs:
       slots: ${{ needs.round_5.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_7:
     needs: [plan, round_6]
@@ -132,7 +141,8 @@ jobs:
       slots: ${{ needs.round_6.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   round_8:
     needs: [plan, round_7]
@@ -144,7 +154,8 @@ jobs:
       slots: ${{ needs.round_7.outputs.slots }}
       run_keys: ${{ needs.plan.outputs.run_keys }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
 
   finalize:
     needs: [plan, round_1, round_2, round_3, round_4, round_5, round_6, round_7, round_8]
@@ -158,10 +169,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install "$PSYCOPG"
-      - name: Finish calibration report runs
+      - name: Summarize calibration task pools
         env:
-          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+          CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
           PLAN_FAILED: ${{ needs.plan.outputs.failed }}
           RUN_KEYS: ${{ needs.plan.outputs.run_keys }}
-        run: python "$CALIBRATION" finalize
+        run: python "$PRODUCER" finalize

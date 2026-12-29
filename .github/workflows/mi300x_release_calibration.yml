@@ -34,4 +34,5 @@ jobs:
       rounds: ${{ inputs.rounds || 8 }}
       benchmark: ${{ inputs.benchmark || '' }}
     secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}

@@ -9,7 +9,86 @@ Stable releases and manual previews use one Actions concurrency group,
 active workflow to finish. This applies across branches and tags.
 Stable releases select both devices. Manual runs default to MI300X and
 accept `mi355x` or `both` as the device choice. Each device has its own
-pool, deadline and finalization. Both share a worker matrix and a logical
+task pool in [Calibration Report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim).
+The pools share a logical run and a matrix of up to 40 GitHub workers.
+SLAIM independently pulls tasks through the same API. New runs need no
+database credential or resident dispatcher.
+
+## Deployment and scheduling
+
+Deploy the [Calibration Report task API](https://github.com/sarchlab/calibration-report/blob/main/docs/task-pools.md)
+with the `workerRunKeys` and `labHandoff` capabilities before enabling the
+workflow. As a maintainer of the `mgpusim` project, open **Admin → API tokens**.
+Create three distinct credentials.
+
+| Scope | Destination | Purpose |
+| --- | --- | --- |
+| `ci` | GitHub Actions secret `CALIBRATION_REPORT_CI_TOKEN` | Publish runs and read progress |
+| `worker` | GitHub Actions secret `CALIBRATION_REPORT_WORKER_TOKEN` | Claim, renew and report general work |
+| `slaim` | SLAIM **Account → Task sources → Add source** | Pull general and lab-only work |
+
+Enter `https://sarchlab-calibration-report.netlify.app/api/tasks` as the
+SLAIM source and verify its connection. Use a dedicated SLAIM account
+authorized to run trusted project commands. Keep all three credentials
+out of job inputs and command environments. Grant access only to trusted
+maintainers, branches and release workflows. A CI token authorizes work on
+the lab machines. Revoke and replace tokens when their custodians change.
+
+The plan job checks worker access in a separate step, then checks CI access
+before uploading any tasks. Both checks verify the project and required
+capabilities. Each device gets its own draft. The planner submits up to
+1,000 configurations per request, keeping all launches for a configuration
+together. It publishes a draft only once the service has all tasks.
+If planning fails on one device the other can continue. Rerun the same
+workflow at the same revision with unchanged inputs to retry an interrupted
+upload. A different task definition requires a new run key.
+
+Each task requests one CPU core, 8,192 MB memory and 8,192 MB disk by
+default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
+`--sample-memory SAMPLE=MB` overrides. SLAIM machines need native Linux
+or macOS, ARM64 or x86-64, Python 3.11.4 or later, a Go toolchain compatible
+with `go.mod`, bash, tar, curl, git, c++filt and sha256sum or shasum.
+Allow Python venv and pip for Tier 5. On Python 3.11–3.13, install
+`zstandard==0.23.0` for hipBLASLt. Python 3.14 includes zstd. The
+worker verifies the pinned source before executing a configuration.
+The report service accepts one ordered `result.json` per attempt. Reference
+values and launch identities come from the submitted point definitions.
+
+Each round uses one six-hour matrix with up to 40 jobs across both devices.
+Stable releases allow eight rounds. Manual previews accept 1–8. The gate
+uses the number of unclaimed general tasks to size the next matrix. A zero
+count skips subsequent rounds. GitHub workers restrict claims to the
+planned run keys. The service weights eligible pools by remaining general
+configurations. Either device can use all 40 slots. A hosted timeout
+hands the task to SLAIM without charging a failed attempt.
+
+### Progress and recovery
+
+Use **Admin → Task pools** for leases, attempts, retries and worker
+statistics. Each configuration allows three attempts. A lost attempt
+becomes eligible for recovery when a subsequent claim finds its lease
+expired. Pausing the pool stops new claims and lets leased work finish.
+Retry failed tasks from the report site. **Cancel** on the report site
+invalidates outstanding attempts. Cancelling GitHub Actions alone leaves
+published work available to SLAIM.
+
+The final Actions job reports each device's status. A partial plan,
+unavailable summary or failed or cancelled work fails the workflow.
+A successful workflow can still have queued or active SLAIM tasks. Check
+the pool for completion. Running pools may appear idle in the public
+report after 24 hours without writes.
+
+### Existing SQL pools
+
+Keep existing jobs on their original commit with their original
+credentials, dispatcher and journal. Resume an interrupted SQL run from
+that checkout. Never submit a second plan for its key or point the API
+workers at a legacy pool.
+
+<details>
+<summary>Historical SQL pool and dispatcher instructions</summary>
+
+Each device in the legacy workflow has its own pool, deadline and finalization. Both share a worker matrix and a logical
 run (tag or preview ID) in the mgpusim project. A lab worker
 uses the physical run key to load the right manifest and architecture.
 The historical schema name `mi300x` remains unchanged. No additional
@@ -397,6 +476,8 @@ dispatcher for the same pool.
   without charging a retry. Closing the database pool also cancels outstanding
   tasks. Closing only the SLAIM job stops new submissions and lets existing
   tasks finish. When the pool drains normally the controller closes the job.
+
+</details>
 
 ### Benchmark names
 
@@ -1599,13 +1680,15 @@ original timings, groupings and error statistics unchanged.
 
 ## Tests
 
-Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
-`c++filt`. `test_report_db_integration.py` runs only when
+Run `python -m unittest discover -v` in this directory with Python 3.12,
+PyYAML, `psycopg` 3 and `c++filt`. The pull request workflow uses a disposable
+PostgreSQL 17 database for legacy coverage. API tests use local fixtures
+and require no production credentials. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
 a database with the calibration-report migrations pinned in `mi300x_pool_test.yml`.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
-login password.
+login password. Apply [pool.sql](pool.sql) for legacy pool tests.
 
 ## Historical v1.2 benchmark collections
 

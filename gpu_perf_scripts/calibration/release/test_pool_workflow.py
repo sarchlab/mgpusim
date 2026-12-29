@@ -1,4 +1,4 @@
-"""Exercise the Actions entry points with tiny, offline inputs and a real report DB."""
+"""Check the Actions contract and exercise legacy SQL pools on a disposable database."""
 from contextlib import redirect_stdout
 import gzip
 from hashlib import sha256
@@ -225,6 +225,66 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(retry["slots"], "[]")
             states = dict(db.execute("SELECT key,state FROM cr.runs WHERE key IN (%s,%s)", (first, second)))
             self.assertEqual(states, {first: "failed", second: "completed"})
+
+    def test_api_workflow_credentials_and_entry_points(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("needs PyYAML")
+
+        ci = "CALIBRATION_REPORT_CI_TOKEN"
+        worker = "CALIBRATION_REPORT_WORKER_TOKEN"
+        secrets = {key: "${{ secrets." + key + " }}" for key in (ci, worker)}
+        source = {}
+        for name in ("release_calibration", "device_calibration", "calibration_batch"):
+            content = (WORKFLOWS/f"mi300x_{name}.yml").read_text()
+            self.assertNotIn("CALIBRATION_REPORT_DSN", content)
+            self.assertNotIn("pool.py", content)
+            self.assertNotIn("psycopg", content.lower())
+            source[name] = yaml.load(content, Loader=yaml.BaseLoader)
+        entry = source["release_calibration"]
+        self.assertEqual(set(entry["on"]), {"release", "workflow_dispatch"})
+        self.assertEqual(entry["on"]["release"]["types"], ["published"])
+        self.assertEqual(entry["permissions"], {"contents": "read"})
+        self.assertEqual(entry["jobs"]["calibration"]["secrets"], secrets)
+        device = source["device_calibration"]
+        batch = source["calibration_batch"]
+        for workflow_spec in (device, batch):
+            self.assertEqual(workflow_spec["on"]["workflow_call"]["secrets"],
+                             {key: {"required": "true"} for key in secrets})
+            self.assertEqual(workflow_spec["env"]["PRODUCER"],
+                             "gpu_perf_scripts/calibration/release/task_producer.py")
+            self.assertNotIn("secrets.", str(workflow_spec["env"]))
+        for i in range(1, 9):
+            self.assertEqual(device["jobs"][f"round_{i}"]["secrets"], secrets)
+
+        def calls(job):
+            # Only the step consuming a token receives it. Setup, checkout
+            # and simulation must not share the producer's credentials.
+            self.assertNotIn("secrets.", str(job.get("env")))
+            actions = []
+            for step in job["steps"]:
+                if "secrets." not in str(step):
+                    continue
+                env = {k: v for k, v in step["env"].items() if "secrets." in v}
+                actions.append((step["run"].split(" >> ")[0], env))
+            return actions
+
+        self.assertEqual(calls(device["jobs"]["plan"]), [
+            ('python "$PRODUCER" worker-info', {worker: secrets[worker]}),
+            ('python "$PRODUCER" plan --device "$DEVICE" --rounds "$ROUNDS"', {ci: secrets[ci]}),
+        ])
+        self.assertEqual(calls(batch["jobs"]["worker"]), [
+            ('python gpu_perf_scripts/calibration/release/task_worker.py --started "$STARTED" --slot "$SLOT"',
+             {worker: secrets[worker]}),
+        ])
+        self.assertEqual(batch["env"]["RUN_KEYS"], "${{ inputs.run_keys }}")
+        self.assertEqual(calls(batch["jobs"]["gate"]), [
+            ('python "$PRODUCER" gate --round "$ROUND" --rounds "$ROUNDS"', {ci: secrets[ci]}),
+        ])
+        self.assertEqual(calls(device["jobs"]["finalize"]), [
+            ('python "$PRODUCER" finalize', {ci: secrets[ci]}),
+        ])
 
     def test_round_chain(self):
         try:

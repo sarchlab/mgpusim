@@ -15,15 +15,16 @@ on:
         type: string
         required: true
     secrets:
-      CALIBRATION_REPORT_DSN:
+      CALIBRATION_REPORT_CI_TOKEN:
+        required: true
+      CALIBRATION_REPORT_WORKER_TOKEN:
         required: true
     outputs:
       slots:
         value: ${{ jobs.gate.outputs.slots }}
 
 env:
-  CALIBRATION: gpu_perf_scripts/calibration/release/pool.py
-  PSYCOPG: psycopg[binary]==3.2.13
+  PRODUCER: gpu_perf_scripts/calibration/release/task_producer.py
   RUN_KEYS: ${{ inputs.run_keys }}
 
 jobs:
@@ -31,8 +32,8 @@ jobs:
     name: "Worker ${{ matrix.slot }}"
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    # The gate recovers crashed workers. Only a drained queue can finalize
-    # successfully, so one lost runner must not suppress the next matrix.
+    # Another claim can recover an expired attempt. A lost runner must
+    # not suppress the next matrix or work continuing on SLAIM.
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -50,12 +51,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install "$PSYCOPG"
       - name: Claim and run configurations
         env:
-          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+          CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
           SLOT: ${{ matrix.slot }}
-        run: python "$CALIBRATION" worker --started "$STARTED" --slot "$SLOT"
+          TAG: ${{ github.event.release.tag_name }}
+        run: python gpu_perf_scripts/calibration/release/task_worker.py --started "$STARTED" --slot "$SLOT"
 
   gate:
     needs: worker
@@ -71,10 +72,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install "$PSYCOPG"
       - id: next
         env:
-          CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+          CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
           ROUND: ${{ inputs.round }}
           ROUNDS: ${{ inputs.rounds }}
-        run: python "$CALIBRATION" gate --round "$ROUND" --rounds "$ROUNDS" >> "$GITHUB_OUTPUT"
+        run: python "$PRODUCER" gate --round "$ROUND" --rounds "$ROUNDS" >> "$GITHUB_OUTPUT"
