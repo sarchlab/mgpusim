@@ -4,17 +4,32 @@ import argparse
 import json
 import math
 import os
+from pathlib import Path
 import re
 import sys
+from urllib.parse import urlsplit
 
 import pool_plan
+import task_artifacts
 import task_executor
 import workflow
 from task_api import BODY_LIMIT, TaskAPI, TaskAPIError, encode
 
 
-def declaration(key, device, selected, version, revision):
+def declaration(key, device, selected, version, revision, binaries):
     series = list(selected.values())
+    # Job files are fetched once by SLAIM. Restrict them to the samples in
+    # this device's plan, and verify all platforms before creating the pool.
+    files = {**task_executor.input_files(revision), **task_artifacts.runtime_files()}
+    for sample in sorted({row["sample"] for row in series}):
+        for target in task_executor.TARGETS:
+            name = f"{sample}-{target}.gz"
+            spec = binaries[name]
+            url = urlsplit(spec["url"])
+            if (url.scheme != "https" or not url.hostname or url.username is not None
+                    or url.query or url.fragment or not re.fullmatch("[a-f0-9]{64}", spec["sha256"])):
+                raise ValueError(f"Invalid public artifact for {name}")
+            files[name] = spec
     return {
         "run": key,
         "logicalRun": key.removeprefix(f"mgpusim-{device}-"),
@@ -22,7 +37,7 @@ def declaration(key, device, selected, version, revision):
         "total": sum(len(row["cases"]) for row in series),
         "report": workflow.report_header(version, revision, device),
         "benchmarks": workflow.benchmark_definitions(series),
-        "job": {"name": key, "files": task_executor.input_files(revision)},
+        "job": {"name": key, "files": files},
     }
 
 
@@ -54,7 +69,8 @@ def tasks(plan, selected, revision, args):
             "labOnly": True,
             "maxAttempts": 3,
             "points": reference_points(row, row["cases"][index], definition),
-            "work": task_executor.work(plan["run"], revision, series, index, fingerprint, resources),
+            "work": task_executor.work(plan["run"], revision, series, index, fingerprint,
+                                       resources, row["sample"], plan["job"]["files"]),
         }
 
 
@@ -85,7 +101,7 @@ def publish(api, key, device, args):
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Expected a pinned commit SHA")
     selected = pool_plan.select(workflow.pool_reference(key), os.environ.get("BENCHMARK"))
-    plan = declaration(key, device, selected, os.environ["VERSION"], revision)
+    plan = declaration(key, device, selected, os.environ["VERSION"], revision, args.binaries)
     # The deployed API derives the project from the CI token. Older versions
     # omit project from the summary, so check the binding when available.
     draft = api.post("create", plan)
@@ -136,12 +152,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan",))
     parser.add_argument("--device", choices=("mi300x", "mi355x", "both"), default="mi300x")
+    parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--memory-mb", type=int, default=8192)
     parser.add_argument("--disk-mb", type=int, default=8192)
     parser.add_argument("--sample-memory", type=sample_memory, action="append", default=[])
     args = parser.parse_args()
     if args.memory_mb <= 0 or args.disk_mb <= 0:
         parser.error("Memory and disk requests must be positive.")
+    manifest = json.loads(args.manifest.read_text())
+    if manifest["revision"] != os.environ["GITHUB_SHA"]:
+        parser.error("Compiled samples do not match the calibration commit.")
+    args.binaries = manifest["files"]
     run(TaskAPI(os.environ.pop("CALIBRATION_REPORT_CI_TOKEN", None)), args)
 
 

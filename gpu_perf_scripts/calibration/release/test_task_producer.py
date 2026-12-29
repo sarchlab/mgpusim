@@ -1,6 +1,7 @@
 """Offline checks for task-source submission and HTTP replay semantics."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 from pathlib import Path
 import tempfile
 import os
@@ -75,13 +76,18 @@ class ProducerTest(unittest.TestCase):
         groups = list(producer.batches("trial", [item] * 1001))
         self.assertEqual([len(batch["tasks"]) for batch in groups], [1000, 1])
 
-    def run_cli(self, api, *args, **env):
+    def run_cli(self, api, *args, build_revision="f"*40, **env):
         settings = dict(GITHUB_SHA="f"*40, VERSION="trial", GITHUB_RUN_ID="12",
                         CALIBRATION_REPORT_CI_TOKEN="ci", **env)
-        with patch.dict(os.environ, settings, clear=True), patch("sys.argv", ["task_producer.py", *args]), \
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, settings, clear=True), \
                 patch.object(producer, "TaskAPI", return_value=api), \
                 redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
-            producer.main()
+            manifest = Path(tmp) / "samples.json"
+            files = {f"example-{target}.gz": {"url": f"https://example.org/{target}", "sha256": "b"*64}
+                     for target in producer.task_executor.TARGETS}
+            manifest.write_text(json.dumps({"revision": build_revision, "files": files}))
+            with patch("sys.argv", ["task_producer.py", *args, "--manifest", str(manifest)]):
+                producer.main()
         return output.getvalue()
 
     def test_dual_device_submission_is_replayable_and_keeps_all_launches(self):
@@ -96,7 +102,8 @@ class ProducerTest(unittest.TestCase):
 
         api = Mock()
         api.post.side_effect = post
-        files = {"source.tar.gz": {"url": "https://example.org/source", "sha256": "a"*64}}
+        files = {"source.tar.gz": {"url": "https://example.org/source", "sha256": "a"*64},
+                 "stage.sh": producer.task_executor.stage_file()}
         with patch.object(producer.workflow, "pool_reference", side_effect=reference), \
                 patch.object(producer.task_executor, "input_files", return_value=files):
             for _ in range(2):
@@ -111,12 +118,42 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual(create[1]["device"], device.upper())
             self.assertEqual(create[1]["total"], 2)
             first, second = submit[1]["tasks"]
+            self.assertEqual(len(create[1]["job"]["files"]), 10)
+            self.assertEqual(first["work"]["inputs"]["sample.gz"], "example-{os}_{arch}.gz")
+            for target in producer.task_executor.TARGETS:
+                self.assertEqual(first["work"]["env"]["BIN_SHA_" + target.upper()], "b"*64)
             self.assertEqual(first["work"]["resources"], {"cores": 1, "diskMb": 8192, "memoryMb": 9000})
             self.assertEqual([p["values"] for p in second["points"]],
                              [{device: 41, "mgpusim": None}, {device: 47, "mgpusim": None}])
             self.assertEqual([p["launch"]["index"] for p in second["points"]], [1, 2])
             self.assertEqual(second["points"][0]["non_scaling_params"]["special"], producer.workflow.UNSPECIFIED)
             self.assertNotIn("statuses", first["points"][0])
+
+    def test_rejects_manifest_from_another_commit(self):
+        ci = Mock()
+        with self.assertRaises(SystemExit):
+            self.run_cli(ci, "plan", build_revision="a"*40)
+        ci.post.assert_not_called()
+
+    def test_incomplete_or_unpublished_build_does_not_create_a_pool(self):
+        files = {f"example-{target}.gz": {"url": f"https://example.org/{target}", "sha256": "b"*64}
+                 for target in producer.task_executor.TARGETS}
+        for broken in (None, {"sha256": "b"*64}, {"url": "http://example.org/", "sha256": "b"*64},
+                       {"url": "https://user:secret@example.org/", "sha256": "b"*64},
+                       {"url": "https://example.org/", "sha256": "bad"}):
+            binaries = dict(files)
+            name = "example-macos_x86_64.gz"
+            if broken is None:
+                del binaries[name]
+            else:
+                binaries[name] = broken
+            ci = Mock()
+            with patch.dict(os.environ, {"GITHUB_SHA": "a"*40, "VERSION": "test"}), \
+                    patch.object(producer.workflow, "pool_reference", return_value={"series": [row("mi300x")]}), \
+                    patch.object(producer.task_executor, "input_files", return_value={}), \
+                    self.assertRaises((KeyError, ValueError)):
+                producer.publish(ci, "preview", "mi300x", Mock(binaries=binaries))
+            ci.post.assert_not_called()
 
     def test_release_partial_failure_still_links_the_successful_device(self):
         key = "mgpusim-mi355x-v5.8.2"
@@ -138,7 +175,8 @@ class ProducerTest(unittest.TestCase):
             ci = Mock()
             ci.post.side_effect = responses
             with patch.object(producer.workflow, "pool_reference", return_value={"series": [row("mi300x")]}), \
-                    patch.object(producer.task_executor, "input_files", return_value={"source.tar.gz": {"sha256": "a"*64}}):
+                    patch.object(producer.task_executor, "input_files", return_value={
+                        "source.tar.gz": {"sha256": "a"*64}, "stage.sh": producer.task_executor.stage_file()}):
                 with self.assertRaisesRegex(SystemExit, key):
                     self.run_cli(ci, "plan")
             self.assertEqual([call.args[0] for call in ci.post.call_args_list], actions)
