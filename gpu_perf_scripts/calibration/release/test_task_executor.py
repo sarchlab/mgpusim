@@ -1,9 +1,12 @@
-"""Offline checks for SLAIM source staging, replay and result validation."""
+"""Offline checks for native SLAIM inputs, replay and result validation."""
+import base64
+import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -12,86 +15,134 @@ import unittest
 from unittest.mock import patch
 
 import pool_plan
+import sample_build
 import task_executor as executor
 
 
 SHA = "a"*40
 KEY = "mgpusim-mi300x-preview-42"
 SOURCE = b"source"
-DIGEST = hashlib.sha256(SOURCE).hexdigest()
 
 
-def sample_work():
-    files = {"source.tar.gz": {"url": executor.source_url(SHA), "sha256": DIGEST}}
-    with patch.object(executor, "input_files", return_value=files):
-        return executor.work(KEY, SHA, 0, 0, "f"*64, {"cores": 1, "memoryMb": 8192})
+def archive(name, data):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        item = tarfile.TarInfo(name)
+        item.mode, item.size = 0o755, len(data)
+        tar.addfile(item, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def inputs():
+    script = b"""from pathlib import Path
+import os, subprocess, sys
+assert 'SLAIM_JOB_TOKEN' not in os.environ
+assert 'CALIBRATION_REPORT_CI_TOKEN' not in os.environ
+assert os.environ['MGPU_SERIES'] == '0'
+assert os.environ['MGPUSIM_LAB_WORKER'] == '1'
+assert os.environ['PATH'].split(':')[0].endswith('/python/bin')
+assert Path(sys.argv[-1]).name == 'example'
+for name in ('source.tar.gz', 'runtime.tar.gz', 'sample.gz'):
+    assert not (Path(sys.argv[-2]).parent / name).exists()
+subprocess.run([sys.argv[-1], sys.argv[-2]], check=True)
+"""
+    data = {"stage.sh": base64.b64decode(executor.stage_file()["url"].split(",")[1]),
+            "source.tar.gz": archive(f"mgpusim-{SHA}/gpu_perf_scripts/calibration/release/task_executor.py", script)}
+    for target in executor.TARGETS:
+        shim = f"#!/bin/sh\n# {target}\nexec {shlex.quote(sys.executable)} \"$@\"\n"
+        data[f"runtime-{target}.tar.gz"] = archive("python/bin/python3", shim.encode())
+        data[f"example-{target}.gz"] = gzip.compress(f'#!/bin/sh\necho {target} > "$1"\n'.encode())
+    return data
+
+
+def sample_work(data):
+    files = {k: {"sha256": hashlib.sha256(v).hexdigest()} for k, v in data.items()}
+    return executor.work(KEY, SHA, 0, 0, "f"*64, {"cores": 1, "memoryMb": 8192}, "example", files)
 
 
 class SourceTest(unittest.TestCase):
-    def test_pin_one_source(self):
+    def test_pin_one_source_and_bootstrap(self):
         executor.input_files.cache_clear()
         self.addCleanup(executor.input_files.cache_clear)
         with patch.object(executor, "urlopen", return_value=io.BytesIO(SOURCE)) as download:
-            for device in ("mi300x", "mi355x"):
-                run = executor.work(KEY.replace("mi300x", device), SHA, 1, 0, "d"*64, {})
-                self.assertEqual(run["env"]["SOURCE_SHA"], DIGEST)
+            files = executor.input_files(SHA)
+            self.assertEqual(executor.input_files(SHA), files)
+            self.assertEqual(files["source.tar.gz"]["sha256"], hashlib.sha256(SOURCE).hexdigest())
+            self.assertEqual(files["stage.sh"]["sha256"], hashlib.sha256(inputs()["stage.sh"]).hexdigest())
             download.assert_called_once_with("https://codeload.github.com/sarchlab/mgpusim/tar.gz/" + SHA,
                                              timeout=120)
             with self.assertRaises(ValueError):
                 executor.input_files("main")
 
-    def test_native_slaim_command_checks_digest_caches_source_and_strips_tokens(self):
-        script = b"""from pathlib import Path
-import os, sys
-assert 'SLAIM_JOB_TOKEN' not in os.environ
-assert 'CALIBRATION_REPORT_CI_TOKEN' not in os.environ
-assert os.environ['MGPU_SERIES'] == '0'
-assert os.environ['MGPUSIM_LAB_WORKER'] == '1'
-Path(sys.argv[-1]).write_text('OK')
-"""
+    def launch(self, root, data, target, *, corrupt=None, link=False, large=False):
+        run = sample_work(data)
+        system, arch = target.split("_", 1)
+        for name, path in run["inputs"].items():
+            payload = data[path.format(os=system, arch=arch)]
+            if name == corrupt:
+                payload = b"corrupt"
+            if link and name == "source.tar.gz":
+                (root/name).symlink_to(root/"original")
+            elif large and name != "stage.sh":
+                # Stand in for a large local copy. A verified cache hit must
+                # use the existing files and drop this copy before execution.
+                with (root/name).open("wb") as f:
+                    f.truncate(256 << 20)
+            else:
+                (root/name).write_bytes(payload)
+        env = dict(run["env"], HOME=str(root), PATH=str(root)+os.pathsep+os.environ["PATH"],
+                   SLAIM_OS=system, SLAIM_ARCH=arch,
+                   SLAIM_JOB_TOKEN="private", CALIBRATION_REPORT_CI_TOKEN="private")
+        return subprocess.run(["/bin/sh", "-c", run["command"]], cwd=root, env=env,
+                              capture_output=True, text=True, timeout=15)
+
+    def test_all_native_targets_without_host_go_or_python(self):
+        data = inputs()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root/"python3").symlink_to(sys.executable)
-            archive = root/"source.tar.gz"
-            with tarfile.open(archive, "w:gz") as tar:
-                f = tarfile.TarInfo(f"mgpusim-{SHA}/gpu_perf_scripts/calibration/release/task_executor.py")
-                f.size = len(script)
-                tar.addfile(f, io.BytesIO(script))
-            run = sample_work()
-            env = dict(run["env"], HOME=tmp, PATH=tmp+os.pathsep+os.environ["PATH"],
-                       SLAIM_JOB_TOKEN="private", CALIBRATION_REPORT_CI_TOKEN="private")
+            for tool in ("go", "python3"):
+                (root/tool).write_text("#!/bin/sh\nexit 71\n")
+                (root/tool).chmod(0o700)
+            for target in executor.TARGETS:
+                with self.subTest(target=target):
+                    for large in (False, True):
+                        result = self.launch(root, data, target, large=large)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual((root/"result.json").read_text().strip(), target)
+                        (root/"result.json").unlink()
+                        self.assertFalse(any((root/n).exists() for n in sample_work(data)["inputs"]))
 
-            def launch():
-                return subprocess.run(["sh", "-c", run["command"]], cwd=tmp, env=env,
-                                      capture_output=True, text=True, timeout=15)
+    def test_corrupt_or_incomplete_packages_never_run(self):
+        data = inputs()
+        for name in sample_work(data)["inputs"]:
+            with self.subTest(name=name), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.assertNotEqual(self.launch(root, data, "linux_arm64", corrupt=name).returncode, 0)
+                self.assertFalse((root/"result.json").exists())
+                self.assertFalse(any((root/n).exists() for n in sample_work(data)["inputs"]))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"original").write_bytes(data["source.tar.gz"])
+            self.assertNotEqual(self.launch(root, data, "macos_arm64", link=True).returncode, 0)
+            self.assertTrue((root/"source.tar.gz").is_symlink())
+            self.assertEqual((root/"original").read_bytes(), data["source.tar.gz"])
+            self.assertFalse((root/"result.json").exists())
+        del data["example-macos_x86_64.gz"]
+        with self.assertRaises(KeyError):
+            sample_work(data)
 
-            original = root/"original"
-            archive.rename(original)
-            archive.symlink_to(original)
-            self.assertIn("regular staged", launch().stderr)
-            self.assertTrue(archive.is_symlink())
-            archive.unlink()
-            source = original.read_bytes()
-            archive.write_bytes(source)
-            self.assertIn("checksum mismatch", launch().stderr)
-            self.assertFalse(archive.exists())
-            env["SOURCE_SHA"] = hashlib.sha256(source).hexdigest()
-            # A hit uses the verified source even if the staged file is not
-            # readable as an archive. The task copy is always discarded.
-            for data in (source, b"not used"):
-                archive.write_bytes(data)
-                result = launch()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((root/"result.json").read_text(), "OK")
-                (root/"result.json").unlink()
-                self.assertFalse(archive.exists())
-                self.assertEqual(original.read_bytes(), source)
+    def test_no_compile_fallback_for_missing_or_wrong_sample(self):
+        with TemporaryDirectory() as tmp, patch("subprocess.run") as run:
+            for path in (Path(tmp)/"example", Path(sys.executable)):
+                with self.assertRaises(ValueError):
+                    sample_build.prepare(Path(tmp), None, "example", {}, 0, prebuilt=path)
+            run.assert_not_called()
 
     def test_series_cache_and_configuration_fingerprint(self):
         case = dict(x=1, args=["-n=1"], launches=[["k", 1, 1, 1, 1, 1, 1, 2]])
         row = dict(benchmark="b", sample="s", parameters={}, cases=[case], kind="micro", axis="n")
         digest = next(pool_plan.tasks({0: row}))[3]
-        env = dict(sample_work()["env"], MGPU_FINGERPRINT=digest)
+        env = dict(sample_work(inputs())["env"], MGPU_FINGERPRINT=digest)
         with TemporaryDirectory() as tmp, patch("workflow.pool_reference", return_value={"series": [row]}) as read:
             cache = Path(tmp)
             self.assertEqual(executor.selected(cache, env), (row, case))
@@ -118,10 +169,10 @@ Path(sys.argv[-1]).write_text('OK')
             output = cache/"result.json"
             run.return_value = dict(status="complete", launches=case["launches"][:1])
             with self.assertRaises(ValueError):
-                executor.execute(cache, output)
+                executor.execute(cache, output, cache/"s")
             self.assertFalse(output.exists())
             run.return_value = dict(status="complete", launches=case["launches"])
-            executor.execute(cache, output)
+            executor.execute(cache, output, cache/"s")
             self.assertEqual(json.loads(output.read_text()), {"values": [{"mgpusim": 120}, {"mgpusim": 110}]})
             self.assertFalse(run.call_args.kwargs["recover_prefix"])
             self.assertEqual(run.call_args.kwargs["device"], "mi355x")

@@ -1,5 +1,6 @@
-"""Declare source-based SLAIM work and execute one locally verified configuration."""
+"""Declare prebuilt SLAIM work and execute one locally verified configuration."""
 
+import base64
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -23,8 +24,76 @@ import workflow
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-COMMAND = "exec python3 -I - <<'MGPU_STAGE'\n" + (HERE / "task_stage.py").read_text() + "MGPU_STAGE\n"
-INPUTS = {"source.tar.gz": "source.tar.gz"}
+TARGETS = ("linux_arm64", "linux_x86_64", "macos_arm64", "macos_x86_64")
+COMMAND = r"""set -eu
+unset SLAIM_JOB_TOKEN CALIBRATION_REPORT_CI_TOKEN CALIBRATION_REPORT_DSN
+cleanup() {
+    for file in stage.sh runtime.tar.gz source.tar.gz sample.gz; do
+        if [ ! -L "$file" ] && [ -f "$file" ]; then rm -f "$file"; fi
+    done
+}
+trap cleanup EXIT
+test ! -L stage.sh && test -f stage.sh || exit 1
+printf '%s  stage.sh\n' "$STAGE_SHA" | if command -v sha256sum >/dev/null; then
+    sha256sum -c -
+else
+    shasum -a 256 -c -
+fi >/dev/null
+/bin/sh stage.sh"""
+
+# This is the only bootstrap code that runs before the bundled Python starts.
+# Delivery as one immutable job file avoids copying it into every task row.
+BOOTSTRAP = r"""set -eu
+umask 077
+tmp=
+cleanup() {
+    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+case "${SLAIM_OS:-}_${SLAIM_ARCH:-}" in
+    linux_arm64) tool=$TOOL_SHA_LINUX_ARM64; binary=$BIN_SHA_LINUX_ARM64 ;;
+    linux_x86_64) tool=$TOOL_SHA_LINUX_X86_64; binary=$BIN_SHA_LINUX_X86_64 ;;
+    macos_arm64) tool=$TOOL_SHA_MACOS_ARM64; binary=$BIN_SHA_MACOS_ARM64 ;;
+    macos_x86_64) tool=$TOOL_SHA_MACOS_X86_64; binary=$BIN_SHA_MACOS_X86_64 ;;
+    *) echo 'Unsupported SLAIM platform' >&2; exit 1 ;;
+esac
+case "$tool" in ''|*[!0-9a-f]*) exit 1 ;; esac
+test "${#tool}" -eq 64
+cache="$HOME/.cache/mgpusim-calibration/v2/${SLAIM_OS}_${SLAIM_ARCH}"
+runtime="$cache/python-$tool"
+test ! -L runtime.tar.gz && test -f runtime.tar.gz || exit 1
+if [ ! -x "$runtime/python/bin/python3" ]; then
+    printf '%s  runtime.tar.gz\n' "$tool" | if command -v sha256sum >/dev/null; then
+        sha256sum -c -
+    else
+        shasum -a 256 -c -
+    fi >/dev/null
+    mkdir -p "$cache"
+    tmp=$(mktemp -d "$cache/staging.XXXXXXXX")
+    tar -xzf runtime.tar.gz -C "$tmp"
+    "$tmp/python/bin/python3" -I -B -c '
+import fcntl, os, sys
+src, dst = sys.argv[1:]
+with open(dst + ".lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if not os.path.exists(dst):
+        os.rename(src, dst)
+' "$tmp" "$runtime"
+    # Discard the losing extraction immediately if another task won the race.
+    cleanup
+    tmp=
+fi
+rm -f runtime.tar.gz
+export PATH="$runtime/python/bin:$PATH"
+"$runtime/python/bin/python3" -I -B - "$cache" "$binary" <<'MGPU_STAGE'
+"""
+
+
+@lru_cache(maxsize=1)
+def stage_file():
+    script = (BOOTSTRAP + (HERE / "task_stage.py").read_text() + "\nMGPU_STAGE\n").encode()
+    return {"url": "data:;base64," + base64.b64encode(script).decode(),
+            "sha256": hashlib.sha256(script).hexdigest()}
 
 
 def source_url(revision):
@@ -39,17 +108,31 @@ def input_files(revision):
     url = source_url(revision)
     with urlopen(url, timeout=120) as response:
         digest = hashlib.file_digest(response, "sha256").hexdigest()
-    return {"source.tar.gz": {"url": url, "sha256": digest}}
+    return {"source.tar.gz": {"url": url, "sha256": digest}, "stage.sh": stage_file()}
 
 
-def work(run, revision, series, index, fingerprint, resources):
+def work(run, revision, series, index, fingerprint, resources, sample, files):
+    if not re.fullmatch("[A-Za-z0-9_]+", sample):
+        raise ValueError("Invalid sample name")
+
+    def digest(name):
+        value = files[name]["sha256"]
+        if not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError(f"Invalid SHA-256 for {name}")
+        return value
+
     env = {
-        "MGPU_RUN_KEY": run, "MGPU_REVISION": revision,
+        "MGPU_RUN_KEY": run, "MGPU_REVISION": revision, "MGPU_SAMPLE": sample,
         "MGPU_SERIES": str(series), "MGPU_INDEX": str(index),
         "MGPU_FINGERPRINT": fingerprint,
-        "SOURCE_SHA": input_files(revision)["source.tar.gz"]["sha256"],
+        "SOURCE_SHA": digest("source.tar.gz"), "STAGE_SHA": digest("stage.sh"),
     }
-    return {"command": COMMAND, "env": env, "inputs": INPUTS, "resources": resources}
+    for target in TARGETS:
+        env["TOOL_SHA_" + target.upper()] = digest(f"runtime-{target}.tar.gz")
+        env["BIN_SHA_" + target.upper()] = digest(f"{sample}-{target}.gz")
+    inputs = {"source.tar.gz": "source.tar.gz", "stage.sh": "stage.sh",
+              "runtime.tar.gz": "runtime-{os}_{arch}.tar.gz", "sample.gz": sample + "-{os}_{arch}.gz"}
+    return {"command": COMMAND, "env": env, "inputs": inputs, "resources": resources}
 
 
 def series_at(cache, key, number):
@@ -107,12 +190,12 @@ def values(row, case, result):
     return {"values": [{"mgpusim": p["values"]["mgpusim"]} for p in points]}
 
 
-def execute(cache, output):
+def execute(cache, output, binary):
     os.environ.update(GITHUB_WORKSPACE=str(ROOT), GOWORK="off")
     row, case = selected(cache, os.environ)
     sample = row["sample"]
     task = SimpleNamespace(series=int(os.environ["MGPU_SERIES"]))
-    # Compile once and serialize fixture creation, never simulation. Keep
+    # Serialize fixture creation, never simulation. Keep
     # builds in this task's process group so cancellation covers all children.
     name = "tier5" if sample in sample_build.INFERENCE else sample
     with (cache / (name + ".lock")).open("a") as lock:
@@ -123,7 +206,8 @@ def execute(cache, output):
         # installed. Recover an interrupted first setup on the next claim.
         if fixture.exists() and not ready.exists():
             shutil.rmtree(fixture)
-        binary, env = sample_build.prepare(cache, task, sample, case, time.monotonic() + 3600)
+        binary, env = sample_build.prepare(cache, task, sample, case, time.monotonic() + 3600,
+                                           prebuilt=binary)
         if fixture.exists():
             ready.touch()
     with TemporaryDirectory(dir=output.parent) as tmp:
@@ -137,4 +221,4 @@ def execute(cache, output):
 
 
 if __name__ == "__main__":
-    execute(Path(sys.argv[1]), Path(sys.argv[2]))
+    execute(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))

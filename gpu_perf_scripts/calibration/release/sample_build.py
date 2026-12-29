@@ -13,14 +13,18 @@ from prepare_gfx942 import DIGESTS
 INFERENCE = ("tinystories_inference", "smollm2_inference")
 
 
-def prepare(root, task, sample, case, deadline, slot=None, *, lab=False):
+def prepare(root, task, sample, case, deadline, slot=None, *, lab=False, prebuilt=None):
     env = dict(os.environ)
     env.pop("CALIBRATION_REPORT_DSN", None)
     if lab:
         env["MGPUSIM_LAB_WORKER"] = "1"
     prefix = lab_memory.prefix(slot)
     binary = root / sample
-    if not binary.exists():
+    if prebuilt is not None:
+        if prebuilt.name != sample or not prebuilt.is_file() or not os.access(prebuilt, os.X_OK):
+            raise ValueError("Missing or mismatched prebuilt sample")
+        binary = prebuilt
+    elif not binary.exists():
         # An interrupted build must not leave a partial binary in a shared cache.
         with TemporaryDirectory(dir=root) as tmp:
             staging = Path(tmp) / sample
