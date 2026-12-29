@@ -825,7 +825,7 @@ class RunTest(unittest.TestCase):
                          revision="sha")
         with (
             patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": "postgresql://test"}),
-            patch("workflow.report_db.open_run") as open_run,
+            patch("report_db.open_run") as open_run,
             patch("builtins.print"),
         ):
             plan({"series": [SERIES, micro]}, args)
@@ -849,7 +849,7 @@ class RunTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as folder,
             patch("workflow.time.monotonic", side_effect=clock),
             patch("workflow.run_case", side_effect=run_case),
-            patch("workflow.report_db.put_points", side_effect=put_points),
+            patch("report_db.put_points", side_effect=put_points),
             redirect_stdout(log),
         ):
             output = Path(folder) / "result"
@@ -935,7 +935,7 @@ class RunTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             patch("workflow.run_case", side_effect=run_case) as run,
-            patch("workflow.report_db.put_points", side_effect=psycopg.OperationalError()),
+            patch("report_db.put_points", side_effect=psycopg.OperationalError()),
             patch("builtins.print"),
             self.assertRaises(psycopg.OperationalError),
         ):
@@ -958,8 +958,8 @@ class RunTest(unittest.TestCase):
             with (
                 self.subTest(series=i),
                 tempfile.TemporaryDirectory() as folder,
-                patch("workflow.report_db.open_run") as opened,
-                patch("workflow.report_db.put_points") as written,
+                patch("report_db.open_run") as opened,
+                patch("report_db.put_points") as written,
                 patch("workflow.run_series", partial(run_series, budget=0)),
                 redirect_stdout(io.StringIO()),
             ):
@@ -979,7 +979,7 @@ class RunTest(unittest.TestCase):
                          version="v", revision="r")
         with (
             patch("workflow.time.monotonic", return_value=1000),
-            patch("workflow.report_db.open_run") as open_run,
+            patch("report_db.open_run") as open_run,
             patch("workflow.run_series") as run,
         ):
             other = {**SERIES, "benchmark": "other"}
@@ -1004,7 +1004,7 @@ class RunTest(unittest.TestCase):
                               ("cancelled", "failed")):
             with (
                 self.subTest(result=result),
-                patch("workflow.report_db.finish_run") as finish,
+                patch("report_db.finish_run") as finish,
                 patch("builtins.print"),
             ):
                 finalize({}, Namespace(run_key="key", sweep_result=result))

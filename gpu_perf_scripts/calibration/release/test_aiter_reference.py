@@ -54,7 +54,7 @@ class AITERTests(unittest.TestCase):
         self.assertEqual(set(SAMPLES), set(self.sizes))
         reference = read_reference(REFERENCES)
         captured = io.StringIO()
-        with patch("workflow.report_db.dsn"), patch("workflow.report_db.open_run"), redirect_stdout(captured):
+        with patch("report_db.dsn"), patch("report_db.open_run"), redirect_stdout(captured):
             plan(reference, Namespace(tag="test", run_id=1, version="test", revision="test", benchmark=None))
         batches = json.loads(captured.getvalue().split("batches=")[1])
         for sample, (_, axis, axes) in SAMPLES.items():
