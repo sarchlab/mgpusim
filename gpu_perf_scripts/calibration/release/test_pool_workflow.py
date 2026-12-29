@@ -226,98 +226,40 @@ class WorkflowTest(unittest.TestCase):
             states = dict(db.execute("SELECT key,state FROM cr.runs WHERE key IN (%s,%s)", (first, second)))
             self.assertEqual(states, {first: "failed", second: "completed"})
 
-    def test_api_workflow_credentials_and_entry_points(self):
+    def test_release_and_preview_only_publish_task_pools(self):
         try:
             import yaml
         except ImportError:
             self.skipTest("needs PyYAML")
 
-        ci = "CALIBRATION_REPORT_CI_TOKEN"
-        worker = "CALIBRATION_REPORT_WORKER_TOKEN"
-        secrets = {key: "${{ secrets." + key + " }}" for key in (ci, worker)}
-        source = {}
-        for name in ("release_calibration", "device_calibration", "calibration_batch"):
-            content = (WORKFLOWS/f"mi300x_{name}.yml").read_text()
-            self.assertNotIn("CALIBRATION_REPORT_DSN", content)
-            self.assertNotIn("pool.py", content)
-            self.assertNotIn("psycopg", content.lower())
-            source[name] = yaml.load(content, Loader=yaml.BaseLoader)
-        entry = source["release_calibration"]
-        self.assertEqual(set(entry["on"]), {"release", "workflow_dispatch"})
-        self.assertEqual(entry["on"]["release"]["types"], ["published"])
-        self.assertEqual(entry["permissions"], {"contents": "read"})
-        self.assertEqual(entry["jobs"]["calibration"]["secrets"], secrets)
-        device = source["device_calibration"]
-        batch = source["calibration_batch"]
-        for workflow_spec in (device, batch):
-            self.assertEqual(workflow_spec["on"]["workflow_call"]["secrets"],
-                             {key: {"required": "true"} for key in secrets})
-            self.assertEqual(workflow_spec["env"]["PRODUCER"],
-                             "gpu_perf_scripts/calibration/release/task_producer.py")
-            self.assertNotIn("secrets.", str(workflow_spec["env"]))
-        for i in range(1, 9):
-            self.assertEqual(device["jobs"][f"round_{i}"]["secrets"], secrets)
-
-        def calls(job):
-            # Only the step consuming a token receives it. Setup, checkout
-            # and simulation must not share the producer's credentials.
-            self.assertNotIn("secrets.", str(job.get("env")))
-            actions = []
-            for step in job["steps"]:
-                if "secrets." not in str(step):
-                    continue
-                env = {k: v for k, v in step["env"].items() if "secrets." in v}
-                actions.append((step["run"].split(" >> ")[0], env))
-            return actions
-
-        self.assertEqual(calls(device["jobs"]["plan"]), [
-            ('python "$PRODUCER" worker-info', {worker: secrets[worker]}),
-            ('python "$PRODUCER" plan --device "$DEVICE" --rounds "$ROUNDS"', {ci: secrets[ci]}),
-        ])
-        self.assertEqual(calls(batch["jobs"]["worker"]), [
-            ('python gpu_perf_scripts/calibration/release/task_worker.py --started "$STARTED" --slot "$SLOT"',
-             {worker: secrets[worker]}),
-        ])
-        self.assertEqual(batch["env"]["RUN_KEYS"], "${{ inputs.run_keys }}")
-        self.assertEqual(calls(batch["jobs"]["gate"]), [
-            ('python "$PRODUCER" gate --round "$ROUND" --rounds "$ROUNDS"', {ci: secrets[ci]}),
-        ])
-        self.assertEqual(calls(device["jobs"]["finalize"]), [
-            ('python "$PRODUCER" finalize', {ci: secrets[ci]}),
-        ])
-
-    def test_round_chain(self):
-        try:
-            import yaml
-        except ImportError:
-            self.skipTest("needs PyYAML")
-        release = yaml.safe_load((WORKFLOWS/"mi300x_release_calibration.yml").read_text())
-        job = release["jobs"]["calibration"]
-        self.assertEqual(job["uses"], "./.github/workflows/mi300x_device_calibration.yml")
+        content = (WORKFLOWS/"mi300x_release_calibration.yml").read_text()
+        # Keep literal GitHub keys such as "on" instead of YAML 1.1 booleans.
+        release = yaml.load(content, Loader=yaml.BaseLoader)
+        self.assertEqual(set(release["on"]), {"release", "workflow_dispatch"})
+        self.assertEqual(release["on"]["release"]["types"], ["published"])
+        inputs = release["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"device", "benchmark"})
+        self.assertEqual(inputs["device"]["options"], ["mi300x", "mi355x", "both"])
+        self.assertEqual(inputs["device"]["default"], "mi300x")
+        self.assertEqual(release["permissions"], {"contents": "read"})
         self.assertEqual(release["concurrency"], {"group": "mi300x-release-calibration", "queue": "max"})
-        self.assertNotIn("strategy", job)
-        self.assertIn("github.event_name == 'release' && 'both' || inputs.device", job["with"]["device"])
-        self.assertIn("!github.event.release.prerelease", job["if"])
-        jobs = yaml.safe_load((WORKFLOWS/"mi300x_device_calibration.yml").read_text())["jobs"]
-        batch = yaml.safe_load((WORKFLOWS/"mi300x_calibration_batch.yml").read_text())["jobs"]
-        prev = "plan"
-        for i in range(1, 9):
-            name = f"round_{i}"
-            job = jobs[name]
-            self.assertIn(prev, job["needs"])
-            self.assertIn(f"needs.{prev}.outputs.slots", job["with"]["slots"])
-            self.assertIn("!= '[]'", job["if"])
-            self.assertEqual(job["with"]["round"], i)
-            self.assertIn("needs.plan.outputs.run_keys", job["with"]["run_keys"])
-            self.assertNotIn("strategy", job)
-            self.assertIn(name, jobs["finalize"]["needs"])
-            prev = name
-        self.assertEqual(set(batch["worker"]["strategy"]["matrix"]), {"slot"})
-        self.assertEqual(batch["worker"]["strategy"]["max-parallel"], 40)
-        self.assertEqual(batch["worker"]["timeout-minutes"], 360)
-        self.assertTrue(batch["worker"]["continue-on-error"])
-        self.assertEqual(batch["gate"]["needs"], "worker")
-        self.assertIn("fromJSON(inputs.slots)", batch["worker"]["strategy"]["matrix"]["slot"])
+        self.assertEqual(set(release["jobs"]), {"plan"})
+        plan = release["jobs"]["plan"]
+        self.assertIn("!github.event.release.prerelease", plan["if"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", plan["if"])
+        self.assertNotIn("strategy", plan)
+        commands = [step for step in plan["steps"] if "run" in step]
+        self.assertEqual([step["run"] for step in commands], ['python "$PRODUCER" plan --device "$DEVICE"'])
+        env = commands[0]["env"]
+        self.assertEqual(env["PRODUCER"], "gpu_perf_scripts/calibration/release/task_producer.py")
+        self.assertIn("github.event_name == 'release' && 'both' || inputs.device", env["DEVICE"])
+        self.assertIn("inputs.benchmark", env["BENCHMARK"])
+        self.assertEqual(env["TAG"], "${{ github.event.release.tag_name }}")
+        self.assertIn("github.ref_name", env["VERSION"])
+        self.assertEqual(content.count("secrets."), 1)
+        self.assertEqual(env["CALIBRATION_REPORT_CI_TOKEN"], "${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}")
+        for retired in ("mi300x_device_calibration.yml", "mi300x_calibration_batch.yml"):
+            self.assertFalse((WORKFLOWS/retired).exists())
 
     @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
     def test_fixture_failure_then_recovery(self):

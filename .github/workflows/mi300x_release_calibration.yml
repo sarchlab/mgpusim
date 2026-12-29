@@ -13,10 +13,6 @@ on:
       benchmark:
         description: Optional benchmark to run for a preview
         type: string
-      rounds:
-        description: Maximum six-hour rounds (1 to 8)
-        type: number
-        default: 8
 
 concurrency:
   group: mi300x-release-calibration
@@ -26,13 +22,24 @@ permissions:
   contents: read
 
 jobs:
-  calibration:
+  plan:
+    name: Submit calibration tasks to SLAIM
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
-    uses: ./.github/workflows/mi300x_device_calibration.yml
-    with:
-      device: ${{ github.event_name == 'release' && 'both' || inputs.device }}
-      rounds: ${{ inputs.rounds || 8 }}
-      benchmark: ${{ inputs.benchmark || '' }}
-    secrets:
-      CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
-      CALIBRATION_REPORT_WORKER_TOKEN: ${{ secrets.CALIBRATION_REPORT_WORKER_TOKEN }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Publish task pools and link live reports
+        env:
+          PRODUCER: gpu_perf_scripts/calibration/release/task_producer.py
+          CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+          DEVICE: ${{ github.event_name == 'release' && 'both' || inputs.device }}
+          BENCHMARK: ${{ inputs.benchmark || '' }}
+          VERSION: ${{ github.event.release.tag_name || github.ref_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: python "$PRODUCER" plan --device "$DEVICE"
