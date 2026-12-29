@@ -2,6 +2,7 @@
 import base64
 import gzip
 import hashlib
+from http.client import IncompleteRead
 import io
 import json
 import os
@@ -61,11 +62,18 @@ def sample_work(data):
     return executor.work(KEY, SHA, 0, 0, "f"*64, {"cores": 1, "memoryMb": 8192}, "example", files)
 
 
+def source_response(data=SOURCE, *, chunked=False):
+    response = io.BytesIO(data)
+    response.chunked = chunked
+    response.getheader = lambda name: None if chunked else str(len(SOURCE))
+    return response
+
+
 class SourceTest(unittest.TestCase):
     def test_pin_one_source_and_bootstrap(self):
         executor.input_files.cache_clear()
         self.addCleanup(executor.input_files.cache_clear)
-        with patch.object(executor, "urlopen", return_value=io.BytesIO(SOURCE)) as download:
+        with patch.object(executor, "urlopen", return_value=source_response()) as download:
             files = executor.input_files(SHA)
             self.assertEqual(executor.input_files(SHA), files)
             self.assertEqual(files["source.tar.gz"]["sha256"], hashlib.sha256(SOURCE).hexdigest())
@@ -74,6 +82,20 @@ class SourceTest(unittest.TestCase):
                                              timeout=120)
             with self.assertRaises(ValueError):
                 executor.input_files("main")
+
+    @patch("task_executor.time.sleep")
+    @patch("task_executor.urlopen")
+    def test_retry_source_from_scratch_and_never_cache_short_reads(self, download, sleep):
+        executor.input_files.cache_clear()
+        self.addCleanup(executor.input_files.cache_clear)
+        download.side_effect = [TimeoutError(), IncompleteRead(b"partial"), source_response(SOURCE[:-1])]
+        with self.assertRaisesRegex(OSError, "complete calibration source"):
+            executor.input_files(SHA)
+        download.side_effect = [source_response(SOURCE[:-1]), source_response(chunked=True)]
+        files = executor.input_files(SHA)
+        self.assertEqual(files["source.tar.gz"]["sha256"], hashlib.sha256(SOURCE).hexdigest())
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(download.call_count, 5)
 
     def launch(self, root, data, target, *, corrupt=None, link=False, large=False):
         run = sample_work(data)
@@ -191,6 +213,23 @@ class SourceTest(unittest.TestCase):
                 self.assertTrue((fixture / ".ready").exists())
                 self.assertEqual(run.call_args.kwargs["env"]["IMAGE"], "complete")
             self.assertEqual(helper.call_count, 2)
+
+    def test_failure_prints_only_a_bounded_simulator_log_tail(self):
+        def failure(binary, case, directory, *args, **kwargs):
+            directory.mkdir()
+            (directory / "stdout.log").write_text("first line\n" + "x\n"*80 + "last line\n")
+            return dict(status="failed", reason="No usable dispatch trace")
+
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, MGPU_SERIES="1"), \
+                patch("task_executor.selected", return_value=({"sample": "s"}, {})), \
+                patch("sample_build.prepare", return_value=("s", {"SECRET": "private"})), \
+                patch("workflow.run_case", side_effect=failure), patch("sys.stderr", io.StringIO()) as log:
+            cache = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "No usable dispatch trace"):
+                executor.execute(cache, cache/"result.json", cache/"s")
+            self.assertNotIn("first line", log.getvalue())
+            self.assertNotIn("private", log.getvalue())
+            self.assertIn("last line", log.getvalue())
 
     def test_publish_only_complete_results_in_launch_order(self):
         case = dict(x=1, args=[], launches=[["k", 1, 1, 1, 1, 1, 1, time] for time in (120, 110)])

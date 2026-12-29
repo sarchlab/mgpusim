@@ -364,7 +364,9 @@ with sqlite3.connect("timing.sqlite3") as db:
             (helper/"weights.py").write_text("""
 import pathlib, sys
 assert sys.argv[1] == "--bundle" and sys.argv[3] == "--ids"
-(pathlib.Path(sys.argv[2])/sys.argv[4]).touch()
+inputs = pathlib.Path(sys.argv[2])/"inputs"
+inputs.mkdir()
+(inputs/(sys.argv[4]+".bin")).touch()
 """)
             # Fetch by SHA from a temporary local repository. Block all
             # network protocols, even if the URL rewrite stops matching.
@@ -391,4 +393,47 @@ Path("version").write_text("revision={revision}")
             for idx in ("0", "1"):
                 subprocess.run(["bash", HERE/"pool_fixture.sh", "tier5", "7", idx],
                                env=env, cwd=root, check=True)
-                self.assertTrue((root/"gfx942"/idx).exists())
+                self.assertTrue((root/"gfx942"/"inputs"/(idx+".bin")).exists())
+
+    def test_tier5_replaces_shared_inputs_only_after_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"env").touch()
+            (root/"weights/bin").mkdir(parents=True)
+            (root/"weights/bin/python").symlink_to(sys.executable)
+            inputs = root/"gfx942/inputs"
+            inputs.mkdir(parents=True)
+            weights = inputs/"100.fp16.bin"
+            prompt = inputs/"prompt.512.1.1.bin"
+            for path in (weights, prompt):
+                path.write_bytes(b"old")
+            helper = root/"source/tier5/llama_common/weights.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("""
+import pathlib, sys
+inputs = pathlib.Path(sys.argv[2]) / "inputs"
+inputs.mkdir(exist_ok=True)
+for name in ("100.fp16.bin", "prompt.512.1.1.bin"):
+    (inputs / name).write_bytes(b"partial")
+print("partial", flush=True)
+if input() == "fail":
+    sys.exit(1)
+for path in inputs.iterdir():
+    path.write_bytes(b"complete")
+""")
+            command = ["bash", HERE/"pool_fixture.sh", "tier5", "7", "0"]
+            env = dict(os.environ, GITHUB_WORKSPACE=tmp)
+            for action in ("fail", "finish"):
+                with weights.open("rb") as reader, subprocess.Popen(
+                        command, cwd=root, env=env, stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, text=True) as child:
+                    self.assertEqual(child.stdout.readline().strip(), "partial")
+                    # A running simulator can open either file during generation.
+                    observed = [path.read_bytes() for path in (weights, prompt)]
+                    child.communicate(action + "\n", timeout=10)
+                    self.assertEqual(observed, [b"old", b"old"])
+                    self.assertEqual(reader.read(), b"old")
+                    self.assertEqual(child.returncode, int(action == "fail"))
+                for path in (weights, prompt):
+                    self.assertEqual(path.read_bytes(), b"old" if action == "fail" else b"complete")
+                self.assertEqual(list(inputs.parent.glob(".weights.*")), [])

@@ -4,6 +4,7 @@ import base64
 import fcntl
 from functools import lru_cache
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -106,9 +107,29 @@ def source_url(revision):
 def input_files(revision):
     """Pin a single public archive across both devices and all platforms."""
     url = source_url(revision)
-    with urlopen(url, timeout=120) as response:
-        digest = hashlib.file_digest(response, "sha256").hexdigest()
-    return {"source.tar.gz": {"url": url, "sha256": digest}, "stage.sh": stage_file()}
+    for delay in (0, 2, 5):
+        if delay:
+            time.sleep(delay)
+        try:
+            with urlopen(url, timeout=120) as response:
+                # Incremental reads can return EOF rather than IncompleteRead
+                # when the connection ends before Content-Length bytes.
+                length = response.getheader("Content-Length")
+                digest = hashlib.sha256()
+                received = 0
+                for block in iter(lambda: response.read(1 << 20), b""):
+                    digest.update(block)
+                    received += len(block)
+                # For chunked codeload responses http.client checks framing.
+                complete = response.chunked if length is None else length == str(received)
+                if not received or not complete:
+                    raise OSError("Incomplete source archive")
+            break
+        except (OSError, HTTPException):
+            continue
+    else:
+        raise OSError("Could not download the complete calibration source archive")
+    return {"source.tar.gz": {"url": url, "sha256": digest.hexdigest()}, "stage.sh": stage_file()}
 
 
 def work(run, revision, series, index, fingerprint, resources, sample, files):
@@ -210,9 +231,15 @@ def execute(cache, output, binary):
         if fixture.exists():
             ready.touch()
     with TemporaryDirectory(dir=output.parent) as tmp:
-        result = workflow.run_case(binary, case, Path(tmp)/"output", 24*3600,
+        directory = Path(tmp) / "output"
+        result = workflow.run_case(binary, case, directory, 24*3600,
                                    env=env, recover_prefix=False, raise_on_interrupt=True,
                                    device=row.get("device", "mi300x"))
+        # Only the simulator log from this private attempt, never the
+        # fixture setup, command line or worker environment.
+        log = directory / "stdout.log"
+        if result["status"] != "complete" and not log.is_symlink() and log.is_file():
+            print(workflow.log_tail(log), file=sys.stderr, flush=True)
         body = json.dumps(values(row, case, result), allow_nan=False, separators=(",", ":"))
         scratch = Path(tmp)/"result.json"
         scratch.write_text(body)
