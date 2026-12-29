@@ -12,6 +12,9 @@ type IssueTimingSpec struct {
 	// or a conditional branch on VCC or EXEC, independent of register number.
 	ScalarResultCycles int `json:"scalar_result_cycles"`
 	MaskBranchCycles   int `json:"mask_branch_cycles"`
+	// Minimum issue distance from a scalar ALU instruction to a
+	// vector memory operation on the same wave, even with disjoint operands.
+	ScalarToVMemCycles int `json:"scalar_to_vmem_cycles"`
 	// Minimum distance from a scalar EXEC write to an EXEC branch.
 	ExecBranchCycles int `json:"exec_branch_cycles"`
 	// Minimum distance from a mask branch to issue in the next fetch block
@@ -29,7 +32,7 @@ type IssueTimingSpec struct {
 
 func (s IssueTimingSpec) validate(rotation bool, block int) {
 	if min(s.ScalarResultCycles, s.MaskBranchCycles, s.ExecBranchCycles,
-		s.MaskFallthroughCycles, s.ReadResumeCycles, s.VectorResumePriorityCycles) < 0 {
+		s.ScalarToVMemCycles, s.MaskFallthroughCycles, s.ReadResumeCycles, s.VectorResumePriorityCycles) < 0 {
 		panic("cu: issue timing cycle counts must be non-negative")
 	}
 	if s.VectorResumePriorityCycles > 0 && s.ReadResumeCycles == 0 {
@@ -49,6 +52,7 @@ type IssueTimingState struct {
 	VectorReady, DSReady           timing.VTimeInPicoSec
 	PriorityUntil                  timing.VTimeInPicoSec
 	Scalar, MaskBranch, ExecBranch timing.VTimeInPicoSec
+	VMem                           timing.VTimeInPicoSec
 	Fallthrough, Resume            timing.VTimeInPicoSec
 	BranchBlock                    uint64
 }
@@ -94,6 +98,9 @@ func (cu *ComputeUnit) noteIssue(w *Wavefront, i *insts.Inst) {
 	}
 	s := &w.state().Issue
 	after := func(n int) timing.VTimeInPicoSec { return cu.comp.Spec.Freq.NCyclesLater(n, cu.CurrentTime()) }
+	if cfg.ScalarToVMemCycles > 0 && isScalarALU(i) {
+		s.VMem = after(cfg.ScalarToVMemCycles)
+	}
 	switch {
 	case vectorScalarResult(i):
 		s.Scalar = after(cfg.ScalarResultCycles)
@@ -130,6 +137,9 @@ func (cu *ComputeUnit) issueDelayed(w *Wavefront, i *insts.Inst) bool {
 	s := &w.state().Issue
 	now := cu.CurrentTime()
 	wait := s.Resume
+	if i.ExeUnit == insts.ExeUnitVMem {
+		wait = max(wait, s.VMem)
+	}
 	if s.Scalar > now && isScalarALU(i) {
 		wait = max(wait, s.Scalar)
 	}

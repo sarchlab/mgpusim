@@ -8,6 +8,17 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 )
 
+func TestScalarToVMemDistanceOnlyOnMI300X(t *testing.T) {
+	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
+	mi355x := MakeBuilder(Device{ISA: arch.CDNA4})
+	if got := mi300x.issueTiming.ScalarToVMemCycles; got != 8 {
+		t.Fatalf("MI300X scalar to VMEM distance = %d, want 8", got)
+	}
+	if got := mi355x.issueTiming.ScalarToVMemCycles; got != 0 {
+		t.Fatalf("MI355X scalar to VMEM distance = %d, want 0", got)
+	}
+}
+
 func TestIndependentScalarSectorsOnlyOnMI300X(t *testing.T) {
 	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
 	mi355x := MakeBuilder(Device{ISA: arch.CDNA4})

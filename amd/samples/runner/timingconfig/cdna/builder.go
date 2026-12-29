@@ -213,6 +213,11 @@ func MakeBuilder(device Device) Builder {
 		// waves of packed buffer_load_dwordx2 use 128 four-lane quads.
 		// Aligned global_load_dwordx2 uses the ordered path instead.
 		b.texture.SC1ReadLimit = 128
+		// MI300X, one wave streaming global loads or stores. Four NOPs
+		// between instructions give 20 cycles per instruction. Replacing
+		// just the last NOP with an independent scalar move gives 24.
+		// A NOP after the move restores 20. Only that wave loses a turn.
+		b.issueTiming.ScalarToVMemCycles = 8
 	}
 	return b
 }
