@@ -248,9 +248,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("!github.event.release.prerelease", plan["if"])
         self.assertIn("github.event_name == 'workflow_dispatch'", plan["if"])
         self.assertNotIn("strategy", plan)
+        self.assertEqual(plan["timeout-minutes"], "360")
         checkout, go, python, build, upload, publish = plan["steps"]
         self.assertEqual(checkout["with"]["persist-credentials"], "false")
-        self.assertEqual(go["uses"], "actions/setup-go@v6")
+        self.assertEqual(go["uses"], "actions/setup-go@v7")
         self.assertEqual(go["with"]["go-version-file"], "go.mod")
         self.assertEqual(python["with"]["python-version"], "3.12")
         self.assertEqual(plan["env"]["RELEASE"], "gpu_perf_scripts/calibration/release")

@@ -159,6 +159,39 @@ class SourceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 executor.values(row, case, dict(result, status="timeout", reason="partial"))
 
+    def test_interrupted_fixture_with_partial_env_is_rebuilt_once(self):
+        case = dict(case=1, x=1, args=[], launches=[["k", 1, 1, 1, 1, 1, 1, 120]])
+        row = dict(benchmark="b", sample="aiter_rope", parameters={}, cases=[case], kind="micro",
+                   axis="n", device="mi355x", kernel_symbols={"k": "k"})
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, MGPU_SERIES="1"), \
+                patch("task_executor.selected", return_value=(row, case)), \
+                patch("sample_build.subprocess.run") as helper, patch("workflow.run_case") as run:
+            cache = Path(tmp)
+            binary = cache / row["sample"]
+            binary.touch(mode=0o700)
+            output = cache / "result.json"
+            fixture = cache / "fixture-aiter_rope"
+
+            def prepare(command, *, cwd, **kwargs):
+                self.assertEqual(cwd, fixture)
+                self.assertFalse((cwd / "env").exists())
+                if helper.call_count == 1:
+                    (cwd / "env").write_text("IMAGE=partial")
+                    raise subprocess.CalledProcessError(1, command)
+                (cwd / "env").write_text("IMAGE=complete")
+
+            helper.side_effect = prepare
+            run.return_value = dict(status="complete", launches=case["launches"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                executor.execute(cache, output, binary)
+            run.assert_not_called()
+            self.assertFalse((fixture / ".ready").exists())
+            for _ in range(2):
+                executor.execute(cache, output, binary)
+                self.assertTrue((fixture / ".ready").exists())
+                self.assertEqual(run.call_args.kwargs["env"]["IMAGE"], "complete")
+            self.assertEqual(helper.call_count, 2)
+
     def test_publish_only_complete_results_in_launch_order(self):
         case = dict(x=1, args=[], launches=[["k", 1, 1, 1, 1, 1, 1, time] for time in (120, 110)])
         row = dict(benchmark="b", sample="s", parameters={}, cases=[case], kind="micro", axis="n",

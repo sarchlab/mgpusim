@@ -7,6 +7,8 @@ and publish tasks to
 SLAIM pulls and runs **all** configurations. The GitHub job ends after
 submission and links the live reports in its summary. A green check
 confirms submission. Use the report to check execution and results.
+The six-hour job timeout covers serial cross-compilation, upload and
+submission. Full-release elapsed time has not yet been measured.
 
 Stable releases submit both MI300X and MI355X at the release commit.
 For a preview, run the workflow manually. Choose `mi300x` (default),
@@ -85,8 +87,15 @@ or shasum. CI supplies Python and the executable. Allow outbound access
 for fixture downloads and the Tier 5 Python virtual environment.
 Workers remove per-task copies and reuse the verified inputs under
 `~/.cache/mgpusim-calibration/v2/<OS>_<arch>/`. This worker cache is
-separate from SLAIM's artifact storage.
-Each simulation has a 24-hour timeout after setup.
+separate from SLAIM's artifact storage. Clean up unused entries only
+when the worker is idle and no tasks can start during cleanup.
+
+SLAIM schedules configurations independently. GitHub worker rounds,
+predecessor ordering and timeout-based pruning of larger cases no
+longer apply. The planner submits small cases first, but execution can
+occur in any order. Each simulation attempt can run for 24 hours after
+setup. A timeout consumes one of up to three automatic attempts for
+that configuration.
 The report service accepts one ordered `result.json` per attempt. Reference
 values and launch identities come from the submitted point definitions.
 
@@ -99,9 +108,15 @@ running jobs protect files once SLAIM has taken the work. Tasks waiting
 only in Calibration Report do not protect uploads. Keep the source active.
 If an interruption exceeds the retention period, restore the **same
 bytes** under the same owner before retrying affected tasks. Rerunning
-the workflow checks all files again. A rebuild that changes a digest
-cannot resume an existing plan with different binaries. Use a new run
-key in that case.
+the workflow checks all files again.
+
+A different binary digest or a changed GitHub codeload archive digest
+(even for the same commit) prevents an exact replay of the original
+plan. Verify the original artifacts and digests before retrying.
+For a changed preview, start a new manual workflow run to get a new
+key. A release tag fixes the run key. A changed plan cannot be
+republished under that tag. Preserve the original run and use a new
+release tag for the changed plan.
 
 Use **Admin → Task pools** for leases, attempts, retries and worker
 statistics. Each configuration allows three attempts. A lost attempt
