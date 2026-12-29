@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
 import shutil
 import sqlite3
 import sys
@@ -138,13 +137,4 @@ def execute(cache, output):
 
 
 if __name__ == "__main__":
-    destination = Path(sys.argv[2])
-    try:
-        execute(Path(sys.argv[1]), destination)
-    finally:
-        if "MGPUSIM_LAB_WORKER" not in os.environ:
-            # This interpreter handles exactly one attempt. ru_maxrss for
-            # children is the largest child RSS, not a cumulative sum.
-            peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-            unit = 1024*1024 if sys.platform == "darwin" else 1024
-            destination.with_name("peak").write_text(str((peak + unit - 1) // unit))
+    execute(Path(sys.argv[1]), Path(sys.argv[2]))

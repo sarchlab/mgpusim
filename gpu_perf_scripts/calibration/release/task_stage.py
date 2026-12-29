@@ -5,12 +5,13 @@ import os
 from pathlib import Path
 import platform
 import re
+import stat
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
 
-def stage(cache, archive, revision, digest):
+def stage(cache, stream, revision, digest):
     if not re.fullmatch("[a-f0-9]{40}", revision) or not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("Invalid source identity")
     root = cache / digest
@@ -21,7 +22,7 @@ def stage(cache, archive, revision, digest):
     with (root / "source.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not source.exists():
-            with archive.open("rb") as stream, TemporaryDirectory(dir=root) as tmp:
+            with TemporaryDirectory(dir=root) as tmp:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                     raise ValueError("Source checksum mismatch")
                 stream.seek(0)
@@ -42,11 +43,22 @@ def main():
     # A shared home can serve machines with incompatible native binaries.
     cache = cache / (system + "-" + arch)
     env = os.environ
-    source = stage(cache, Path("source.tar.gz"), env["MGPU_REVISION"], env["SOURCE_SHA"])
+    # SLAIM copies inputs into this attempt's private working directory.
+    # Drop only that copy, including after a failed checksum or a cache hit.
+    archive = Path("source.tar.gz")
+    try:
+        fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise SystemExit("Expected a regular staged source.tar.gz") from error
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SystemExit("Expected a regular staged source.tar.gz")
+        archive.unlink()
+        source = stage(cache, stream, env["MGPU_REVISION"], env["SOURCE_SHA"])
     script = source / "gpu_perf_scripts/calibration/release/task_executor.py"
     output = Path.cwd() / "result.json"
     os.chdir(source)
-    public = ("PATH", "HOME", "TMPDIR", "LANG", "MGPU_REVISION", "MGPU_RUN_KEY",
+    public = ("PATH", "HOME", "TMPDIR", "LANG", "MGPU_RUN_KEY",
               "MGPU_SERIES", "MGPU_INDEX", "MGPU_FINGERPRINT")
     child = {k: env[k] for k in public if k in env}
     child.update(MGPUSIM_LAB_WORKER="1", GOMAXPROCS="1")
