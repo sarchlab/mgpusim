@@ -20,6 +20,7 @@ import zlib
 
 import pool_plan
 import sample_build
+import task_artifacts
 import workflow
 
 
@@ -149,10 +150,11 @@ def work(run, revision, series, index, fingerprint, resources, sample, files):
         "SOURCE_SHA": digest("source.tar.gz"), "STAGE_SHA": digest("stage.sh"),
     }
     for target in TARGETS:
-        env["TOOL_SHA_" + target.upper()] = digest(f"runtime-{target}.tar.gz")
+        env["TOOL_SHA_" + target.upper()] = digest(task_artifacts.runtime_name(sample, target))
         env["BIN_SHA_" + target.upper()] = digest(f"{sample}-{target}.gz")
     inputs = {"source.tar.gz": "source.tar.gz", "stage.sh": "stage.sh",
-              "runtime.tar.gz": "runtime-{os}_{arch}.tar.gz", "sample.gz": sample + "-{os}_{arch}.gz"}
+              "runtime.tar.gz": task_artifacts.runtime_name(sample, "{os}_{arch}"),
+              "sample.gz": sample + "-{os}_{arch}.gz"}
     return {"command": COMMAND, "env": env, "inputs": inputs, "resources": resources}
 
 

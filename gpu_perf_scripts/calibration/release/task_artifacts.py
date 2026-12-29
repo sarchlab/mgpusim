@@ -11,27 +11,41 @@ import time
 from types import SimpleNamespace
 
 from benchmark_names import canonical_name
+import sample_build
 import slaim_artifacts
 import workflow
 
 
 # GitHub release asset digests for astral-sh/python-build-standalone 20261215.
-# The stripped CPython 3.14 installation includes compression.zstd, so these
-# jobs need neither system Python nor a separate package installation.
+# hipBLASLt uses 3.14's stdlib zstd. Only Tier 5 needs 3.13 for its pinned
+# NumPy 2.2.6 wheels. Both runtimes use the same native platform names.
 PYTHON = {
     "linux_arm64": ("aarch64-unknown-linux-gnu", "0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758"),
     "linux_x86_64": ("x86_64-unknown-linux-gnu", "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19"),
     "macos_arm64": ("aarch64-apple-darwin", "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c"),
     "macos_x86_64": ("x86_64-apple-darwin", "9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191"),
 }
+TIER5_DIGESTS = {
+    "linux_arm64": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d",
+    "linux_x86_64": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
+    "macos_arm64": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8",
+    "macos_x86_64": "f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0",
+}
 
 
-def runtime_files():
+def runtime_name(sample, target):
+    prefix = "runtime-tier5" if sample in sample_build.INFERENCE else "runtime"
+    return f"{prefix}-{target}.tar.gz"
+
+
+def runtime_files(sample=None):
     base = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215"
+    tier5 = sample in sample_build.INFERENCE
+    version = "3.13.18" if tier5 else "3.14.11"
     return {
-        f"runtime-{target}.tar.gz": {
-            "url": f"{base}/cpython-3.14.11%2B20261215-{platform}-install_only_stripped.tar.gz",
-            "sha256": digest,
+        runtime_name(sample, target): {
+            "url": f"{base}/cpython-{version}%2B20261215-{platform}-install_only_stripped.tar.gz",
+            "sha256": TIER5_DIGESTS[target] if tier5 else digest,
         }
         for target, (platform, digest) in PYTHON.items()
     }

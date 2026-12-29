@@ -19,8 +19,9 @@ def declaration(key, device, selected, version, revision, binaries):
     series = list(selected.values())
     # Job files are fetched once by SLAIM. Restrict them to the samples in
     # this device's plan, and verify all platforms before creating the pool.
-    files = {**task_executor.input_files(revision), **task_artifacts.runtime_files()}
+    files = task_executor.input_files(revision).copy()
     for sample in sorted({row["sample"] for row in series}):
+        files.update(task_artifacts.runtime_files(sample))
         for target in task_executor.TARGETS:
             name = f"{sample}-{target}.gz"
             spec = binaries[name]

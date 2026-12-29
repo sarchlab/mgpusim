@@ -129,6 +129,32 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual(second["points"][0]["non_scaling_params"]["special"], producer.workflow.UNSPECIFIED)
             self.assertNotIn("statuses", first["points"][0])
 
+    def test_mixed_plan_selects_only_required_python_runtimes(self):
+        samples = ("tinystories_inference", "smollm2_inference", "hipblaslt_gemm")
+        selected = {i: dict(row("mi300x"), sample=name, benchmark=name) for i, name in enumerate(samples)}
+        source = {"source.tar.gz": {"sha256": "a"*64}, "stage.sh": producer.task_executor.stage_file()}
+        names = {f"{sample}-{target}.gz" for sample in samples for target in producer.task_executor.TARGETS}
+        binaries = {name: {"url": producer.task_artifacts.artifact_url("b"*64), "sha256": "b"*64}
+                    for name in names}
+        args = Mock(memory_mb=8192, disk_mb=8192, sample_memory=[])
+        with patch.object(producer.task_executor, "input_files", return_value=source):
+            for indices, count in (((0, 1, 2), 8), ((0, 1), 4), ((2,), 4)):
+                subset = {i: selected[i] for i in indices}
+                plan = producer.declaration("plan", "mi300x", subset, "version", "f"*40, binaries)
+                files = plan["job"]["files"]
+                self.assertEqual(sum(k.startswith("runtime-") for k in files), count)
+                for task in producer.tasks(plan, subset, "f"*40, args):
+                    work = task["work"]
+                    sample = work["env"]["MGPU_SAMPLE"]
+                    tier5 = sample != "hipblaslt_gemm"
+                    for target in producer.task_executor.TARGETS:
+                        os_name, arch = target.split("_", 1)
+                        runtime = work["inputs"]["runtime.tar.gz"].format(os=os_name, arch=arch)
+                        self.assertEqual(runtime, ("runtime-tier5-" if tier5 else "runtime-") + target + ".tar.gz")
+                        spec = files[runtime]
+                        self.assertIn("cpython-3.13.18" if tier5 else "cpython-3.14.11", spec["url"])
+                        self.assertEqual(work["env"]["TOOL_SHA_" + target.upper()], spec["sha256"])
+
     def test_rejects_manifest_from_another_commit(self):
         ci = Mock()
         with self.assertRaises(SystemExit):

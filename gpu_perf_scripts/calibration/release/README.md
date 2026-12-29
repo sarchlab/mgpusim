@@ -65,8 +65,11 @@ them when their custodians change.
    `published.json` only after all four platforms are ready.
 3. The report planner includes only the samples needed by each device,
    the public source archive for the same Git commit, the bootstrap
-   script and pinned CPython 3.14 runtimes. SLAIM resolves its own
-   artifact URLs internally. Each task receives the executable and
+   script and pinned CPython runtimes for the selected samples. Tier 5
+   uses 3.13.18 for the pinned NumPy 2.2.6 wheels. All other samples
+   use 3.14.11, including hipBLASLt for its standard-library zstd support.
+   SLAIM resolves its own artifact URLs internally.
+   Each task receives the executable and
    runtime matching its machine. Workers verify hashes before populating
    their caches and never compile a fallback executable.
 
@@ -85,10 +88,15 @@ default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
 or macOS, ARM64 or x86-64, bash, tar, curl, git, c++filt and sha256sum
 or shasum. CI supplies Python and the executable. Allow outbound access
 for fixture downloads and the Tier 5 Python virtual environment.
+On Intel Macs only, Tier 5 also needs native build tools for the pinned
+`sentencepiece==0.2.3`, which lacks an x86-64 macOS wheel. Workers
+do not need Go or a preinstalled Python interpreter.
 Workers remove per-task copies and reuse the verified inputs under
 `~/.cache/mgpusim-calibration/v2/<OS>_<arch>/`. This worker cache is
 separate from SLAIM's artifact storage. Clean up unused entries only
-when the worker is idle and no tasks can start during cleanup.
+when the worker is idle and no tasks can start during cleanup. This
+includes leftover `fixture-tier5/gfx942/.weights.XXXXXXXX` staging
+directories if a killed helper could not run its cleanup trap.
 
 SLAIM schedules configurations independently. GitHub worker rounds,
 predecessor ordering and timeout-based pruning of larger cases no
