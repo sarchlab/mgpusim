@@ -39,7 +39,7 @@ class EmptyKernelRelaunchTest(unittest.TestCase):
         self.assertGreater(counts["prefix_repetitions"], 0)
         reference = workflow.read_reference(paths)
         args = argparse.Namespace(benchmark=None, tag="", run_id="test-empty-relaunch", version="test", revision="test")
-        with patch.object(workflow.report_db, "dsn"), patch.object(workflow.report_db, "open_run") as sink:
+        with patch("report_db.dsn"), patch("report_db.open_run") as sink:
             with redirect_stdout(io.StringIO()) as output:
                 workflow.plan(reference, args)
         self.assertEqual(sink.call_args.args[2][BENCHMARK]["scaling_param"], "num_blocks")

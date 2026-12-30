@@ -123,8 +123,11 @@ from GPU Benchmarks with
 The MI300X collection requested a 1680 MHz core clock. It recorded seven
 vector-warmed runs per case using counter-free rocprofv3 kernel tracing.
 The converter checks the symbol, geometry and launch order and records
-the median time in ns for each dispatch. Release CI gives each measured
-series a dedicated 5.5-hour job in Full. On timeout it retains the matching
-prefix of completed dispatches. All points keep timeout status, with null
-simulator values for unfinished calls so a partial trace cannot form a
-program total.
+the median time in ns for each dispatch. The historical Full workflow
+allocated a 5.5-hour GitHub job per series and retained the matching
+prefix of completed dispatches on timeout.
+
+Current [release calibration](../../../gpu_perf_scripts/calibration/release/README.md)
+runs one configuration per task. Each simulation attempt has 24 hours
+after setup. A timeout fails the attempt. Only complete, verified launch
+sequences contribute results.

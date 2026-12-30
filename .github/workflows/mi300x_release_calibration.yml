@@ -13,25 +13,45 @@ on:
       benchmark:
         description: Optional benchmark to run for a preview
         type: string
-      rounds:
-        description: Maximum six-hour rounds (1 to 8)
-        type: number
-        default: 8
 
 concurrency:
-  group: mi300x-release-calibration
+  group: mi300x-calibration-${{ github.event_name }}-${{ github.event.release.tag_name || github.run_id }}
   queue: max
 
 permissions:
   contents: read
 
 jobs:
-  calibration:
+  plan:
+    name: Publish calibration tasks to Calibration Report
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
-    uses: ./.github/workflows/mi300x_device_calibration.yml
-    with:
-      device: ${{ github.event_name == 'release' && 'both' || inputs.device }}
-      rounds: ${{ inputs.rounds || 8 }}
-      benchmark: ${{ inputs.benchmark || '' }}
-    secrets:
-      CALIBRATION_REPORT_DSN: ${{ secrets.CALIBRATION_REPORT_DSN }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      RELEASE: gpu_perf_scripts/calibration/release
+      DEVICE: ${{ github.event_name == 'release' && 'both' || inputs.device }}
+      BENCHMARK: ${{ inputs.benchmark || '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Cross-compile selected simulations for Linux and macOS
+        run: python "$RELEASE/task_artifacts.py" build --device "$DEVICE" --output "$RUNNER_TEMP/samples"
+      - name: Upload verified project files to Calibration Report
+        env:
+          CALIBRATION_REPORT_URL: ${{ vars.CALIBRATION_REPORT_URL }}
+          CALIBRATION_REPORT_PROJECT_TOKEN: ${{ secrets.CALIBRATION_REPORT_PROJECT_TOKEN }}
+        run: python "$RELEASE/task_artifacts.py" upload --device "$DEVICE" --output "$RUNNER_TEMP/samples"
+      - name: Publish task pools and link live reports
+        env:
+          CALIBRATION_REPORT_URL: ${{ vars.CALIBRATION_REPORT_URL }}
+          CALIBRATION_REPORT_PROJECT_TOKEN: ${{ secrets.CALIBRATION_REPORT_PROJECT_TOKEN }}
+          VERSION: ${{ github.event.release.tag_name || github.ref_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: python "$RELEASE/task_producer.py" plan --device "$DEVICE" --manifest "$RUNNER_TEMP/samples/published.json"

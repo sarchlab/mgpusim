@@ -68,7 +68,7 @@ class InferenceReferenceTest(unittest.TestCase):
         self.assertEqual(baseline["manifest_sha256"], sha256(manifest).hexdigest())
         reference = read_reference(REFERENCES)
         args = Namespace(benchmark=None, run_id="1", tag="", version="test", revision="test")
-        with patch("workflow.report_db.dsn"), patch("workflow.report_db.open_run") as start, patch("builtins.print") as log:
+        with patch("report_db.dsn"), patch("report_db.open_run") as start, patch("builtins.print") as log:
             plan(reference, args)
         output = dict(call.args[0].split("=", 1) for call in log.call_args_list)
         self.assertLess(len(output["batches"].encode("utf-16-le")), 1024**2)

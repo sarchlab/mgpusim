@@ -1,402 +1,143 @@
 # Release calibration
 
-The **AMD Release Calibration** workflow runs on stable MGPUSim releases at
-the commit referenced by the release tag. Run it manually for a preview; the
-optional benchmark parameter limits a manual run to one benchmark.
+[AMD Release Calibration](../../../.github/workflows/mi300x_release_calibration.yml)
+uses one GitHub Actions job to build the selected samples, upload their
+inputs and submit independent tasks to
+[Calibration Report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim).
+Connected executors run all simulations. The GitHub job ends after
+submission and links the live reports in its summary. A green check
+confirms submission. Use the report to check execution and results.
+The six-hour job timeout covers serial cross-compilation, upload and
+submission. Full-release elapsed time has not yet been measured.
 
-Stable releases and manual previews use one Actions concurrency group,
-`mi300x-release-calibration`, with `queue: max`. A new run waits for the
-active workflow to finish. This applies across branches and tags.
-Stable releases select both devices. Manual runs default to MI300X and
-accept `mi355x` or `both` as the device choice. Each device has its own
-pool, deadline and finalization. Both share a worker matrix and a logical
-run (tag or preview ID) in the mgpusim project. A lab worker
-uses the physical run key to load the right manifest and architecture.
-The historical schema name `mi300x` remains unchanged. No additional
-queue schema is needed. The report requires the device-aware writer from
-migrations 0007 and 0008. Before planning MI300X runs, apply the
-calibration-report migrations through `20261225144500_display_level.sql`
-to support division by X, chart levels and split numeric axes.
+Stable releases submit both MI300X and MI355X at the release commit.
+For a preview, run the workflow manually. Choose `mi300x` (default),
+`mi355x` or `both` and optionally restrict it to one benchmark.
+Each device has its own pool within the same logical run. Different
+release tags and separate manual previews can submit concurrently.
+Actions groups submissions by event and release tag or preview run ID.
+With `queue: max`, retries for the same group wait their turn.
 
-### Deployment and scheduling
+## Deployment and scheduling
 
-Before enabling this workflow, the calibration-report database owner must apply
-[`pool.sql`](pool.sql) once after calibration-report migration 0008. It creates
-the `mi300x` schema and grants the existing trusted `cr_ingest` role read,
-insert and update access only to the new queue tables. Report access still
-uses the existing ingest functions. Use the same `CALIBRATION_REPORT_DSN`
-secret. The workflow never performs DDL. Deleting a report cascades to its
-queue and runtime history. To retire this feature, switch the workflow back
-before removing the queue schema, after all workers have stopped.
+The [Calibration Report task API](https://github.com/sarchlab/calibration-report/blob/e6a592f355145a2fa08eea4486e15a456c73847b/docs/task-pools.md)
+must have private artifact storage configured. New runs need no database
+credential or resident dispatcher.
 
-For each device the plan opens the report, declares its total hardware
-dispatch count and inserts one task per configuration in one PostgreSQL
-transaction. If planning one device fails, the other runs to completion
-and the workflow reports the failure at finalization. To retry a partial
-plan, rerun all jobs of the same dual-device workflow with the same
-revision, ordered manifest and round count. A completed, closed device
-with every configuration accounted for contributes zero slots. Failed or
-incomplete closed pools and single-device restarts remain rejected.
+1. In **Admin → API tokens**, select the **mgpusim** project and issue a
+   project token. Save it as the GitHub Actions secret
+   `CALIBRATION_REPORT_PROJECT_TOKEN`. Only the upload and plan steps use it.
+2. The default origin is `https://sarchlab-calibration-report.netlify.app`.
+   For another trusted installation, set the repository variable
+   `CALIBRATION_REPORT_URL` to its HTTPS origin without a path.
+   The workflow sends the token to that origin.
+3. Configure the trusted executor supervisor with the same project token
+   and the site's `/api/tasks` endpoint. Keep the token out of worker
+   commands and files. Optionally issue separate project tokens for
+   independent revocation. Each attempt uses one token for claim, renewal
+   and report. Check connectivity and machine eligibility before submitting.
 
-The manual `rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
-releases use eight rounds. The hosted deadline is six hours per round
-from planning, including scheduling delays. A late runner shares that
-deadline. Cleanup and reporting may extend beyond it.
+Every project token can schedule commands on connected machines, control
+pools and access project files. Restrict workflows and their configuration
+to trusted maintainers and revisions. The project is determined by the token.
+Check that the token belongs to `mgpusim`. Legacy scoped tokens were revoked
+on migration. Old URL or inline-file plans need a new run with uploaded files.
 
-Each round starts one matrix of up to 40 standard Linux runners across
-both devices, capped by the combined eligible series count. Only slot
-numbers travel through the Actions matrix. Lab and SLAIM workers run
-outside this cap. A gate releases expired claims and sums the ready
-counts for the next round. Empty matrices skip all remaining rounds.
+### Building and delivering samples
 
-Every hosted runner can claim from either device. Before each claim it
-draws a device at random, weighted by the remaining hosted configuration
-counts. For example, 49,167 MI300X and 3,056 MI355X configurations give
-MI355X about 5.9% of first choices. The actual split varies. Counts include
-successors waiting for earlier positions. They exclude live leases, finished
-or exhausted work, lab-only tasks and work outside the runner's budget,
-sample eligibility or pool deadline. Closed pools have zero weight.
+1. CI uses Go from `go.mod` to build each distinct selected sample once
+   per target with `-tags=calibration`. Targets are Linux and macOS, each
+   for ARM64 and x86-64. Both devices share the same binaries.
+2. The credential-free build also archives the exact Git commit, writes the
+   worker bootstrap script and verifies pinned CPython downloads. Tier 5
+   uses 3.13.18 for NumPy 2.2.6. All other samples use 3.14.11, including
+   hipBLASLt for its standard-library zstd support.
+3. CI rechecks each file's SHA-256 and asks the report service to prepare
+   the upload with its size and digest. Verified project files are reused.
+   New bytes go to a short-lived signed HTTPS URL without the project
+   token. The report service verifies the stored size and checksum before
+   accepting the file. CI writes `published.json` only once all files are ready.
+4. Each device's plan contains only the file names and SHA-256 digests
+   required by its samples. The executor downloads files by hash and
+   stages the runtime and executable matching its machine. The worker
+   verifies files before populating its cache and never compiles a fallback.
 
-If the selected pool has no lockable, ready configuration, the runner
-immediately tries the other. Either device can use all 40 slots. A worker
-exits when neither device has eligible work. A claim retry reuses its
-original device and token so an ambiguous commit cannot trigger another
-draw.
+Each device gets its own draft. The planner submits up to 1,000
+configurations per request, keeping all launches for a configuration
+together. It publishes each draft once the service has all tasks. A
+planning failure on one device fails the submission job and leaves
+published work for the other device available. Rerun the same workflow
+with the same revision and inputs to retry an interrupted submission.
 
-`pool_plan.py` uses one source series and its ascending x order, with stable
-ties for case-specific fields such as layout and ops_per_iter. Old
-`dedicated_job` and large-case splits apply only to the legacy local
-`workflow.py` commands. Among eligible tasks the queue prefers a minimum per
-benchmark, then other series minima and then increasing depth. Deferred
-work gets first access to a fresh budget within its priority. Previous
-successful pool runs supply mean simulator wall times for matching
-benchmark, sample, arguments and x. The v5.6.5 FAST_SAMPLES list supplies
-a conservative 900-second fallback. Shorter estimates precede unknown
-costs. Every eighth pick per worker, staggered by slot, prefers the oldest
-eligible work on the chosen device. Each worker builds a sample on demand and
-caches pinned fixtures in a separate temporary directory per device.
+Even after successful publication, a rerun fails CI if the existing pool
+is failed or cancelled, or if any task is failed or cancelled. The rerun
+reports the current counts and does not reset attempts. Inspect the pool
+in **Admin → Task pools** and retry eligible failed tasks there. Cancelled
+work requires a new run key.
 
-### Ownership, timeouts and progress
+Each task requests one CPU core, 8,192 MB memory and 8,192 MB disk by
+default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
+`--sample-memory SAMPLE=MB` overrides. Workers need native Linux (glibc)
+or macOS, ARM64 or x86-64, bash, tar, curl, git, c++filt and sha256sum
+or shasum. CI supplies Python and the executable. Allow outbound access
+for fixture downloads and the Tier 5 Python virtual environment.
+On Intel Macs only, Tier 5 also needs native build tools for the pinned
+`sentencepiece==0.2.3`, which lacks an x86-64 macOS wheel. Workers
+do not need Go or a preinstalled Python interpreter.
+Workers remove per-task copies and reuse the verified inputs under
+`~/.cache/mgpusim-calibration/v2/<OS>_<arch>/`. This worker cache is
+separate from the report site's artifact storage. Clean up unused entries only
+when the worker is idle and no tasks can start during cleanup. This
+includes leftover `fixture-tier5/gfx942/.weights.XXXXXXXX` staging
+directories if a killed helper could not run its cleanup trap.
 
-Claims use row locks with SKIP LOCKED, a unique token and a fifteen-minute
-lease renewed every minute. The worker runs one simulator process per
-configuration, including every launch. A live token gates the transaction
-that writes all points, records the result, releases the successor and
-marks dominated tasks. Replays cannot write twice. A dead worker can lose
-its claim up to three times per task before the series stalls and the
-summary marks it exhausted. A lost heartbeat signals the worker to stop
-the simulator. The lease remains a strict fence even if no new owner has
-claimed the case. A longer outage than the lease can waste in-flight work.
-Hosted build or fixture errors return claims for recovery and exclude the affected
-sample for this device on this runner. Other samples and devices can
-continue. If a device's manifest or result publication fails, the worker
-serves the other device before exiting with an error. Matrix jobs tolerate
-individual runner failures so the gate can size the next round. The final
-queue summary determines success. Gate and finalization jobs allow 75
-minutes for setup and a 30-minute database retry window per device.
+Executors schedule configurations independently. GitHub worker rounds,
+predecessor ordering and timeout-based pruning of larger cases no
+longer apply. The planner submits small cases first, but execution can
+occur in any order. Each simulation attempt can run for 24 hours after
+setup. A timeout consumes one of up to three automatic attempts for
+that configuration.
+The report service accepts one ordered `result.json` per attempt. Reference
+values and launch identities come from the submitted point definitions.
 
-The six-hour GitHub job clock starts before checkout. Five minutes are
-reserved for upload and cleanup. A fresh claim with at least 340 minutes
-remaining after that reservation preserves at least 320 minutes for the
-simulation. If setup alone runs out of time on a short tail, return the
-configuration for fresh setup. Setup errors never imply simulation timeout.
+### Progress and recovery
 
-After **one** hosted simulator timeout, even on a short tail, discard the
-partial result and route the same configuration to the lab only. It does
-not consume a crash attempt or advance the series. Lab workers prefer these
-tasks and can also claim ordinary work. Only a lab simulation timeout
-reports a failed case, discards the prefix and prunes unstarted work.
-Within a series this
-covers strictly larger scaling values with other parameters fixed. For
-benchmarks listed in `pool_plan.MORE_AXES`, the scaling axis and explicitly
-named work dimensions may grow together across series. Each must be at
-least as large and one strictly larger. For example, instruction_cost uses
-iterations, ops_per_iter and num_blocks. Instruction, dependency and
-threads_per_block must match. Strides and cache policies stay fixed. This
-is a workload heuristic, not a runtime guarantee. Leased, previously
-attempted and completed cases remain untouched. A pruned task has no
-simulation. Its report upload uses `unsupported` with ↷ and a reason
-identifying the timeout source. Pending skip uploads, unmeasured queued
-cases and exhausted claims are counted separately in the Actions summary.
+The project quota defaults to 50 GiB. A 409 at preparation can indicate
+insufficient quota. Check the project's storage totals in the admin
+interface. Draft, running and paused pools keep files referenced.
+Unused artifacts expire after 30 days. If a required file has expired,
+restore the same bytes before retrying the affected tasks.
 
-The last hosted job summarizes the pool. The gate only reclaims expired
-leases. A hosted setup error explicitly releases its own claim and consumes
-one attempt. If every pending series has a live lease or needs lab time,
-the next matrix may be empty. A lab worker can pick up expired work later.
-If any configurations are ready or leased, the pool stays
-open beyond the GitHub deadline. Lab workers can continue to claim and
-upload without a GitHub runner. An idle report can appear finished after
-24 hours without writes and resume when new results arrive. The last
-summary on a drained queue closes it. If only exhausted tasks and blocked
-successors remain, the summary closes the pool as failed. Hosted CI fails
-on exhaustion but may succeed while lab work is pending. Check the summary
-for outstanding counts.
+A changed digest prevents exact replay, even if a different toolchain
+built the same commit. Verify the original artifacts before retrying.
+For a changed preview, start a new manual workflow run to get a new
+key. A release tag fixes the run key. A changed plan cannot be
+republished under that tag. Preserve the original run and use a new
+release tag for the changed plan.
 
-### Linux lab worker
+Use **Admin → Task pools** for leases, attempts, retries and worker
+statistics. Each configuration allows three attempts. A lost attempt
+becomes eligible for recovery when a subsequent claim finds its lease
+expired. Pausing the pool stops new claims and lets leased work finish.
+Retry failed tasks from the report site. **Cancel** on the report site
+invalidates outstanding attempts. Cancelling GitHub Actions alone leaves
+published work available to executors.
 
-For a database already using the previous pool schema, apply
-[`pool_lab.sql`](pool_lab.sql) as the database owner **before upgrading
-workers or releasing**. This additive migration can run twice. Fresh
-installations only need `pool.sql`. Do not mix old and new worker code
-within a run. Older workflows do not honor lab leases or timeout routing.
+Running pools may appear idle in the public report after 24 hours
+without writes. Check the pool state in **Admin** before resubmitting.
+If nothing starts, check the executor connection and machine eligibility.
 
-Start one worker per Linux machine under a trusted account. Use a clean,
-dedicated checkout at the exact SHA recorded in the pool. Keep that checkout
-fixed until the worker exits. Use a virtual environment outside the checkout
-with Python 3.12, `psycopg[binary]==3.2.13` and `zstandard==0.23.0`, Go from go.mod, and the
-fixture tools used in Actions (including bash, tar, curl and git). Set
-`CALIBRATION_REPORT_DSN` privately in the environment. Do not pass it on the
-command line. Start in the repository root after the plan has been created.
+### Existing SQL pools
 
-```bash
-systemd-run --user --scope --unit=mgpusim-lab --property=Delegate=yes \
-  python gpu_perf_scripts/calibration/release/pool.py lab-worker \
-  --run-key "$RUN_KEY" --max-concurrency 6 --timeout-hours 24 \
-  --memory-high-gib 18 --memory-max-gib 20 --memory-swap-max-gib 2 \
-  --memory-reserve-gib 3 --poll-seconds 2
-```
+Keep existing jobs on their original commit with their original
+credentials, dispatcher and journal. Resume an interrupted SQL run from
+that checkout. Never submit a second plan for its key or point the API
+workers at a legacy pool.
 
-All values shown are defaults except concurrency (default 1) and the run
-key (required via flag or `RUN_KEY`). Each slot has its own build and
-fixture cache. Set `TMPDIR` to a writable disk-backed scratch directory
-with space for all slots, especially for Tier 5 weights. A tmpfs-backed
-`/tmp` may charge these files against the memory budget.
-
-All slots share one cgroup v2 budget covering builds,
-fixture commands and simulations. The controller and its heartbeat threads
-live in a separate sibling cgroup. A slot OOM during simulation records a
-failure without pruning. An OOM during a build or fixture setup counts as
-an infrastructure error, consumes an attempt and drains that host.
-A scope without delegated memory control fails
-before claiming. Only on unsupported hosts, explicitly passing
-`--allow-unprotected` bypasses cgroup setup and removes this hard limit.
-
-Preinstall zstandard in the active environment for hipBLASLt. Lab slots do
-not run concurrent pip installs into the worker environment. The worker
-runs at normal priority. Every poll can start one more slot if
-host available memory exceeds the reserve, aggregate usage is below the
-soft limit and one-minute load is below the CPU affinity count. No-claim
-polls back off exponentially to 120 seconds (or the configured interval
-if larger). Every configuration has a separate wall budget including
-setup. Keep the timeout consistent across lab machines. Slow setup or
-memory throttling reduces simulation time and a lab simulation timeout
-prunes larger cases for the entire pool, including other workers.
-
-For a graceful drain use the printed `kill -TERM <controller-pid>` command.
-The controller stops admissions and waits for active slots. Child commands
-start in separate sessions to protect them from terminal Ctrl-C. Stopping
-the entire scope also signals children. If the controller survives to see
-a child interrupted by SIGINT, SIGTERM, SIGHUP or non-OOM SIGKILL, it
-stops admissions and refunds that claim without publishing a result. If
-the controller is killed first, lease expiry handles recovery.
-A lab setup or infrastructure error consumes one attempt, stops admissions
-before releasing that claim, drains other slots and exits nonzero. Correct
-the host issue before restarting. Lease loss alone stops only that case.
-Keep the session open or use a persistent service. Tune concurrency and
-memory budgets per machine, allowing space for the OS and other users.
-
-The PR workflow `mi300x_pool_test.yml` runs the release tests on a disposable
-PostgreSQL 17 service with pinned upstream migrations. It includes an
-offline two-round AITER fixture failure and recovery, a local Tier 5 sparse
-checkout and cache, and checks on the eight-round workflow structure.
-This does not exercise the hosted release chain or real model downloads.
-Smoke-test a small preview before publishing the first pooled release.
-Fixture preparation receives no DSN in its child environment. The pinned
-helper and packages still run as the worker account, so review pin changes
-as trusted code. Keep the legacy local scheduler for rollback through
-the first successful pooled release.
-
-For local testing use a disposable PostgreSQL database with the migrations
-pinned in `mi300x_pool_test.yml` and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
-`CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install psycopg and PyYAML
-as in the PR workflow, and run `python -m unittest discover` here. Database tests write
-only to the configured test database.
-
-The workflow keeps no artifacts. For a case that is not complete, the job log
-shows the series ID, scaling value, status, full reason and the end of the
-simulator output.
-
-### Dispatch through SLAIM
-
-Run one dispatcher per device pool after the Actions plan opens the run.
-Use the physical run key printed by the plan, such as
-`mgpusim-mi300x-v5.8.0`. Hosted and direct lab workers can keep using the
-same pool. Do not also start a direct worker on a SLAIM-managed node.
-
-Start at the root of a clean MGPUSim checkout with Python 3.12 or newer,
-psycopg 3, Git and `c++filt`. Supply the ingest role's
-`CALIBRATION_REPORT_DSN` and a personal `SLAIM_TOKEN` only to the dispatcher.
-The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
-Use only trusted nodes. Job inputs, commands and environment settings may
-be visible to other SLAIM users.
-
-One SLAIM job per device pool serves native Linux and macOS workers on
-both arm64 and x86_64. The dispatcher sets no OS or architecture constraint.
-Use `--label NAME` to restrict placement to trusted, compatible workers
-when needed. Windows is unsupported.
-
-For prebuilt delivery, install Go on the controller and point
-`--simulation-root` to a clean checkout of the exact pool revision. A newer
-dispatcher can run an older release only when the hardware references match
-in both trees. Keep existing MI300X pools on their matching dispatcher.
-The MI300X dispatcher checks both references, the wave manifest and image
-archive, gfx942 archive pins, hipBLASLt extractor and solutions, AITER kernel
-catalogs, Tier 5 reference, and the pinned sample's `-mi300x-xcd-skew`
-flag before claiming work. MI355X skips these MI300X-specific checks.
-
-New jobs require [SLAIM's input delivery](https://github.com/syifan/slaim/pull/38).
-The dispatcher creates a held, open job and uploads `source.tar.gz` before
-starting it. For prebuilt jobs it also uploads the four runtime archives.
-The job's `inputs` give every task the shared archive and, in prebuilt
-mode, `runtime-{os}_{arch}.tar` as `runtime.tar`. For each prebuilt sample
-the controller builds and uploads the executable once per target (Go
-`linux` or `darwin`, `arm64` or `amd64`) before adding its first batch.
-Each prebuilt task adds `<sample>-{os}_{arch}.gz` as `sample.gz`. SLAIM substitutes the
-worker's OS and architecture, caches the files by content and gives each
-task its own copies before the command starts.
-
-```bash
-python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
-  --run-key "$RUN_KEY" --simulation-root "$RELEASE_CHECKOUT" \
-  --prebuilt-runtime "$ARM64_RUNTIME_TAR" "$X86_64_RUNTIME_TAR" \
-  --macos-runtime "$MACOS_ARM64_TAR" "$MACOS_X86_64_TAR" \
-  --upload-url "https://$PRIVATE_IP:18746" \
-  --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
-  --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
-  --queue-depth 64 --max-in-flight 4096 --poll-seconds 30 \
-  --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
-```
-
-- Prebuilt jobs require all four runtime archives even if only one platform
-  is online. Pass the two Linux archives to `--prebuilt-runtime` and the two
-  macOS archives to `--macos-runtime`. The dispatcher checks the set before
-  contacting the pool or creating a job.
-- Use distinct, trusted, redistributable runtime tar archives in
-  **arm64, x86_64** order for each OS. Each needs `python.tar.gz` (a
-  relocatable Python containing `python/bin/python3`) and matching
-  unpackable `wheels/*.whl` for psycopg, psycopg-binary, typing-extensions,
-  PyYAML and zstandard. Match the OS, ABI and architecture of each archive
-  yourself. The dispatcher checks the files are present and distinct. Each
-  task checks SHA-256 for all staged files before extraction and removes
-  its copies on exit. Nodes need a shell, Bash, tar, gzip, `sha256sum`
-  or `shasum`, mktemp and disk for the runtime and fixtures. Tier 5
-  uses Git, venv and pip. Allow the pinned fixture downloads and provide
-  curl for fixtures that use it.
-- Bind to a private IPv4 address reachable by the workers. Use a dedicated
-  self-signed certificate with that IP in its subject alternative names
-  and keep its private key on the controller. For example, set
-  `umask 077` and run
-  `openssl req -x509 -newkey rsa:2048 -nodes -days 8 -subj /CN=mgpusim -addext "subjectAltName=IP:$PRIVATE_IP" -keyout "$KEY_PEM" -out "$CERT_PEM"`.
-  Keep the certificate valid through the run and restrict inbound connections
-  to the trusted cluster.
-- Each worker posts its entire result to the private HTTPS listener. The
-  dispatcher accepts only SLAIM's injected `slaim_job_` bearer and checks it
-  against a one-byte input for its own job. This requires the head to deny
-  job B's bearer access to job A's inputs. Personal tokens may read those
-  files but are rejected by the listener. All nodes in one job share this
-  trust. Each batch has a distinct public ID and an ordered list of
-  configurations.
-  Retrying an identical upload is safe. The worker removes the job token
-  before invoking fixture helpers or the simulator. Database leases, database
-  credentials and the personal SLAIM token stay on the controller.
-- For nodes with Go and the lab Python dependencies installed, omit
-  `--prebuilt-runtime`, `--macos-runtime` and `--simulation-root` to build
-  from a Git archive of the checked-out pool revision on each node.
-  Omit all three `--upload-*` options for file collection only.
-
-**Migration.** Leave running pools and dispatchers in place. Resume older
-jobs with the original dispatcher and arguments. Use that dispatcher on
-older heads without `inputs` support too. The upload paths, commands and
-batch contents changed. The new dispatcher refuses earlier journals
-(including `linux-macos-v2`) before contacting the job or pool and leaves
-them intact. For new jobs remove `--include-macos` and supply both pairs
-of runtime archives for prebuilt delivery. Source delivery needs neither pair.
-Never delete a live journal to bypass a mismatch or start a second
-dispatcher for the same pool.
-
-#### Capacity and recovery
-
-- The dispatcher estimates capacity across all four platforms. SLAIM
-  controls placement and can assign tasks outside that estimate. Both
-  source and prebuilt tasks require `SLAIM_ARCH` to be `arm64` or `x86_64`
-  and `SLAIM_OS` to be `linux` or `macos`. Update older agents that omit
-  `SLAIM_OS` before using them. In source mode the worker shell rejects
-  unsupported platforms before unpacking the archive.
-- SLAIM counts a transfer as running and requeues transient failures.
-  If a required upload is missing, SLAIM reports a failed task with no
-  exit code. The dispatcher collects other available results from that poll,
-  stops its job and refunds outstanding leases. No simulation attempt is
-  charged for the missing file.
-- If a worker reports an architecture other than `arm64` or `x86_64`,
-  SLAIM cannot find a matching prebuilt runtime or executable. Assigning
-  a prebuilt task to that worker triggers the same missing-input stop
-  before the shell starts. Check the reported upload path and eligible
-  workers before restarting. For an architecture mismatch, start a new
-  job for the pool with `--label NAME` using an existing label shared
-  only by compatible workers.
-- On two-level heads, `--queue-depth` sets the target number of globally
-  `queued` tasks for this job (default 16). Once the policy agent assigns
-  a task to a machine's `pending` queue, it frees a place in that reserve.
-  For example, with a target of 64 and 60 globally queued, the dispatcher
-  can add four tasks even if many large jobs are waiting on individual
-  machines. Free slots help spread short batches without changing the target.
-- `--max-in-flight` caps leased **configurations** (default 128), including
-  those queued, assigned, running or awaiting collection. Allow room for
-  the global reserve and the batches already on machines. With placement
-  enabled but no eligible machines, the dispatcher returns waiting work
-  and lets running work finish.
-- When `/api/agent/status` reports `enabled: false`, the dispatcher pauses
-  new claims, keeps outstanding leases alive and collects completed results.
-  It resumes on the next poll after the agent returns. A 404 indicates a
-  legacy head with direct scheduling. There the dispatcher targets free
-  slots plus `--queue-depth`, counting all waiting tasks toward that total.
-  Check `sessionId` and `awaitingReply` in the dispatcher log for a waiting
-  job. Open its session on SLAIM to read any question. A failing but enabled
-  agent may delay placement.
-- Set `--slaim-url` or `SLAIM_URL` to change the head. The default priority
-  is omitted for compatibility. Use `--priority` from -100 to 100 only on
-  heads supporting that field. Repeat `--sample-memory SAMPLE=MB` for
-  sample-specific scheduling estimates. These are requests, not hard limits.
-  Poll every 30–300 seconds. Only loopback test heads allow faster polling.
-- Each task runs ready configurations of one sample sequentially in separate
-  directories. The dispatcher sums historical estimates up to 600 seconds
-  by default. Long and unknown configurations run alone. A short final batch
-  can split across idle slots. The worker stops between cases at the target
-  and returns unstarted work without charging a retry. Each simulation gets
-  its own 24-hour limit by default. Setup has a separate one-hour limit.
-  Only a full simulation timeout triggers pruning.
-- The worker checkpoints complete cases in `result.json` after each
-  simulation. If the upload fails, the dispatcher retrieves that file
-  through SLAIM. It retries unreachable nodes for up to 15 minutes.
-  A failed task can still publish its valid prefix. A crash or malformed
-  result charges only the first incomplete configuration. Cancellation
-  returns the remaining work without a charge.
-- Collectors (six by default, set with `--collectors`) validate results,
-  pair dispatches with the hardware reference and publish up to 64
-  configurations or 500 launch points per transaction. A single large
-  configuration stays atomic. Refilling continues during collection.
-- The dispatcher renews leases every minute. During a temporary database
-  outage it retries heartbeats and polls without cancelling the SLAIM job.
-  On recovery it checks ownership before using results. Leases expire after
-  15 minutes without renewal. If an unacknowledged batch loses a lease, the
-  dispatcher cancels the job to avoid replaying work owned by another worker.
-- After an interruption restart with the original dispatcher and arguments.
-  Keep the label, simulator revision, delivery mode, runtime archive contents
-  and `--state-dir` (default `~/.local/state/mgpusim`) unchanged. Keep this
-  directory private. The journal records the job, indices, lease tokens and
-  uploaded digests. Retried appends use the same batch ID.
-  Restart promptly after an unclean shutdown. Expired owners cannot publish.
-- If the original controller or archives are unavailable, first confirm
-  that the old dispatcher has stopped. Match the journal's SLAIM endpoint
-  and job ID to the pool's run key. Cancel that job only if stranded.
-  Verify the job and all its tasks have reached terminal states and wait
-  for its database leases to expire. Only then move the stale journal to
-  a private, access-restricted directory before starting a replacement
-  dispatcher. Never move or remove a live journal.
-- SIGINT, SIGTERM or SIGHUP cancels outstanding work and returns unfinished claims
-  without charging a retry. Closing the database pool also cancels outstanding
-  tasks. Closing only the SLAIM job stops new submissions and lets existing
-  tasks finish. When the pool drains normally the controller closes the job.
+Follow the recovery instructions in the checkout that created the pool.
+For v5.8.2 see the [original dispatcher guide](https://github.com/sarchlab/mgpusim/blob/dbe4b3ddfebadebcc9172969b274478220d1b398/gpu_perf_scripts/calibration/release/README.md#capacity-and-recovery).
+Confirm the previous controller has stopped before resuming that same
+journal. Keep the legacy credentials and state until all old jobs drain.
 
 ### Benchmark names
 
@@ -427,8 +168,8 @@ characters fails the `plan` job.
 Each MI355X run uses [the MI355X reference](../mi355x/README.md) and
 `-arch=cdna4 -gpu=mi355x`. The hardware value under `mi355x` is the raw
 per-dispatch median in ns. Interpolated clock estimates are for diagnostics
-only. All 3,056 configurations are scheduled, subject to the normal worker
-timeouts, verification and pruning rules. Select `both` and `empty_kernel`
+only. All 3,056 configurations are scheduled independently, with the same
+timeout and verification requirements. Select `both` and `empty_kernel`
 for a small cross-device preview. Only matching workloads contribute to
 the cross-device chart.
 
@@ -485,10 +226,10 @@ and measures the wave-clock span. It does not identify a physical L2 partition
 or time an individual acknowledgement.
 
 Workers resolve a dispatch sequence from `mi300x-wave-manifests.json.gz`.
-The SLAIM source bundle carries the shared replay materials once per
+The source bundle carries the shared replay materials once per
 machine. An ordinary case passes an integer manifest key, independent of
 launch count. The two fixed-stream Empty Kernel images travel with those
-cases. Input files are identical on both worker paths.
+cases.
 `mi300x-wave-images.zip` contains per-image differences against existing
 sample objects or the pinned inputs fetched by `pool_fixture.sh`. Each
 worker materializes only the selected case. Third-party libraries, weights
@@ -573,8 +314,8 @@ and the agent or system fence scope.
 
 The [wave-clock replay](../../../docs/amd-wave-clock.md) records the latest
 end clock minus the earliest start clock in each dispatch, in nanoseconds.
-Hosted and SLAIM workers build the sample with `-tags=calibration`,
-including prebuilt binaries for Linux and macOS on ARM64 and x86_64.
+Workers execute the matching precompiled calibration sample on
+native Linux or macOS, for ARM64 or x86_64.
 The worker unpacks the instrumented ELF and launch manifest for the
 selected case. The calibration hook verifies the source and replay hashes.
 After successful verification the worker reads `mgpusim$kernel_wave_spans`
@@ -1624,13 +1365,15 @@ original timings, groupings and error statistics unchanged.
 
 ## Tests
 
-Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
-`c++filt`. `test_report_db_integration.py` runs only when
+Run `python -m unittest discover -v` in this directory with Python 3.12,
+PyYAML, `psycopg` 3 and `c++filt`. The pull request workflow uses a disposable
+PostgreSQL 17 database for legacy coverage. API tests use local fixtures
+and require no production credentials. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
 a database with the calibration-report migrations pinned in `mi300x_pool_test.yml`.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
-login password.
+login password. Apply [pool.sql](pool.sql) for legacy pool tests.
 
 ## Historical v1.2 benchmark collections
 
@@ -1782,7 +1525,7 @@ launch and the cold first sweep, only to the extent they are equal.
 
 The v1.2 plan has 3,240 configurations in 1,080 series of three pass
 counts. The v1.4 plan retains 2,636 configurations. The archived order retains the original collection priority and
-case numbers start at 2000001. The pool gives each series one eligible
+case numbers start at 2000001. The legacy SQL pool gave each series one eligible
 configuration at a time.
 To rebuild the reference, run this in this directory:
 

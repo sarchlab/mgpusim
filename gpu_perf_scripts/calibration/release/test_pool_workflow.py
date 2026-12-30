@@ -1,4 +1,4 @@
-"""Exercise the Actions entry points with tiny, offline inputs and a real report DB."""
+"""Check the Actions contract and exercise legacy SQL pools on a disposable database."""
 from contextlib import redirect_stdout
 import gzip
 from hashlib import sha256
@@ -226,38 +226,57 @@ class WorkflowTest(unittest.TestCase):
             states = dict(db.execute("SELECT key,state FROM cr.runs WHERE key IN (%s,%s)", (first, second)))
             self.assertEqual(states, {first: "failed", second: "completed"})
 
-    def test_round_chain(self):
+    def test_release_and_preview_only_publish_task_pools(self):
         try:
             import yaml
         except ImportError:
             self.skipTest("needs PyYAML")
-        release = yaml.safe_load((WORKFLOWS/"mi300x_release_calibration.yml").read_text())
-        job = release["jobs"]["calibration"]
-        self.assertEqual(job["uses"], "./.github/workflows/mi300x_device_calibration.yml")
-        self.assertEqual(release["concurrency"], {"group": "mi300x-release-calibration", "queue": "max"})
-        self.assertNotIn("strategy", job)
-        self.assertIn("github.event_name == 'release' && 'both' || inputs.device", job["with"]["device"])
-        self.assertIn("!github.event.release.prerelease", job["if"])
-        jobs = yaml.safe_load((WORKFLOWS/"mi300x_device_calibration.yml").read_text())["jobs"]
-        batch = yaml.safe_load((WORKFLOWS/"mi300x_calibration_batch.yml").read_text())["jobs"]
-        prev = "plan"
-        for i in range(1, 9):
-            name = f"round_{i}"
-            job = jobs[name]
-            self.assertIn(prev, job["needs"])
-            self.assertIn(f"needs.{prev}.outputs.slots", job["with"]["slots"])
-            self.assertIn("!= '[]'", job["if"])
-            self.assertEqual(job["with"]["round"], i)
-            self.assertIn("needs.plan.outputs.run_keys", job["with"]["run_keys"])
-            self.assertNotIn("strategy", job)
-            self.assertIn(name, jobs["finalize"]["needs"])
-            prev = name
-        self.assertEqual(set(batch["worker"]["strategy"]["matrix"]), {"slot"})
-        self.assertEqual(batch["worker"]["strategy"]["max-parallel"], 40)
-        self.assertEqual(batch["worker"]["timeout-minutes"], 360)
-        self.assertTrue(batch["worker"]["continue-on-error"])
-        self.assertEqual(batch["gate"]["needs"], "worker")
-        self.assertIn("fromJSON(inputs.slots)", batch["worker"]["strategy"]["matrix"]["slot"])
+
+        content = (WORKFLOWS/"mi300x_release_calibration.yml").read_text()
+        # Keep literal GitHub keys such as "on" instead of YAML 1.1 booleans.
+        release = yaml.load(content, Loader=yaml.BaseLoader)
+        self.assertEqual(set(release["on"]), {"release", "workflow_dispatch"})
+        self.assertEqual(release["on"]["release"]["types"], ["published"])
+        inputs = release["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"device", "benchmark"})
+        self.assertEqual(inputs["device"]["options"], ["mi300x", "mi355x", "both"])
+        self.assertEqual(inputs["device"]["default"], "mi300x")
+        self.assertEqual(release["permissions"], {"contents": "read"})
+        self.assertEqual(release["concurrency"], {
+            "group": "mi300x-calibration-${{ github.event_name }}-${{ github.event.release.tag_name || github.run_id }}",
+            "queue": "max",
+        })
+        self.assertEqual(set(release["jobs"]), {"plan"})
+        plan = release["jobs"]["plan"]
+        self.assertIn("!github.event.release.prerelease", plan["if"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", plan["if"])
+        self.assertNotIn("strategy", plan)
+        self.assertEqual(plan["timeout-minutes"], "360")
+        checkout, go, python, build, upload, publish = plan["steps"]
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        self.assertEqual(go["uses"], "actions/setup-go@v7")
+        self.assertEqual(go["with"]["go-version-file"], "go.mod")
+        self.assertEqual(python["with"]["python-version"], "3.12")
+        self.assertEqual(plan["env"]["RELEASE"], "gpu_perf_scripts/calibration/release")
+        self.assertIn("github.event_name == 'release' && 'both' || inputs.device", plan["env"]["DEVICE"])
+        self.assertIn("inputs.benchmark", plan["env"]["BENCHMARK"])
+        for step, action in ((build, "build"), (upload, "upload")):
+            self.assertEqual(step["run"], f'python "$RELEASE/task_artifacts.py" {action} '
+                             '--device "$DEVICE" --output "$RUNNER_TEMP/samples"')
+        self.assertNotIn("env", build)
+        self.assertNotIn("slaim", content.lower())
+        for step in (upload, publish):
+            self.assertEqual(step["env"]["CALIBRATION_REPORT_URL"], "${{ vars.CALIBRATION_REPORT_URL }}")
+            self.assertEqual(step["env"]["CALIBRATION_REPORT_PROJECT_TOKEN"],
+                             "${{ secrets.CALIBRATION_REPORT_PROJECT_TOKEN }}")
+        self.assertEqual(publish["run"], 'python "$RELEASE/task_producer.py" plan --device "$DEVICE" '
+                         '--manifest "$RUNNER_TEMP/samples/published.json"')
+        env = publish["env"]
+        self.assertEqual(env["TAG"], "${{ github.event.release.tag_name }}")
+        self.assertIn("github.ref_name", env["VERSION"])
+        self.assertEqual(content.count("secrets."), 2)
+        for retired in ("mi300x_device_calibration.yml", "mi300x_calibration_batch.yml"):
+            self.assertFalse((WORKFLOWS/retired).exists())
 
     @unittest.skipUnless(ADMIN and INGEST, "needs disposable PostgreSQL")
     def test_fixture_failure_then_recovery(self):
@@ -351,7 +370,9 @@ with sqlite3.connect("timing.sqlite3") as db:
             (helper/"weights.py").write_text("""
 import pathlib, sys
 assert sys.argv[1] == "--bundle" and sys.argv[3] == "--ids"
-(pathlib.Path(sys.argv[2])/sys.argv[4]).touch()
+inputs = pathlib.Path(sys.argv[2])/"inputs"
+inputs.mkdir()
+(inputs/(sys.argv[4]+".bin")).touch()
 """)
             # Fetch by SHA from a temporary local repository. Block all
             # network protocols, even if the URL rewrite stops matching.
@@ -378,4 +399,47 @@ Path("version").write_text("revision={revision}")
             for idx in ("0", "1"):
                 subprocess.run(["bash", HERE/"pool_fixture.sh", "tier5", "7", idx],
                                env=env, cwd=root, check=True)
-                self.assertTrue((root/"gfx942"/idx).exists())
+                self.assertTrue((root/"gfx942"/"inputs"/(idx+".bin")).exists())
+
+    def test_tier5_replaces_shared_inputs_only_after_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"env").touch()
+            (root/"weights/bin").mkdir(parents=True)
+            (root/"weights/bin/python").symlink_to(sys.executable)
+            inputs = root/"gfx942/inputs"
+            inputs.mkdir(parents=True)
+            weights = inputs/"100.fp16.bin"
+            prompt = inputs/"prompt.512.1.1.bin"
+            for path in (weights, prompt):
+                path.write_bytes(b"old")
+            helper = root/"source/tier5/llama_common/weights.py"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("""
+import pathlib, sys
+inputs = pathlib.Path(sys.argv[2]) / "inputs"
+inputs.mkdir(exist_ok=True)
+for name in ("100.fp16.bin", "prompt.512.1.1.bin"):
+    (inputs / name).write_bytes(b"partial")
+print("partial", flush=True)
+if input() == "fail":
+    sys.exit(1)
+for path in inputs.iterdir():
+    path.write_bytes(b"complete")
+""")
+            command = ["bash", HERE/"pool_fixture.sh", "tier5", "7", "0"]
+            env = dict(os.environ, GITHUB_WORKSPACE=tmp)
+            for action in ("fail", "finish"):
+                with weights.open("rb") as reader, subprocess.Popen(
+                        command, cwd=root, env=env, stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, text=True) as child:
+                    self.assertEqual(child.stdout.readline().strip(), "partial")
+                    # A running simulator can open either file during generation.
+                    observed = [path.read_bytes() for path in (weights, prompt)]
+                    child.communicate(action + "\n", timeout=10)
+                    self.assertEqual(observed, [b"old", b"old"])
+                    self.assertEqual(reader.read(), b"old")
+                    self.assertEqual(child.returncode, int(action == "fail"))
+                for path in (weights, prompt):
+                    self.assertEqual(path.read_bytes(), b"old" if action == "fail" else b"complete")
+                self.assertEqual(list(inputs.parent.glob(".weights.*")), [])

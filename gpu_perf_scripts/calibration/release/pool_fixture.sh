@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from the worker-local cache for this sample. Write only environment
-# entries to the private file consumed by pool_worker.py.
+# entries to the private file read by sample_build.prepare().
 set -euo pipefail
 SAMPLE=$1
 export GITHUB_ENV="$PWD/env"
@@ -59,7 +59,14 @@ elif [[ "$SAMPLE" == tier5 ]]; then
     weights/bin/python -m pip install -r source/tier5/llama_common/requirements.txt
     rm tier5-10.2-gfx942.tar.gz
   fi
-  weights/bin/python source/tier5/llama_common/weights.py --bundle "$PWD/gfx942" --ids "$3"
+  # Other simulations can be reading these same weights and prompts.
+  # Generate privately on the destination filesystem, then replace each
+  # complete file atomically without truncating any reader's open file.
+  stage=$(mktemp -d "$PWD/gfx942/.weights.XXXXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  weights/bin/python source/tier5/llama_common/weights.py --bundle "$stage" --ids "$3"
+  mkdir -p gfx942/inputs
+  mv -f "$stage"/inputs/* gfx942/inputs/
 else
   RUNNER_TEMP=$PWD python3 "$scripts/prepare_gfx942.py" "$SAMPLE"
   rm "$SAMPLE-10.2-gfx942.tar.gz"

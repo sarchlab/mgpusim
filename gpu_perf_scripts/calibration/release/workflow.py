@@ -18,7 +18,6 @@ from functools import partial
 from pathlib import Path
 
 import empty_streams
-import report_db
 import wave_reference
 from benchmark_names import canonical_name
 
@@ -725,6 +724,8 @@ def report_case(series_id, case, result, points, log):
 
 def run_series(series_list, binary, output, key, *, benchmarks, budget=BUDGET_SECONDS, start=None):
     """Run the cases of every series, given by ID, within one budget."""
+    import report_db
+
     start = time.monotonic() if start is None else start
     deadline = start + budget
     write = partial(report_db.put_points, key, deadline=start + WRITE_DEADLINE_SECONDS)
@@ -760,6 +761,8 @@ def run_series(series_list, binary, output, key, *, benchmarks, budget=BUDGET_SE
 
 
 def plan(reference, args):
+    import report_db
+
     report_db.dsn()  # Fail before any work when the secret is missing.
     key = run_key(args.tag, args.run_id)
     jobs = matrix_jobs(reference, args.benchmark)
@@ -788,6 +791,8 @@ def select_series(reference, ids, part="all"):
 
 
 def sweep(reference, args):
+    import report_db
+
     start = time.monotonic()
     series_list = select_series(reference, args.series, args.part)
     names = {series["benchmark"] for series in series_list.values()}
@@ -807,6 +812,8 @@ def sweep(reference, args):
 
 
 def finalize(reference, args):
+    import report_db
+
     state = "completed" if args.sweep_result == "success" else "failed"
     # Keeps the progress that plan declared; the report counts the stored points.
     report_db.finish_run(args.run_key, state, None)
