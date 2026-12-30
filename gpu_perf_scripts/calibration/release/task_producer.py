@@ -89,6 +89,10 @@ def publish(api, key, device, args):
         raise ValueError("Expected a pinned commit SHA")
     selected = pool_plan.select(workflow.pool_reference(key), os.environ.get("BENCHMARK"))
     plan = declaration(key, device, selected, os.environ["VERSION"], revision, args.artifacts)
+    if os.environ.get("GITHUB_EVENT_NAME") == "release":
+        plan["job"]["intent"] = (
+            "This is an automated release calibration. Run at the lowest priority using spare capacity."
+        )
     # The API derives the project from the token. Current summaries omit
     # the project, so check the binding when available.
     draft = api.post("create", plan)

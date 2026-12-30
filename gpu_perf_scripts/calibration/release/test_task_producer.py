@@ -99,7 +99,7 @@ class ProducerTest(unittest.TestCase):
                 producer.main()
         return output.getvalue()
 
-    def test_dual_device_submission_is_replayable_and_keeps_all_launches(self):
+    def submit_both(self, **env):
         uploads = []
         def post(action, data):
             uploads.append((action, data))
@@ -112,9 +112,12 @@ class ProducerTest(unittest.TestCase):
         api = Mock()
         api.post.side_effect = post
         with patch.object(producer.workflow, "pool_reference", side_effect=reference):
-            for _ in range(2):
-                outputs = self.run_cli(api, "plan", "--device", "both", "--sample-memory", "example=9000")
-        self.assertEqual(uploads[:6], uploads[6:])
+            output = self.run_cli(api, "plan", "--device", "both", "--sample-memory", "example=9000", **env)
+        return uploads, output
+
+    def test_dual_device_submission_is_replayable_and_keeps_all_launches(self):
+        uploads, outputs = self.submit_both()
+        self.assertEqual(uploads, self.submit_both()[0])
         for i, device in enumerate(("mi300x", "mi355x")):
             create, submit, publish = uploads[i*3:(i+1)*3]
             self.assertEqual([create[0], submit[0], publish[0]], ["create", "submit", "publish"])
@@ -123,6 +126,7 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual(create[1]["logicalRun"], "preview-12")
             self.assertEqual(create[1]["device"], device.upper())
             self.assertEqual(create[1]["total"], 2)
+            self.assertNotIn("intent", create[1]["job"])
             first, second = submit[1]["tasks"]
             self.assertEqual(len(create[1]["job"]["files"]), 10)
             self.assertEqual(first["work"]["inputs"]["sample.gz"], "example-{os}_{arch}.gz")
@@ -134,6 +138,19 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual([p["launch"]["index"] for p in second["points"]], [1, 2])
             self.assertEqual(second["points"][0]["non_scaling_params"]["special"], producer.workflow.UNSPECIFIED)
             self.assertNotIn("statuses", first["points"][0])
+
+    def test_only_automatic_releases_request_spare_capacity(self):
+        ref = "refs/tags/v5.8.3"
+        release, _ = self.submit_both(GITHUB_EVENT_NAME="release", GITHUB_REF=ref, TAG="v5.8.3")
+        preview, _ = self.submit_both(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, TAG="")
+        direct, _ = self.submit_both(TAG="v5.8.3")
+        expected = "This is an automated release calibration. Run at the lowest priority using spare capacity."
+        jobs = {plan["device"]: plan["job"] for action, plan in release if action == "create"}
+        self.assertEqual(set(jobs), {"MI300X", "MI355X"})
+        for job in jobs.values():
+            self.assertEqual(job.pop("intent"), expected)
+        self.assertEqual(release, direct)
+        self.assertEqual(preview, self.submit_both()[0])
 
     def test_mixed_plan_selects_only_required_python_runtimes(self):
         samples = ("tinystories_inference", "smollm2_inference", "hipblaslt_gemm")

@@ -11,6 +11,8 @@ The six-hour job timeout covers serial cross-compilation, upload and
 submission. Full-release elapsed time has not yet been measured.
 
 Stable releases submit both MI300X and MI355X at the release commit.
+Only these automatic submissions use `job.intent` to request the lowest
+priority and spare capacity.
 For a preview, run the workflow manually. Choose `mi300x` (default),
 `mi355x` or `both` and optionally restrict it to one benchmark.
 Each device has its own pool within the same logical run. Different
