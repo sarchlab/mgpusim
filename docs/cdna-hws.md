@@ -134,8 +134,9 @@ The HWS selects the row using the **current dispatch's acquire scope**
 from its AQL header. With the CDNA ring enabled, ordinary runtime kernel
 launches encode Agent acquire and release. An explicit scope overrides
 that default. Release scope and trailing completion barriers do not
-select the profile. For None and legacy headers we retain the original
-fit as a fallback because the paired experiment did not cover them.
+select the profile. For None and legacy headers we retain the
+scope-independent queue-history fit because the paired experiment
+did not cover them.
 
 | Acquire and pipe state (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -205,7 +206,11 @@ A separate staggered completion probe gave idle transitions near 130.1 µs globa
 and 125.3 µs locally. We rounded the local wake increment from the
 difference between the late and early XCD 1 medians (9.631 and 4.632 µs).
 Applying that 5,000 ns increment uniformly to XCDs 1–7 is an assumption.
-The probe gave every XCD work before measuring its idle interval.
+Adding that increment to the remaining exit time is also an assumption.
+The two probes did not isolate these costs independently, so they may
+overlap and the sum may overestimate the delay.
+
+The staggered completion probe gave every XCD work before measuring its idle interval.
 If an XCD has never completed a simulated partition and has none in
 flight, a returning occupant therefore uses the cold profile on that XCD
 without the increment. This assumption cannot distinguish a fast start

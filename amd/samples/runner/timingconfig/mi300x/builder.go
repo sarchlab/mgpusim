@@ -55,7 +55,7 @@ func MakeBuilder() Builder {
 			{Cold: 1470, Reuse: 1070, Switch: 1375},
 			{Cold: 625, Reuse: 1060, Switch: 730},
 		},
-		// Keep the original profile for legacy and unmeasured acquire scopes.
+		// Use the scope-independent queue-history fit for legacy and unmeasured acquire scopes.
 		FirstDelayNS:  [NumXCD]uint64{2440, 0, 800, 1520, 1690, 1940, 1585, 860},
 		ReuseDelayNS:  [NumXCD]uint64{0, 10, 1160, 1140, 1770, 1750, 1535, 1500},
 		SwitchDelayNS: [NumXCD]uint64{3280, 0, 945, 1630, 1950, 2090, 1675, 980},
