@@ -40,10 +40,12 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 					members = u.planLane(members, w, lane, addrs[lane], size, valid)
 				}
 			}
+			packed := fullDeviceGlobalReadQuad(op.Inst(), quads, members)
 			for len(members) > 0 {
 				n := min(len(members), u.cu.comp.Spec.Texture.BatchWidth)
 				batches = append(batches, textureBatch{Inst: w.InstID(), Wave: w.handle, Quad: quads,
-					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1})
+					Members: members[:n:n], NonTemporal: op.Inst().NonTemporal, SC1: op.Inst().SC1,
+					DeviceRead64B: packed})
 				members = members[n:]
 			}
 		}
@@ -75,6 +77,25 @@ func (u *textureUnit) plan(w *Wavefront) []textureBatch {
 		}
 	}
 	return batches
+}
+
+// Test the actual footprint before splitting the quad into TA batches.
+// Only a device-scope GLOBAL load of four consecutive dwords on each
+// of four lanes can cover one aligned 64-byte sector in lane order.
+func fullDeviceGlobalReadQuad(i *insts.Inst, quads bool, members []textureMember) bool {
+	if !quads || !i.SC1 || i.GlobalLevelCoherent || !isFLATLoad(i) || i.Segment != 2 || len(members) != 1 {
+		return false
+	}
+	dest := members[0].Destinations
+	if len(dest) != 16 || dest[0].LineOffset%64 != 0 {
+		return false
+	}
+	for j, d := range dest {
+		if d.Bytes != 4 || d.LineOffset != dest[0].LineOffset+4*j {
+			return false
+		}
+	}
+	return true
 }
 
 // mergeReadRuns collects consecutive dwords of a line in one SIMD16 slice.

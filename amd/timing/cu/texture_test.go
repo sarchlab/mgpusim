@@ -464,6 +464,122 @@ func TestPackedSC1BufferLoadUsesTextureWindow(t *testing.T) {
 	}
 }
 
+func TestSC1PackedGlobalAdmission(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3, spec.CoherentScalar = true, "Atomic.Top"
+	spec.Log2VectorCachelineSize = 7
+	spec.InFlightVectorMemAccessLimit = 8
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 4,
+		WritebackWidth: 16, WideQuads: true, L1ReadBanks: 8, SC1ReadLimit: 4}
+	for _, tc := range []struct {
+		name string
+		code []byte
+		want int
+	}{
+		// global_load_dwordx4 v[4:7], v[0:1], off, with SC1 and optional SC0.
+		{"global device", []byte{0, 0x80, 0x5c, 0xde, 0, 0, 0x7f, 4}, 8},
+		{"global system", []byte{0, 0x80, 0x5d, 0xde, 0, 0, 0x7f, 4}, 4},
+		// buffer_load_dwordx4 v[46:49], v11, s[72:75], s31 offen.
+		{"buffer device", []byte{0, 0x90, 0x5c, 0xe0, 0x0b, 0x2e, 0x12, 0x1f}, 4},
+		{"buffer system", []byte{0, 0xd0, 0x5c, 0xe0, 0x0b, 0x2e, 0x12, 0x1f}, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := configuredTextureFixture(t, spec, false)
+			c := f.u.cu
+			w := checkpointGroup(c).waves()[0]
+			w.setTestInst(lifecycleInstruction(t, c, tc.code))
+			w.execution().State = wavefront.WfRunning
+			w.SetEXEC(^uint64(0))
+			id := w.InstID()
+			c.beginInstruction(w, id)
+			if w.Inst().FormatType == insts.MUBUF {
+				var descriptor [16]byte
+				binary.LittleEndian.PutUint32(descriptor[8:], 1024)
+				w.emulation().WriteOperandBytes(w.Inst().Base, 0, descriptor[:])
+			}
+			for lane := range 64 {
+				w.emulation().WriteOperand(w.Inst().Addr, lane, uint64(lane*16))
+			}
+			f.u.AcceptWave(w)
+			for cycle := range 10 {
+				f.at(cycle)
+				f.u.Run()
+			}
+			head, ok := f.u.state().TA.Peek()
+			if !ok || len(f.p.sent) != tc.want || f.u.state().InFlight != tc.want ||
+				f.u.issueWait(head) != tasks.MilestoneKindHardwareResource {
+				t.Fatalf("want credit stall after %d quads, sent %d", tc.want, len(f.p.sent))
+			}
+			checkSC1ReturnRestore(t, f, spec, tc.want == spec.InFlightVectorMemAccessLimit)
+			for _, msg := range f.p.sent {
+				if !vectorbatch.IsQuad(msg) || vectorbatch.ScopeInst(msg) != id {
+					t.Fatal("packed read lost its quad or SC1 instruction ID")
+				}
+			}
+		})
+	}
+}
+
+func checkSC1ReturnRestore(t *testing.T, f *textureFixture, spec Spec, ordinary bool) {
+	t.Helper()
+	var saved bytes.Buffer
+	if err := f.u.cu.comp.SaveCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := configuredTextureFixture(t, spec, false)
+	if err := restored.u.cu.comp.LoadCheckpoint(&saved); err != nil {
+		t.Fatal(err)
+	}
+	restored.at(9)
+	restored.u.state().TA.BindClock(restored.clock)
+	restored.u.state().TD.BindClock(restored.clock)
+	if head, ok := restored.u.state().TA.Peek(); !ok || head.DeviceRead64B != ordinary {
+		t.Fatal("pending quad lost its return-credit class across restore")
+	}
+}
+
+func TestSC1GlobalReadCoverage(t *testing.T) {
+	spec := DefaultSpec()
+	spec.IsCDNA3 = true
+	spec.Log2VectorCachelineSize = 7
+	spec.InFlightVectorMemAccessLimit = 8
+	spec.Texture = TextureSpec{TALatency: 1, TDLatency: 1, BatchWidth: 1,
+		WritebackWidth: 16, WideQuads: true, SC1ReadLimit: 4}
+	for _, tc := range []struct {
+		name           string
+		op             byte
+		mask           uint64
+		offset, stride int
+		ordinary       bool
+	}{
+		{"packed lower", 23, 15, 0, 16, true},
+		{"packed upper", 23, 15, 64, 16, true},
+		{"partial", 23, 7, 0, 16, false},
+		{"misaligned", 23, 15, 16, 16, false},
+		{"split word", 23, 15, 65, 16, false},
+		{"broadcast", 23, 15, 0, 0, false},
+		{"strided", 23, 15, 0, 32, false},
+		{"pair", 21, 15, 0, 8, false},
+		{"dword", 20, 0xffff, 0, 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := configuredTextureFixture(t, spec, false)
+			w := f.wave(tc.op, tc.mask, tc.offset, tc.stride)
+			w.Inst().SC1, w.Inst().Segment = true, 2
+			batches := f.u.plan(w)
+			if len(batches) == 0 {
+				t.Fatal("no TA batches")
+			}
+			f.u.state().InFlight = spec.Texture.SC1ReadLimit
+			for _, b := range batches {
+				if got := f.u.issueWait(b) == ""; got != tc.ordinary {
+					t.Fatalf("expected ordinary credit = %v at SC1 limit, got %v", tc.ordinary, got)
+				}
+			}
+		})
+	}
+}
+
 func TestSC1AdmissionHonorsFullBatchAndOrder(t *testing.T) {
 	spec := DefaultSpec()
 	spec.InFlightVectorMemAccessLimit = 8
