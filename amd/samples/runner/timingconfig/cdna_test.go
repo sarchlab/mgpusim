@@ -10,6 +10,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
@@ -42,6 +43,7 @@ func TestCDNATopology(t *testing.T) {
 func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	t.Helper()
 	p := buildMigrationPlatform(t, tc.model, func(b Builder) Builder { return b.WithNumGPUs(1) })
+	checkCPHistory(t, p, false)
 	rt := p.driver.Resources.Runtime
 	if rt.DeviceCUCount(1) != tc.cores || rt.DeviceIDByPAddr(tc.dramSize-1) != 0 ||
 		rt.DeviceIDByPAddr(tc.dramSize) != 1 {
@@ -152,6 +154,22 @@ func hasXCDDelays(s hws.Spec) bool {
 	return s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 || s.SwitchDelayNS != 0 || s.WakeDelayNS != 0
 }
 
+func checkCPHistory(t *testing.T, p migrationPlatform, enabled bool) {
+	t.Helper()
+	var want cp.XCDTiming
+	if enabled {
+		want = cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000}
+	}
+	if len(p.cps) != 1 {
+		t.Fatalf("got %d command processors, want 1", len(p.cps))
+	}
+	for _, c := range p.cps {
+		if got := c.Spec.XCDTiming; got != want {
+			t.Fatalf("%s: got XCD timing %+v, want %+v", c.Name(), got, want)
+		}
+	}
+}
+
 func TestMI300XPlacementOverride(t *testing.T) {
 	var starts [8][4]int
 	for xcd := range starts {
@@ -161,6 +179,7 @@ func TestMI300XPlacementOverride(t *testing.T) {
 		p := buildMigrationPlatform(t, model, func(b Builder) Builder {
 			return b.WithNumGPUs(1).WithMI300XPlacement(starts, true)
 		})
+		checkCPHistory(t, p, model == "mi300x")
 		seen := make(map[int]bool)
 		for _, c := range p.sim.Components() {
 			m, ok := c.(*hws.Comp)

@@ -161,6 +161,10 @@ func launch(c *Comp, queue uint64, groups uint32) {
 }
 
 func sendLaunch(c *Comp, queue uint64, groups uint32, first, ordinal int) {
+	sendWithStartup(c, queue, groups, first, ordinal, protocol.XCDAuto)
+}
+
+func sendWithStartup(c *Comp, queue uint64, groups uint32, first, ordinal int, startup protocol.XCDStartup) {
 	grid := kernels.NewGridBuilder(c)
 	grid.SetKernel(kernels.KernelLaunchInfo{
 		CodeObject: &insts.KernelCodeObject{KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
@@ -168,7 +172,8 @@ func sendLaunch(c *Comp, queue uint64, groups uint32, first, ordinal int) {
 		Packet: &kernels.HsaKernelDispatchPacket{GridSizeX: groups * 64, GridSizeY: 1, GridSizeZ: 1,
 			WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1}})
 	c.Ports.ToCP.Deliver(messaging.Msg{ID: c.NewID(), Src: "CP.ToHWS", Dst: c.Ports.ToCP.AsRemote(),
-		Payload: protocol.XCDLaunch{QueueID: queue, FirstXCD: first, LaunchID: ordinal, Grid: grid.Snapshot()}})
+		Payload: protocol.XCDLaunch{Startup: startup, QueueID: queue, FirstXCD: first,
+			LaunchID: ordinal, Grid: grid.Snapshot()}})
 }
 
 func checkIssues(t *testing.T, s *sim.Simulation, c *Comp, want ...int) {
@@ -281,5 +286,39 @@ func TestReadinessIsPerSlotAndSurvivesRestore(t *testing.T) {
 	}
 	if other.State.ACEs[1].Slots[0].First != cold.Ready {
 		t.Fatalf("expected queue 2 to wake at %d", cold.Ready)
+	}
+}
+
+func TestFirstIssueByStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     protocol.XCDStartup
+		resident uint64
+		delayNS  uint64
+	}{
+		{"automatic resident", protocol.XCDAuto, 1, 8},
+		{"automatic empty", protocol.XCDAuto, 0, 70},
+		{"cold overrides resident", protocol.XCDCold, 1, 70},
+		{"reuse overrides empty", protocol.XCDReuse, 0, 8},
+		{"switch", protocol.XCDSwitch, 1, 110},
+		{"wake adds to cold", protocol.XCDWake, 1, 570},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := DefaultSpec()
+			spec.FirstDelayNS, spec.ReuseDelayNS, spec.SwitchDelayNS, spec.WakeDelayNS = 70, 8, 110, 500
+			spec.CUs = []resource.CUConfig{{Port: "CU.Top", WavefrontPools: []int{1},
+				VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
+			s, c := rigWithSpec(t, spec)
+			c.State.ACEs[0].Slots[0].QueueID = tc.resident
+			sendWithStartup(c, 1, 1, 0, 0, tc.mode)
+			if err := s.Engine().Run(); err != nil {
+				t.Fatal(err)
+			}
+			// The 1 GHz scheduler accepts the partition at the first tick.
+			want := timing.VTimeInPicoSec((1 + tc.delayNS) * 1000)
+			if got := c.State.ACEs[0].Slots[0].First; got != want {
+				t.Fatalf("first issue at %d ps, want %d ps", got, want)
+			}
+		})
 	}
 }

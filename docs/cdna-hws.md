@@ -155,12 +155,30 @@ different-pipe samples from the 128 same-pipe switches. A separate
 staggered completion probe gave idle transitions near 130.1 µs globally
 and 125.3 µs locally. We rounded the local wake increment from the
 difference between the late and early XCD 1 medians (9.631 and 4.632 µs).
+Applying that 5,000 ns increment uniformly to XCDs 1–7 is an assumption.
+This extrapolation includes XCDs that have yet to receive their first
+partition in the simulation.
 
 These are empirical proxies for relative readiness, including effects
 before the first clock read. The HWS still simulates subsequent issue and
 execution. The model cannot recover host waits, unobserved packets or
 hardware queue assignments missing from the simulated command stream.
 It does not claim a particular ACE implementation or a hardware timeout.
+
+The profile applies to every workload when enabled. AQL reuse, different
+synchronization modes and other devices may show different behavior.
+The model leaves the clock samples unmodified.
+
+**Independent evaluation.** We replayed Empty Kernel S2, Vector Add,
+Dropout, Reduction and hipBLASLt GEMM at three sizes each. For each run
+we summed the wave-clock spans across launches, excluding inter-launch
+gaps. Against 100 hardware runs per configuration, the mean absolute
+error fell from 4.833 µs with the previous model to 3.041 µs with queue
+history. Against the release references for the same 15 configurations,
+the error rose from 1.829 µs to 2.314 µs. Forcing the new cold profile
+on every dispatch yielded 1.205 µs on those release references. Thus the
+improvement on repeated runs does not establish a gain on the release
+baseline. Neither evaluation supplied fitting data.
 
 #### Historical first-use fit
 
@@ -226,10 +244,6 @@ First-launch error increased in all 32 configurations. Error in the sum
 of launch spans increased in 28 of 32, including 17 of 18 application
 cases. The median for those 18 rose from 8.11% to 17.26%. This sample
 does not establish how the fit transfers to larger workloads.
-
-The profile applies to every workload when enabled. AQL reuse, different
-synchronization modes and other devices may show different behavior.
-The model leaves the clock samples unmodified.
 
 ### Instruction and scalar cache sharing
 
