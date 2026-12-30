@@ -14,8 +14,12 @@ import (
 	"github.com/sarchlab/mgpusim/v5/nvidia/smsp"
 )
 
-// requestLog collects the line address of every request that an SMSP sends.
-type requestLog struct{ lines []uint64 }
+// requestLog collects the line address of every request that an SMSP sends,
+// and the bytes that each write changes, as offsets in its line.
+type requestLog struct {
+	lines  []uint64
+	writes [][]int
+}
 
 func (l *requestLog) Func(ctx hooking.HookCtx) {
 	if ctx.Pos != messaging.HookPosPortMsgSend {
@@ -27,13 +31,21 @@ func (l *requestLog) Func(ctx hooking.HookCtx) {
 		l.lines = append(l.lines, req.Address/128*128)
 	case memprotocol.WriteReq:
 		l.lines = append(l.lines, req.Address/128*128)
+
+		var bytes []int
+		for i := range req.Data {
+			if req.DirtyMask == nil || req.DirtyMask[i] {
+				bytes = append(bytes, int(req.Address%128)+i)
+			}
+		}
+
+		l.writes = append(l.writes, bytes)
 	}
 }
 
 // globalRequests simulates one warp that runs the given instructions (mask
-// included) and returns the lines it requests, sorted, and the number of
-// instructions executed.
-func globalRequests(t *testing.T, insts ...string) ([]uint64, uint64) {
+// included) and returns its requests and the number of instructions executed.
+func globalRequests(t *testing.T, insts ...string) (*requestLog, uint64) {
 	t.Helper()
 
 	dir := writeMaskedTrace(t, [][]string{insts})
@@ -82,9 +94,7 @@ func globalRequests(t *testing.T, insts ...string) ([]uint64, uint64) {
 		}
 	}
 
-	slices.Sort(log.lines)
-
-	return log.lines, count
+	return log, count
 }
 
 func TestGlobalRequestsCoverEveryActiveLane(t *testing.T) {
@@ -107,13 +117,15 @@ func TestGlobalRequestsCoverEveryActiveLane(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			// The dependent add runs only once the access has completed.
-			got, insts := globalRequests(t, c.inst, "ffffffff 1 R5 IADD3 1 R4 0 0")
+			log, insts := globalRequests(t, c.inst, "ffffffff 1 R5 IADD3 1 R4 0 0")
+			got := log.lines
 
 			want := make([]uint64, 0, len(c.lines))
 			for _, line := range c.lines {
 				want = append(want, smsp.HashAddress(line, 7))
 			}
 
+			slices.Sort(got)
 			slices.Sort(want)
 
 			if !slices.Equal(got, want) {
@@ -122,6 +134,38 @@ func TestGlobalRequestsCoverEveryActiveLane(t *testing.T) {
 
 			if insts != 3 {
 				t.Errorf("%d instructions executed, want 3", insts)
+			}
+		})
+	}
+}
+
+// A store writes only the 32-byte sectors that its lanes touch.
+func TestGlobalStoresKeepSectorHoles(t *testing.T) {
+	cases := []struct {
+		name    string
+		inst    string
+		sectors []int
+	}{
+		{"sectors 0 and 3", "00000003 0 STG.E 2 R6 R9 4 1 0x1000 96 0", []int{0, 3}},
+		{"sectors 1 and 3", "00000003 0 STG.E 2 R6 R9 4 1 0x1020 64 0", []int{1, 3}},
+		{"sectors 0, 1 and 3", "00000007 0 STG.E 2 R6 R9 4 2 0x1000 32 64 0", []int{0, 1, 3}},
+		{"sectors 1 and 2", "00000003 0 STG.E 2 R6 R9 4 1 0x1020 32 0", []int{1, 2}},
+		{"whole line", "ffffffff 0 STG.E 2 R6 R9 4 1 0x1000 4 0", []int{0, 1, 2, 3}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			log, _ := globalRequests(t, c.inst)
+
+			var want []int
+			for _, s := range c.sectors {
+				for b := range 32 {
+					want = append(want, 32*s+b)
+				}
+			}
+
+			if len(log.writes) != 1 || !slices.Equal(log.writes[0], want) {
+				t.Errorf("writes bytes %v, want one write of %v", log.writes, want)
 			}
 		})
 	}

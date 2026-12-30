@@ -94,6 +94,10 @@ func LineAddress(entry uint64) uint64 { return entry &^ globalSectorMask }
 // LineSectors returns the number of sectors that a GlobalLines entry uses.
 func LineSectors(entry uint64) int { return bits.OnesCount64(entry & globalSectorMask) }
 
+// LineSectorMask returns the sectors that a GlobalLines entry uses: bit i is
+// the i-th sector of the line.
+func LineSectorMask(entry uint64) uint64 { return entry & globalSectorMask }
+
 // LineSectorRange returns the first byte and one past the last byte of the
 // sectors that a GlobalLines entry uses.
 func LineSectorRange(entry uint64) (uint64, uint64) {

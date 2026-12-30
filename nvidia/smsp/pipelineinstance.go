@@ -156,10 +156,14 @@ func (p *PipelineInstance) MarkMemoryResponseReady() {
 	p.advanceToNextActiveStage()
 }
 
-// MemReq is one cache-line request of a global access.
+// MemReq is one cache-line request of a global access. Sectors is 0 when the
+// access uses every 32-byte sector from Address on; otherwise bit i says
+// whether it uses the i-th one. Writes leave the unused sectors alone; reads
+// ignore Sectors, because a cache fetches the whole line anyway.
 type MemReq struct {
 	Address  uint64
 	ByteSize uint64
+	Sectors  uint64
 }
 
 // Memory instructions are progressed by explicit request/response handling.
