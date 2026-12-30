@@ -165,7 +165,7 @@ func (m *scheduler) accept() bool {
 		panic("hws: empty partition")
 	}
 	delay := c.Spec.startupDelay(&launch, slot.QueueID)
-	ready := c.Spec.Freq.ThisTick(c.CurrentTime() + timing.VTimeInPicoSec(delay*1000))
+	ready := c.Spec.Freq.ThisTick(max(c.CurrentTime(), launch.NotBefore) + timing.VTimeInPicoSec(delay*1000))
 	if ready > c.CurrentTime() {
 		c.TickAt(ready)
 	}

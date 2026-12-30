@@ -159,13 +159,16 @@ func checkCPHistory(t *testing.T, p migrationPlatform, enabled bool) {
 	t.Helper()
 	var want cp.XCDTiming
 	if enabled {
-		want = cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000}
+		want = cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000,
+			Exit: []timing.VTimeInPicoSec{3_040_000, 1_829_250, 1_849_750, 1_938_625,
+				1_618_375, 2_170_125, 1_788_750, 2_043_250}}
 	}
 	if len(p.cps) != 1 {
 		t.Fatalf("got %d command processors, want 1", len(p.cps))
 	}
 	for _, c := range p.cps {
-		if got := c.Spec.XCDTiming; got != want {
+		if got := c.Spec.XCDTiming; got.Pipes != want.Pipes || got.GlobalIdle != want.GlobalIdle ||
+			got.LocalIdle != want.LocalIdle || !slices.Equal(got.Exit, want.Exit) {
 			t.Fatalf("%s: got XCD timing %+v, want %+v", c.Name(), got, want)
 		}
 	}

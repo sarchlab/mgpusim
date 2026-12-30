@@ -161,11 +161,11 @@ func launch(c *Comp, queue uint64, groups uint32) {
 }
 
 func sendLaunch(c *Comp, queue uint64, groups uint32, first, ordinal int) {
-	sendWithStartup(c, queue, groups, first, ordinal, protocol.XCDAuto, 0)
+	sendWithStartup(c, queue, groups, first, ordinal, protocol.XCDAuto, 0, 0)
 }
 
 func sendWithStartup(c *Comp, queue uint64, groups uint32, first, ordinal int,
-	startup protocol.XCDStartup, header uint16,
+	startup protocol.XCDStartup, header uint16, notBefore timing.VTimeInPicoSec,
 ) {
 	grid := kernels.NewGridBuilder(c)
 	grid.SetKernel(kernels.KernelLaunchInfo{
@@ -174,7 +174,7 @@ func sendWithStartup(c *Comp, queue uint64, groups uint32, first, ordinal int,
 		Packet: &kernels.HsaKernelDispatchPacket{Header: header, GridSizeX: groups * 64, GridSizeY: 1, GridSizeZ: 1,
 			WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1}})
 	c.Ports.ToCP.Deliver(messaging.Msg{ID: c.NewID(), Src: "CP.ToHWS", Dst: c.Ports.ToCP.AsRemote(),
-		Payload: protocol.XCDLaunch{Startup: startup, QueueID: queue, FirstXCD: first,
+		Payload: protocol.XCDLaunch{Startup: startup, NotBefore: notBefore, QueueID: queue, FirstXCD: first,
 			LaunchID: ordinal, Grid: grid.Snapshot()}})
 }
 
@@ -312,7 +312,7 @@ func TestFirstIssueByStartup(t *testing.T) {
 				VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
 			s, c := rigWithSpec(t, spec)
 			c.State.ACEs[0].Slots[0].QueueID = tc.resident
-			sendWithStartup(c, 1, 1, 0, 0, tc.mode, 0)
+			sendWithStartup(c, 1, 1, 0, 0, tc.mode, 0, 0)
 			if err := s.Engine().Run(); err != nil {
 				t.Fatal(err)
 			}
@@ -354,13 +354,49 @@ func TestCurrentAcquireSelectsFirstIssue(t *testing.T) {
 			spec.CUs = []resource.CUConfig{{Port: "CU.Top", WavefrontPools: []int{1},
 				VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
 			s, c := rigWithSpec(t, spec)
-			sendWithStartup(c, 1, 1, 0, 0, tc.mode, tc.header)
+			sendWithStartup(c, 1, 1, 0, 0, tc.mode, tc.header, 0)
 			if err := s.Engine().Run(); err != nil {
 				t.Fatal(err)
 			}
 			want := timing.VTimeInPicoSec((1 + tc.ns) * 1000)
 			if got := c.State.ACEs[0].Slots[0].First; got != want {
 				t.Fatalf("first issue at %d ps, want %d ps", got, want)
+			}
+		})
+	}
+}
+
+func TestExitDeadlineSurvivesCheckpoint(t *testing.T) {
+	spec := DefaultSpec()
+	spec.FirstDelayNS = 7
+	spec.CUs = []resource.CUConfig{{Port: "CU.Top", WavefrontPools: []int{1},
+		VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
+	for _, tc := range []struct {
+		name           string
+		deadline, want timing.VTimeInPicoSec
+	}{
+		{"already elapsed in transit", 500, 8000},
+		{"exit still in progress", 12500, 20000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := rigWithSpec(t, spec)
+			sendWithStartup(c, 1, 1, 0, 0, protocol.XCDCold, 0, tc.deadline)
+			if err := s.Engine().(*timing.SerialEngine).RunUntil(3500); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "during-exit")
+			if err := s.SaveCheckpoint(path); err != nil {
+				t.Fatal(err)
+			}
+			replay, other := rigWithSpec(t, spec)
+			if err := replay.LoadCheckpoint(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := replay.Engine().Run(); err != nil {
+				t.Fatal(err)
+			}
+			if got := other.State.ACEs[0].Slots[0].First; got != tc.want {
+				t.Fatalf("first issue at %d ps, want %d", got, tc.want)
 			}
 		})
 	}

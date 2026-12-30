@@ -6,7 +6,6 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/cdna"
-	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 )
 
@@ -33,7 +32,9 @@ func MakeBuilder() Builder {
 		CUsPerSE:      [4]int{9, 10, 9, 10},
 		QueueStartXCD: 6, FirstSE: 1,
 		// AQL queue-order and staggered-completion probes, docs/cdna-hws.md.
-		XCDTiming: cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000},
+		XCDTiming: cdna.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000,
+			Exit: [NumXCD]timing.VTimeInPicoSec{3_040_000, 1_829_250, 1_849_750, 1_938_625,
+				1_618_375, 2_170_125, 1_788_750, 2_043_250}},
 		AgentNS: [NumXCD]hws.StartupProfile{
 			{Cold: 2310, Reuse: 0, Switch: 3170},
 			{Cold: 20, Reuse: 10, Switch: 20},

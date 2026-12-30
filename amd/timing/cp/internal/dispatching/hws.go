@@ -31,12 +31,13 @@ func (d *DispatcherImpl) submitPartitions() bool {
 		if p.Count == p.Dispatched || !port.CanSend() {
 			continue
 		}
-		startup := protocol.XCDAuto
+		startup := xcdStart{}
 		if len(s.XCDStarts) > 0 {
 			startup = s.XCDStarts[i]
 		}
 		req := messaging.Msg{ID: d.cp.NewID(), Src: port.AsRemote(), Dst: d.hws[die],
-			Payload: protocol.XCDLaunch{Startup: startup, QueueID: launch.QueueID, PID: launch.PID,
+			Payload: protocol.XCDLaunch{Startup: startup.Mode, NotBefore: startup.NotBefore,
+				QueueID: launch.QueueID, PID: launch.PID,
 				FirstXCD: first, LaunchID: launch.LaunchID, Grid: p.Grid, Preload: launch.Preload}}
 		s.WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, s.LaunchTaskID)
 		s.XCDRequests[i] = req.ID

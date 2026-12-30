@@ -152,14 +152,41 @@ fit as a fallback because the paired experiment did not cover them.
 | Same occupant | 0 | 10 | 1160 | 1140 | 1770 | 1750 | 1535 | 1500 |
 | Switch | 3280 | 0 | 945 | 1630 | 1950 | 2090 | 1675 | 980 |
 
-After 130 µs of device idle time all pipes forget their occupants.
-XCD 0 uses this device-wide state. For a returning occupant, XCDs 1–7
-that have completed work and been idle for at least 125 µs use their
-cold delay plus 5,000 ns while the device remains warm. An outstanding
-partition keeps its XCD active. Idle time starts at the latest simulated
-partition end on that XCD, or the latest across XCDs for device idle.
-An empty selection has no effect. Checkpoints include these histories
-and the classification of every admitted launch.
+Each XCD has four independent pipe records. XCD 0 observes every
+dispatch, including work that runs entirely on other XCDs. Its retention
+window ends 130 µs after the last partition on the device finishes.
+XCDs 1–7 observe only their own work and retain their records for 125 µs
+after local completion. Outstanding work keeps the corresponding window
+open. Empty grid selections leave history alone.
+
+At expiry the XCD loses **all** its pipe owners and starts a brief exit.
+A new arrival can reserve a slot but cannot cancel the exit. The CP
+computes this transition on demand. For example, with the last device
+completion at 10 µs, arrivals at 140 and 142 µs both face the same
+143.04 µs exit deadline on XCD 0. Each HWS starts its profile delay at
+the later of partition arrival and that absolute deadline. Link transit
+and checkpoint recovery therefore cannot restart the exit interval.
+
+If an ordinary XCD expires while XCD 0 still retains the same queue on
+the requested pipe, the first returning dispatch uses the local cold
+profile plus 5,000 ns. A subsequent hit on a different pipe cannot
+recover an expired owner. A die with no recorded completion has no
+known idle interval. The CP checkpoints occupancy, per-pipe state and
+the deadlines of admitted work.
+
+**Exit durations.** An Agent-fence probe on MI300X at a 1,680 MHz
+setting dispatched a Vector Add, an empty barrier without a completion
+signal and another Vector Add on the same queue. Moving the target
+from 129 to 131 µs after the barrier moved XCD 0's first read relative
+to barrier submission by only 0.15 µs. After the plateau it moved by
+roughly 1 µs per extra microsecond. This motivates a non-interruptible
+exit as one possible explanation. The fitted durations for XCDs 0–7
+are approximately 3.04, 1.83, 1.85, 1.94, 1.62, 2.17, 1.79 and 2.04 µs.
+We use only the transition lengths from this fit. Host submission
+offsets and absolute first-read latencies would overlap simulated work.
+The replay cannot reconstruct absent barriers or host delays. Its
+AQL completion field carries a ring index, so it does not identify the
+presence of a hardware signal. No extra signal delay is inferred.
 
 **Parameter source.** In an independent MI300X probe we dispatched
 eight work-groups of 256 threads on A, B and A in order. We used all
@@ -174,8 +201,7 @@ the median spread of first reads by 800 ns for Empty Kernel and 810 ns
 for Vector Add. Changing only the release shifted neither median. We
 extrapolate this scope selection to cold starts and slot switches.
 
-A separate
-staggered completion probe gave idle transitions near 130.1 µs globally
+A separate staggered completion probe gave idle transitions near 130.1 µs globally
 and 125.3 µs locally. We rounded the local wake increment from the
 difference between the late and early XCD 1 medians (9.631 and 4.632 µs).
 Applying that 5,000 ns increment uniformly to XCDs 1–7 is an assumption.

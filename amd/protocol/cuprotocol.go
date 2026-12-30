@@ -30,13 +30,14 @@ const (
 // XCDLaunch submits one strided slice of a grid. Each participating XCD
 // receives the same grid and derives its stripe relative to FirstXCD.
 type XCDLaunch struct {
-	Startup  XCDStartup
-	FirstXCD int
-	LaunchID int
-	QueueID  uint64
-	PID      vm.PID
-	Grid     kernels.GridBuilderState
-	Preload  kernels.KernargPreload
+	Startup   XCDStartup
+	NotBefore timing.VTimeInPicoSec // Absolute end of an ongoing XCD exit.
+	FirstXCD  int
+	LaunchID  int
+	QueueID   uint64
+	PID       vm.PID
+	Grid      kernels.GridBuilderState
+	Preload   kernels.KernargPreload
 }
 
 // XCDDone reports local retirement, not global completion or fence release.

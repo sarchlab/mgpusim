@@ -430,6 +430,9 @@ func (s *Spec) validateXCDTiming() {
 	if cfg.Pipes == 0 {
 		return
 	}
+	if len(cfg.Exit) != 0 && len(cfg.Exit) != len(s.HWS) {
+		panic("cp: XCD exit durations must match the hardware schedulers")
+	}
 	if cfg.Pipes < 0 || cfg.LocalIdle == 0 || cfg.GlobalIdle == 0 || len(s.HWS) == 0 {
 		panic("cp: XCD history requires hardware schedulers and positive retention intervals")
 	}

@@ -68,6 +68,14 @@ const (
 	l2CachePortBufSize = 128 // v4 writeback: 2 * NumReqPerCycle(64)
 )
 
+// XCDTiming keeps the device preset value-comparable. The CP spec uses
+// a slice for checkpoint serialization.
+type XCDTiming struct {
+	Pipes                 int
+	GlobalIdle, LocalIdle timing.VTimeInPicoSec
+	Exit                  [NumXCD]timing.VTimeInPicoSec
+}
+
 // Device holds the hardware parameters supplied by each CDNA preset.
 // Cache sizes and DRAMSize are in bytes. L2CacheSize is per XCD.
 type Device struct {
@@ -80,7 +88,7 @@ type Device struct {
 	ReuseDelayNS        [NumXCD]uint64
 	SwitchDelayNS       [NumXCD]uint64
 	WakeDelayNS         uint64
-	XCDTiming           cp.XCDTiming
+	XCDTiming           XCDTiming
 	CUsPerSE            [4]int // In issue order. Zero selects the shader-array stride.
 	ISA                 arch.Type
 	Freq                timing.Freq
@@ -1540,8 +1548,11 @@ func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 	sizes := b.device.shaderEngineSizes(n)
 	if len(sizes) != 0 {
 		cpSpec.QueueStartXCD = b.device.QueueStartXCD
-		if b.xcdSkew {
-			cpSpec.XCDTiming = b.device.XCDTiming
+		if cfg := b.device.XCDTiming; b.xcdSkew && cfg.Pipes > 0 {
+			cpSpec.XCDTiming = cp.XCDTiming{
+				Pipes: cfg.Pipes, GlobalIdle: cfg.GlobalIdle, LocalIdle: cfg.LocalIdle,
+				Exit: cfg.Exit[:],
+			}
 		}
 	}
 	for die := range NumXCD {
