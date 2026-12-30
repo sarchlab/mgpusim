@@ -70,6 +70,9 @@ func (h *XCDHistory) begin(cfg XCDTiming, now timing.VTimeInPicoSec,
 			switch {
 			case prior != next:
 				starts[stripe] = protocol.XCDSwitch
+			case die != 0 && local.Active == 0 && local.Last == 0:
+				// Without a prior completion we cannot establish an idle interval.
+				starts[stripe] = protocol.XCDCold
 			case die != 0 && !local.warm(now, cfg.LocalIdle):
 				starts[stripe] = protocol.XCDWake
 			default:

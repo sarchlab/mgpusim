@@ -58,7 +58,7 @@ func TestHistoryTracksOnlyParticipatingDies(t *testing.T) {
 	h.retire(1, 110)
 	// XCD 0 uses the global end (110), XCD 3 just expired, XCD 2 never ran.
 	got := launch(225, 4)
-	want := []protocol.XCDStartup{protocol.XCDWake, protocol.XCDReuse, protocol.XCDReuse, protocol.XCDWake}
+	want := []protocol.XCDStartup{protocol.XCDWake, protocol.XCDReuse, protocol.XCDReuse, protocol.XCDCold}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -78,5 +78,36 @@ func TestHistoryTracksOnlyParticipatingDies(t *testing.T) {
 	h.retire(3, 640)
 	if launch(770, 1)[0] != protocol.XCDCold {
 		t.Fatal("device idle boundary")
+	}
+}
+
+func TestHistoryNeedsLocalCompletionForWake(t *testing.T) {
+	var h XCDHistory
+	cfg := XCDTiming{Pipes: 4, GlobalIdle: 130, LocalIdle: 125}
+	req := protocol.LaunchKernelReq{QueueID: 1}
+	launch := func(at timing.VTimeInPicoSec, groups int) []protocol.XCDStartup {
+		return h.begin(cfg, at, req, 2, 6, 8, groups)
+	}
+	// A two-group driver copy touched only XCDs 6 and 7.
+	launch(1, 2)
+	h.retire(6, 10)
+	h.retire(7, 11)
+	starts := launch(15, 8)
+	for stripe, got := range starts {
+		die := (stripe + 6) % 8
+		want := protocol.XCDCold
+		if die == 0 || die == 6 || die == 7 {
+			want = protocol.XCDReuse
+		}
+		if got != want {
+			t.Fatalf("XCD %d got %d, want %d", die, got, want)
+		}
+	}
+	// XCD 1 is active but has not yet completed any work. Only XCD 2
+	// has a measured idle interval at the threshold.
+	h.retire(2, 20)
+	starts = launch(145, 8)
+	if starts[3] != protocol.XCDReuse || starts[4] != protocol.XCDWake {
+		t.Fatalf("active/expired XCD misclassified: %v", starts)
 	}
 }

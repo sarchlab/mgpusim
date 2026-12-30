@@ -154,7 +154,7 @@ fit as a fallback because the paired experiment did not cover them.
 
 After 130 µs of device idle time all pipes forget their occupants.
 XCD 0 uses this device-wide state. For a returning occupant, XCDs 1–7
-that have been idle for at least 125 µs or have never worked use their
+that have completed work and been idle for at least 125 µs use their
 cold delay plus 5,000 ns while the device remains warm. An outstanding
 partition keeps its XCD active. Idle time starts at the latest simulated
 partition end on that XCD, or the latest across XCDs for device idle.
@@ -179,8 +179,12 @@ staggered completion probe gave idle transitions near 130.1 µs globally
 and 125.3 µs locally. We rounded the local wake increment from the
 difference between the late and early XCD 1 medians (9.631 and 4.632 µs).
 Applying that 5,000 ns increment uniformly to XCDs 1–7 is an assumption.
-This extrapolation includes XCDs that have yet to receive their first
-partition in the simulation.
+The probe gave every XCD work before measuring its idle interval.
+If an XCD has never completed a simulated partition and has none in
+flight, a returning occupant therefore uses the cold profile on that XCD
+without the increment. This assumption cannot distinguish a fast start
+from a delayed one caused by activity outside the simulation.
+Commit `b9275b49` applied the increment even without a prior completion.
 
 These are empirical proxies for relative readiness, including effects
 before the first clock read. The HWS still simulates subsequent issue and
