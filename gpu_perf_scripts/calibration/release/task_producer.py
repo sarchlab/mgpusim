@@ -125,7 +125,7 @@ def run(api, args):
             print(f"::error::{key} submission failed: {error}", file=sys.stderr)
             failed.append(key)
     if failed:
-        raise SystemExit("Incomplete calibration submission for " + ", ".join(failed))
+        raise SystemExit("Calibration submission or pool check failed for " + ", ".join(failed))
 
 
 def sample_memory(setting):

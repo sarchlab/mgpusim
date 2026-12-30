@@ -69,6 +69,12 @@ planning failure on one device fails the submission job and leaves
 published work for the other device available. Rerun the same workflow
 with the same revision and inputs to retry an interrupted submission.
 
+Even after successful publication, a rerun fails CI if the existing pool
+is failed or cancelled, or if any task is failed or cancelled. The rerun
+reports the current counts and does not reset attempts. Inspect the pool
+in **Admin → Task pools** and retry eligible failed tasks there. Cancelled
+work requires a new run key.
+
 Each task requests one CPU core, 8,192 MB memory and 8,192 MB disk by
 default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
 `--sample-memory SAMPLE=MB` overrides. Workers need native Linux (glibc)

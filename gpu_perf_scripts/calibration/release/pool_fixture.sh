@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from the worker-local cache for this sample. Write only environment
-# entries to the private file consumed by pool_worker.py.
+# entries to the private file read by sample_build.prepare().
 set -euo pipefail
 SAMPLE=$1
 export GITHUB_ENV="$PWD/env"
