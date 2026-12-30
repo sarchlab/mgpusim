@@ -14,7 +14,18 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/internal/resource"
 )
 
+// StartupProfile holds the per-XCD delays in ns for one acquire scope.
+type StartupProfile struct {
+	Cold   uint64 `json:"cold"`
+	Reuse  uint64 `json:"reuse"`
+	Switch uint64 `json:"switch"`
+}
+
 type Spec struct {
+	ScopedStartup bool           `json:"scoped_startup"`
+	AgentNS       StartupProfile `json:"agent_ns"`
+	SystemNS      StartupProfile `json:"system_ns"`
+
 	Freq           timing.Freq         `json:"freq"`
 	Die            int                 `json:"die"`
 	NumDies        int                 `json:"num_dies"`
@@ -153,19 +164,7 @@ func (m *scheduler) accept() bool {
 	if n <= 0 {
 		panic("hws: empty partition")
 	}
-	delay := c.Spec.FirstDelayNS
-	switch launch.Startup {
-	case protocol.XCDAuto:
-		if slot.QueueID == launch.QueueID && slot.QueueID != 0 {
-			delay = c.Spec.ReuseDelayNS
-		}
-	case protocol.XCDReuse:
-		delay = c.Spec.ReuseDelayNS
-	case protocol.XCDSwitch:
-		delay = c.Spec.SwitchDelayNS
-	case protocol.XCDWake:
-		delay += c.Spec.WakeDelayNS
-	}
+	delay := c.Spec.startupDelay(&launch, slot.QueueID)
 	ready := c.Spec.Freq.ThisTick(c.CurrentTime() + timing.VTimeInPicoSec(delay*1000))
 	if ready > c.CurrentTime() {
 		c.TickAt(ready)
@@ -179,6 +178,38 @@ func (m *scheduler) accept() bool {
 		Partition: dispatching.PartitionState{Grid: launch.Grid, Count: n, NextCU: slot.NextStart}}
 	c.Ports.ToCP.RetrieveIncoming()
 	return true
+}
+
+func (s *Spec) startupDelay(launch *protocol.XCDLaunch, resident uint64) uint64 {
+	// Standalone HWS instances decide residency without CP history.
+	if launch.Startup == protocol.XCDAuto {
+		if resident != 0 && resident == launch.QueueID {
+			return s.ReuseDelayNS
+		}
+		return s.FirstDelayNS
+	}
+	profile := StartupProfile{Cold: s.FirstDelayNS, Reuse: s.ReuseDelayNS, Switch: s.SwitchDelayNS}
+	// The controlled probe changed only the incoming acquire. Neither
+	// release scope nor a later completion barrier selects this profile.
+	if s.ScopedStartup && launch.Grid.Packet.Present {
+		scope, _ := launch.Grid.Packet.Packet.AcquireFence()
+		switch scope {
+		case kernels.FenceScopeAgent:
+			profile = s.AgentNS
+		case kernels.FenceScopeSystem:
+			profile = s.SystemNS
+		}
+	}
+	switch launch.Startup {
+	case protocol.XCDReuse:
+		return profile.Reuse
+	case protocol.XCDSwitch:
+		return profile.Switch
+	case protocol.XCDWake:
+		return profile.Cold + s.WakeDelayNS
+	default:
+		return profile.Cold
+	}
 }
 
 // All ACEs share one SPI issue budget. Rotate only after a successful issue.

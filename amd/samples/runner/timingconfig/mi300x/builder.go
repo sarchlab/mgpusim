@@ -7,6 +7,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/cdna"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 )
 
 // Each of the four shader engines per XCD has five instruction and scalar
@@ -32,7 +33,28 @@ func MakeBuilder() Builder {
 		CUsPerSE:      [4]int{9, 10, 9, 10},
 		QueueStartXCD: 6, FirstSE: 1,
 		// AQL queue-order and staggered-completion probes, docs/cdna-hws.md.
-		XCDTiming:     cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000},
+		XCDTiming: cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000},
+		AgentNS: [NumXCD]hws.StartupProfile{
+			{Cold: 2310, Reuse: 0, Switch: 3170},
+			{Cold: 20, Reuse: 10, Switch: 20},
+			{Cold: 0, Reuse: 280, Switch: 0},
+			{Cold: 760, Reuse: 280, Switch: 650},
+			{Cold: 740, Reuse: 450, Switch: 630},
+			{Cold: 860, Reuse: 440, Switch: 740},
+			{Cold: 920, Reuse: 350, Switch: 845},
+			{Cold: 130, Reuse: 340, Switch: 185},
+		},
+		SystemNS: [NumXCD]hws.StartupProfile{
+			{Cold: 2270, Reuse: 0, Switch: 3155},
+			{Cold: 0, Reuse: 10, Switch: 0},
+			{Cold: 600, Reuse: 1020, Switch: 610},
+			{Cold: 1390, Reuse: 1040, Switch: 1315},
+			{Cold: 1600, Reuse: 1260, Switch: 1515},
+			{Cold: 1660, Reuse: 1250, Switch: 1565},
+			{Cold: 1470, Reuse: 1070, Switch: 1375},
+			{Cold: 625, Reuse: 1060, Switch: 730},
+		},
+		// Keep the original profile for legacy and unmeasured acquire scopes.
 		FirstDelayNS:  [NumXCD]uint64{2440, 0, 800, 1520, 1690, 1940, 1585, 860},
 		ReuseDelayNS:  [NumXCD]uint64{0, 10, 1160, 1140, 1770, 1750, 1535, 1500},
 		SwitchDelayNS: [NumXCD]uint64{3280, 0, 945, 1630, 1950, 2090, 1675, 980},

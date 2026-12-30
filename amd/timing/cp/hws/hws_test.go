@@ -161,15 +161,17 @@ func launch(c *Comp, queue uint64, groups uint32) {
 }
 
 func sendLaunch(c *Comp, queue uint64, groups uint32, first, ordinal int) {
-	sendWithStartup(c, queue, groups, first, ordinal, protocol.XCDAuto)
+	sendWithStartup(c, queue, groups, first, ordinal, protocol.XCDAuto, 0)
 }
 
-func sendWithStartup(c *Comp, queue uint64, groups uint32, first, ordinal int, startup protocol.XCDStartup) {
+func sendWithStartup(c *Comp, queue uint64, groups uint32, first, ordinal int,
+	startup protocol.XCDStartup, header uint16,
+) {
 	grid := kernels.NewGridBuilder(c)
 	grid.SetKernel(kernels.KernelLaunchInfo{
 		CodeObject: &insts.KernelCodeObject{KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
 			WFSgprCount: 16, WIVgprCount: 4, GroupSegmentByteSize: 256}},
-		Packet: &kernels.HsaKernelDispatchPacket{GridSizeX: groups * 64, GridSizeY: 1, GridSizeZ: 1,
+		Packet: &kernels.HsaKernelDispatchPacket{Header: header, GridSizeX: groups * 64, GridSizeY: 1, GridSizeZ: 1,
 			WorkgroupSizeX: 64, WorkgroupSizeY: 1, WorkgroupSizeZ: 1}})
 	c.Ports.ToCP.Deliver(messaging.Msg{ID: c.NewID(), Src: "CP.ToHWS", Dst: c.Ports.ToCP.AsRemote(),
 		Payload: protocol.XCDLaunch{Startup: startup, QueueID: queue, FirstXCD: first,
@@ -310,12 +312,53 @@ func TestFirstIssueByStartup(t *testing.T) {
 				VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
 			s, c := rigWithSpec(t, spec)
 			c.State.ACEs[0].Slots[0].QueueID = tc.resident
-			sendWithStartup(c, 1, 1, 0, 0, tc.mode)
+			sendWithStartup(c, 1, 1, 0, 0, tc.mode, 0)
 			if err := s.Engine().Run(); err != nil {
 				t.Fatal(err)
 			}
 			// The 1 GHz scheduler accepts the partition at the first tick.
 			want := timing.VTimeInPicoSec((1 + tc.delayNS) * 1000)
+			if got := c.State.ACEs[0].Slots[0].First; got != want {
+				t.Fatalf("first issue at %d ps, want %d ps", got, want)
+			}
+		})
+	}
+}
+
+func TestCurrentAcquireSelectsFirstIssue(t *testing.T) {
+	const agent, system = kernels.FenceScopeAgent, kernels.FenceScopeSystem
+	header := kernels.OrderedDispatchHeader
+	for _, tc := range []struct {
+		name    string
+		header  uint16
+		mode    protocol.XCDStartup
+		enabled bool
+		ns      uint64
+	}{
+		{"agent with system release", header(agent, system), protocol.XCDReuse, true, 10},
+		{"system with agent release", header(system, agent), protocol.XCDReuse, true, 20},
+		{"agent switch", header(agent, agent), protocol.XCDSwitch, true, 11},
+		{"system cold", header(system, system), protocol.XCDCold, true, 22},
+		{"agent wake", header(agent, agent), protocol.XCDWake, true, 512},
+		{"no acquire", header(kernels.FenceScopeNone, system), protocol.XCDCold, true, 70},
+		{"legacy", 0, protocol.XCDCold, true, 70},
+		{"unconfigured", header(agent, agent), protocol.XCDCold, false, 70},
+		{"automatic", header(agent, agent), protocol.XCDAuto, true, 70},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := DefaultSpec()
+			spec.FirstDelayNS, spec.WakeDelayNS = 70, 500
+			spec.ScopedStartup = tc.enabled
+			spec.AgentNS = StartupProfile{Cold: 12, Reuse: 10, Switch: 11}
+			spec.SystemNS = StartupProfile{Cold: 22, Reuse: 20, Switch: 21}
+			spec.CUs = []resource.CUConfig{{Port: "CU.Top", WavefrontPools: []int{1},
+				VectorCounts: []int{256}, ScalarCount: 256, LDSCapacity: 1024}}
+			s, c := rigWithSpec(t, spec)
+			sendWithStartup(c, 1, 1, 0, 0, tc.mode, tc.header)
+			if err := s.Engine().Run(); err != nil {
+				t.Fatal(err)
+			}
+			want := timing.VTimeInPicoSec((1 + tc.ns) * 1000)
 			if got := c.State.ACEs[0].Slots[0].First; got != want {
 				t.Fatalf("first issue at %d ps, want %d ps", got, want)
 			}

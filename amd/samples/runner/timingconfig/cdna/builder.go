@@ -71,6 +71,7 @@ const (
 // Device holds the hardware parameters supplied by each CDNA preset.
 // Cache sizes and DRAMSize are in bytes. L2CacheSize is per XCD.
 type Device struct {
+	AgentNS, SystemNS   [NumXCD]hws.StartupProfile
 	NumACEs             int
 	QueuesPerACE        int
 	QueueStartXCD       int
@@ -1558,6 +1559,9 @@ func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 				spec.ReuseDelayNS = b.device.ReuseDelayNS[die]
 				spec.SwitchDelayNS = b.device.SwitchDelayNS[die]
 				spec.WakeDelayNS = b.device.WakeDelayNS
+				spec.ScopedStartup = b.device.XCDTiming.Pipes > 0
+				spec.AgentNS = b.device.AgentNS[die]
+				spec.SystemNS = b.device.SystemNS[die]
 			}
 		}
 		spec.CursorStride = cpSpec.PerDieCursorStride

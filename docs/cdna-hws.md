@@ -130,7 +130,23 @@ rank, process and queue. Placement, CU rotation and arbitration still
 use their existing inputs. A switch is a change of occupant on this pipe,
 even if other pipes have been used in between.
 
-| HWS delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+The HWS selects the row using the **current dispatch's acquire scope**
+from its AQL header. With the CDNA ring enabled, ordinary runtime kernel
+launches encode Agent acquire and release. An explicit scope overrides
+that default. Release scope and trailing completion barriers do not
+select the profile. For None and legacy headers we retain the original
+fit as a fallback because the paired experiment did not cover them.
+
+| Acquire and pipe state (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Agent cold | 2310 | 20 | 0 | 760 | 740 | 860 | 920 | 130 |
+| Agent reuse | 0 | 10 | 280 | 280 | 450 | 440 | 350 | 340 |
+| Agent switch | 3170 | 20 | 0 | 650 | 630 | 740 | 845 | 185 |
+| System cold | 2270 | 0 | 600 | 1390 | 1600 | 1660 | 1470 | 625 |
+| System reuse | 0 | 10 | 1020 | 1040 | 1260 | 1250 | 1070 | 1060 |
+| System switch | 3155 | 0 | 610 | 1315 | 1515 | 1565 | 1375 | 730 |
+
+| Fallback delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Cold or unobserved pipe | 2440 | 0 | 800 | 1520 | 1690 | 1940 | 1585 | 860 |
 | Same occupant | 0 | 10 | 1160 | 1140 | 1770 | 1750 | 1535 | 1500 |
@@ -151,7 +167,14 @@ ordered pairs of eight AQL queues, 16 trials per pair. For the final A
 we subtracted the earliest wave clock read across XCDs from each XCD's
 first read and took per-XCD medians. A 220 µs delay after B provided
 1,024 cold samples. With 15 µs we separated the 896 same-queue or
-different-pipe samples from the 128 same-pipe switches. A separate
+different-pipe samples from the 128 same-pipe switches. We repeated this
+plan with Agent/Agent and System/System on one device. In a separate
+same-queue probe, changing only the incoming acquire to System increased
+the median spread of first reads by 800 ns for Empty Kernel and 810 ns
+for Vector Add. Changing only the release shifted neither median. We
+extrapolate this scope selection to cold starts and slot switches.
+
+A separate
 staggered completion probe gave idle transitions near 130.1 µs globally
 and 125.3 µs locally. We rounded the local wake increment from the
 difference between the late and early XCD 1 medians (9.631 and 4.632 µs).
@@ -169,7 +192,8 @@ The profile applies to every workload when enabled. AQL reuse, different
 synchronization modes and other devices may show different behavior.
 The model leaves the clock samples unmodified.
 
-**Independent evaluation.** We replayed Empty Kernel S2, Vector Add,
+**Earlier evaluation of the fallback table.** The following comparisons
+are for commit `63137083`, before the acquire-specific profiles. We replayed Empty Kernel S2, Vector Add,
 Dropout, Reduction and hipBLASLt GEMM at three sizes each. For each run
 we summed the wave-clock spans across launches, excluding inter-launch
 gaps. Against 100 hardware runs per configuration, the mean absolute

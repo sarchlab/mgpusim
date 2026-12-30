@@ -151,7 +151,8 @@ func TestCDNAPlatformOverrides(t *testing.T) {
 }
 
 func hasXCDDelays(s hws.Spec) bool {
-	return s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 || s.SwitchDelayNS != 0 || s.WakeDelayNS != 0
+	return s.ScopedStartup || s.AgentNS != (hws.StartupProfile{}) || s.SystemNS != (hws.StartupProfile{}) ||
+		s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 || s.SwitchDelayNS != 0 || s.WakeDelayNS != 0
 }
 
 func checkCPHistory(t *testing.T, p migrationPlatform, enabled bool) {
@@ -210,6 +211,13 @@ func TestMI300XPlacementOverride(t *testing.T) {
 
 func checkXCDProfile(t *testing.T, s hws.Spec) {
 	t.Helper()
+	if !s.ScopedStartup {
+		t.Fatal("missing acquire profiles")
+	}
+	if s.Die == 4 && (s.AgentNS != (hws.StartupProfile{Cold: 740, Reuse: 450, Switch: 630}) ||
+		s.SystemNS != (hws.StartupProfile{Cold: 1600, Reuse: 1260, Switch: 1515})) {
+		t.Fatalf("XCD 4 has incorrect acquire profiles: %+v %+v", s.AgentNS, s.SystemNS)
+	}
 	first := [8]uint64{2440, 0, 800, 1520, 1690, 1940, 1585, 860}
 	reuse := [8]uint64{0, 10, 1160, 1140, 1770, 1750, 1535, 1500}
 	switched := [8]uint64{3280, 0, 945, 1630, 1950, 2090, 1675, 980}
