@@ -176,9 +176,21 @@ gaps. Against 100 hardware runs per configuration, the mean absolute
 error fell from 4.833 µs with the previous model to 3.041 µs with queue
 history. Against the release references for the same 15 configurations,
 the error rose from 1.829 µs to 2.314 µs. Forcing the new cold profile
-on every dispatch yielded 1.205 µs on those release references. Thus the
-improvement on repeated runs does not establish a gain on the release
-baseline. Neither evaluation supplied fitting data.
+on every dispatch yielded 1.205 µs on those release references.
+
+On 35 same-device reruns (five each at all three Empty Kernel and Vector
+Add sizes and at GEMM size 64), span MAE rose from 1.562 to 2.397 µs.
+For Reduction, relative start MAE rose from 2.090 to 3.313 µs. We grouped
+work-groups by ID modulo eight and compared each group's earliest clock
+read relative to the launch's earliest read. We excluded the second
+launch, which had only one work-group.
+
+The AQL reuse profile transferred poorly to HIP Empty Kernel with a
+synchronization after each launch. Across S2 and S4 with 8, 64 and 512
+work-groups of 256 threads, MAE for the sum of three launch spans rose
+from 0.180 to 3.982 µs. At eight work-groups on S2, hardware totaled
+1.920 µs, the previous model 1.950 µs and queue history 5.970 µs.
+None of these evaluations supplied fitting data.
 
 #### Historical first-use fit
 

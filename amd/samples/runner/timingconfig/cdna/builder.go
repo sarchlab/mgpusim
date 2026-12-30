@@ -329,8 +329,8 @@ func (b Builder) WithAQLFetch(prefetch int, host bool) Builder {
 	return b
 }
 
-// WithPlacement sets initial CU cursors in issue order. The measured
-// first and reuse delays are optional, independently of CU placement.
+// WithPlacement sets initial CU cursors in issue order. The skew flag
+// enables MI300X queue history timing independently of CU placement.
 func (b Builder) WithPlacement(firstCU [NumXCD][4]int, skew bool) Builder {
 	b.firstCU, b.xcdSkew = firstCU, skew
 	return b
