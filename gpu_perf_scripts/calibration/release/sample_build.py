@@ -1,6 +1,8 @@
 """Build a simulator sample and prepare its pinned inputs, without database access."""
 
+import gzip
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -11,6 +13,30 @@ import lab_memory
 from prepare_gfx942 import DIGESTS
 
 INFERENCE = ("tinystories_inference", "smollm2_inference")
+
+
+TARGETS = {
+    "linux_arm64": ("linux", "arm64"),
+    "linux_x86_64": ("linux", "amd64"),
+    "macos_arm64": ("darwin", "arm64"),
+    "macos_x86_64": ("darwin", "amd64"),
+}
+
+
+def compile_native(root, revision, sample, target):
+    if not re.fullmatch("[A-Za-z0-9_]+", sample):
+        raise ValueError("Invalid sample name")
+    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip() != revision
+            or subprocess.check_output(["git", "status", "--porcelain"], cwd=root)):
+        raise ValueError("Simulator checkout changed")
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "USER") if k in os.environ}
+    goos, goarch = TARGETS[target]
+    env.update(GOWORK="off", CGO_ENABLED="0", GOOS=goos, GOMAXPROCS="3", GOARCH=goarch)
+    with TemporaryDirectory() as tmp:
+        binary = Path(tmp)/"sample"
+        subprocess.run(["go", "build", "-tags=calibration", "-trimpath", "-ldflags=-s -w", "-o", binary,
+                        "./amd/samples/" + sample], env=env, cwd=root, check=True, timeout=600)
+        return gzip.compress(binary.read_bytes(), compresslevel=2, mtime=0)
 
 
 def prepare(root, task, sample, case, deadline, slot=None, *, lab=False, prebuilt=None):

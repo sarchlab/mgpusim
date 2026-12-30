@@ -1,18 +1,20 @@
-"""Native executables and Python runtimes for SLAIM task-source jobs."""
+"""Build and upload immutable inputs for Calibration Report tasks."""
 
 import argparse
 import hashlib
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
-from types import SimpleNamespace
+from urllib.request import urlopen
 
 from benchmark_names import canonical_name
 import sample_build
-import slaim_artifacts
+from task_api import TaskAPI, ensure_uploaded, report_site
+import task_executor
 import workflow
 
 
@@ -33,17 +35,12 @@ TIER5_DIGESTS = {
 }
 
 
-def runtime_name(sample, target):
-    prefix = "runtime-tier5" if sample in sample_build.INFERENCE else "runtime"
-    return f"{prefix}-{target}.tar.gz"
-
-
 def runtime_files(sample=None):
     base = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215"
     tier5 = sample in sample_build.INFERENCE
     version = "3.13.18" if tier5 else "3.14.11"
     return {
-        runtime_name(sample, target): {
+        task_executor.runtime_name(sample, target): {
             "url": f"{base}/cpython-{version}%2B20261215-{platform}-install_only_stripped.tar.gz",
             "sha256": TIER5_DIGESTS[target] if tier5 else digest,
         }
@@ -67,100 +64,92 @@ def samples(device, benchmark):
     return sorted(names)
 
 
+def runtimes(names):
+    return {name: spec for sample in names for name, spec in runtime_files(sample).items()}
+
+
+def download_runtime(spec, destination):
+    # Fetch from the pinned upstream release in the credential-free build.
+    for delay in (0, 2, 5):
+        if delay:
+            time.sleep(delay)
+        try:
+            with urlopen(spec["url"], timeout=120) as response, destination.open("wb") as output:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: response.read(1 << 20), b""):
+                    output.write(chunk)
+                    digest.update(chunk)
+                if digest.hexdigest() == spec["sha256"]:
+                    return
+        except (OSError, HTTPException):
+            continue
+    raise OSError(f"Could not verify Python runtime {destination.name}")
+
+
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def build(revision, names, output):
-    files = {}
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Expected a pinned commit SHA")
     output.mkdir(parents=True, exist_ok=False)
-    options = SimpleNamespace(simulation_root=None)
-    for target in slaim_artifacts.TARGETS:
+    root = task_executor.ROOT
+    files = {}
+    for target in sample_build.TARGETS:
         for sample in names:
             name = f"{sample}-{target}.gz"
             print(f"Building {name}", flush=True)
-            blob = slaim_artifacts.build(options, revision, sample, target)
+            blob = sample_build.compile_native(root, revision, sample, target)
             (output / name).write_bytes(blob)
-            files[name] = {"sha256": hashlib.sha256(blob).hexdigest()}
-    # Only a complete build has a manifest. The publisher adds each file's
-    # public URL after checking its uploaded digest, before submitting jobs.
+            files[name] = hashlib.sha256(blob).hexdigest()
+    # Only committed files, independent of the runner's environment. Preserve
+    # the extraction layout expected by task_stage.py.
+    source = output / "source.tar.gz"
+    subprocess.run(["git", "archive", "--format=tar.gz", f"--prefix=mgpusim-{revision}/",
+                    "-o", source.resolve(), revision], cwd=root, check=True)
+    files[source.name] = checksum(source)
+    stage = output / "stage.sh"
+    stage.write_bytes(task_executor.stage_file())
+    files[stage.name] = checksum(stage)
+    for name, spec in runtimes(names).items():
+        download_runtime(spec, output / name)
+        files[name] = spec["sha256"]
     (output / "manifest.json").write_text(json.dumps({"revision": revision, "files": files}, sort_keys=True))
 
 
-HOST = "slaim.huscarl.space"
+def select_files(names, files):
+    required = {f"{sample}-{target}.gz" for sample in names for target in sample_build.TARGETS}
+    pinned = {name: spec["sha256"] for name, spec in runtimes(names).items()}
+    pinned["stage.sh"] = hashlib.sha256(task_executor.stage_file()).hexdigest()
+    selected = {}
+    for name in sorted(required | set(pinned) | {"source.tar.gz"}):
+        digest = files.get(name)
+        if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                or (name in pinned and digest != pinned[name])):
+            raise ValueError(f"Invalid or missing artifact for {name}")
+        selected[name] = digest
+    return selected
 
 
-def artifact_url(digest):
-    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
-        raise ValueError("Invalid artifact digest")
-    return f"https://{HOST}/api/artifacts/{digest}"
-
-
-def ensure_uploaded(token, digest, body):
-    """HEAD renews the owner's reference. Retry an ambiguous PUT from HEAD."""
-    path = f"/api/artifacts/{digest}"
-    delay = 0
-    for backoff in (2, 5, 15, None):
-        if delay:
-            time.sleep(delay)
-        delay = backoff
-        for method in ("HEAD", "PUT"):
-            connection = HTTPSConnection(HOST, timeout=180)
-            headers = {"Authorization": f"Bearer {token}"}
-            if method == "PUT":
-                headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(len(body))})
-            try:
-                connection.request(method, path, body if method == "PUT" else None, headers)
-                response = connection.getresponse()
-                status = response.status
-                if method == "HEAD" and status == 404:
-                    continue
-                if method == "HEAD" and status == 200:
-                    if (response.getheader("ETag") == f'"{digest}"'
-                            and response.getheader("Content-Length") == str(len(body))):
-                        return
-                    raise SystemExit("SLAIM artifact HEAD returned a different hash or size")
-                if method == "PUT" and status in (200, 201):
-                    obj = json.loads(response.read(4096))
-                    if isinstance(obj, dict) and obj.get("sha256") == digest and obj.get("size") == len(body):
-                        return
-                    raise SystemExit("SLAIM artifact PUT returned a different hash or size")
-                # Never follow a redirect with the token or log an error body.
-                if status == 413:
-                    raise SystemExit("SLAIM rejected the artifact. Check its size and the owner's storage quota.")
-                if status in (401, 403):
-                    raise SystemExit("SLAIM denied artifact access. Check SLAIM_ARTIFACT_TOKEN.")
-                if status not in (408, 429) and status < 500:
-                    raise SystemExit(f"SLAIM artifact {method} failed (HTTP {status})")
-                wait = response.getheader("Retry-After")
-                if wait and wait.isdecimal():
-                    if len(wait) > 3 or int(wait) > 120:
-                        raise SystemExit("SLAIM requested a long backoff. Retry the workflow later.")
-                    delay = max(delay or 0, int(wait))
-            except (HTTPException, OSError, ValueError):
-                pass
-            finally:
-                connection.close()
-            break
-    raise SystemExit("SLAIM artifact upload failed after retries. Retry the workflow to resume.")
-
-
-def upload(revision, names, output, token):
+def upload(revision, names, output, api):
     published = output / "published.json"
     published.unlink(missing_ok=True)
-    if not token or not re.fullmatch("[!-~]+", token):
-        raise SystemExit("Missing or invalid SLAIM_ARTIFACT_TOKEN")
     manifest = json.loads((output / "manifest.json").read_text())
-    expected = {f"{name}-{target}.gz" for name in names for target in slaim_artifacts.TARGETS}
-    if manifest["revision"] != revision or set(manifest["files"]) != expected or not expected:
+    files = select_files(names, manifest["files"])
+    if manifest["revision"] != revision or manifest["files"] != files or not names:
         raise ValueError("The build does not match this revision and sample selection")
-    for name in sorted(expected):
+    for name, digest in files.items():
         path = output / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Expected a regular build artifact for {name}")
-        body = path.read_bytes()
-        digest = hashlib.sha256(body).hexdigest()
-        if not body or manifest["files"][name] != {"sha256": digest}:
-            raise ValueError(f"Invalid build artifact for {name}")
-        print(f"Checking SLAIM artifact {name}", flush=True)
-        ensure_uploaded(token, digest, body)
-        manifest["files"][name]["url"] = artifact_url(digest)
+        with path.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if not size or hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError(f"Invalid build artifact for {name}")
+            print(f"Checking project artifact {name}", flush=True)
+            ensure_uploaded(api, name, stream, size, digest)
     pending = output / "published.tmp"
     pending.write_text(json.dumps(manifest, sort_keys=True))
     pending.replace(published)
@@ -177,7 +166,8 @@ def main():
     if args.command == "build":
         build(revision, names, args.output)
     else:
-        upload(revision, names, args.output, os.environ.pop("SLAIM_ARTIFACT_TOKEN", None))
+        api = TaskAPI(os.environ.pop("CALIBRATION_REPORT_PROJECT_TOKEN", None), report_site() + "/api/tasks")
+        upload(revision, names, args.output, api)
 
 
 if __name__ == "__main__":

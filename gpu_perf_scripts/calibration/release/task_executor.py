@@ -1,34 +1,28 @@
-"""Declare prebuilt SLAIM work and execute one locally verified configuration."""
+"""Declare prebuilt calibration work and execute one locally verified configuration."""
 
-import base64
 import fcntl
-from functools import lru_cache
-import hashlib
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
-from urllib.request import urlopen
 import zlib
 
 import pool_plan
 import sample_build
-import task_artifacts
 import workflow
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-TARGETS = ("linux_arm64", "linux_x86_64", "macos_arm64", "macos_x86_64")
+TARGETS = sample_build.TARGETS
 COMMAND = r"""set -eu
-unset SLAIM_JOB_TOKEN SLAIM_ARTIFACT_TOKEN CALIBRATION_REPORT_CI_TOKEN CALIBRATION_REPORT_DSN
 cleanup() {
     for file in stage.sh runtime.tar.gz source.tar.gz sample.gz; do
         if [ ! -L "$file" ] && [ -f "$file" ]; then rm -f "$file"; fi
@@ -52,16 +46,16 @@ cleanup() {
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
-case "${SLAIM_OS:-}_${SLAIM_ARCH:-}" in
-    linux_arm64) tool=$TOOL_SHA_LINUX_ARM64; binary=$BIN_SHA_LINUX_ARM64 ;;
-    linux_x86_64) tool=$TOOL_SHA_LINUX_X86_64; binary=$BIN_SHA_LINUX_X86_64 ;;
-    macos_arm64) tool=$TOOL_SHA_MACOS_ARM64; binary=$BIN_SHA_MACOS_ARM64 ;;
-    macos_x86_64) tool=$TOOL_SHA_MACOS_X86_64; binary=$BIN_SHA_MACOS_X86_64 ;;
-    *) echo 'Unsupported SLAIM platform' >&2; exit 1 ;;
+case "$(uname -s)-$(uname -m)" in
+    Linux-aarch64|Linux-arm64) platform=linux_arm64; tool=$TOOL_SHA_LINUX_ARM64; binary=$BIN_SHA_LINUX_ARM64 ;;
+    Linux-x86_64) platform=linux_x86_64; tool=$TOOL_SHA_LINUX_X86_64; binary=$BIN_SHA_LINUX_X86_64 ;;
+    Darwin-arm64) platform=macos_arm64; tool=$TOOL_SHA_MACOS_ARM64; binary=$BIN_SHA_MACOS_ARM64 ;;
+    Darwin-x86_64) platform=macos_x86_64; tool=$TOOL_SHA_MACOS_X86_64; binary=$BIN_SHA_MACOS_X86_64 ;;
+    *) echo 'Unsupported native platform' >&2; exit 1 ;;
 esac
 case "$tool" in ''|*[!0-9a-f]*) exit 1 ;; esac
 test "${#tool}" -eq 64
-cache="$HOME/.cache/mgpusim-calibration/v2/${SLAIM_OS}_${SLAIM_ARCH}"
+cache="$HOME/.cache/mgpusim-calibration/v2/$platform"
 runtime="$cache/python-$tool"
 test ! -L runtime.tar.gz && test -f runtime.tar.gz || exit 1
 if [ ! -x "$runtime/python/bin/python3" ]; then
@@ -91,46 +85,13 @@ export PATH="$runtime/python/bin:$PATH"
 """
 
 
-@lru_cache(maxsize=1)
 def stage_file():
-    script = (BOOTSTRAP + (HERE / "task_stage.py").read_text() + "\nMGPU_STAGE\n").encode()
-    return {"url": "data:;base64," + base64.b64encode(script).decode(),
-            "sha256": hashlib.sha256(script).hexdigest()}
+    return (BOOTSTRAP + (HERE / "task_stage.py").read_text() + "\nMGPU_STAGE\n").encode()
 
 
-def source_url(revision):
-    if not re.fullmatch("[a-f0-9]{40}", revision):
-        raise ValueError("Expected a pinned commit")
-    return "https://codeload.github.com/sarchlab/mgpusim/tar.gz/" + revision
-
-
-@lru_cache(maxsize=1)
-def input_files(revision):
-    """Pin a single public archive across both devices and all platforms."""
-    url = source_url(revision)
-    for delay in (0, 2, 5):
-        if delay:
-            time.sleep(delay)
-        try:
-            with urlopen(url, timeout=120) as response:
-                # Incremental reads can return EOF rather than IncompleteRead
-                # when the connection ends before Content-Length bytes.
-                length = response.getheader("Content-Length")
-                digest = hashlib.sha256()
-                received = 0
-                for block in iter(lambda: response.read(1 << 20), b""):
-                    digest.update(block)
-                    received += len(block)
-                # For chunked codeload responses http.client checks framing.
-                complete = response.chunked if length is None else length == str(received)
-                if not received or not complete:
-                    raise OSError("Incomplete source archive")
-            break
-        except (OSError, HTTPException):
-            continue
-    else:
-        raise OSError("Could not download the complete calibration source archive")
-    return {"source.tar.gz": {"url": url, "sha256": digest.hexdigest()}, "stage.sh": stage_file()}
+def runtime_name(sample, target):
+    prefix = "runtime-tier5" if sample in sample_build.INFERENCE else "runtime"
+    return f"{prefix}-{target}.tar.gz"
 
 
 def work(run, revision, series, index, fingerprint, resources, sample, files):
@@ -138,7 +99,7 @@ def work(run, revision, series, index, fingerprint, resources, sample, files):
         raise ValueError("Invalid sample name")
 
     def digest(name):
-        value = files[name]["sha256"]
+        value = files[name]
         if not re.fullmatch("[0-9a-f]{64}", value):
             raise ValueError(f"Invalid SHA-256 for {name}")
         return value
@@ -150,12 +111,17 @@ def work(run, revision, series, index, fingerprint, resources, sample, files):
         "SOURCE_SHA": digest("source.tar.gz"), "STAGE_SHA": digest("stage.sh"),
     }
     for target in TARGETS:
-        env["TOOL_SHA_" + target.upper()] = digest(task_artifacts.runtime_name(sample, target))
+        env["TOOL_SHA_" + target.upper()] = digest(runtime_name(sample, target))
         env["BIN_SHA_" + target.upper()] = digest(f"{sample}-{target}.gz")
     inputs = {"source.tar.gz": "source.tar.gz", "stage.sh": "stage.sh",
-              "runtime.tar.gz": task_artifacts.runtime_name(sample, "{os}_{arch}"),
+              "runtime.tar.gz": runtime_name(sample, "{os}_{arch}"),
               "sample.gz": sample + "-{os}_{arch}.gz"}
-    return {"command": COMMAND, "env": env, "inputs": inputs, "resources": resources}
+    # No supervisor credentials or inherited tooling configuration in the
+    # bootstrap process, fixture helpers or simulation.
+    fields = " ".join(f'{key}="${key}"' for key in env)
+    command = ('exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" '
+               + fields + " /bin/sh -c " + shlex.quote(COMMAND))
+    return {"command": command, "env": env, "inputs": inputs, "resources": resources}
 
 
 def series_at(cache, key, number):

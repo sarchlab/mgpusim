@@ -12,22 +12,12 @@ import pool_plan
 import task_artifacts
 import task_executor
 import workflow
-from task_api import BODY_LIMIT, TaskAPI, TaskAPIError, encode
+from task_api import BODY_LIMIT, TaskAPI, TaskAPIError, encode, report_site
 
 
-def declaration(key, device, selected, version, revision, binaries):
+def declaration(key, device, selected, version, revision, artifacts):
     series = list(selected.values())
-    # Job files are fetched once by SLAIM. Restrict them to the samples in
-    # this device's plan, and verify all platforms before creating the pool.
-    files = task_executor.input_files(revision).copy()
-    for sample in sorted({row["sample"] for row in series}):
-        files.update(task_artifacts.runtime_files(sample))
-        for target in task_executor.TARGETS:
-            name = f"{sample}-{target}.gz"
-            spec = binaries[name]
-            if spec != {"url": task_artifacts.artifact_url(spec["sha256"]), "sha256": spec["sha256"]}:
-                raise ValueError(f"Invalid public artifact for {name}")
-            files[name] = spec
+    files = task_artifacts.select_files({row["sample"] for row in series}, artifacts)
     return {
         "run": key,
         "logicalRun": key.removeprefix(f"mgpusim-{device}-"),
@@ -64,7 +54,6 @@ def tasks(plan, selected, revision, args):
                      "diskMb": args.disk_mb, "cores": 1}
         yield {
             "task": f"{series}:{index}",
-            "labOnly": True,
             "maxAttempts": 3,
             "points": reference_points(row, row["cases"][index], definition),
             "work": task_executor.work(plan["run"], revision, series, index, fingerprint,
@@ -99,9 +88,9 @@ def publish(api, key, device, args):
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Expected a pinned commit SHA")
     selected = pool_plan.select(workflow.pool_reference(key), os.environ.get("BENCHMARK"))
-    plan = declaration(key, device, selected, os.environ["VERSION"], revision, args.binaries)
-    # The deployed API derives the project from the CI token. Older versions
-    # omit project from the summary, so check the binding when available.
+    plan = declaration(key, device, selected, os.environ["VERSION"], revision, args.artifacts)
+    # The API derives the project from the token. Current summaries omit
+    # the project, so check the binding when available.
     draft = api.post("create", plan)
     if draft.get("run") != key or ("project" in draft and draft["project"] != "mgpusim"):
         raise ValueError("Unexpected calibration project or run")
@@ -115,7 +104,7 @@ def publish(api, key, device, args):
 
 def log_summary(key, row):
     counts = {k: row[k] for k in ("state", "total", "queued", "active", "succeeded", "failed", "cancelled")}
-    message = f"- [{key}]({workflow.SITE_URL}{key}) " + json.dumps(counts)
+    message = f"- [{key}]({report_site()}/?run={key}) " + json.dumps(counts)
     print(message)
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a") as output:
@@ -160,8 +149,9 @@ def main():
     manifest = json.loads(args.manifest.read_text())
     if manifest["revision"] != os.environ["GITHUB_SHA"]:
         parser.error("Compiled samples do not match the calibration commit.")
-    args.binaries = manifest["files"]
-    run(TaskAPI(os.environ.pop("CALIBRATION_REPORT_CI_TOKEN", None)), args)
+    args.artifacts = manifest["files"]
+    api = TaskAPI(os.environ.pop("CALIBRATION_REPORT_PROJECT_TOKEN", None), report_site() + "/api/tasks")
+    run(api, args)
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   plan:
-    name: Submit calibration tasks to SLAIM
+    name: Publish calibration tasks to Calibration Report
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -43,13 +43,15 @@ jobs:
           python-version: '3.12'
       - name: Cross-compile selected simulations for Linux and macOS
         run: python "$RELEASE/task_artifacts.py" build --device "$DEVICE" --output "$RUNNER_TEMP/samples"
-      - name: Upload verified executables to SLAIM
+      - name: Upload verified project files to Calibration Report
         env:
-          SLAIM_ARTIFACT_TOKEN: ${{ secrets.SLAIM_ARTIFACT_TOKEN }}
+          CALIBRATION_REPORT_URL: ${{ vars.CALIBRATION_REPORT_URL }}
+          CALIBRATION_REPORT_PROJECT_TOKEN: ${{ secrets.CALIBRATION_REPORT_PROJECT_TOKEN }}
         run: python "$RELEASE/task_artifacts.py" upload --device "$DEVICE" --output "$RUNNER_TEMP/samples"
       - name: Publish task pools and link live reports
         env:
-          CALIBRATION_REPORT_CI_TOKEN: ${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}
+          CALIBRATION_REPORT_URL: ${{ vars.CALIBRATION_REPORT_URL }}
+          CALIBRATION_REPORT_PROJECT_TOKEN: ${{ secrets.CALIBRATION_REPORT_PROJECT_TOKEN }}
           VERSION: ${{ github.event.release.tag_name || github.ref_name }}
           TAG: ${{ github.event.release.tag_name }}
         run: python "$RELEASE/task_producer.py" plan --device "$DEVICE" --manifest "$RUNNER_TEMP/samples/published.json"

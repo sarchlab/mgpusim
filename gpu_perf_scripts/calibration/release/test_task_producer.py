@@ -1,5 +1,6 @@
 """Offline checks for task-source submission and HTTP replay semantics."""
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -63,6 +64,15 @@ def row(device):
     }
 
 
+def artifacts(*names):
+    return {
+        "source.tar.gz": "a"*64,
+        "stage.sh": hashlib.sha256(producer.task_executor.stage_file()).hexdigest(),
+        **{name: spec["sha256"] for name, spec in producer.task_artifacts.runtimes(names).items()},
+        **{f"{name}-{target}.gz": "b"*64 for name in names for target in producer.task_executor.TARGETS},
+    }
+
+
 class ProducerTest(unittest.TestCase):
     def test_request_limits_count_bytes_and_never_split_points(self):
         item = {"task": "1:2", "points": ["μs"] * 20}
@@ -78,13 +88,12 @@ class ProducerTest(unittest.TestCase):
 
     def run_cli(self, api, *args, build_revision="f"*40, **env):
         settings = dict(GITHUB_SHA="f"*40, VERSION="trial", GITHUB_RUN_ID="12",
-                        CALIBRATION_REPORT_CI_TOKEN="ci", **env)
+                        CALIBRATION_REPORT_PROJECT_TOKEN="ci", **env)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, settings, clear=True), \
                 patch.object(producer, "TaskAPI", return_value=api), \
                 redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             manifest = Path(tmp) / "samples.json"
-            files = {f"example-{target}.gz": {"url": producer.task_artifacts.artifact_url("b"*64), "sha256": "b"*64}
-                     for target in producer.task_executor.TARGETS}
+            files = artifacts("example")
             manifest.write_text(json.dumps({"revision": build_revision, "files": files}))
             with patch("sys.argv", ["task_producer.py", *args, "--manifest", str(manifest)]):
                 producer.main()
@@ -102,10 +111,7 @@ class ProducerTest(unittest.TestCase):
 
         api = Mock()
         api.post.side_effect = post
-        files = {"source.tar.gz": {"url": "https://example.org/source", "sha256": "a"*64},
-                 "stage.sh": producer.task_executor.stage_file()}
-        with patch.object(producer.workflow, "pool_reference", side_effect=reference), \
-                patch.object(producer.task_executor, "input_files", return_value=files):
+        with patch.object(producer.workflow, "pool_reference", side_effect=reference):
             for _ in range(2):
                 outputs = self.run_cli(api, "plan", "--device", "both", "--sample-memory", "example=9000")
         self.assertEqual(uploads[:6], uploads[6:])
@@ -113,7 +119,7 @@ class ProducerTest(unittest.TestCase):
             create, submit, publish = uploads[i*3:(i+1)*3]
             self.assertEqual([create[0], submit[0], publish[0]], ["create", "submit", "publish"])
             self.assertIn(producer.workflow.SITE_URL + create[1]["run"], outputs)
-            self.assertTrue(all(task["labOnly"] for task in submit[1]["tasks"]))
+            self.assertTrue(all("labOnly" not in task for task in submit[1]["tasks"]))
             self.assertEqual(create[1]["logicalRun"], "preview-12")
             self.assertEqual(create[1]["device"], device.upper())
             self.assertEqual(create[1]["total"], 2)
@@ -132,28 +138,25 @@ class ProducerTest(unittest.TestCase):
     def test_mixed_plan_selects_only_required_python_runtimes(self):
         samples = ("tinystories_inference", "smollm2_inference", "hipblaslt_gemm")
         selected = {i: dict(row("mi300x"), sample=name, benchmark=name) for i, name in enumerate(samples)}
-        source = {"source.tar.gz": {"sha256": "a"*64}, "stage.sh": producer.task_executor.stage_file()}
-        names = {f"{sample}-{target}.gz" for sample in samples for target in producer.task_executor.TARGETS}
-        binaries = {name: {"url": producer.task_artifacts.artifact_url("b"*64), "sha256": "b"*64}
-                    for name in names}
+        files = artifacts(*samples)
         args = Mock(memory_mb=8192, disk_mb=8192, sample_memory=[])
-        with patch.object(producer.task_executor, "input_files", return_value=source):
-            for indices, count in (((0, 1, 2), 8), ((0, 1), 4), ((2,), 4)):
-                subset = {i: selected[i] for i in indices}
-                plan = producer.declaration("plan", "mi300x", subset, "version", "f"*40, binaries)
-                files = plan["job"]["files"]
-                self.assertEqual(sum(k.startswith("runtime-") for k in files), count)
-                for task in producer.tasks(plan, subset, "f"*40, args):
-                    work = task["work"]
-                    sample = work["env"]["MGPU_SAMPLE"]
-                    tier5 = sample != "hipblaslt_gemm"
-                    for target in producer.task_executor.TARGETS:
-                        os_name, arch = target.split("_", 1)
-                        runtime = work["inputs"]["runtime.tar.gz"].format(os=os_name, arch=arch)
-                        self.assertEqual(runtime, ("runtime-tier5-" if tier5 else "runtime-") + target + ".tar.gz")
-                        spec = files[runtime]
-                        self.assertIn("cpython-3.13.18" if tier5 else "cpython-3.14.11", spec["url"])
-                        self.assertEqual(work["env"]["TOOL_SHA_" + target.upper()], spec["sha256"])
+        for indices, count in (((0, 1, 2), 8), ((0, 1), 4), ((2,), 4)):
+            subset = {i: selected[i] for i in indices}
+            plan = producer.declaration("plan", "mi300x", subset, "version", "f"*40, files)
+            actual = plan["job"]["files"]
+            self.assertEqual(sum(k.startswith("runtime-") for k in actual), count)
+            self.assertEqual(actual, artifacts(*(samples[i] for i in indices)))
+            for task in producer.tasks(plan, subset, "f"*40, args):
+                work = task["work"]
+                sample = work["env"]["MGPU_SAMPLE"]
+                tier5 = sample != "hipblaslt_gemm"
+                for target in producer.task_executor.TARGETS:
+                    os_name, arch = target.split("_", 1)
+                    runtime = work["inputs"]["runtime.tar.gz"].format(os=os_name, arch=arch)
+                    self.assertEqual(runtime, ("runtime-tier5-" if tier5 else "runtime-") + target + ".tar.gz")
+                    spec = producer.task_artifacts.runtime_files(sample)[runtime]
+                    self.assertIn("cpython-3.13.18" if tier5 else "cpython-3.14.11", spec["url"])
+                    self.assertEqual(work["env"]["TOOL_SHA_" + target.upper()], actual[runtime])
 
     def test_rejects_manifest_from_another_commit(self):
         ci = Mock()
@@ -162,13 +165,8 @@ class ProducerTest(unittest.TestCase):
         ci.post.assert_not_called()
 
     def test_incomplete_or_unpublished_build_does_not_create_a_pool(self):
-        files = {f"example-{target}.gz": {"url": producer.task_artifacts.artifact_url("b"*64), "sha256": "b"*64}
-                 for target in producer.task_executor.TARGETS}
-        for broken in (None, {"sha256": "b"*64}, {"url": "http://example.org/", "sha256": "b"*64},
-                       {"url": "https://example.org/", "sha256": "b"*64},
-                       {"url": producer.task_artifacts.artifact_url("c"*64), "sha256": "b"*64},
-                       {"url": "https://user:secret@example.org/", "sha256": "b"*64},
-                       {"url": "https://example.org/", "sha256": "bad"}):
+        files = artifacts("example")
+        for broken in (None, {"url": "https://example.org/", "sha256": "b"*64}, "bad"):
             binaries = dict(files)
             name = "example-macos_x86_64.gz"
             if broken is None:
@@ -178,9 +176,8 @@ class ProducerTest(unittest.TestCase):
             ci = Mock()
             with patch.dict(os.environ, {"GITHUB_SHA": "a"*40, "VERSION": "test"}), \
                     patch.object(producer.workflow, "pool_reference", return_value={"series": [row("mi300x")]}), \
-                    patch.object(producer.task_executor, "input_files", return_value={}), \
                     self.assertRaises((KeyError, ValueError)):
-                producer.publish(ci, "preview", "mi300x", Mock(binaries=binaries))
+                producer.publish(ci, "preview", "mi300x", Mock(artifacts=binaries))
             ci.post.assert_not_called()
 
     def test_release_partial_failure_still_links_the_successful_device(self):
@@ -194,6 +191,18 @@ class ProducerTest(unittest.TestCase):
                     self.run_cli(Mock(), "plan", "--device", "both", TAG="v5.8.2", GITHUB_STEP_SUMMARY=str(path))
             self.assertIn(producer.workflow.SITE_URL + key, path.read_text())
 
+    def test_configured_origin_controls_api_and_summary(self):
+        with patch.dict(os.environ, {"CALIBRATION_REPORT_URL": "https://report.example/"}):
+            self.assertEqual(task_api.report_site(), "https://report.example")
+        for invalid in ("http://site", "https://user@site", "https://site/path", "https://site?token=x"):
+            with patch.dict(os.environ, {"CALIBRATION_REPORT_URL": invalid}), self.assertRaises(ValueError):
+                task_api.report_site()
+        key = "mgpusim-mi300x-preview-12"
+        summary = dict(state="running", total=1, queued=1, active=0, succeeded=0, failed=0, cancelled=0)
+        with patch.object(producer, "publish", return_value=summary):
+            output = self.run_cli(Mock(), "plan", CALIBRATION_REPORT_URL="https://report.example/")
+            self.assertIn("https://report.example/?run=" + key, output)
+
     def test_mismatched_draft_and_incomplete_publication_fail_closed(self):
         key = "mgpusim-mi300x-preview-12"
         for responses, actions in (
@@ -202,9 +211,7 @@ class ProducerTest(unittest.TestCase):
         ):
             ci = Mock()
             ci.post.side_effect = responses
-            with patch.object(producer.workflow, "pool_reference", return_value={"series": [row("mi300x")]}), \
-                    patch.object(producer.task_executor, "input_files", return_value={
-                        "source.tar.gz": {"sha256": "a"*64}, "stage.sh": producer.task_executor.stage_file()}):
+            with patch.object(producer.workflow, "pool_reference", return_value={"series": [row("mi300x")]}):
                 with self.assertRaisesRegex(SystemExit, key):
                     self.run_cli(ci, "plan")
             self.assertEqual([call.args[0] for call in ci.post.call_args_list], actions)

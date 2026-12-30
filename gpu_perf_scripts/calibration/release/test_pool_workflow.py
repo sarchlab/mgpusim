@@ -264,14 +264,17 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(step["run"], f'python "$RELEASE/task_artifacts.py" {action} '
                              '--device "$DEVICE" --output "$RUNNER_TEMP/samples"')
         self.assertNotIn("env", build)
-        self.assertEqual(upload["env"], {"SLAIM_ARTIFACT_TOKEN": "${{ secrets.SLAIM_ARTIFACT_TOKEN }}"})
+        self.assertNotIn("slaim", content.lower())
+        for step in (upload, publish):
+            self.assertEqual(step["env"]["CALIBRATION_REPORT_URL"], "${{ vars.CALIBRATION_REPORT_URL }}")
+            self.assertEqual(step["env"]["CALIBRATION_REPORT_PROJECT_TOKEN"],
+                             "${{ secrets.CALIBRATION_REPORT_PROJECT_TOKEN }}")
         self.assertEqual(publish["run"], 'python "$RELEASE/task_producer.py" plan --device "$DEVICE" '
                          '--manifest "$RUNNER_TEMP/samples/published.json"')
         env = publish["env"]
         self.assertEqual(env["TAG"], "${{ github.event.release.tag_name }}")
         self.assertIn("github.ref_name", env["VERSION"])
         self.assertEqual(content.count("secrets."), 2)
-        self.assertEqual(env["CALIBRATION_REPORT_CI_TOKEN"], "${{ secrets.CALIBRATION_REPORT_CI_TOKEN }}")
         for retired in ("mi300x_device_calibration.yml", "mi300x_calibration_batch.yml"):
             self.assertFalse((WORKFLOWS/retired).exists())
 

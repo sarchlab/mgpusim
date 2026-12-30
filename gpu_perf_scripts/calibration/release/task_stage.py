@@ -1,4 +1,4 @@
-"""Run with the verified Python distribution in the SLAIM task directory."""
+"""Run with the verified Python distribution in the calibration task directory."""
 from contextlib import contextmanager
 import fcntl
 import gzip

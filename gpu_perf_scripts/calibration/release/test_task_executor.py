@@ -1,8 +1,6 @@
-"""Offline checks for native SLAIM inputs, replay and result validation."""
-import base64
+"""Offline checks for native task inputs, replay and result validation."""
 import gzip
 import hashlib
-from http.client import IncompleteRead
 import io
 import json
 import os
@@ -22,7 +20,6 @@ import task_executor as executor
 
 SHA = "a"*40
 KEY = "mgpusim-mi300x-preview-42"
-SOURCE = b"source"
 
 
 def archive(name, data):
@@ -37,9 +34,8 @@ def archive(name, data):
 def inputs():
     script = b"""from pathlib import Path
 import os, subprocess, sys
-assert 'SLAIM_JOB_TOKEN' not in os.environ
-assert 'SLAIM_ARTIFACT_TOKEN' not in os.environ
-assert 'CALIBRATION_REPORT_CI_TOKEN' not in os.environ
+assert 'SUPERVISOR_TOKEN' not in os.environ
+assert 'CALIBRATION_REPORT_PROJECT_TOKEN' not in os.environ
 assert os.environ['MGPU_SERIES'] == '0'
 assert os.environ['MGPUSIM_LAB_WORKER'] == '1'
 assert os.environ['PATH'].split(':')[0].endswith('/python/bin')
@@ -48,7 +44,7 @@ for name in ('source.tar.gz', 'runtime.tar.gz', 'sample.gz'):
     assert not (Path(sys.argv[-2]).parent / name).exists()
 subprocess.run([sys.argv[-1], sys.argv[-2]], check=True)
 """
-    data = {"stage.sh": base64.b64decode(executor.stage_file()["url"].split(",")[1]),
+    data = {"stage.sh": executor.stage_file(),
             "source.tar.gz": archive(f"mgpusim-{SHA}/gpu_perf_scripts/calibration/release/task_executor.py", script)}
     for target in executor.TARGETS:
         shim = f"#!/bin/sh\n# {target}\nexec {shlex.quote(sys.executable)} \"$@\"\n"
@@ -58,45 +54,11 @@ subprocess.run([sys.argv[-1], sys.argv[-2]], check=True)
 
 
 def sample_work(data):
-    files = {k: {"sha256": hashlib.sha256(v).hexdigest()} for k, v in data.items()}
+    files = {k: hashlib.sha256(v).hexdigest() for k, v in data.items()}
     return executor.work(KEY, SHA, 0, 0, "f"*64, {"cores": 1, "memoryMb": 8192}, "example", files)
 
 
-def source_response(data=SOURCE, *, chunked=False):
-    response = io.BytesIO(data)
-    response.chunked = chunked
-    response.getheader = lambda name: None if chunked else str(len(SOURCE))
-    return response
-
-
 class SourceTest(unittest.TestCase):
-    def test_pin_one_source_and_bootstrap(self):
-        executor.input_files.cache_clear()
-        self.addCleanup(executor.input_files.cache_clear)
-        with patch.object(executor, "urlopen", return_value=source_response()) as download:
-            files = executor.input_files(SHA)
-            self.assertEqual(executor.input_files(SHA), files)
-            self.assertEqual(files["source.tar.gz"]["sha256"], hashlib.sha256(SOURCE).hexdigest())
-            self.assertEqual(files["stage.sh"]["sha256"], hashlib.sha256(inputs()["stage.sh"]).hexdigest())
-            download.assert_called_once_with("https://codeload.github.com/sarchlab/mgpusim/tar.gz/" + SHA,
-                                             timeout=120)
-            with self.assertRaises(ValueError):
-                executor.input_files("main")
-
-    @patch("task_executor.time.sleep")
-    @patch("task_executor.urlopen")
-    def test_retry_source_from_scratch_and_never_cache_short_reads(self, download, sleep):
-        executor.input_files.cache_clear()
-        self.addCleanup(executor.input_files.cache_clear)
-        download.side_effect = [TimeoutError(), IncompleteRead(b"partial"), source_response(SOURCE[:-1])]
-        with self.assertRaisesRegex(OSError, "complete calibration source"):
-            executor.input_files(SHA)
-        download.side_effect = [source_response(SOURCE[:-1]), source_response(chunked=True)]
-        files = executor.input_files(SHA)
-        self.assertEqual(files["source.tar.gz"]["sha256"], hashlib.sha256(SOURCE).hexdigest())
-        self.assertEqual(sleep.call_count, 3)
-        self.assertEqual(download.call_count, 5)
-
     def launch(self, root, data, target, *, corrupt=None, link=False, large=False):
         run = sample_work(data)
         system, arch = target.split("_", 1)
@@ -113,9 +75,14 @@ class SourceTest(unittest.TestCase):
                     f.truncate(256 << 20)
             else:
                 (root/name).write_bytes(payload)
+        name = {"linux": "Linux", "macos": "Darwin"}[system]
+        machine = "aarch64" if target == "linux_arm64" else arch
+        uname = root / "uname"
+        uname.write_text(f'#!/bin/sh\ntest -z "$SUPERVISOR_TOKEN" || exit 99\n'
+                         f'if [ "$1" = -s ]; then echo {name}; else echo {machine}; fi\n')
+        uname.chmod(0o700)
         env = dict(run["env"], HOME=str(root), PATH=str(root)+os.pathsep+os.environ["PATH"],
-                   SLAIM_OS=system, SLAIM_ARCH=arch,
-                   SLAIM_JOB_TOKEN="private", SLAIM_ARTIFACT_TOKEN="private", CALIBRATION_REPORT_CI_TOKEN="private")
+                   SUPERVISOR_TOKEN="private", CALIBRATION_REPORT_PROJECT_TOKEN="private")
         return subprocess.run(["/bin/sh", "-c", run["command"]], cwd=root, env=env,
                               capture_output=True, text=True, timeout=15)
 
