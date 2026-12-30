@@ -13,6 +13,9 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
+// XCDTiming configures the optional dispatch history model.
+type XCDTiming = dispatching.XCDTiming
+
 // Spec contains the immutable configuration of the Command Processor.
 type Spec struct {
 	AQLPrefetch int               `json:"aql_prefetch"`
@@ -40,7 +43,8 @@ type Spec struct {
 	TLBs               []messaging.RemotePort `json:"tlbs"`
 	DataMover          messaging.RemotePort   `json:"data_mover"`
 
-	HWS []messaging.RemotePort `json:"hws,omitempty"`
+	HWS       []messaging.RemotePort `json:"hws,omitempty"`
+	XCDTiming XCDTiming              `json:"xcd_timing"`
 	// QueueStartXCD sets the first die of the newest queue. A zero
 	// setting keeps the legacy stripe from die zero on every queue.
 	QueueStartXCD int                 `json:"queue_start_xcd"`
@@ -195,6 +199,7 @@ type State struct {
 	// XCDIssueCycles is the time until each local work-group dispatcher can
 	// issue again. Concurrent kernels share the same physical issue links.
 	XCDIssueCycles []int
+	XCDHistory     dispatching.XCDHistory
 	CopyRecvTasks  map[uint64]uint64
 	CopySendTasks  map[uint64]uint64
 	FlushTaskID    uint64
@@ -377,6 +382,7 @@ func (s *State) Initialize(c *Comp) {
 			panic("cp: invalid XCD L2 release wiring: " + err.Error())
 		}
 	}
+	c.Spec.validateXCDTiming()
 	if c.Spec.NumDispatchers < 1 {
 		panic("cp: at least one dispatcher is required")
 	}
@@ -416,5 +422,15 @@ func (s *State) Initialize(c *Comp) {
 	}
 	for i := 0; i < c.Spec.NumDispatchers; i++ {
 		s.Dispatchers = append(s.Dispatchers, dispatching.NewState(c.Spec.Alg, c.Spec.NumDies))
+	}
+}
+
+func (s *Spec) validateXCDTiming() {
+	cfg := s.XCDTiming
+	if cfg.Pipes == 0 {
+		return
+	}
+	if cfg.Pipes < 0 || cfg.LocalIdle == 0 || cfg.GlobalIdle == 0 || len(s.HWS) == 0 {
+		panic("cp: XCD history requires hardware schedulers and positive retention intervals")
 	}
 }

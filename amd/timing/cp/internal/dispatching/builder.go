@@ -16,6 +16,8 @@ type Builder struct {
 
 	hws                            []messaging.RemotePort
 	queueStartXCD                  int
+	timingSpec                     XCDTiming
+	history                        func() *XCDHistory
 	xcdPorts                       []messaging.Port
 	xcdBusy                        func() []int
 	state                          func() *State
@@ -87,6 +89,12 @@ func (b Builder) WithHWS(peers []messaging.RemotePort, first int) Builder {
 		panic("dispatching: invalid queue start XCD")
 	}
 	b.hws, b.queueStartXCD = peers, first
+	return b
+}
+
+// WithXCDHistory resolves shared history from the current checkpoint state.
+func (b Builder) WithXCDHistory(spec XCDTiming, history func() *XCDHistory) Builder {
+	b.timingSpec, b.history = spec, history
 	return b
 }
 
@@ -214,6 +222,7 @@ func (b Builder) Build(name string) Dispatcher {
 		b.state = func() *State { return &s }
 	}
 	d := &DispatcherImpl{
+		timingSpec: b.timingSpec, history: b.history,
 		release: b.release, hws: b.hws, queueStartXCD: b.queueStartXCD,
 		xcdPorts:                       b.xcdPorts,
 		xcdBusy:                        b.xcdBusy,

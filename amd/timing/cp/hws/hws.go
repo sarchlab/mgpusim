@@ -26,6 +26,8 @@ type Spec struct {
 	FirstCU        []int               `json:"first_cu,omitempty"`
 	FirstDelayNS   uint64              `json:"first_delay_ns"`
 	ReuseDelayNS   uint64              `json:"reuse_delay_ns"`
+	SwitchDelayNS  uint64              `json:"switch_delay_ns"`
+	WakeDelayNS    uint64              `json:"wake_delay_ns"`
 	CursorStride   int                 `json:"cursor_stride"`
 	MinWGCycles    int                 `json:"min_wg_cycles"`
 	WaveCycles     int                 `json:"wave_cycles"`
@@ -152,8 +154,17 @@ func (m *scheduler) accept() bool {
 		panic("hws: empty partition")
 	}
 	delay := c.Spec.FirstDelayNS
-	if slot.QueueID == launch.QueueID && slot.QueueID != 0 {
+	switch launch.Startup {
+	case protocol.XCDAuto:
+		if slot.QueueID == launch.QueueID && slot.QueueID != 0 {
+			delay = c.Spec.ReuseDelayNS
+		}
+	case protocol.XCDReuse:
 		delay = c.Spec.ReuseDelayNS
+	case protocol.XCDSwitch:
+		delay = c.Spec.SwitchDelayNS
+	case protocol.XCDWake:
+		delay += c.Spec.WakeDelayNS
 	}
 	ready := c.Spec.Freq.ThisTick(c.CurrentTime() + timing.VTimeInPicoSec(delay*1000))
 	if ready > c.CurrentTime() {

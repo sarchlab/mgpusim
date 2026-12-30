@@ -95,7 +95,7 @@ func checkScheduler(t *testing.T, m *hws.Comp, tc cdnaTopology, schedulers map[i
 		t.Fatalf("unexpected HWS topology for %s", m.Name())
 	}
 	schedulers[s.Die] = true
-	if s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 {
+	if hasXCDDelays(s) {
 		t.Fatal("XCD timing must be opt-in")
 	}
 
@@ -148,9 +148,11 @@ func TestCDNAPlatformOverrides(t *testing.T) {
 	}
 }
 
+func hasXCDDelays(s hws.Spec) bool {
+	return s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 || s.SwitchDelayNS != 0 || s.WakeDelayNS != 0
+}
+
 func TestMI300XPlacementOverride(t *testing.T) {
-	first := [8]uint64{830, 0, 270, 400, 360, 640, 540, 370}
-	reuse := [8]uint64{560, 0, 305, 275, 360, 380, 335, 340}
 	var starts [8][4]int
 	for xcd := range starts {
 		starts[xcd] = [4]int{xcd, 4, 9, 6}
@@ -166,12 +168,12 @@ func TestMI300XPlacementOverride(t *testing.T) {
 				continue
 			}
 			s := m.Spec
-			if s.Die < 0 || s.Die >= len(first) || seen[s.Die] {
+			if s.Die < 0 || s.Die >= len(starts) || seen[s.Die] {
 				t.Fatalf("%s: unexpected XCD %d", model, s.Die)
 			}
 			seen[s.Die] = true
 			if model == "mi355x" {
-				if len(s.FirstCU) != 0 || s.FirstSE != 0 || s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 {
+				if len(s.FirstCU) != 0 || s.FirstSE != 0 || hasXCDDelays(s) {
 					t.Fatal("MI300X placement changed MI355X")
 				}
 				continue
@@ -179,13 +181,24 @@ func TestMI300XPlacementOverride(t *testing.T) {
 			if s.FirstSE != 1 || !slices.Equal(s.FirstCU, []int{s.Die, 4, 6, 9}) {
 				t.Fatalf("XCD %d initial rotation %+v", s.Die, s.FirstCU)
 			}
-			if s.FirstDelayNS != first[s.Die] || s.ReuseDelayNS != reuse[s.Die] {
-				t.Fatalf("XCD %d first/reuse delays %d/%d ns, want %d/%d ns",
-					s.Die, s.FirstDelayNS, s.ReuseDelayNS, first[s.Die], reuse[s.Die])
-			}
+			checkXCDProfile(t, s)
 		}
-		if len(seen) != len(first) {
-			t.Fatalf("%s: got %d XCD schedulers, want %d", model, len(seen), len(first))
+		if len(seen) != len(starts) {
+			t.Fatalf("%s: got %d XCD schedulers, want %d", model, len(seen), len(starts))
 		}
+	}
+}
+
+func checkXCDProfile(t *testing.T, s hws.Spec) {
+	t.Helper()
+	first := [8]uint64{2440, 0, 800, 1520, 1690, 1940, 1585, 860}
+	reuse := [8]uint64{0, 10, 1160, 1140, 1770, 1750, 1535, 1500}
+	switched := [8]uint64{3280, 0, 945, 1630, 1950, 2090, 1675, 980}
+	if s.SwitchDelayNS != switched[s.Die] || s.WakeDelayNS != 5000 {
+		t.Fatalf("wrong switch/wake delay on XCD %d", s.Die)
+	}
+	if s.FirstDelayNS != first[s.Die] || s.ReuseDelayNS != reuse[s.Die] {
+		t.Fatalf("XCD %d first/reuse delays %d/%d ns, want %d/%d ns",
+			s.Die, s.FirstDelayNS, s.ReuseDelayNS, first[s.Die], reuse[s.Die])
 	}
 }

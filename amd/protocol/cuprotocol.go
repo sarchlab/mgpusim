@@ -16,9 +16,21 @@ type WfDispatchLocation struct {
 	LDSOffset   int
 }
 
+// XCDStartup selects the launch delay at a physical scheduler.
+type XCDStartup uint8
+
+const (
+	XCDAuto XCDStartup = iota // Let a standalone HWS check residency in its own slot.
+	XCDCold
+	XCDReuse
+	XCDSwitch
+	XCDWake // Local idle while XCD 0 still sees recent device activity.
+)
+
 // XCDLaunch submits one strided slice of a grid. Each participating XCD
 // receives the same grid and derives its stripe relative to FirstXCD.
 type XCDLaunch struct {
+	Startup  XCDStartup
 	FirstXCD int
 	LaunchID int
 	QueueID  uint64

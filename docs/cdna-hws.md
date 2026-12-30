@@ -119,12 +119,52 @@ resource contention remains a modeling assumption.
 
 `-mi300x-xcd-skew` applies an empirical delay at the HWS before the first
 group of a partition can issue. A waiting queue leaves the issue port
-available to other queues. For a queue still resident in the same slot
-on this XCD the scheduler uses the reuse delay. A new occupant sees the
-first delay. Ordinary simulations keep both delays at zero by default.
-For MI300X release and manual preview calibrations, the task executor
-explicitly enables `-mi300x-xcd-skew`.
-MI355X calibrations omit the flag.
+available to other queues. The option defaults to off. MI300X release and
+manual preview calibrations enable it. MI355X omits it.
+
+At dispatch admission the CP classifies all participating partitions
+together. For timing only, the modeled queue rank is two plus the number
+of younger queues, consistent with the MI300X starting position above.
+Rank modulo four identifies a pipe. Each pipe remembers the most recent
+rank, process and queue. Placement, CU rotation and arbitration still
+use their existing inputs. A switch is a change of occupant on this pipe,
+even if other pipes have been used in between.
+
+| HWS delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold or unobserved pipe | 2440 | 0 | 800 | 1520 | 1690 | 1940 | 1585 | 860 |
+| Same occupant | 0 | 10 | 1160 | 1140 | 1770 | 1750 | 1535 | 1500 |
+| Switch | 3280 | 0 | 945 | 1630 | 1950 | 2090 | 1675 | 980 |
+
+After 130 µs of device idle time all pipes forget their occupants.
+XCD 0 uses this device-wide state. For a returning occupant, XCDs 1–7
+that have been idle for at least 125 µs or have never worked use their
+cold delay plus 5,000 ns while the device remains warm. An outstanding
+partition keeps its XCD active. Idle time starts at the latest simulated
+partition end on that XCD, or the latest across XCDs for device idle.
+An empty selection has no effect. Checkpoints include these histories
+and the classification of every admitted launch.
+
+**Parameter source.** In an independent MI300X probe we dispatched
+eight work-groups of 256 threads on A, B and A in order. We used all
+ordered pairs of eight AQL queues, 16 trials per pair. For the final A
+we subtracted the earliest wave clock read across XCDs from each XCD's
+first read and took per-XCD medians. A 220 µs delay after B provided
+1,024 cold samples. With 15 µs we separated the 896 same-queue or
+different-pipe samples from the 128 same-pipe switches. A separate
+staggered completion probe gave idle transitions near 130.1 µs globally
+and 125.3 µs locally. We rounded the local wake increment from the
+difference between the late and early XCD 1 medians (9.631 and 4.632 µs).
+
+These are empirical proxies for relative readiness, including effects
+before the first clock read. The HWS still simulates subsequent issue and
+execution. The model cannot recover host waits, unobserved packets or
+hardware queue assignments missing from the simulated command stream.
+It does not claim a particular ACE implementation or a hardware timeout.
+
+#### Historical first-use fit
+
+The following measurements and validation describe the previous model.
 
 | HWS delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -137,7 +177,7 @@ and no Vector Add warmup. Six processes made one launch each and another
 16 made five launches each, synchronizing after each launch. Each wave
 wrote two 100 MHz clock samples to HBM and recorded the XCD ID after
 the second read. We subtracted the earliest first sample in each launch
-and took a median per XCD. The 64 subsequent launches still supply
+and took a median per XCD. The 64 subsequent launches supplied
 the reuse row. The 22 first launches supplied the original first row
 (`2000, 0, 215, 630, 605, 845, 770, 270` ns), used as the baseline below.
 In the separate eight-stream probe, seven stream selections moved group 2

@@ -54,6 +54,7 @@ type AlgorithmState struct {
 type State struct {
 	// Outstanding HWS requests indexed by logical grid stripe.
 	XCDRequests []uint64
+	XCDStarts   []protocol.XCDStartup
 
 	Algorithm           AlgorithmState
 	Current             Location

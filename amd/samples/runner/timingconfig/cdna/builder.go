@@ -77,6 +77,9 @@ type Device struct {
 	FirstSE             int // Index in issue order.
 	FirstDelayNS        [NumXCD]uint64
 	ReuseDelayNS        [NumXCD]uint64
+	SwitchDelayNS       [NumXCD]uint64
+	WakeDelayNS         uint64
+	XCDTiming           cp.XCDTiming
 	CUsPerSE            [4]int // In issue order. Zero selects the shader-array stride.
 	ISA                 arch.Type
 	Freq                timing.Freq
@@ -1536,6 +1539,9 @@ func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 	sizes := b.device.shaderEngineSizes(n)
 	if len(sizes) != 0 {
 		cpSpec.QueueStartXCD = b.device.QueueStartXCD
+		if b.xcdSkew {
+			cpSpec.XCDTiming = b.device.XCDTiming
+		}
 	}
 	for die := range NumXCD {
 		spec := hws.DefaultSpec()
@@ -1550,6 +1556,8 @@ func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 			if b.xcdSkew {
 				spec.FirstDelayNS = b.device.FirstDelayNS[die]
 				spec.ReuseDelayNS = b.device.ReuseDelayNS[die]
+				spec.SwitchDelayNS = b.device.SwitchDelayNS[die]
+				spec.WakeDelayNS = b.device.WakeDelayNS
 			}
 		}
 		spec.CursorStride = cpSpec.PerDieCursorStride

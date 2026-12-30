@@ -21,6 +21,18 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
+func dispatchPortNames(spec Spec) []string {
+	n := len(spec.HWS)
+	if spec.WritebackL2OnKernelCompletion {
+		n = spec.NumDies
+	}
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("XCDDispatch[%d]", i)
+	}
+	return names
+}
+
 func checkpointCP(t *testing.T, alg string, change func(*Spec),
 	monitors ...*monitoring.Monitor,
 ) (*sim.Simulation, *Comp) {
@@ -63,10 +75,10 @@ func checkpointCP(t *testing.T, alg string, change func(*Spec),
 		d := xcd.NewDirectory(s, "Directory", spec.NumDies, 128, 128)
 		for die := range spec.NumDies {
 			d.AddSlice(die, messaging.RemotePort(fmt.Sprintf("XCD%d.Bottom", die)), spec.L2Caches[die])
-			names = append(names, fmt.Sprintf("XCDDispatch[%d]", die))
 		}
 		cpBuilder = cpBuilder.WithXCDDirectory(d)
 	}
+	names = append(names, dispatchPortNames(spec)...)
 	if spec.AQLPrefetch > 0 {
 		names = append(names, "ToQueue[0]")
 	}

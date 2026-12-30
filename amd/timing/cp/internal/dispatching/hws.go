@@ -31,8 +31,12 @@ func (d *DispatcherImpl) submitPartitions() bool {
 		if p.Count == p.Dispatched || !port.CanSend() {
 			continue
 		}
+		startup := protocol.XCDAuto
+		if len(s.XCDStarts) > 0 {
+			startup = s.XCDStarts[i]
+		}
 		req := messaging.Msg{ID: d.cp.NewID(), Src: port.AsRemote(), Dst: d.hws[die],
-			Payload: protocol.XCDLaunch{QueueID: launch.QueueID, PID: launch.PID,
+			Payload: protocol.XCDLaunch{Startup: startup, QueueID: launch.QueueID, PID: launch.PID,
 				FirstXCD: first, LaunchID: launch.LaunchID, Grid: p.Grid, Preload: launch.Preload}}
 		s.WgTaskIDs[req.ID] = d.cp.TaskTracker().StartReqOut(d, req, s.LaunchTaskID)
 		s.XCDRequests[i] = req.ID
@@ -55,6 +59,11 @@ func (d *DispatcherImpl) finishPartition(msg messaging.Msg) bool {
 			continue
 		}
 		done := msg.Payload.(protocol.XCDDone)
+		if len(s.XCDStarts) > 0 {
+			launch := s.Dispatching.Payload.(protocol.LaunchKernelReq)
+			die := (d.firstXCD(launch.YoungerQueues) + i) % len(d.hws)
+			d.history().retire(die, done.Last)
+		}
 		if s.NumCompletedWGs == 0 || done.First < s.WavesFrom {
 			s.WavesFrom = done.First
 		}

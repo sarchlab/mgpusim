@@ -6,6 +6,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/cdna"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
 )
 
 // Each of the four shader engines per XCD has five instruction and scalar
@@ -30,11 +31,13 @@ func MakeBuilder() Builder {
 		// See docs/cdna-hws.md for the placement probe and mapping.
 		CUsPerSE:      [4]int{9, 10, 9, 10},
 		QueueStartXCD: 6, FirstSE: 1,
-		// Opt-in HWS delays by physical XCD. The first launch fit shares
-		// one profile across queues. See docs/cdna-hws.md.
-		FirstDelayNS: [NumXCD]uint64{830, 0, 270, 400, 360, 640, 540, 370},
-		ReuseDelayNS: [NumXCD]uint64{560, 0, 305, 275, 360, 380, 335, 340},
-		ISA:          arch.CDNA3,
+		// AQL queue-order and staggered-completion probes, docs/cdna-hws.md.
+		XCDTiming:     cp.XCDTiming{Pipes: 4, GlobalIdle: 130_000_000, LocalIdle: 125_000_000},
+		FirstDelayNS:  [NumXCD]uint64{2440, 0, 800, 1520, 1690, 1940, 1585, 860},
+		ReuseDelayNS:  [NumXCD]uint64{0, 10, 1160, 1140, 1770, 1750, 1535, 1500},
+		SwitchDelayNS: [NumXCD]uint64{3280, 0, 945, 1630, 1950, 2090, 1675, 980},
+		WakeDelayNS:   5000,
+		ISA:           arch.CDNA3,
 		// The MI300X measurements capped the core clock at 1,680 MHz.
 		Freq:                1680 * timing.MHz,
 		NumCUPerShaderArray: NumCUPerShaderArray,

@@ -35,7 +35,7 @@ var mi300xL2DirIssueWindow = flag.Int("mi300x-l2-dir-issue-window", 0,
 var mi300xCUStart = flag.String("mi300x-cu-start", "",
 	"MI300X initial CU per SE, 32 comma-separated integers in hardware XCD then SE order.")
 var mi300xXCDSkew = flag.Bool("mi300x-xcd-skew", false,
-	"Enable experimental MI300X per-XCD first and reused queue delays.")
+	"Enable experimental MI300X queue-history and per-XCD idle delays.")
 var mi300xProfilerPass = flag.Bool("mi300x-profiler-pass", false,
 	`Reproduce on the MI300X what a rocprofv3 PMC or ATT pass does between two
 instrumented dispatches: cold instruction caches, the kernel's code dropped

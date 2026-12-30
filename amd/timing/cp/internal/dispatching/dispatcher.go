@@ -40,6 +40,8 @@ type DispatcherImpl struct {
 	release       func(messaging.Msg, uint64) bool
 	hws           []messaging.RemotePort
 	queueStartXCD int
+	timingSpec    XCDTiming
+	history       func() *XCDHistory
 	xcdPorts      []messaging.Port
 	xcdBusy       func() []int
 	sampler       *sampling.SampledEngine
@@ -127,6 +129,12 @@ func (d *DispatcherImpl) StartDispatching(req messaging.Msg) {
 		d.state().XCDRequests = make([]uint64, len(d.hws))
 		d.state().WavesFrom = 0
 		d.state().WavesDone = 0
+		if d.timingSpec.Pipes > 0 {
+			// Freeze all profiles together, before individual links can stall.
+			rank := len(d.hws) - d.queueStartXCD + payload.YoungerQueues
+			d.state().XCDStarts = d.history().begin(d.timingSpec, d.CurrentTime(), payload,
+				rank, d.firstXCD(payload.YoungerQueues), len(d.hws), d.alg.NumWG())
+		}
 	}
 	d.state().NumDispatchedWGs = 0
 	d.state().NumCompletedWGs = 0
