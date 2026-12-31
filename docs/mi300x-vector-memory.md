@@ -107,21 +107,50 @@ On the TA/TD path, each CU's vector L1 admits 352 read members. The
 256 fill MSHRs are separate. A packed dwordx4 stream can have 22 KiB
 in these slots. Each four-lane quad occupies one slot until L1 sends
 its reply, even if two quads share a single 128-byte request to L2.
-The CU and vector ROB each retain their 512-member limit. On MI300X,
-the texture address unit admits an SC1 read only if the complete batch
-fits within 128 occupied return slots, including earlier operations.
-This corresponds to eight waves of packed `buffer_load_dwordx2` (MUBUF)
-reads at four lanes per member. Stores and ordinary loads retain their
-previous limits. Aligned device-scope `global_load_dwordx2` uses the
-ordered service, which bypasses the texture path.
+The CU and vector ROB each retain their 512-member limit. The MI300X
+texture address unit normally applies an additional limit to loads with
+SC1 set. The whole batch must fit in 128 occupied return slots, counting
+earlier operations. That corresponds to eight waves of packed
+`buffer_load_dwordx2` reads at four lanes per member. Aligned
+device-scope `global_load_dwordx2` uses a separate ordered path.
 
-The limit is an effective estimate of pressure on overlapping
-device-scope reads. In a trace of a reduction, the median time to issue
-36 SC1 `buffer_load_dwordx2` instructions in four bursts
-was 3,684 cycles. The unrestricted simulation took about 3,000 cycles
-and the 128-slot limit raised it to 5,040. The limit can overestimate
-contention in individual bursts. The trace constrains overlap but does
-not measure a physical buffer size.
+One case uses the ordinary limits. A device-scope GLOBAL read quad can
+fill an aligned 64-byte sector with four consecutive dwords from each of
+four lanes in order. Such a quad still occupies a return slot and retains
+its SC1 tag, ordering and L1 bypass behavior. A partial mask within the
+quad, a repeated address, a gap or misalignment prevents the exemption.
+System-scope and BUFFER reads still use the additional window. Stores and
+ordinary loads keep their previous admission policy.
+
+The 128-slot limit estimates pressure on overlapping reads. In a split-K
+reduction, the median time to issue 36 system-scope `buffer_load_dwordx2`
+instructions in four bursts was 3,684 cycles. The unrestricted simulation
+took about 3,000 cycles and the 128-slot limit raised it to 5,040. The
+trace constrains overlap without measuring physical queue depth.
+
+A separate MI300X experiment used one group of four waves, a 2 MiB
+working set and bursts of eight `global_load_dwordx4` instructions with
+SC1 set and SC0 clear. At a 1,680 MHz core clock limit the measured
+bandwidth was 63.72 B per core cycle. Each pass reads 128 MiB. Bandwidth
+uses the extra bytes and extra elapsed time between one and four passes
+of the same kernel. The simulator used the same instrumented binary and
+[scalar issue distance](mi300x-cu-issue.md#eligibility) in all controls.
+
+| SC1 slots for these reads | L2 service rate (MHz) | Bank stages | One pass (ms) | Effective B/cycle |
+| --- | ---: | ---: | ---: | ---: |
+| 128 | 1470 | 88 | 1.480 | 56.13 |
+| 128 | 1680 | 101 | 1.481 | 56.13 |
+| 160 | 1470 | 88 | 1.292 | 64.03 |
+| 160 | 1680 | 101 | 1.292 | 64.03 |
+| Ordinary limits | 1470 | 88 | 1.262 | 64.03 |
+
+The bank latency stays near 60 ns. The four-wave plateau follows the
+return window in these controls. They do not determine a hardware queue
+size or isolate scope, width and alignment individually. The preset
+retains the L2 rate and relaxes admission only for the observed packed
+access pattern. With a burst of four, the simulated one-pass time fell
+from 1.664 to 1.647 ms, moving further from the measured 1.740 ms.
+
 On the grouped path a gfx942 FLAT/GLOBAL load with SC1 bypasses L1
 reuse. Quads of that same dynamic instruction can share a pending line
 request. A device-scope store updates the private L2 and publishes its

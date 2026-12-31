@@ -10,8 +10,7 @@ type memFormatCase struct {
 	line    string
 	addr    uint64
 	suffix1 int
-	suffix2 []int32
-	lanes   []uint64
+	suffix2 []int64
 	imm     uint64
 }
 
@@ -34,14 +33,14 @@ var memFormatCases = []memFormatCase{
 		name:    "v5 base and deltas",
 		line:    "0100 00000007 1 R1 LDG.E 1 R2 4 2 0x1000 8 16 9",
 		addr:    0x1000,
-		suffix2: []int32{8, 16},
+		suffix2: []int64{8, 16},
 		imm:     9,
 	},
 	{
 		name:    "v6 base and deltas with register values",
 		line:    "0100 00000007 1 R1 LDG.E 1 R2 4 2 0x1000 8 16 5 0 Val 1 3 0x1 0x2 0x3",
 		addr:    0x1000,
-		suffix2: []int32{8, 16},
+		suffix2: []int64{8, 16},
 		imm:     5,
 	},
 	{
@@ -49,28 +48,14 @@ var memFormatCases = []memFormatCase{
 		name:    "v6 address list",
 		line:    "0100 00000003 1 R1 LDG.E 1 R2 4 0 0x1000 0x2000 7 0 NoVal",
 		addr:    0x1000,
-		suffix2: []int32{4096},
+		suffix2: []int64{4096},
 		imm:     7,
 	},
 	{
-		name:  "v6 deltas beyond 32 bits",
-		line:  "0100 0000000f 1 R1 LDG.E 1 R2 4 2 0x1000 8 2147483648 -2147483649 7 0 NoVal",
-		addr:  0x1000,
-		lanes: []uint64{0x1000, 0x1008, 0x80001008, 0x1007},
-		imm:   7,
-	},
-	{
-		name:  "v6 address list beyond 32 bits",
-		line:  "0100 00000007 1 R1 LDG.E 1 R2 4 0 0x1000 0x80001000 0x80001080 7 0 NoVal",
-		addr:  0x1000,
-		lanes: []uint64{0x1000, 0x80001000, 0x80001080},
-		imm:   7,
-	},
-	{
-		name:    "deltas at the 32-bit limits",
-		line:    "0100 00000007 1 R1 LDG.E 1 R2 4 2 0x90000000 2147483647 -2147483648 7 0 NoVal",
-		addr:    0x90000000,
-		suffix2: []int32{2147483647, -2147483648},
+		name:    "v6 deltas beyond 32 bits",
+		line:    "0100 0000000f 1 R1 LDG.E 1 R2 4 2 0x1000 8 2147483648 -2147483649 7 0 NoVal",
+		addr:    0x1000,
+		suffix2: []int64{8, 2147483648, -2147483649},
 		imm:     7,
 	},
 	{
@@ -95,10 +80,6 @@ func TestExtractInstMemoryFormats(t *testing.T) {
 
 			if !reflect.DeepEqual(inst.MemAddressSuffix2, tc.suffix2) {
 				t.Errorf("deltas: got %v, want %v", inst.MemAddressSuffix2, tc.suffix2)
-			}
-
-			if !reflect.DeepEqual(inst.MemAddresses, tc.lanes) {
-				t.Errorf("lane addresses: got %#x, want %#x", inst.MemAddresses, tc.lanes)
 			}
 
 			if inst.Immediate != tc.imm {

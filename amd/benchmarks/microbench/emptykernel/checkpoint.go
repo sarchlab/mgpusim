@@ -20,6 +20,8 @@ type State struct {
 	BlockSize        int
 	LaunchCount      int
 	LaunchSequence   string
+	StreamIndex      int  // One-based HIP stream ordinal, or zero for a single queue.
+	HIPImage         bool // Preserve the archive image selection over restore.
 	FenceScope       string
 	SyncMode         string
 	ReleaseFence     string

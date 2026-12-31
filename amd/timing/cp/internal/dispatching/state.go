@@ -52,7 +52,7 @@ type AlgorithmState struct {
 }
 
 type State struct {
-	// Outstanding HWS requests indexed by the physical link.
+	// Outstanding HWS requests indexed by logical grid stripe.
 	XCDRequests []uint64
 
 	Algorithm           AlgorithmState

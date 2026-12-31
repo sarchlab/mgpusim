@@ -54,7 +54,7 @@ class AITERTests(unittest.TestCase):
         self.assertEqual(set(SAMPLES), set(self.sizes))
         reference = read_reference(REFERENCES)
         captured = io.StringIO()
-        with patch("workflow.report_db.dsn"), patch("workflow.report_db.open_run"), redirect_stdout(captured):
+        with patch("report_db.dsn"), patch("report_db.open_run"), redirect_stdout(captured):
             plan(reference, Namespace(tag="test", run_id=1, version="test", revision="test", benchmark=None))
         batches = json.loads(captured.getvalue().split("batches=")[1])
         for sample, (_, axis, axes) in SAMPLES.items():
@@ -75,11 +75,11 @@ class AITERTests(unittest.TestCase):
             for case in series["cases"]:
                 keys.append((case["x"], *(params[k] for k in axes)))
                 self.assertEqual(case["args"], [f"-{axis}={case['x']}", *(f"-{k}={params[k]}" for k in axes)])
-                self.assertEqual(case["repetitions"], 7)
+                self.assertEqual(case["repetitions"], 5)
                 (call,) = case["launches"]
                 self.assertGreater(call[-1], 0)
                 sim = [names[call[0]], *call[1:-1], 300]
-                result = dict(status="complete", launches=[sim])
+                result = dict(status="complete", timer="wave-clock-v1", launches=[sim])
                 (point,) = case_points(series, case, result)
                 self.assertEqual(point["values"], {"mi300x": call[-1], "mgpusim": 300})
                 sim[0] += "_other"

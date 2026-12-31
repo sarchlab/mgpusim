@@ -15,11 +15,12 @@ type amdGPUKernelMetadata struct {
 	// Name is .name, the source name of the kernel, and Symbol is .symbol,
 	// the ELF symbol of its kernel descriptor: "<kernel>.kd". The two can
 	// differ.
-	Name        string `msgpack:".name"`
-	Symbol      string `msgpack:".symbol"`
-	SGPR        uint16 `msgpack:".sgpr_count"`
-	VGPR        uint16 `msgpack:".vgpr_count"`
-	KernargSize uint32 `msgpack:".kernarg_segment_size"`
+	Name          string `msgpack:".name"`
+	Symbol        string `msgpack:".symbol"`
+	SGPR          uint16 `msgpack:".sgpr_count"`
+	VGPR          uint16 `msgpack:".vgpr_count"`
+	WavefrontSize uint16 `msgpack:".wavefront_size"`
+	KernargSize   uint32 `msgpack:".kernarg_segment_size"`
 	// KernargAlign is .kernarg_segment_align: the alignment of the kernarg
 	// segment in bytes, a power of two.
 	KernargAlign uint64 `msgpack:".kernarg_segment_align"`
@@ -49,8 +50,20 @@ func isCDNAMachine(id uint32) bool { return id == efAMDGPUMachGFX942 || id == ef
 // Look up the target before decoding the descriptor. The open-ELF API
 // does not expose e_flags, but its HSA note still identifies gfx942.
 func kernelMetadataNote(name string, file *elf.File, machID uint32) (amdGPUKernelMetadata, uint32) {
+	kernel, target := findKernelMetadata(name, file)
+	target, _, _ = strings.Cut(target, ":")
+	if machID == 0 && strings.HasSuffix(target, "-gfx950") {
+		machID = efAMDGPUMachGFX950
+	} else if machID == 0 && strings.HasSuffix(target, "-gfx942") {
+		machID = efAMDGPUMachGFX942
+	}
+	return kernel, machID
+}
+
+// Keep the original target string for callers checking it against e_flags.
+func findKernelMetadata(name string, file *elf.File) (amdGPUKernelMetadata, string) {
 	if file.Machine != elf.EM_AMDGPU || file.Type != elf.ET_DYN {
-		return amdGPUKernelMetadata{}, machID
+		return amdGPUKernelMetadata{}, ""
 	}
 	for _, section := range file.Sections {
 		if section.Type != elf.SHT_NOTE {
@@ -67,18 +80,12 @@ func kernelMetadataNote(name string, file *elf.File, machID uint32) (amdGPUKerne
 		for _, note := range amdGPUCodeObjectMetadataInNotes(data, file.ByteOrder) {
 			for _, kernel := range note.Kernels {
 				if kernel.describes(name) {
-					target, _, _ := strings.Cut(note.Target, ":")
-					if machID == 0 && strings.HasSuffix(target, "-gfx950") {
-						machID = efAMDGPUMachGFX950
-					} else if machID == 0 && strings.HasSuffix(target, "-gfx942") {
-						machID = efAMDGPUMachGFX942
-					}
-					return kernel, machID
+					return kernel, note.Target
 				}
 			}
 		}
 	}
-	return amdGPUKernelMetadata{}, machID
+	return amdGPUKernelMetadata{}, ""
 }
 
 // applyAMDGPUNotes uses HSA alignment on all targets and the resource

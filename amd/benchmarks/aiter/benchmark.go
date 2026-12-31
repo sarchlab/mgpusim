@@ -69,7 +69,7 @@ func (b *Benchmark) submit() error {
 	}
 	launch := benchmarks.NewGFX942LaunchDimensions(grid, group)
 	if b.Operation == Quant || b.Operation == TopK {
-		args := b.tokenArgs(launch)
+		args := b.tokenArgs(launch, co.KernargSegmentByteSize)
 		if b.Operation == TopK && b.Experts == 8 {
 			// The kernel uses extern __shared__ storage, not a pointer argument.
 			co.GroupSegmentByteSize += uint32(b.rowsPerBlock() * b.Experts * 4)

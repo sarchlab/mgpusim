@@ -14,9 +14,12 @@ import slaim_upload
 def config(series, task):
     row = series[task.series]
     case = row["cases"][task.index]
-    return dict(series=task.series, index=task.index, sample=row["sample"],
-                case=case.get("case"), args=case["args"], budget=task.seconds_left,
-                device=row.get("device", "mi300x"))
+    payload = dict(series=task.series, index=task.index, sample=row["sample"],
+                   case=case.get("case"), args=case["args"], budget=task.seconds_left,
+                   device=row.get("device", "mi300x"))
+    if "wave_clock" in case:
+        payload["wave_clock"] = case["wave_clock"]
+    return payload
 
 
 def pack(args, series, tasks, slots, *, spread=0):
@@ -76,6 +79,7 @@ def task_spec(args, digest, series, tasks, certificate=None):
     if len(encoded) > 120000:
         raise ValueError("Single configuration exceeds command size limit")
     env = dict(digest, SAMPLE=sample, GOMAXPROCS=str(args.cores), MGPUSIM_BATCH=encoded)
+    env["MGPUSIM_DELIVERY"] = "prebuilt" if args.prebuilt_runtime else "source"
     if args.prebuilt_runtime and sample in ("smollm2_inference", "tinystories_inference"):
         env["MGPUSIM_TIER5_META"] = slaim_artifacts.tier5()
     if certificate:
@@ -84,5 +88,9 @@ def task_spec(args, digest, series, tasks, certificate=None):
                           str(args.batch_seconds)])
     script = Path(__file__).with_name("slaim_run.sh").read_text()
     script += f'run_{sample}() {{ python3 gpu_perf_scripts/calibration/release/slaim_task.py "$@"; }}; {command}'
-    return dict(command=script, env=env,
+    spec = dict(command=script, env=env,
                 resources={"memoryMb": dict(args.sample_memory).get(sample, args.memory_mb)})
+    if args.prebuilt_runtime:
+        # The task inherits source.tar.gz and runtime.tar from the open job.
+        spec["inputs"] = {"sample.gz": sample + "-{os}_{arch}.gz"}
+    return spec

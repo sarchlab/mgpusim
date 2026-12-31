@@ -3,6 +3,7 @@ package cdna
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache"
@@ -72,9 +73,14 @@ const (
 type Device struct {
 	NumACEs             int
 	QueuesPerACE        int
+	QueueStartXCD       int
+	FirstSE             int // Index in issue order.
+	FirstDelayNS        [NumXCD]uint64
+	ReuseDelayNS        [NumXCD]uint64
+	CUsPerSE            [4]int // In issue order. Zero selects the shader-array stride.
 	ISA                 arch.Type
 	Freq                timing.Freq
-	NumCUPerShaderArray int
+	NumCUPerShaderArray int // Maximum width. A pair at an SE boundary may have one active CU.
 	NumShaderArray      int
 	Log2PageSize        uint64
 	L2CacheSize         uint64
@@ -107,6 +113,8 @@ type Builder struct {
 	name                           string
 	l2DirIssueWindow               int
 	profilerPass                   bool
+	xcdSkew                        bool
+	firstCU                        [NumXCD][4]int
 	numMemoryBank                  int
 	log2CacheLineSize              uint64
 	log2DataCacheLineSize          uint64
@@ -205,6 +213,11 @@ func MakeBuilder(device Device) Builder {
 		// waves of packed buffer_load_dwordx2 use 128 four-lane quads.
 		// Aligned global_load_dwordx2 uses the ordered path instead.
 		b.texture.SC1ReadLimit = 128
+		// MI300X, one wave streaming global loads or stores. Four NOPs
+		// between instructions give 20 cycles per instruction. Replacing
+		// just the last NOP with an independent scalar move gives 24.
+		// A NOP after the move restores 20. Only that wave loses a turn.
+		b.issueTiming.ScalarToVMemCycles = 8
 	}
 	return b
 }
@@ -288,7 +301,7 @@ func (b Builder) WithMemAddrOffset(offset uint64) gpubuilder.GPUBuilder {
 	return b
 }
 
-// WithNumCUPerShaderArray sets the number of CUs per shader array.
+// WithNumCUPerShaderArray sets the maximum number of CUs per shader array.
 func (b Builder) WithNumCUPerShaderArray(numCUPerShaderArray int) Builder {
 	b.device.NumCUPerShaderArray = numCUPerShaderArray
 	return b
@@ -310,6 +323,13 @@ func (b Builder) WithL2CacheSize(size uint64) Builder {
 // or the local HBM connection for packet reads.
 func (b Builder) WithAQLFetch(prefetch int, host bool) Builder {
 	b.aqlPrefetch, b.aqlHost = prefetch, host
+	return b
+}
+
+// WithPlacement sets initial CU cursors in issue order. The measured
+// first and reuse delays are optional, independently of CU placement.
+func (b Builder) WithPlacement(firstCU [NumXCD][4]int, skew bool) Builder {
+	b.firstCU, b.xcdSkew = firstCU, skew
 	return b
 }
 
@@ -574,7 +594,7 @@ func (b *Builder) connectCPWithCUs() {
 
 func (b *Builder) connectCPWithCaches() {
 	for _, sa := range b.sas {
-		for i := range b.device.NumCUPerShaderArray {
+		for i := range sa.CUs {
 			_, _, ctrlPort := sa.VectorCachePorts(i)
 			b.internalConn.BindPort(ctrlPort)
 		}
@@ -622,7 +642,7 @@ func (b *Builder) connectL1ToL2() {
 	}
 
 	for _, sa := range b.sas {
-		for i := range b.device.NumCUPerShaderArray {
+		for i := range sa.CUs {
 			_, bottom, _ := sa.VectorCachePorts(i)
 			l1ToL2Conn.BindPort(bottom)
 		}
@@ -706,7 +726,7 @@ func (b *Builder) connectL1TLBToL2TLB() {
 	tlbConn.BindPort(b.cp.Ports.ToKernelObjectTLB[0])
 
 	for _, sa := range b.sas {
-		for i := range b.device.NumCUPerShaderArray {
+		for i := range sa.CUs {
 			_, bottom, _ := sa.VectorTLBPorts(i)
 			tlbConn.BindPort(bottom)
 		}
@@ -741,7 +761,6 @@ func (b *Builder) buildSAs() {
 		WithSimulation(b.simulation).
 		WithFreq(b.device.Freq).
 		WithGPUID(b.gpuID).
-		WithNumCUs(b.device.NumCUPerShaderArray).
 		WithLog2CacheLineSize(b.log2CacheLineSize).
 		WithLog2VectorCacheLineSize(b.log2DataCacheLineSize).
 		WithLog2PageSize(b.device.Log2PageSize).
@@ -834,8 +853,9 @@ func (b *Builder) buildSAs() {
 		// measured; the model requests the target block one turn later.
 		WithIndirectJumpFetchCycles(4)
 
-	for i := 0; i < b.device.NumShaderArray; i++ {
-		b.buildSA(saBuilder, i)
+	widths := b.device.shaderArrayWidths()
+	for i := range b.device.NumShaderArray {
+		b.buildSA(saBuilder.WithNumCUs(widths[i%len(widths)]), i)
 	}
 	b.connectCoherentScalar()
 }
@@ -1305,7 +1325,8 @@ const (
 // after a launch on every CU (L1I hits), each across a synchronization.
 // Successive dispatches start on successive shader engines of an XCC (the
 // instruction counters of two one-wave dispatches are on engines 24 and 25),
-// so the per-XCD cursor continues at the next shader array.
+// so the scheduler retains placement across launches. The fallback advances
+// by one shader array on devices without a measured engine layout.
 //
 // Every XCC's command processor translates one address per dispatch
 // (CPC_UTCL1_STALL_ON_TRANSLATION 150 cycles on each of the eight, and a
@@ -1476,14 +1497,61 @@ func (b *Builder) mallControlPorts() []messaging.RemotePort {
 	return ports
 }
 
+// shaderArrayWidths lists active CUs in one XCD, in scheduler order.
+// KFD shows that MI300X cache pairs start over at each shader engine.
+// Only use that partition when the configured array count matches it.
+// Other geometries, including the original uniform pairs, stay uniform.
+func (d Device) shaderArrayWidths() []int {
+	count := d.NumShaderArray / NumXCD
+	width := d.NumCUPerShaderArray
+	if width == 2 {
+		var pairs []int
+		for _, active := range d.CUsPerSE {
+			for remaining := active; remaining > 0; remaining -= width {
+				pairs = append(pairs, min(width, remaining))
+			}
+		}
+		if len(pairs) == count {
+			return pairs
+		}
+	}
+	return slices.Repeat([]int{width}, count)
+}
+
+// The scheduler partitions active CUs independently of their cache grouping.
+// A custom geometry without the measured CU count uses the flat cursor.
+func (d Device) shaderEngineSizes(activePerXCD int) []int {
+	total := 0
+	for _, n := range d.CUsPerSE {
+		total += n
+	}
+	if d.NumCUPerShaderArray != 2 || total == 0 || total != activePerXCD {
+		return nil
+	}
+	return d.CUsPerSE[:]
+}
+
 func (b *Builder) buildSchedulers(cpSpec *cp.Spec) {
 	n := len(cpSpec.CUs) / NumXCD
+	sizes := b.device.shaderEngineSizes(n)
+	if len(sizes) != 0 {
+		cpSpec.QueueStartXCD = b.device.QueueStartXCD
+	}
 	for die := range NumXCD {
 		spec := hws.DefaultSpec()
 		spec.Die, spec.NumDies = die, NumXCD
 		spec.NumACEs, spec.QueuesPerACE = b.device.NumACEs, b.device.QueuesPerACE
 		spec.Freq = b.device.Freq
 		spec.CUs = cpSpec.CUs[die*n : (die+1)*n]
+		spec.CUsPerSE = sizes
+		if len(sizes) != 0 {
+			spec.FirstSE = b.device.FirstSE
+			spec.FirstCU = b.firstCU[die][:]
+			if b.xcdSkew {
+				spec.FirstDelayNS = b.device.FirstDelayNS[die]
+				spec.ReuseDelayNS = b.device.ReuseDelayNS[die]
+			}
+		}
 		spec.CursorStride = cpSpec.PerDieCursorStride
 		spec.MinWGCycles = cpSpec.MinWorkGroupDispatchCycles
 		spec.WaveCycles = cpSpec.WavefrontDispatchCycles

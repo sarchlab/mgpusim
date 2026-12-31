@@ -5,7 +5,7 @@ from pathlib import Path
 from statistics import linear_regression
 from tempfile import TemporaryDirectory
 
-from workflow import REFERENCES, kernel_names, paired_timings, read_reference, run_case
+from workflow import kernel_names, paired_timings, read_reference, reference_paths, run_case
 
 
 def slopes(series, binary, scratch):
@@ -32,7 +32,8 @@ def main():
     parser.add_argument("binary", type=Path, help="built shared_mem_bandwidth timing sample")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    reference = read_reference(REFERENCES[:1])
+    # This historical regression needs 128 iterations, absent from v1.4.
+    reference = read_reference(reference_paths("v1.2")[:1])
     series = [s for s in reference["series"] if s["benchmark"] == "shared_mem_bandwidth"]
     configs = [(s["parameters"]["block_size"], s["parameters"]["access_pattern"],
                 s["parameters"]["num_blocks"]) for s in series]

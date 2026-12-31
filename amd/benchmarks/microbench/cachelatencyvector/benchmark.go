@@ -11,6 +11,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/clocksource"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/microbench/internal/pointerchase"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
@@ -103,7 +104,8 @@ func (b *Benchmark) submit() error {
 	if err := b.Parameters.validate(); err != nil {
 		return err
 	}
-	co := insts.LoadKernelCodeObjectFromBytes(kernelBytes, "vector_pointer_chase_kernel")
+	image, _ := clocksource.Embedded(kernelBytes)
+	co := insts.LoadKernelCodeObjectFromBytes(image, "vector_pointer_chase_kernel")
 	if co == nil {
 		return fmt.Errorf("vector_pointer_chase_kernel missing from the embedded gfx942 object")
 	}

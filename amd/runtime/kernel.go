@@ -107,51 +107,64 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 	if dev := r.devices[queue.GPU]; dev.Type == internal.DeviceTypeUnifiedGPU {
 		gpus = append([]int(nil), dev.UnifiedGPUIDs...)
 	}
-	cmd.Code, cmd.GPUs = insts.CodeObjectSnapshot(co), gpus
+	l, args := r.captureLaunch(&cmd, KernelLaunch{
+		LaunchInfo: LaunchInfo{Queue: q, GPU: queue.GPU, Grid: grid, Group: group},
+		CodeObject: co, SharedImage: opts.shareImage,
+	}, args)
+	cmd.Code, cmd.GPUs = insts.CodeObjectSnapshot(l.CodeObject), gpus
 	image := cmd.Code
-	if opts.shareImage {
+	if l.SharedImage {
 		image = insts.CodeObjectValue{Present: true, Data: cmd.Code.Data}
 	}
 	codeHash := hashCode(image)
+	offset := uint64(0)
+	if r.config.CodeAtImageOffset && !l.SharedImage {
+		offset = l.ImageAddress % r.pageSize()
+	}
 	for _, device := range gpus {
 		ctx.GPU = device
 		key := codeKey{Queue: q, PID: ctx.PID, GPU: device, Hash: codeHash}
-		offset := uint64(0)
-		if !opts.shareImage {
-			offset = r.codeImageOffset(co)
+		code := r.enqueueCodeUpload(key, image, cmd.Code.Data, offset, h)
+		if l.FinalizeKernargs != nil {
+			l.FinalizeKernargs(l.Kernargs)
+			l.FinalizeKernargs = nil
 		}
-		code := r.enqueueCodeUpload(key, image, co.Data, offset, h)
-		packet := kernels.HsaKernelDispatchPacket{
-			Header:           opts.header,
-			GridSizeX:        grid[0],
-			GridSizeY:        grid[1],
-			GridSizeZ:        grid[2],
-			WorkgroupSizeX:   group[0],
-			WorkgroupSizeY:   group[1],
-			WorkgroupSizeZ:   group[2],
-			KernelObject:     uint64(code),
-			GroupSegmentSize: co.GroupSegmentByteSize,
-		}
-		if opts.header != 0 {
-			packet.Setup = 1
-			for axis := 1; axis < len(grid); axis++ {
-				if grid[axis] > 1 || group[axis] > 1 {
-					packet.Setup = uint16(axis + 1)
-				}
-			}
-		}
-		r.stageDispatchPacket(q, &cmd, co, args, packet)
+		packet := l.packet(opts.header, code)
+		r.stageDispatchPacket(q, &cmd, &l, args, packet)
 	}
 	return cmd
 }
 
-func (r *Runtime) stageDispatchPacket(q CommandQueue, cmd *Command, co *insts.KernelCodeObject,
+func (l *KernelLaunch) packet(header uint16, code Ptr) kernels.HsaKernelDispatchPacket {
+	packet := kernels.HsaKernelDispatchPacket{
+		Header:           header,
+		GridSizeX:        l.Grid[0],
+		GridSizeY:        l.Grid[1],
+		GridSizeZ:        l.Grid[2],
+		WorkgroupSizeX:   l.Group[0],
+		WorkgroupSizeY:   l.Group[1],
+		WorkgroupSizeZ:   l.Group[2],
+		KernelObject:     uint64(code),
+		GroupSegmentSize: l.GroupSegmentSize,
+	}
+	if header != 0 {
+		packet.Setup = 1
+		for axis := 1; axis < len(l.Grid); axis++ {
+			if l.Grid[axis] > 1 || l.Group[axis] > 1 {
+				packet.Setup = uint16(axis + 1)
+			}
+		}
+	}
+	return packet
+}
+
+func (r *Runtime) stageDispatchPacket(q CommandQueue, cmd *Command, launch *KernelLaunch,
 	args any, packet kernels.HsaKernelDispatchPacket) {
 	var preload kernels.KernargPreload
+	co := launch.CodeObject
 	if co.KernargSegmentByteSize > 0 {
-		captured := prepareLocalMemory(co, args, &packet)
 		var kernarg Ptr
-		kernarg, preload = r.stageKernargs(q, co, captured)
+		kernarg, preload = r.stageKernargs(q, co, args, launch.HostKernargs)
 		packet.KernargAddress = uint64(kernarg)
 		cmd.Owned = append(cmd.Owned, kernarg)
 	}
@@ -188,7 +201,8 @@ func (r *Runtime) stageDispatchPacket(q CommandQueue, cmd *Command, co *insts.Ke
 // as an allocation of the host process. The segment is built once, in a
 // zeroed buffer of its size. The size is an int from the host buffer on, as
 // the sizes of copies are, so a declared size beyond int is refused outright.
-func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args any) (Ptr, kernels.KernargPreload) {
+func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject,
+	args any, host bool) (Ptr, kernels.KernargPreload) {
 	n := binary.Size(args)
 	if n < 0 {
 		panic("runtime: kernel arguments cannot be encoded")
@@ -197,13 +211,25 @@ func (r *Runtime) stageKernargs(q CommandQueue, co *insts.KernelCodeObject, args
 	if size > math.MaxInt {
 		panic(fmt.Sprintf("runtime: a kernarg segment of %d bytes cannot be staged", size))
 	}
-	dst := r.allocateLaunchMetadata(q, size, co.KernargSegmentAlign)
-	staging := r.AllocateHostBuffer(q, int(size))
+	var dst Ptr
+	if !host {
+		dst = r.allocateLaunchMetadata(q, size, co.KernargSegmentAlign)
+	}
+	var staging HostBuffer
+	if host && co.KernargSegmentAlign > r.slotSize() {
+		h := r.QueueContext(q)
+		staging = HostBuffer{Context: h, Address: r.allocateWhole(r.context(h), 0, size), ByteSize: int(size)}
+	} else {
+		staging = r.AllocateHostBuffer(q, int(size))
+	}
 	segment := make([]byte, size)
 	if _, err := binary.Encode(segment, binary.LittleEndian, args); err != nil {
 		panic(fmt.Sprintf("runtime: kernel arguments cannot be encoded: %v", err))
 	}
 	r.writeBytes(staging.Context, staging.Address, segment)
+	if host {
+		return staging.Address, preloadKernargs(co, segment)
+	}
 	r.recordFirstUpload(q, dst, r.stageHostBuffer(q, dst, staging))
 	return dst, preloadKernargs(co, segment)
 }
@@ -270,7 +296,7 @@ func (r *Runtime) enqueueCodeUpload(
 	}
 	for _, index := range r.codeIndex[key] {
 		entry := r.state.Codes[index]
-		if reflect.DeepEqual(entry.Code, snapshot) {
+		if uint64(entry.Address)%r.pageSize() == offset && reflect.DeepEqual(entry.Code, snapshot) {
 			return entry.Address
 		}
 	}
@@ -290,17 +316,6 @@ func (r *Runtime) enqueueCodeUpload(
 	r.state.Codes = append(r.state.Codes, codeAddress{key.Queue, key.PID, key.GPU, snapshot, address})
 	r.recordFirstUpload(key.Queue, allocation, r.stageUpload(key.Queue, address, data))
 	return address
-}
-
-// codeImageOffset returns how far into its first page a kernel's code starts:
-// with Spec.CodeAtImageOffset, the offset in a page of the kernel's address
-// in its image. A code object that is not a symbol of an image starts its
-// page, and so does a shared image, which holds its kernels at their offsets.
-func (r *Runtime) codeImageOffset(co *insts.KernelCodeObject) uint64 {
-	if !r.config.CodeAtImageOffset || co.Symbol == nil {
-		return 0
-	}
-	return co.Symbol.Value % r.pageSize()
 }
 
 func prepareLocalMemory(co *insts.KernelCodeObject, args any, packet *kernels.HsaKernelDispatchPacket) any {

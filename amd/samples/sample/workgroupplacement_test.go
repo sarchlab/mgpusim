@@ -14,11 +14,16 @@ import (
 
 type placementRows struct {
 	datarecording.DataRecorder
-	rows []workgroupPlacementRow
+	rows     []workgroupPlacementRow
+	waveRows []wavePlacementRow
 }
 
 func (r *placementRows) InsertData(table string, entry any) {
 	if table == workgroupPlacementTable {
+		if row, ok := entry.(wavePlacementRow); ok {
+			r.waveRows = append(r.waveRows, row)
+			return
+		}
 		r.rows = append(r.rows, entry.(workgroupPlacementRow))
 	}
 }
@@ -39,5 +44,14 @@ func TestPlacementRecordsCoordinatesAndDispatchAtReceivingCU(t *testing.T) {
 		Kernel: "hotspot", CU: "GPU.SA[19].CU[1]", X: 3, Z: 5, StartPS: 55}
 	if len(data.rows) != 1 || data.rows[0] != want {
 		t.Fatalf("recorded %v, want [%v]", data.rows, want)
+	}
+	trace.withLaunchID = true
+	for _, ordinal := range []int{1, 65} {
+		msg.Payload = protocol.MapWGReq{PID: 2, WorkGroup: wg, LaunchID: ordinal}
+		trace.TaskStarted(tasks.Task{Kind: tasks.KindReqIn, Detail: msg})
+	}
+	if len(data.waveRows) != 2 || data.waveRows[0].LaunchID != 1 || data.waveRows[1].LaunchID != 65 ||
+		data.waveRows[1].CU != trace.cuName || data.waveRows[1].PacketAddress != 4096 || len(data.rows) != 1 {
+		t.Fatalf("placement lost packet reuse identity: %v", data.waveRows)
 	}
 }

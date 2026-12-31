@@ -55,14 +55,11 @@ func GlobalLines(addrs []uint64, width int) []uint64 {
 
 // LaneAddresses returns the address of every active thread of a memory
 // instruction, in lane order, from its address fields. An instruction without
-// active threads has none.
+// active threads has none. Compress 0 (kept only by non-global accesses, see
+// deltasFromAddresses) gives only its first address.
 func LaneAddresses(inst *InstructionTrace) []uint64 {
 	if inst.Mask == 0 {
 		return nil
-	}
-
-	if inst.MemAddresses != nil {
-		return inst.MemAddresses
 	}
 
 	switch inst.AddressCompress {
@@ -78,7 +75,7 @@ func LaneAddresses(inst *InstructionTrace) []uint64 {
 		a := inst.MemAddress
 		addrs = append(addrs, a)
 		for _, d := range inst.MemAddressSuffix2 {
-			a = uint64(int64(a) + int64(d))
+			a = uint64(int64(a) + d)
 			addrs = append(addrs, a)
 		}
 

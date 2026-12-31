@@ -121,6 +121,10 @@ func (w *watcher) sampleJobs(now timing.VTimeInPicoSec) {
 // window takes the pages that exist, also those of another allocation, and
 // the position without a page still counts as a position of the region.
 func TestASparseWindowTakesThePagesThatExist(t *testing.T) {
+	t.Run("r9nano", testSparseWindow)
+}
+
+func testSparseWindow(t *testing.T) {
 	s := newSystem(t, "r9nano")
 
 	const group = 8
@@ -174,9 +178,12 @@ func TestASparseWindowTakesThePagesThatExist(t *testing.T) {
 // and X only after C; X enters the data mover while C is still being copied.
 // GPU 2 also faults on B and C themselves while they migrate: those faults
 // wait for the last Release answer of their page.
-//
-//nolint:funlen // Keep the placement of the pages and the scheduling checks together.
 func TestTwoWindowsOnTheDataMover(t *testing.T) {
+	t.Run("r9nano", testTwoWindows)
+}
+
+//nolint:funlen // Keep the placement of the pages and the scheduling checks together.
+func testTwoWindows(t *testing.T) {
 	s := newSystem(t, "r9nano")
 
 	const group = 8

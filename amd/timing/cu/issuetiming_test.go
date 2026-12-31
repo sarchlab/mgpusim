@@ -80,6 +80,84 @@ var _ = Describe("Issue rotation", func() {
 		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[2], scalar}))
 	})
 
+	It("rejects negative scalar-to-VMEM distances", func() {
+		cfg := IssueTimingSpec{ScalarToVMemCycles: -1}
+		Expect(func() { cfg.validate(true, 32) }).To(PanicWith("cu: issue timing cycle counts must be non-negative"))
+	})
+
+	It("holds only the issuing wave's VMEM for the configured scalar distance", func() {
+		cu.comp.Spec.IssueTiming.ScalarToVMemCycles = 8
+		scalar := insts.NewInst()
+		scalar.ExeUnit, scalar.FormatType = insts.ExeUnitScalar, insts.SOP1
+		vector := insts.NewInst()
+		vector.ExeUnit, vector.FormatType = insts.ExeUnitVMem, insts.FLAT
+		engine.now = 16 * period
+		cu.noteIssue(waves[0], scalar)
+		engine.now = 20 * period
+		Expect(cu.issueDelayed(waves[0], vector)).To(BeTrue())
+		Expect(cu.issueDelayed(waves[1], vector)).To(BeFalse())
+		Expect(cu.issueDelayed(waves[0], scalar)).To(BeFalse())
+		engine.now = 24 * period
+		Expect(cu.issueDelayed(waves[0], vector)).To(BeFalse())
+	})
+
+	It("does not impose a scalar distance for SMEM or with the setting off", func() {
+		cu.comp.Spec.IssueTiming.ScalarToVMemCycles = 8
+		scalar := insts.NewInst()
+		scalar.ExeUnit, scalar.FormatType = insts.ExeUnitScalar, insts.SMEM
+		vector := insts.NewInst()
+		vector.ExeUnit, vector.FormatType = insts.ExeUnitVMem, insts.FLAT
+		engine.now = 16 * period
+		cu.noteIssue(waves[0], scalar)
+		scalar.FormatType = insts.SOPC
+		cu.comp.Spec.IssueTiming.ScalarToVMemCycles = 0
+		cu.noteIssue(waves[1], scalar)
+		engine.now = 20 * period
+		Expect(cu.issueDelayed(waves[0], vector)).To(BeFalse())
+		Expect(cu.issueDelayed(waves[1], vector)).To(BeFalse())
+	})
+
+	It("keeps the VALU-to-scalar rule separate and overlaps the VMEM deadline with resume", func() {
+		cu.comp.Spec.IssueTiming = IssueTimingSpec{ScalarResultCycles: 20, ScalarToVMemCycles: 8}
+		compare := insts.NewInst()
+		compare.ExeUnit, compare.FormatType = insts.ExeUnitVALU, insts.VOPC
+		scalar := insts.NewInst()
+		scalar.ExeUnit, scalar.FormatType = insts.ExeUnitScalar, insts.SOP2
+		vector := insts.NewInst()
+		vector.ExeUnit, vector.FormatType = insts.ExeUnitVMem, insts.FLAT
+		engine.now = 16 * period
+		cu.noteIssue(waves[0], compare)
+		engine.now = 20 * period
+		Expect(cu.issueDelayed(waves[0], scalar)).To(BeTrue())
+		Expect(cu.issueDelayed(waves[0], vector)).To(BeFalse())
+		engine.now = 36 * period
+		Expect(cu.issueDelayed(waves[0], scalar)).To(BeFalse())
+		cu.noteIssue(waves[0], scalar)
+		waves[0].state().Issue.Resume = 48 * period
+		engine.now = 44 * period
+		Expect(cu.issueDelayed(waves[0], vector)).To(BeTrue())
+		engine.now = 48 * period
+		Expect(cu.issueDelayed(waves[0], vector)).To(BeFalse())
+	})
+
+	It("keeps the next turn free for a ready competing wave", func() {
+		cu.comp.Spec.IssueTiming.ScalarToVMemCycles = 8
+		arbiter.fairVectorMem = true
+		scalar := insts.NewInst()
+		scalar.ExeUnit, scalar.FormatType = insts.ExeUnitScalar, insts.SOPC
+		vector := insts.NewInst()
+		vector.ExeUnit, vector.FormatType = insts.ExeUnitVMem, insts.FLAT
+		waves[0].setTestNextInst(testInst(testIDs.NewID(), vector))
+		other := readyWaveWithNext(insts.ExeUnitVMem)
+		testAddWave(wfPools[0], other)
+		engine.now = 16 * period
+		cu.noteIssue(waves[0], scalar)
+		engine.now = 20 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{other}))
+		engine.now = 24 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[0]}))
+	})
+
 	It("should hold back a branch on SCC after a scalar ALU instruction", func() {
 		description := insts.NewInst()
 		description.ExeUnit = insts.ExeUnitBranch

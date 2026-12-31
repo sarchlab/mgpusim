@@ -1,34 +1,51 @@
 """Pin the simulated code to the pool revision while upgrading the controller."""
+import filecmp
 import gzip
 import hashlib
 import json
-import os
+from itertools import combinations
 from pathlib import Path
 import re
 import subprocess
-from tempfile import TemporaryDirectory
 
 import workflow
+import wave_reference
+from sample_build import TARGETS, compile_native
 
 RELEASE = Path(__file__).resolve().parent
 ROOT = RELEASE.parents[2]
 
 
+def runtimes(args):
+    if not args.prebuilt_runtime and not args.macos_runtime:
+        return {}
+    if not args.prebuilt_runtime or not args.macos_runtime:
+        raise ValueError("Prebuilt delivery requires both --prebuilt-runtime and --macos-runtime. "
+                         "Resume older jobs with the original dispatcher.")
+    archives = [*args.prebuilt_runtime, *args.macos_runtime]
+    for path in archives:
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty prebuilt runtime: {path}")
+    if any(filecmp.cmp(a, b, shallow=False) for a, b in combinations(archives, 2)):
+        raise ValueError("Each OS and architecture requires a distinct runtime archive")
+    return dict(zip(TARGETS, archives, strict=True))
+
+
 def checkout(args):
     root = args.simulation_root.resolve() if args.simulation_root else ROOT
-    if args.prebuilt_runtime and not args.architecture:
-        raise ValueError("--prebuilt-runtime requires --architecture")
     if root != ROOT:
         if not args.prebuilt_runtime:
             raise ValueError("--simulation-root requires prebuilt delivery")
         if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
             raise ValueError("Use a clean dispatcher checkout")
-        references = ([RELEASE.parent / "mi355x/reference.json.gz"]
-                      if args.run_key.startswith("mgpusim-mi355x-") else workflow.REFERENCES)
-        if not args.run_key.startswith("mgpusim-mi355x-"):
+        mi355x = args.run_key.startswith("mgpusim-mi355x-")
+        references = [RELEASE.parent / "mi355x/reference.json.gz"] if mi355x else workflow.REFERENCES
+        if not mi355x:
             # The binary embeds release catalogs while helpers consume copies
             # from the dispatcher archive. They must agree before we claim.
-            references = [*references, RELEASE / "prepare_gfx942.py",
+            references = [*references, *wave_reference.FILES,
+                          *(ROOT / p for p in wave_reference.embedded_files()),
+                          RELEASE / "mi300x-tier5.json.gz", RELEASE / "prepare_gfx942.py",
                           ROOT / "amd/benchmarks/hipblaslt/extract.py",
                           ROOT / "amd/benchmarks/hipblaslt/solutions.json.gz",
                           *(ROOT / "amd/benchmarks/aiter").glob("*/kernels.json")]
@@ -36,6 +53,13 @@ def checkout(args):
             pinned = root / ref.relative_to(ROOT)
             if not pinned.is_file() or ref.read_bytes() != pinned.read_bytes():
                 raise ValueError(f"Reference mismatch for {ref.relative_to(ROOT)}")
+        if not mi355x:
+            # Every MI300X case passes this flag, even with the v1.4 reference.
+            flags = root / "amd/samples/sample/flag.go"
+            skew = r'(?m)^\s*(?:var\s+)?\w+\s*=\s*flag\.Bool\(\s*"mi300x-xcd-skew"\s*,'
+            if not flags.is_file() or not re.search(skew, flags.read_text()):
+                raise ValueError("MI300X --simulation-root lacks -mi300x-xcd-skew. "
+                                 "Use the original dispatcher for this pool.")
     return root
 
 
@@ -48,6 +72,9 @@ def source(revision, args):
             "amd/benchmarks/hipblaslt/extract.py", "amd/benchmarks/hipblaslt/solutions.json.gz",
             "amd/benchmarks/aiter/*/kernels.json",
         ], cwd=ROOT, text=True).splitlines()
+        if not args.run_key.startswith("mgpusim-mi355x-"):
+            files.extend(str(p.relative_to(ROOT)) for p in wave_reference.FILES)
+            files.extend(wave_reference.embedded_files())
         return subprocess.check_output(["git", "archive", "--format=tar.gz", "HEAD",
                                         *(f for f in files if "/test" not in f)], cwd=ROOT)
     return subprocess.check_output([
@@ -56,21 +83,8 @@ def source(revision, args):
     ], cwd=ROOT)
 
 
-def build(args, revision, sample):
-    if not re.fullmatch("[A-Za-z0-9_]+", sample):
-        raise ValueError("Invalid sample name")
-    root = args.simulation_root or ROOT
-    if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip() != revision
-            or subprocess.check_output(["git", "status", "--porcelain"], cwd=root)):
-        raise ValueError("Simulator checkout changed")
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "USER") if k in os.environ}
-    env.update(GOWORK="off", CGO_ENABLED="0", GOOS="linux", GOMAXPROCS="3",
-               GOARCH={"arm64": "arm64", "x86_64": "amd64"}[args.architecture])
-    with TemporaryDirectory() as tmp:
-        binary = Path(tmp)/"sample"
-        subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,
-                        "./amd/samples/" + sample], env=env, cwd=root, check=True, timeout=600)
-        return gzip.compress(binary.read_bytes(), compresslevel=2, mtime=0)
+def build(args, revision, sample, target):
+    return compile_native(args.simulation_root or ROOT, revision, sample, target)
 
 
 def send(api, path, name, data):

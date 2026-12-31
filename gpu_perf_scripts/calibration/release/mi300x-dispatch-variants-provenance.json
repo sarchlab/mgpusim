@@ -1,0 +1,13 @@
+{
+ "commit": "90129ba03eedbaa2922a16f465239742635d8d32",
+ "archive": "912af9a9628a3bf5c9a75112115e1f54f92bf7cade7db586e20f01afea996f13",
+ "dispatches": "c88258274a09837ff1d17d5f692e1c82ef74d48f3dbc87df6b203e2fcf004fea",
+ "hsaco": "d63b4533e9d72ad95b1b1be2c56c735f208ddebf83dcd31699090b683fc0f3e0",
+ "executable": "1dbbf20cc3df307458b4c4e6e58bf98edf8cf3c533b8c09f31eb1cd243a17bfd",
+ "toolchain": "Thu Dec 24 17:30:47 UTC 2026\nLinux 6.8.0-149-generic x86_64\nHIP version: 7.17.26434-0000000\nAMD clang version 24.0.0git (https://github.com/ROCm/llvm-project.git bdc35841c97ff51400273b91d7bc05c96e19c2d9)\nTarget: x86_64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /opt/rocm/core-10.2/lib/llvm/bin\nConfiguration file: /opt/rocm/core-10.2/lib/llvm/bin/clang++.cfg\n             version: 1.4.2\n        git_revision: 2a0e6e6771128d43f78d18d205dc461637ef1e77\n        library_arch: x86_64-unknown-linux-gnu\n         system_name: Linux\n    system_processor: x86_64\n      system_version: 6.8.0-1073-azure\n         compiler_id: Clang\n    compiler_version: 24.0.0\n        rocm_version: 10.2.0\n7.1.3.31500000\nAMD LLVM version 24.0.0git\n  Optimized build.\n\n",
+ "plan_sha256": "dee5ff881b2bdc07054da3823f0e9a914da2fafcfb36a9f1fc7dfeff5aa345a7",
+ "vector_add_warmup": false,
+ "verification": "both_buffers_v1",
+ "repetitions": 7,
+ "clock_target": 1680
+}

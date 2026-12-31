@@ -8,8 +8,7 @@ TestCase = namedtuple("TestCase", "dir executable arguments")
 cwd = os.getcwd()
 
 cases = [
-    # This fixture loads a fixed gfx803 binary.
-    TestCase("empty_kernel", "empty_kernel", "-gpu=r9nano"),
+    TestCase("empty_kernel", "empty_kernel", "-arch=cdna3 -gpu=mi300x"),
     TestCase("memcopy", "memcopy", ""),
     TestCase("../../samples/fir", "fir", "-length=64"),
     TestCase("../../samples/fir", "fir", "-length=65536"),

@@ -37,11 +37,12 @@ type Dispatcher interface {
 //
 // All mutable dispatch data belongs to its parent component State.
 type DispatcherImpl struct {
-	release  func(messaging.Msg, uint64) bool
-	hws      []messaging.RemotePort
-	xcdPorts []messaging.Port
-	xcdBusy  func() []int
-	sampler  *sampling.SampledEngine
+	release       func(messaging.Msg, uint64) bool
+	hws           []messaging.RemotePort
+	queueStartXCD int
+	xcdPorts      []messaging.Port
+	xcdBusy       func() []int
+	sampler       *sampling.SampledEngine
 	hooking.HookableBase
 
 	cp                  Parent
