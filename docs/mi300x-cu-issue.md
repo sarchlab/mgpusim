@@ -128,13 +128,19 @@ gave the same medians as the corresponding NOPs. Without a wait,
 the instruction following one NOP issued eight cycles after the
 clock read.
 
-`RealtimeWaitCycles` sets a per-wave deadline at clock issue. Only
-a zero LGKM wait applies it. The latest applicable deadline wins, so
-independent work can hide the delay. The scalar unit still samples
-the 100 MHz counter at execution. This models the minimum observed
-interval, including the wait, and leaves partial waits and the
-accounting of outstanding memory operations unchanged. Applying the
-same timing to MI355X is an unmeasured assumption.
+One clock read followed by `s_waitcnt lgkmcnt(1)` allowed the next
+issue after eight cycles. With two reads four cycles apart, the
+same partial wait allowed issue at cycle 40 or later from the first
+read. A full drain took at least 44 cycles and often took 48.
+
+Each read contributes one pending LGKM count in the issuing wave
+for `RealtimeWaitCycles` cycles from issue. A wait checks the sum
+of pending clocks and ordinary LGKM operations. Either kind of
+completion can satisfy a partial wait. Independent work overlaps
+the delay and the scalar unit still samples the 100 MHz counter at
+execution. This models the minimum intervals. Contention between
+clock reads and the observed longer intervals remain unmodeled.
+Applying the same timing to MI355X is an unmeasured assumption.
 
 The scalar-result rule covers explicit SGPR outputs, implicit VCC writes
 and carry outputs. It applies across register numbers. A VALU writing a

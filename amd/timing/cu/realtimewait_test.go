@@ -8,13 +8,14 @@ import (
 
 const (
 	realtime  = uint32(0xc0940100) // s_memrealtime s[4:5], followed by a zero word
+	realtime2 = uint32(0xc0940180) // s_memrealtime s[6:7]
+	partial   = uint32(0xbf8cc17f) // s_waitcnt lgkmcnt(1)
 	drainLGKM = uint32(0xbf8cc07f) // s_waitcnt lgkmcnt(0)
 )
 
 func TestRealtimeWait(t *testing.T) {
 	const (
-		mov     = uint32(0xbe8a000a) // s_mov_b32 s10, s10
-		partial = uint32(0xbf8cc17f) // s_waitcnt lgkmcnt(1)
+		mov = uint32(0xbe8a000a) // s_mov_b32 s10, s10
 	)
 	for _, tc := range []struct {
 		name   string
@@ -27,6 +28,9 @@ func TestRealtimeWait(t *testing.T) {
 		{"immediate wait", 40, []uint32{drainLGKM}, 40},
 		{"no wait", 40, []uint32{mov}, 8},
 		{"partial wait", 40, []uint32{partial}, 8},
+		{"allows two", 40, []uint32{0xbf8cc27f}, 8},
+		{"two clocks partial", 40, []uint32{realtime2, 0, partial}, 40},
+		{"two clocks drain", 40, []uint32{realtime2, 0, drainLGKM}, 44},
 		{"partial then drain", 40, []uint32{partial, drainLGKM}, 40},
 		{"independent scalar work", 40, []uint32{mov, mov, mov, mov, drainLGKM}, 40},
 		{"hidden by work", 40, []uint32{mov, mov, mov, mov, mov, mov, mov, mov, mov, mov, drainLGKM}, 48},
@@ -48,44 +52,66 @@ func TestRealtimeCheckpoint(t *testing.T) {
 	spec := mi300xFetchSpec()
 	spec.IssueTiming.RealtimeWaitCycles = 40
 	const mov = uint32(0xbe8a000a)
-	h := newFetchHarness(t, spec, issueCode(realtime, 0, mov, mov, mov, drainLGKM, mov), 1)
-	for h.cycle() < 80 && len(h.issueCycles(0, h.base)) == 0 {
-		h.step()
+	for _, tc := range []struct {
+		wait uint32
+		want uint64
+	}{{partial, 40}, {drainLGKM, 44}} {
+		code := issueCode(realtime, 0, realtime2, 0, tc.wait, mov, drainLGKM, mov)
+		h := newFetchHarness(t, spec, code, 1)
+		for h.cycle() < 80 && len(h.issueCycles(0, h.base)) == 0 {
+			h.step()
+		}
+		h.checkpointAt = h.cycle() + 16
+		h.retiredAt(160)
+		checkIssueDelta(t, h, 0, 16, 8)
+		checkIssueDelta(t, h, 0, 20, tc.want)
+		checkIssueDelta(t, h, 0, 28, tc.want+8)
 	}
-	h.checkpointAt = h.cycle() + 8
-	h.retiredAt(160)
-	checkIssueDelta(t, h, 0, 20, 16)
-	checkIssueDelta(t, h, 0, 24, 40)
 }
 
-func TestRealtimeDeadlineOverlap(t *testing.T) {
-	engine := newFakeEngine()
-	c := newTestComputeUnit("CU", engine)
-	c.comp.Spec.IssueTiming.RealtimeWaitCycles = 40
-	period := c.comp.Spec.Freq.Period()
-	pool := NewWavefrontPool(c, 0, 2)
-	for range 2 {
-		testAddWave(pool, newTestWave())
+func TestRealtimeWaitOtherWave(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.RealtimeWaitCycles = 40
+	h := newFetchHarness(t, spec, issueCode(realtime, 0, drainLGKM, encSCount), 2)
+	h.waves[1].SetPC(h.base + 8)
+	h.runEventDriven(160)
+	checkIssueDelta(t, h, 0, 12, 40)
+	first := h.issueCycles(0, h.base)
+	other := h.issueCycles(1, h.base+12)
+	if len(other) != 1 || other[0] >= first[0]+40 {
+		t.Fatalf("unrelated wave blocked: clock %v, other %v", first, other)
 	}
-	w, other := c.wave(pool.ids()[0]), c.wave(pool.ids()[1])
-	i, err := gfx942Decoder().Decode(issueCode(realtime, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.noteIssue(w, i)
-	wait := insts.NewInst()
-	w.state().Issue.DSReady = 32 * period
-	c.resumeAfterWait(w, wait)
-	if w.state().Issue.Resume != 40*period {
-		t.Fatal("earlier DS completion shortened the clock deadline")
-	}
-	w.state().Issue.DSReady = 44 * period
-	c.resumeAfterWait(w, wait)
-	if s := w.state().Issue; s.Resume != 44*period || s.PriorityUntil != 0 {
-		t.Fatalf("overlapping LGKM deadlines: %+v", s)
-	}
-	c.resumeAfterWait(other, wait)
-	if c.issueDelayed(other, wait) {
-		t.Fatal("other wave inherited a wait")
+}
+
+func TestRealtimeMixedWait(t *testing.T) {
+	for _, memoryFirst := range []bool{true, false} {
+		engine := newFakeEngine()
+		c := newTestComputeUnit("CU", engine)
+		c.comp.Spec.IssueTiming.RealtimeWaitCycles = 40
+		w := newTestWave()
+		startTestWave(c, w)
+		i, err := gfx942Decoder().Decode(issueCode(realtime, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.noteIssue(w, i)
+		wait := testInst(testIDs.NewID(), insts.NewInst())
+		wait.LKGMCNT = 1
+		w.setTestInst(wait)
+		startTestInst(c, wait.ID)
+		w.execution().OutstandingScalarMemAccess = 1
+		s := NewScheduler(c, nil, nil)
+		engine.now = 12 * c.comp.Spec.Freq.Period()
+		if _, done := s.evalSWaitCnt(w); done {
+			t.Fatal("wait released with two outstanding accesses")
+		}
+		if memoryFirst {
+			w.execution().OutstandingScalarMemAccess = 0
+		} else {
+			engine.now = 40 * c.comp.Spec.Freq.Period()
+		}
+		if _, done := s.evalSWaitCnt(w); !done {
+			t.Fatalf("partial wait held with a single outstanding access, memoryFirst=%t", memoryFirst)
+		}
 	}
 }
