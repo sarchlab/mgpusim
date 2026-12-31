@@ -62,14 +62,14 @@ Both CDNA presets record the L2 type as `l2cache.Spec`. For a database recorded 
 
 The result `96|128` means all 128 slices use 96 L2 cycles. Repeat the MI300X control as `mi300x-after`. Its slices should still report `88|128`.
 
-Compare your [simulated kernel times](../../experiments/results/#read-the-timing-results) with these FIR results using [`71230fce`](https://github.com/sarchlab/mgpusim/commit/71230fcead64128555ad2b31360124eafd40a231) as the baseline.
+Compare your [simulated kernel times](../../experiments/results/#read-the-timing-results) with these FIR results from [`71230fce`](https://github.com/sarchlab/mgpusim/commit/71230fcead64128555ad2b31360124eafd40a231). Absolute times can vary by revision. Use the same revision for both runs of each GPU.
 
 | GPU | L2 cycles | FIR before | FIR after |
 | --- | ---: | ---: | ---: |
 | MI355X | 88 → 96 | 4.355 µs | 4.401 µs |
 | MI300X | 88 → 88 | 5.007 µs | 5.007 µs |
 
-The MI355X bank latency rose by 9.1%, while FIR took only 1.1% longer. A kernel can overlap memory accesses with other work.
+In that revision, MI355X bank latency rose by 9.1%, while FIR took only 1.1% longer. A kernel can overlap memory accesses with other work. Even the direction of the timing change can vary across revisions.
 
 ## Compare two L2 policies
 

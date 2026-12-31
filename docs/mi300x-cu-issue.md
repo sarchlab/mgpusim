@@ -47,6 +47,9 @@ can share a fetch without increasing the window.
 The CDNA private L2 in `amd/timing/l2cache` can start returning an
 instruction line when the bank accepts the fill. Every request merged
 on the miss must be a read from the same local instruction translator.
+During assembly the CDNA builder registers each translator's
+`L1IAT.Ports.Bottom` and each L2 slice's bottom port with their XCD
+in the directory. Forwarding requires both ports on the same XCD.
 The response queue must also have space. Data traffic, writes and
 multi-source fills follow the ordinary path through the bank before
 replying. The early path uses the same bank capacity and holds the way
@@ -64,7 +67,18 @@ An instruction line requested by two translators still waits for bank
 installation, leaving the long first-call gap after a move in the
 hipBLASLt GEMM trace unexplained. The measurements do not identify
 a physical 17-entry buffer or prove how hardware forwards a fill.
-MI355X uses the same assumption pending independent measurements.
+
+MI355X shares this policy by assumption. The MI300X baseline takes the
+median wave-clock span across five fresh processes with vector-add warmup
+disabled. The [legacy MI355X baseline](../gpu_perf_scripts/calibration/mi355x/README.md)
+takes the median `rocprofv3` dispatch duration across seven runs with
+vector-add warmup enabled. Against that reference, the shared policy
+increases error in 30 of 52 Code Fetch cases, including all 13 single-pass
+cases. Median error rises from 4.32% to 9.25% and P90 from 17.06% to
+45.92%, using the longer time divided by the shorter time minus one.
+This comparison is diagnostic only. Testing whether MI355X needs a
+different policy awaits measurements with the same timing and warmup
+protocol as MI300X.
 
 ## Eligibility
 

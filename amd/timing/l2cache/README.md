@@ -1,5 +1,11 @@
 # Testing the private CDNA L2
 
+Two differences from Akita v5.7.3 affect completion. A fill requested only
+by one local instruction translator can reply before bank installation
+finishes. The bank and way remain occupied until installation completes.
+For both ordinary and forwarded fills, `Drain` also waits for dirty
+evictions queued in the write buffer or awaiting a lower-memory reply.
+
 Run `go test ./amd/timing/l2cache` for MGPUSim's instruction forwarding and
 control tests. To compare the ordinary cache path with its Akita v5.7.3
 origin, run the following from the MGPUSim repository root with Python 3,

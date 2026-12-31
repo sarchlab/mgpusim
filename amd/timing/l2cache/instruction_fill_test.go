@@ -372,6 +372,15 @@ func TestPauseAndInvalidateOrResetBeforeInstallation(t *testing.T) {
 }
 
 func TestDrainWaitsForDirtyVictimAfterInstructionReply(t *testing.T) {
+	testDrainWaitsForDirtyVictim(t, true)
+}
+
+func TestDrainWaitsForDirtyVictimAfterDataReply(t *testing.T) {
+	testDrainWaitsForDirtyVictim(t, false)
+}
+
+func testDrainWaitsForDirtyVictim(t *testing.T, instruction bool) {
+	t.Helper()
 	r := newFillRig(t)
 	write := r.send(r.data, r.c.Ports.Top, memprotocol.WriteReq{
 		PID: 1, Address: 0x200, Data: bytes.Repeat([]byte{0xab}, 64),
@@ -379,14 +388,22 @@ func TestDrainWaitsForDirtyVictimAfterInstructionReply(t *testing.T) {
 	r.run()
 	r.receive(r.data, write)
 
-	read := r.read(r.inst, 0x100)
+	client := r.data
+	if instruction {
+		client = r.inst
+	}
+	read := r.read(client, 0x100)
 	r.run()
 	victim, ok := r.memory.RetrieveIncoming()
 	if !ok || victim.Payload.(memprotocol.WriteReq).Address != 0x200 {
 		t.Fatal("expected dirty victim before fetch")
 	}
 	r.answer()
-	r.checkRead(r.inst, read)
+	if !instruction {
+		r.expectEmpty(client)
+		r.run()
+	}
+	r.checkRead(client, read)
 	drain := r.send(r.data, r.c.Ports.Control, memcontrolprotocol.Req{Command: memcontrolprotocol.CmdDrain}, 0)
 	r.run()
 	r.expectEmpty(r.data, r.inst)

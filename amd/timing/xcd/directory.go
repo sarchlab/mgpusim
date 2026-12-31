@@ -1,7 +1,7 @@
-// Package xcd models the memory-side metadata used at an MI300X dispatch fence:
-// which lines were written since the last fence, and which private L2s may
-// hold a copy of them. It does not snoop loads or forward writes between
-// running work-groups.
+// Package xcd tracks lines written since the last CDNA dispatch fence
+// and which private L2s may hold copies. It also identifies instruction
+// readers local to each XCD. It does not snoop loads or forward writes
+// between running work-groups.
 package xcd
 
 import (
@@ -17,9 +17,9 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 )
 
-// Directory records the writers of a physical L2 line since the last fence
-// and the XCDs that filled or wrote the line. Ports and geometry are wiring;
-// the write set and the presence sets are checkpointed.
+// Directory checkpoints the write set since the last fence and which XCDs
+// may hold each physical L2 line. Assembly fixes the geometry, writer ports
+// and instruction reader ports for the lifetime of the simulation.
 type Directory struct {
 	mu           sync.Mutex
 	name         string
