@@ -400,11 +400,11 @@ func (s *SMSPController) sendMemRequests() bool {
 }
 
 // memReqs returns one request per cache line that a global access touches,
-// covering the sectors it uses in that line. An instruction without lane
+// covering the sectors it uses in that line (lines are trace.GlobalLineSize
+// bytes, which the GPU builder checks). An instruction without lane
 // addresses falls back to one request at its first address.
 func (s *SMSPController) memReqs(inst *trace.InstructionTrace, write bool) []MemReq {
 	log2 := s.Spec.Log2CacheLineSize
-	lineSize := uint64(1) << log2
 
 	var lines []uint64
 	if inst.MemWidth != 0 {
@@ -422,34 +422,15 @@ func (s *SMSPController) memReqs(inst *trace.InstructionTrace, write bool) []Mem
 	}
 
 	reqs := make([]MemReq, 0, len(lines))
-	first := make([]uint64, 0, len(lines)) // lowest and highest byte used
-	last := make([]uint64, 0, len(lines))
-
 	for _, e := range lines {
 		lo, hi := trace.LineSectorRange(e)
-		line := lo / lineSize
-		found := false
+		req := MemReq{Address: HashAddress(lo, log2), ByteSize: hi - lo}
 
-		for i := range reqs {
-			if reqs[i].Address == line {
-				first[i], last[i] = min(first[i], lo), max(last[i], hi)
-				found = true
-
-				break
-			}
+		if uint64(trace.LineSectors(e))*trace.GlobalSectorSize != req.ByteSize {
+			req.Sectors = trace.LineSectorMask(e) >> ((lo - trace.LineAddress(e)) / trace.GlobalSectorSize)
 		}
 
-		if !found {
-			reqs = append(reqs, MemReq{Address: line})
-			first = append(first, lo)
-			last = append(last, hi)
-		}
-	}
-
-	for i := range reqs {
-		lo := max(first[i], reqs[i].Address*lineSize)
-		hi := min(last[i], reqs[i].Address*lineSize+lineSize)
-		reqs[i] = MemReq{Address: HashAddress(lo, log2), ByteSize: hi - lo}
+		reqs = append(reqs, req)
 	}
 
 	return reqs
@@ -498,14 +479,23 @@ func (s *SMSPController) readReq(req MemReq) messaging.Msg {
 }
 
 func (s *SMSPController) writeReq(req MemReq) messaging.Msg {
+	var dirty []bool // nil: every byte
+	if req.Sectors != 0 {
+		dirty = make([]bool, req.ByteSize)
+		for i := range dirty {
+			dirty[i] = req.Sectors>>(i/trace.GlobalSectorSize)&1 != 0
+		}
+	}
+
 	return messaging.Msg{
 		ID:  s.NewID(),
 		Src: s.Ports.ToVectorMem.AsRemote(),
 		Dst: s.Spec.ToVectorMem,
 		Payload: memprotocol.WriteReq{
-			Address: req.Address,
-			Data:    make([]byte, req.ByteSize),
-			PID:     1,
+			Address:   req.Address,
+			Data:      make([]byte, req.ByteSize),
+			DirtyMask: dirty,
+			PID:       1,
 		},
 	}
 }

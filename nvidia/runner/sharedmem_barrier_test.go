@@ -38,6 +38,21 @@ thread block = 0,0,0
 func writeTrace(t *testing.T, warps [][]string) string {
 	t.Helper()
 
+	masked := make([][]string, len(warps))
+	for w, insts := range warps {
+		for _, inst := range insts {
+			masked[w] = append(masked[w], "ffffffff "+inst)
+		}
+	}
+
+	return writeMaskedTrace(t, masked)
+}
+
+// writeMaskedTrace is writeTrace for instruction lines that start with their
+// active mask.
+func writeMaskedTrace(t *testing.T, warps [][]string) string {
+	t.Helper()
+
 	dir := t.TempDir()
 
 	var b strings.Builder
@@ -48,7 +63,7 @@ func writeTrace(t *testing.T, warps [][]string) string {
 		fmt.Fprintf(&b, "warp = %d\ninsts = %d\n", w, len(insts)+1)
 
 		for i, inst := range insts {
-			fmt.Fprintf(&b, "%04x ffffffff %s\n", i*16, inst)
+			fmt.Fprintf(&b, "%04x %s\n", i*16, inst)
 		}
 
 		fmt.Fprintf(&b, "%04x ffffffff 0 EXIT 0 0 0\n\n", len(insts)*16)

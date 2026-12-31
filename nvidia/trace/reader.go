@@ -328,26 +328,15 @@ func extractInst(text string, InstIndexInWarp uint64) *InstructionTrace {
 // sharedAccessAddresses returns the address of every active thread of a
 // memory instruction, in lane order, from its address field.
 func sharedAccessAddresses(inst *InstructionTrace, elems []string) []uint64 {
-	active := max(bits.OnesCount64(inst.Mask), 1)
+	if inst.AddressCompress != 0 {
+		return LaneAddresses(inst)
+	}
+
+	active := bits.OnesCount64(inst.Mask)
 	addrs := make([]uint64, 0, active)
 
-	switch inst.AddressCompress {
-	case 0:
-		for _, a := range elems[2:min(2+active, len(elems))] {
-			addrs = append(addrs, mustParseHex(a))
-		}
-	case 1:
-		for i := range active {
-			addrs = append(addrs, uint64(int64(inst.MemAddress)+int64(i)*int64(inst.MemAddressSuffix1)))
-		}
-	case 2:
-		a := inst.MemAddress
-		addrs = append(addrs, a)
-
-		for _, d := range inst.MemAddressSuffix2 {
-			a = uint64(int64(a) + d)
-			addrs = append(addrs, a)
-		}
+	for _, a := range elems[2:min(2+active, len(elems))] {
+		addrs = append(addrs, mustParseHex(a))
 	}
 
 	return addrs
@@ -400,9 +389,9 @@ func updateInstMemoryPart(inst *InstructionTrace, elems []string) {
 }
 
 // deltasFromAddresses keeps the lane addresses of a global access's
-// uncompressed address list (compress 0) as compress 2, base address and deltas, so that
-// LaneAddresses can rebuild them; the trace line itself is not kept. Deltas are
-// 64 bits wide, so lanes any distance apart are kept exactly.
+// uncompressed address list (compress 0) as compress 2, base address and
+// deltas, so that LaneAddresses can rebuild them; the trace line itself is not
+// kept. Deltas are 64 bits wide, so lanes any distance apart are kept exactly.
 func deltasFromAddresses(inst *InstructionTrace, addrs []string) {
 	deltas := make([]int64, 0, max(len(addrs)-1, 0))
 	prev := inst.MemAddress

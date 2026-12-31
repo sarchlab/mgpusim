@@ -145,6 +145,11 @@ func (b Builder) Build(name string) *GPUController {
 			b.cfg.NumMemoryBanks, parts))
 	}
 
+	if line := uint64(1) << b.cfg.Log2CacheLineSize; line != trace.GlobalLineSize {
+		panic(fmt.Sprintf("GPU: %d-byte cache lines are not supported, only %d-byte lines",
+			line, trace.GlobalLineSize))
+	}
+
 	g := b.buildController(name)
 
 	drams := b.buildDRAMs(name)

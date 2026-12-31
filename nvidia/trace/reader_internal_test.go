@@ -52,6 +52,13 @@ var memFormatCases = []memFormatCase{
 		imm:     7,
 	},
 	{
+		name:    "v6 deltas beyond 32 bits",
+		line:    "0100 0000000f 1 R1 LDG.E 1 R2 4 2 0x1000 8 2147483648 -2147483649 7 0 NoVal",
+		addr:    0x1000,
+		suffix2: []int64{8, 2147483648, -2147483649},
+		imm:     7,
+	},
+	{
 		name: "no memory access",
 		line: "0000 ffffffff 1 R1 LDC 0 0 3 0 NoVal",
 		imm:  3,

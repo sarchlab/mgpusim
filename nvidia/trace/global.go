@@ -54,13 +54,17 @@ func GlobalLines(addrs []uint64, width int) []uint64 {
 }
 
 // LaneAddresses returns the address of every active thread of a memory
-// instruction, in lane order, from its address fields. Compress 0 (kept only
-// by non-global accesses, see deltasFromAddresses) gives only its first address.
+// instruction, in lane order, from its address fields. An instruction without
+// active threads has none. Compress 0 (kept only by non-global accesses, see
+// deltasFromAddresses) gives only its first address.
 func LaneAddresses(inst *InstructionTrace) []uint64 {
+	if inst.Mask == 0 {
+		return nil
+	}
+
 	switch inst.AddressCompress {
 	case 1:
-		active := max(bits.OnesCount64(inst.Mask), 1)
-		addrs := make([]uint64, active)
+		addrs := make([]uint64, bits.OnesCount64(inst.Mask))
 		for i := range addrs {
 			addrs[i] = uint64(int64(inst.MemAddress) + int64(i)*int64(inst.MemAddressSuffix1))
 		}
@@ -86,6 +90,10 @@ func LineAddress(entry uint64) uint64 { return entry &^ globalSectorMask }
 
 // LineSectors returns the number of sectors that a GlobalLines entry uses.
 func LineSectors(entry uint64) int { return bits.OnesCount64(entry & globalSectorMask) }
+
+// LineSectorMask returns the sectors that a GlobalLines entry uses: bit i is
+// the i-th sector of the line.
+func LineSectorMask(entry uint64) uint64 { return entry & globalSectorMask }
 
 // LineSectorRange returns the first byte and one past the last byte of the
 // sectors that a GlobalLines entry uses.
