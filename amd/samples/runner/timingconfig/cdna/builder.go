@@ -7,7 +7,6 @@ import (
 
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache"
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
@@ -34,6 +33,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
@@ -136,7 +136,7 @@ type Builder struct {
 	hostMover          *datamover.Comp
 	dataMover          *datamover.Comp
 	sas                []*shaderarray.ShaderArray
-	l2Caches           []*writeback.Comp
+	l2Caches           []*l2cache.Comp
 	malls              []*writethroughcache.Comp
 	lineAdapters       []*lineadapter.Comp
 	storeLinks         []*lineadapter.Comp
@@ -1026,7 +1026,7 @@ func (b *Builder) l2SetIndexing() (cache.SetIndexing, []uint64) {
 func (b *Builder) buildL2Caches() {
 	byteSize := b.device.L2CacheSize / l2SlicesPerXCD
 
-	spec := writeback.DefaultSpec()
+	spec := l2cache.DefaultSpec()
 	spec.Freq = b.device.L2Freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
@@ -1074,11 +1074,11 @@ func (b *Builder) buildL2Caches() {
 	}
 }
 
-func (b *Builder) buildPrivateL2(die int, spec writeback.Spec) {
+func (b *Builder) buildPrivateL2(die int, spec l2cache.Spec) {
 	for slice := range l2SlicesPerXCD {
 		name := fmt.Sprintf("%s.XCD[%d].L2Cache[%d]", b.name, die, slice)
-		l2 := modeling.MakeBuilder[*writeback.Comp](spec).WithSimulation(b.simulation).
-			WithResources(writeback.Resources{
+		l2 := modeling.MakeBuilder[*l2cache.Comp](spec).WithSimulation(b.simulation).
+			WithResources(l2cache.Resources{
 				Storage: mem.MakeStorageBuilder().WithSimulation(b.simulation).
 					WithCapacity(spec.ByteSize()).Build(name + ".Storage"),
 			}).Build(name)

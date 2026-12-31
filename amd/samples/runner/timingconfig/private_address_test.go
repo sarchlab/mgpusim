@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem/cache"
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 )
 
 // Independent physical byte-address equations for the 4-8 GiB GPU range.
@@ -23,7 +23,7 @@ func privateSet(addr uint64) int {
 	return int((page&63)<<1 | (half & 1))
 }
 
-func checkFoldedSets(t *testing.T, c *writeback.Comp) {
+func checkFoldedSets(t *testing.T, c *l2cache.Comp) {
 	t.Helper()
 	index := c.Spec.SetIndexing
 	if index.Mapping != cache.SetMappingXOR || index.LineStride != 0 || len(c.Spec.SetXORMasks) != 7 {
@@ -50,7 +50,7 @@ func sliceZeroLine(i int) uint64 {
 
 // Vary the tag, then solve for bits 7 and 12..17 to hold the set fixed.
 // Bits 8..11 can then restore slice zero without changing the set.
-func sliceZeroConflict(t *testing.T, c *writeback.Comp, set, tag int) uint64 {
+func sliceZeroConflict(t *testing.T, c *l2cache.Comp, set, tag int) uint64 {
 	t.Helper()
 	addr := deviceBytes + uint64(tag)<<18
 	fix := uint64(set ^ privateSet(addr))

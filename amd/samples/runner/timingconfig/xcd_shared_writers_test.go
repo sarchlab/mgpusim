@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
@@ -12,6 +11,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 )
 
@@ -66,12 +66,12 @@ func newSharedWriters(t *testing.T, writers int) sharedWriters {
 	return s
 }
 
-func (r xcdReleaseRig) firstSlice(t *testing.T, die int) *writeback.Comp {
+func (r xcdReleaseRig) firstSlice(t *testing.T, die int) *l2cache.Comp {
 	t.Helper()
 	name := fmt.Sprintf("GPU[1].XCD[%d].L2Cache[0]", die)
 	for _, component := range r.p.sim.Components() {
 		if component.Name() == name {
-			return component.(*writeback.Comp)
+			return component.(*l2cache.Comp)
 		}
 	}
 	t.Fatalf("no %s", name)
