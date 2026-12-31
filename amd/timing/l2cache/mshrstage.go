@@ -113,11 +113,8 @@ func (s *mshrStage) respondRead(
 
 	s.cache.topPort().Send(dataReady)
 
-	// This request waited for the fetched line to be written into the bank by
-	// the fetcher and resolved through this MSHR stage. It never visited the
-	// bank itself (only the fetcher did), so that wait is a dependency, not its
-	// own work — record it so the interval since the fill-data milestone is not
-	// an unexplained tail before the response.
+	// The request depends on the fill becoming available to the MSHR.
+	// A forwarded instruction read may complete before installation.
 	s.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: trans.RecvTaskID,
 		Kind:   tasks.MilestoneKindDependency,

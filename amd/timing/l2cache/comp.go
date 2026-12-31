@@ -9,6 +9,7 @@ import (
 	"github.com/sarchlab/akita/v5/sim/modeling/ticking"
 	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/xcd"
 )
 
 type cacheState int
@@ -332,6 +333,7 @@ const (
 	writeBufferEvictAndFetch
 	writeBufferEvictAndWrite
 	writeBufferFlush
+	bankInstallForwarded
 )
 
 // goesDown reports whether a bank input with this action heads for the write
@@ -449,16 +451,18 @@ func (t *transactionState) accessReqAddress() uint64 {
 	panic("no access request")
 }
 
-// hasReqMeta reports whether the transaction carries a primary request, i.e.
-// whether there is a req_in task to attribute work to. Every transaction that
-// reaches the bank in a real run has one (it passed
-// through the directory); it guards against synthetic bank-only transactions.
+// hasReqMeta reports whether a req_in task owns this work. A background
+// installation can outlive the request that forwarded the line.
 func (t *transactionState) hasReqMeta() bool {
 	return t.HasRead || t.HasWrite || t.HasFlush
 }
 
-// Resources holds live shared storage; routing configuration belongs to Spec.
-type Resources struct{ Storage *mem.Storage }
+// Resources holds the data array and the XCD wiring shared by all slices.
+// Standalone caches without a directory install every fill before replying.
+type Resources struct {
+	Storage      *mem.Storage
+	XCDDirectory *xcd.Directory
+}
 
 // Comp is the writeback cache component, a ticking component.
 type Comp = ticking.Component[Spec, state, Resources, Ports, middlewares]

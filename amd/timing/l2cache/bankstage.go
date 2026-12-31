@@ -1,10 +1,11 @@
 package l2cache
 
 import (
+	"slices"
+
 	"github.com/sarchlab/akita/v5/mem/cache"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
-
 	"github.com/sarchlab/akita/v5/sim/tasks"
 )
 
@@ -90,12 +91,53 @@ func (s *bankStage) pullFromBuf() bool {
 	// Check write buffer to bank buffer first
 	if wbBuf.Size() > 0 {
 		transIdx, _ := wbBuf.Pop()
+		// Only split after reserving bank capacity. A forwarded line
+		// occupies the same lane for the same duration as an ordinary fill.
+		if s.canForward(next, &next.Transactions[transIdx]) {
+			transIdx = next.forwardFill(transIdx)
+		}
 		s.acceptIntoPipeline(next, spec, transIdx)
 		next.BankInflightTransCounts[s.bankID]++
 		return true
 	}
 
 	return s.pullFromDirBuffer(next, spec)
+}
+
+// All waiters on a merged miss must use the same local instruction port.
+// Mixed fills and backpressure follow the ordinary install-then-reply path.
+func (s *bankStage) canForward(next *state, t *transactionState) bool {
+	c := s.cache.comp
+	if t.Action != bankWriteFetched || !t.HasRead || t.HasWrite || c.Spec.BankLatency == 0 ||
+		!next.MSHRStageBuf.CanPush() || len(t.MSHRTransactionIndices) == 0 {
+		return false
+	}
+	src := t.ReadMeta.Src
+	dir := c.Resources.XCDDirectory
+	if dir == nil || !dir.LocalInstructionRead(c.Ports.Bottom.AsRemote(), src) {
+		return false
+	}
+	for _, idx := range t.MSHRTransactionIndices {
+		waiter := &next.Transactions[idx]
+		if !waiter.HasRead || waiter.HasWrite || waiter.ReadMeta.Src != src {
+			return false
+		}
+	}
+	return true
+}
+
+// The MSHR owns the response and may recycle the original slot before
+// installation completes. Give the locked way its own transaction and a
+// private copy of the bytes since a response can leave the component first.
+func (s *state) forwardFill(idx int) int {
+	t := &s.Transactions[idx]
+	s.MSHRStageBuf.Push(idx)
+	return s.allocTransaction(transactionState{
+		Action: bankInstallForwarded, HasBlock: true,
+		BlockSetID: t.BlockSetID, BlockWayID: t.BlockWayID,
+		FetchPID: t.FetchPID, FetchAddress: t.FetchAddress,
+		MSHRData: slices.Clone(t.MSHRData),
+	})
 }
 
 func (s *bankStage) canAcceptIntoPipeline(cur state) bool {
@@ -169,7 +211,8 @@ func (s *bankStage) acceptIntoPipeline(next *state, spec Spec, transIdx int) {
 	// and the bank latency is not an unexplained tail before the response. A
 	// transaction that visits the bank more than once (e.g. evict then fill)
 	// opens one subtask per visit, each closed in finishBank.
-	if trans.hasReqMeta() {
+	// A forwarded installation has its own pipeline task with no parent.
+	if trans.hasReqMeta() || trans.Action == bankInstallForwarded {
 		trans.BankPID = s.cache.comp.TaskTracker().StartTask(s.cache.comp, tasks.StartInfo{
 			ParentID: trans.RecvTaskID,
 			Kind:     tasks.KindPipeline,
@@ -189,15 +232,13 @@ func (s *bankStage) acceptIntoPipeline(next *state, spec Spec, transIdx int) {
 // access as work on its req_in, so the bank-pipeline traversal renders as a
 // child bar paired with a work milestone (per the tracing coverage principles).
 func (s *bankStage) finishBank(trans *transactionState) {
-	if !trans.hasReqMeta() {
-		return
+	if trans.hasReqMeta() {
+		s.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
+			TaskID: trans.RecvTaskID,
+			Kind:   tasks.MilestoneKindWork,
+			What:   s.cache.comp.Name() + ".bank",
+		})
 	}
-
-	s.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
-		TaskID: trans.RecvTaskID,
-		Kind:   tasks.MilestoneKindWork,
-		What:   s.cache.comp.Name() + ".bank",
-	})
 	if trans.BankPID != 0 {
 		s.cache.comp.TaskTracker().EndTask(trans.BankPID)
 		trans.BankPID = 0
@@ -242,7 +283,7 @@ func (s *bankStage) finalize(idx int, trans *transactionState) bool {
 		return s.finalizeReadHit(idx, trans)
 	case bankWriteHit:
 		return s.finalizeWriteHit(idx, trans)
-	case bankWriteFetched:
+	case bankWriteFetched, bankInstallForwarded:
 		return s.finalizeBankWriteFetched(idx, trans)
 	case bankEvictAndFetch, bankEvictAndWrite, bankEvict:
 		return s.finalizeBankEviction(idx, trans)
@@ -371,17 +412,20 @@ func (s *bankStage) finalizeBankWriteFetched(
 	next := &s.cache.comp.State
 	mshrBuf := &next.MSHRStageBuf
 
-	if !mshrBuf.CanPush() {
-		return false
-	}
-
 	nextBlock := &next.DirectoryState.Sets[trans.BlockSetID].Blocks[trans.BlockWayID]
-
-	mshrBuf.Push(transIdx)
-
+	if trans.Action == bankInstallForwarded {
+		// The reservation already set IsValid. Never resurrect a line
+		// invalidated while paused after its read completed.
+		trans.Removed = true
+	} else {
+		if !mshrBuf.CanPush() {
+			return false
+		}
+		mshrBuf.Push(transIdx)
+		nextBlock.IsValid = true
+	}
 	s.cache.storage.Write(nextBlock.CacheAddress, trans.MSHRData)
 	nextBlock.IsLocked = false
-	nextBlock.IsValid = true
 
 	next.BankInflightTransCounts[s.bankID]--
 

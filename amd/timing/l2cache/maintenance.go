@@ -28,7 +28,9 @@ func (m *ctrlMiddleware) advanceMaintenance() bool {
 			if t.Removed || slices.Contains(op.Deferred, i) {
 				continue
 			}
-			if t.HasRead && op.Matches(t.ReadPID, t.ReadAddress, c.Spec.Log2BlockSize) ||
+			// A forwarded read may have retired while its way is still locked.
+			if t.Action == bankInstallForwarded && op.Matches(t.FetchPID, t.FetchAddress, c.Spec.Log2BlockSize) ||
+				t.HasRead && op.Matches(t.ReadPID, t.ReadAddress, c.Spec.Log2BlockSize) ||
 				t.HasWrite && op.Matches(t.WritePID, t.WriteAddress, c.Spec.Log2BlockSize) {
 				return false
 			}

@@ -72,7 +72,10 @@ func cacheIsQuiescent(state *state) bool {
 			return false
 		}
 	}
-	if state.WriteBufferBuf.Size() > 0 {
+	// The requester can retire before the dirty victim it displaced
+	// reaches lower memory. Its slot then remains owned by the eviction.
+	if state.WriteBufferBuf.Size() > 0 || len(state.PendingEvictionIndices) > 0 ||
+		len(state.InflightEvictionIndices) > 0 {
 		return false
 	}
 	for _, c := range state.BankInflightTransCounts {

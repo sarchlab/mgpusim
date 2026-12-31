@@ -35,38 +35,36 @@ redirect. Replies for an obsolete path drain without changing the new
 instruction buffer. A cache hit still takes 16 cycles including the
 direct connection. MI355X keeps the shared instruction reorder buffer.
 
-MI300X estimates concurrent access to each read-ahead page from its
-outstanding demand blocks. Each wave has two blocks. Three outstanding
-blocks on a page therefore suggest at least two concurrent fetch streams.
-The cache stops issuing read-ahead when a 4 KiB page has ten fills
-in flight per estimated stream. Demand reads take priority and can
-exceed that page limit.
+### CDNA instruction fills
 
-Across pages, requests starting in the same 16-line group of page
-offsets share a window of 13 outstanding lines per estimated stream.
-For example, a demand for line 15 and its read-ahead through line 31
-use the same window as a demand for line 0 on another page. New fills
-triggered at line 16 use a different window. A demand joining an existing
-fill keeps the original window. The busiest page sets the stream count,
-so a redirect alone grants no extra capacity. The 16-line read-ahead
-distance, page boundary and issue width stay unchanged.
+Both CDNA presets let one demand and its 16 read-ahead lines fit within
+a 4 KiB page's fill window. Once there are 17 outstanding lines on that
+page, further speculative reads wait. Demand reads take priority and
+can exceed the limit. A redirect to another page can use that page's
+own window even when it targets the same offset. Overlapping waves
+can share a fetch without increasing the window.
 
-This grouping uses the existing read-ahead distance to approximate
-contention. The timings leave the physical organization and capacity
-unknown. Using one window for every offset slowed seven previously
-accurate page chase cases enough to exceed 10% error. Grouping by the
-starting offset kept all 82 previously accurate cases below 10%.
-Across 80 MI300X instruction fetch interference cases, the mean of
-`abs(sim - hardware) / min(sim, hardware)` for dispatch duration fell
-from 10.35% to 2.69%. The model still underestimates
-the cold versus hot difference for long probes. At 192–512 iterations
-the mean difference was +0.53 µs on hardware and −0.22 µs in simulation.
+The CDNA private L2 in `amd/timing/l2cache` can start returning an
+instruction line when the bank accepts the fill. Every request merged
+on the miss must be a read from the same local instruction translator.
+The response queue must also have space. Data traffic, writes and
+multi-source fills follow the ordinary path through the bank before
+replying. The early path uses the same bank capacity and holds the way
+locked until the installation completes. The response and installation
+have separate lifetimes, so maintenance and checkpoint recovery can
+still see an installation after its last reader has retired.
 
-Redirects can leave old requests pending, and identical sequential
-streams can share most of their lines. In code-fetch checks with 2,048–8,192
-instructions and 64–1,024 threads, extra concurrency sometimes made
-multi-wave sequential code too fast. The post-warmer hardware times
-also varied substantially across launches.
+These rules are timing hypotheses inferred from MI300X. In the
+MI300X instruction page chase and sequential code fetch sweeps,
+the previous window shared across equal offset groups on different
+pages delayed redirects and limited long instruction streams.
+Allowing more overlap improved the typical error in both sweeps.
+Short streams of 256 or 512 FMA instructions can now finish too early.
+An instruction line requested by two translators still waits for bank
+installation, leaving the long first-call gap after a move in the
+hipBLASLt GEMM trace unexplained. The measurements do not identify
+a physical 17-entry buffer or prove how hardware forwards a fill.
+MI355X uses the same assumption pending independent measurements.
 
 ## Eligibility
 
