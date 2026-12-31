@@ -8,6 +8,14 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 )
 
+func TestCDNAReciprocalToVALU(t *testing.T) {
+	for _, isa := range []arch.Type{arch.CDNA3, arch.CDNA4} {
+		if got := MakeBuilder(Device{ISA: isa}).issueTiming.ReciprocalToVALUCycles; got != 16 {
+			t.Fatalf("%s reciprocal to VALU distance = %d, want 16", isa, got)
+		}
+	}
+}
+
 func TestScalarToVMemDistanceOnlyOnMI300X(t *testing.T) {
 	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
 	mi355x := MakeBuilder(Device{ISA: arch.CDNA4})

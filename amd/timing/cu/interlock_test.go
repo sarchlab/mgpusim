@@ -17,6 +17,8 @@ const (
 	setExec    = uint32(0xbefe01c1) // s_mov_b64 exec, -1
 	shiftK     = uint32(0x24140082) // v_lshlrev_b32 v10, 2, v0
 	broadcast  = uint32(0x7e06020c) // v_mov_b32 v3, s12
+	rcpIFlag   = uint32(0x7e1c470e) // v_rcp_iflag_f32 v14, v14
+	rcpF64     = uint32(0x7e1c4b0e) // v_rcp_f64 v[14:15], v[14:15]
 )
 
 func issueCode(words ...uint32) []byte {
@@ -189,6 +191,7 @@ func TestWaitInterlockStartsAtRelease(t *testing.T) {
 
 func TestInvalidIssueTiming(t *testing.T) {
 	for _, bad := range []IssueTimingSpec{
+		{ReciprocalToVALUCycles: -1},
 		{ScalarResultCycles: -1}, {MaskBranchCycles: -1}, {ExecBranchCycles: -1},
 		{ReadResumeCycles: -1}, {VectorResumePriorityCycles: -1},
 		{VectorResumePriorityCycles: 64}, {MaskFallthroughCycles: 4}, {AsymmetricVALU: true},
@@ -205,6 +208,54 @@ func TestInvalidIssueTiming(t *testing.T) {
 			builder.mustHaveValidSpec()
 		}()
 	}
+}
+
+func TestReciprocalToVALU(t *testing.T) {
+	const (
+		cvtF32 = uint32(0x7e220d0f) // v_cvt_f32_u32 v17, v15
+		cvtF64 = uint32(0x7e202c02) // v_cvt_f64_u32 v[16:17], s2
+		rcpF32 = uint32(0x7e1c450e) // v_rcp_f32 v14, v14
+		bfeU32 = uint32(0x92840201) // s_bfe_u32 s4, s1, s2 (SOP2 opcode 37)
+	)
+	for _, tc := range []struct {
+		name   string
+		words  []uint32
+		cycles int
+		want   uint64
+	}{
+		{"independent f32 conversion", []uint32{rcpIFlag, cvtF32}, 16, 16},
+		{"independent f64 conversion", []uint32{rcpF64, cvtF64}, 16, 16},
+		{"other VALU", []uint32{rcpF64, shiftK}, 16, 16},
+		{"independent scalar", []uint32{rcpF64, encSCount}, 16, 4},
+		{"intervening scalar", []uint32{rcpIFlag, encSCount, cvtF32}, 16, 16},
+		{"ordinary reciprocal", []uint32{rcpF32, cvtF32}, 16, 4},
+		{"same opcode in SOP2", []uint32{bfeU32, cvtF32}, 16, 4},
+		{"disabled", []uint32{rcpF64, cvtF64}, 0, 4},
+		{"configured", []uint32{rcpIFlag, cvtF32}, 12, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := mi300xFetchSpec()
+			spec.IssueTiming.ReciprocalToVALUCycles = tc.cycles
+			h := newFetchHarness(t, spec, issueCode(tc.words...), 1)
+			h.runEventDriven(120)
+			checkIssueDelta(t, h, 0, 4*(len(tc.words)-1), tc.want)
+		})
+	}
+}
+
+func TestReciprocalDeadlineCheckpoint(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.ReciprocalToVALUCycles = 16
+	h := newFetchHarness(t, spec, issueCode(rcpF64, shiftK), 1)
+	for h.cycle() < 80 && len(h.issueCycles(0, h.base)) == 0 {
+		h.step()
+	}
+	if got := h.waves[0].scoreboard().VGPRBusyUntil[14]; got != 4 {
+		t.Fatalf("reciprocal register busy for %d cycles, want 4", got)
+	}
+	h.checkpointAt = h.cycle() + 8
+	h.retiredAt(120)
+	checkIssueDelta(t, h, 0, 4, 16)
 }
 
 func TestScalarToVMemIssue(t *testing.T) {

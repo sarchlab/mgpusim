@@ -1,10 +1,10 @@
 # MI300X instruction issue
 
-The MI300X preset enables `cu.Spec.IssueTiming` through
+The CDNA presets enable `cu.Spec.IssueTiming` through
 `shaderarray.Builder.WithIssueTiming`. Its zero value preserves the previous
-issue policy. Other presets keep that value. The new rules affect issue
-eligibility and arbitration. They leave the emulator, ISA decoder, register
-contents, instruction count and dispatch timing boundaries unchanged.
+issue policy. The rules affect issue eligibility and arbitration. They leave
+the emulator, ISA decoder, register contents, instruction count and dispatch
+timing boundaries unchanged.
 
 ## Kernel entry and instruction fetch
 
@@ -87,14 +87,33 @@ wake-up if an otherwise ready instruction has to wait. Deadlines overlap
 one another and independent issue. The longest applicable deadline wins.
 The existing scalar-result-to-SCC-branch delay still applies independently.
 
+The table gives the MI300X defaults.
+
 | Event | Earliest issue in the same wave | Cycles |
 | --- | --- | ---: |
+| VOP1 `v_rcp_iflag_f32` or `v_rcp_f64` | VALU | 16 |
 | VALU produces a scalar result | Scalar ALU | 20 |
 | VALU produces a scalar result | VCC or EXEC conditional branch | 24 |
 | Scalar ALU | Vector memory instruction | 8 |
 | Scalar ALU writes EXEC | EXEC conditional branch | 8 |
 | VCC or EXEC branch falls through | Instruction in the next fetch block | 20 |
 | Native DS or vector load reports a result | Instruction after a zero-count wait for that path | 12 |
+
+On MI300X, AMD Thread Trace captured 252 waves in a hipBLASLt GEMM
+and 384 waves in the instruction fetch layout with a 512-byte shift.
+Each wave issued five `v_rcp_f64` and four `v_rcp_iflag_f32` instructions.
+Each was immediately followed by a vector conversion that read a different
+register. Of 5,724 issue intervals, 5,708 were exactly 16 cycles and the
+other 16 were longer. The previous model issued these pairs four cycles
+apart.
+
+`ReciprocalToVALUCycles` applies the measured minimum to the next VALU
+instruction in that wave. Scalar instructions can issue in the interval.
+Other waves keep their issue slots, and the register scoreboard keeps
+its usual latency. The model assumes the same interval for other VALU
+instructions and for MI355X, which was not measured. The traces do not
+establish result latency or throughput across waves. This rule leaves the
+long gap between the two scalar moves in the GEMM trace unexplained.
 
 The scalar-result rule covers explicit SGPR outputs, implicit VCC writes
 and carry outputs. It applies across register numbers. A VALU writing a

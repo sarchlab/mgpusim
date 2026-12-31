@@ -865,6 +865,7 @@ func (b *Builder) buildSAs() {
 // for the matched controls, model assumptions and remaining discrepancies.
 func issueTimingSpec() cu.IssueTimingSpec {
 	return cu.IssueTimingSpec{
+		ReciprocalToVALUCycles:     16,
 		ScalarResultCycles:         20,
 		MaskBranchCycles:           24,
 		ExecBranchCycles:           8,

@@ -80,6 +80,22 @@ var _ = Describe("Issue rotation", func() {
 		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[2], scalar}))
 	})
 
+	It("overlaps reciprocal and resume deadlines without blocking a peer on the same SIMD", func() {
+		cu.comp.Spec.IssueTiming.ReciprocalToVALUCycles = 16
+		other := readyWaveWithNext(insts.ExeUnitVALU)
+		testAddWave(wfPools[0], other)
+		rcp, err := gfx942Decoder().Decode(issueCode(rcpF64))
+		Expect(err).NotTo(HaveOccurred())
+		cu.noteIssue(waves[0], rcp)
+		engine.now = 4 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{other}))
+		waves[0].state().Issue.Resume = 20 * period
+		engine.now = 16 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{other}))
+		engine.now = 20 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[0]}))
+	})
+
 	It("rejects negative scalar-to-VMEM distances", func() {
 		cfg := IssueTimingSpec{ScalarToVMemCycles: -1}
 		Expect(func() { cfg.validate(true, 32) }).To(PanicWith("cu: issue timing cycle counts must be non-negative"))
