@@ -53,10 +53,12 @@ Repeat the MI355X run with `-metric-file-name=fir-96`. Go rebuilds FIR automatic
 sqlite3 -readonly fir-96.sqlite3 <<'SQL'
 SELECT json_extract(Spec, '$.bank_latency'), count(*)
 FROM [akita$component_spec]
-WHERE Type = 'writeback.Spec'
+WHERE Type = 'l2cache.Spec'
 GROUP BY 1;
 SQL
 ```
+
+Both CDNA presets record the L2 type as `l2cache.Spec`. For a database recorded before the CDNA L2 moved to MGPUSim, use `writeback.Spec` in the same query.
 
 The result `96|128` means all 128 slices use 96 L2 cycles. Repeat the MI300X control as `mi300x-after`. Its slices should still report `88|128`.
 

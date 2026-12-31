@@ -243,6 +243,52 @@ func TestForwardedInstallOrdersFilteredInvalidation(t *testing.T) {
 	r.expectEmpty(r.inst, r.data, r.memory)
 }
 
+func TestFlushWaitsForForwardedInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		paused bool
+	}{
+		{"running filtered flush", false},
+		{"pause and flush", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFillRig(t)
+			read := r.read(r.inst, 0x104)
+			r.answer()
+			r.checkRead(r.inst, read)
+
+			request := memcontrolprotocol.Req{Command: memcontrolprotocol.CmdFlush}
+			if tc.paused {
+				r.control(memcontrolprotocol.CmdPause)
+			} else {
+				request.PID, request.Addresses = 1, []uint64{0x11c}
+			}
+			flush := r.send(r.data, r.c.Ports.Control, request, 0)
+			r.beforeInstall()
+			r.expectEmpty(r.data, r.inst, r.memory)
+			if !r.c.State.DirectoryState.Sets[0].Blocks[0].IsLocked {
+				t.Fatal("flush released the pending installation")
+			}
+
+			r.run()
+			reply := r.receive(r.data, flush).(memcontrolprotocol.Rsp)
+			if !reply.Success || reply.Command != memcontrolprotocol.CmdFlush || !cacheIsQuiescent(&r.c.State) {
+				t.Fatalf("flush did not wait for installation: %+v", reply)
+			}
+			if paused := cacheState(r.c.State.CacheState) == cacheStatePaused; paused != tc.paused {
+				t.Fatalf("paused after flush: %t, want %t", paused, tc.paused)
+			}
+			if tc.paused {
+				r.control(memcontrolprotocol.CmdEnable)
+			}
+			hit := r.read(r.inst, 0x104)
+			r.run()
+			r.checkRead(r.inst, hit)
+			r.expectEmpty(r.data, r.inst, r.memory)
+		})
+	}
+}
+
 func TestWriteMergedWithInstructionReadWaitsForInstallation(t *testing.T) {
 	r := newFillRig(t)
 	read := r.read(r.inst, 0x100)
