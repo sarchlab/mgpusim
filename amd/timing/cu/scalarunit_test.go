@@ -156,6 +156,8 @@ var _ = Describe("Scalar Unit", func() {
 			wave.execution().State = wavefront.WfRunning
 			wave.execution().OutstandingScalarMemAccess = 1
 			registerTestWave(cu, wave)
+			cu.comp.Spec.IssueTiming.RealtimeWaitCycles = 40
+			cu.noteIssue(wave, i)
 			unit.AcceptWave(wave)
 			unit.Run()
 			const ticks = 1<<32 + 42

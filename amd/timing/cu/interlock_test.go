@@ -191,7 +191,7 @@ func TestWaitInterlockStartsAtRelease(t *testing.T) {
 
 func TestInvalidIssueTiming(t *testing.T) {
 	for _, bad := range []IssueTimingSpec{
-		{ReciprocalIssueCycles: -1},
+		{ReciprocalIssueCycles: -1}, {RealtimeWaitCycles: -1},
 		{ScalarResultCycles: -1}, {MaskBranchCycles: -1}, {ExecBranchCycles: -1},
 		{ReadResumeCycles: -1}, {VectorResumePriorityCycles: -1},
 		{VectorResumePriorityCycles: 64}, {MaskFallthroughCycles: 4}, {AsymmetricVALU: true},

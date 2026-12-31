@@ -92,6 +92,7 @@ The table gives the MI300X defaults.
 | Event | Earliest issue in the same wave | Cycles |
 | --- | --- | ---: |
 | VOP1 `v_rcp_iflag_f32` or `v_rcp_f64` | Any instruction | 16 |
+| `s_memrealtime` | Instruction after `s_waitcnt lgkmcnt(0)` | 40 |
 | VALU produces a scalar result | Scalar ALU | 20 |
 | VALU produces a scalar result | VCC or EXEC conditional branch | 24 |
 | Scalar ALU | Vector memory instruction | 8 |
@@ -117,6 +118,23 @@ for untested successors and for MI355X, which was not measured.
 The traces do not establish result latency or throughput across waves.
 The long gap between the two scalar moves in the GEMM trace remains
 unexplained.
+
+MI300X traces showed a 40-cycle interval from `s_memrealtime` to
+the instruction after an immediate `s_waitcnt lgkmcnt(0)` in 780
+sampled waves. In separate controls the median stayed at 40 cycles
+with four or eight independent NOPs before the wait. Nine, ten and
+twelve NOPs gave 44, 48 and 56 cycles. Independent scalar moves
+gave the same medians as the corresponding NOPs. Without a wait,
+the instruction following one NOP issued eight cycles after the
+clock read.
+
+`RealtimeWaitCycles` sets a per-wave deadline at clock issue. Only
+a zero LGKM wait applies it. The latest applicable deadline wins, so
+independent work can hide the delay. The scalar unit still samples
+the 100 MHz counter at execution. This models the minimum observed
+interval, including the wait, and leaves partial waits and the
+accounting of outstanding memory operations unchanged. Applying the
+same timing to MI355X is an unmeasured assumption.
 
 The scalar-result rule covers explicit SGPR outputs, implicit VCC writes
 and carry outputs. It applies across register numbers. A VALU writing a

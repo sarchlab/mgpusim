@@ -866,6 +866,7 @@ func (b *Builder) buildSAs() {
 func issueTimingSpec() cu.IssueTimingSpec {
 	return cu.IssueTimingSpec{
 		ReciprocalIssueCycles:      16,
+		RealtimeWaitCycles:         40,
 		ScalarResultCycles:         20,
 		MaskBranchCycles:           24,
 		ExecBranchCycles:           8,
