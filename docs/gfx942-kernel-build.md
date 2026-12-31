@@ -357,3 +357,34 @@ also run without instrumentation from the simulator checkout.
 go run ./amd/samples/store_ack_latency -arch=cdna3 -gpu=mi300x -timing -verify \
   -waves=4 -burst=8 -offset-bytes=2048 -kib-per-wave=512 -sweeps=64 -workgroups=1
 ```
+
+## Instruction Fetch Layout
+
+The [GPU Benchmarks source at 25fecfc8](https://github.com/sarchlab/gpu_benchmarks/tree/25fecfc8e81f45ec1a30c97e94661131246720f3/tier1/instruction_fetch_layout/hip)
+contains the assembly, the exact 517-instruction sequence from the FP32
+hipBLASLt setup, and the checks for the source and instrumented layouts.
+The [AMD MIT notice](../amd/benchmarks/microbench/instructionfetchlayout/LICENSE)
+covers the embedded setup. The simulator embeds the same gfx942 code object
+as the HIP executable. Its SHA-256 is
+`dac0f2a5b7c58539e494583efe1aa5de2d72cdcddf1ab76f3e1fbb1f0bca88ae`.
+
+Set `MGPUSIM` to the simulator checkout. Rebuild in that GPU Benchmarks
+checkout with ROCm 10.2.0 and compare the bytes before updating the object.
+
+```sh
+make -B -C tier1/instruction_fetch_layout/hip PLATFORM=rocm all check-isa &&
+  cmp tier1/instruction_fetch_layout/hip/instruction_fetch_layout.hsaco \
+      "$MGPUSIM/amd/benchmarks/microbench/instructionfetchlayout/instruction_fetch_layout.hsaco"
+```
+
+Run the original object without the measurement probes from MGPUSim.
+
+```sh
+go run ./amd/samples/instruction_fetch_layout -arch=cdna3 -gpu=mi300x -timing -verify \
+  -shift-bytes=512 -workgroups=16 -waves-per-group=4 -launch-count=2
+```
+
+[Release calibration](../gpu_perf_scripts/calibration/release/README.md#instruction-fetch-layout)
+replays the instrumented image for the selected symbol. The benchmark uses
+the same 26 setup words and mapped host error flags as HIP. Only an incorrect
+result writes a flag. Each wave in each launch has its own word.

@@ -40,6 +40,9 @@ def coordinates(i, series, case):
     # A timeout at small K therefore cannot prune a larger burst.
     if benchmark == "store_ack_latency":
         fixed["burst"] = case["x"]
+    # A larger shift moves the same instructions, without increasing the work.
+    if benchmark == "instruction_fetch_layout":
+        fixed["shift_bytes"] = case["x"]
     family = digest([scope, benchmark, series["sample"], series["kind"], series["axis"], fixed])
     return family, values
 

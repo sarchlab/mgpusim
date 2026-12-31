@@ -84,7 +84,8 @@ WARMED_REPLACEMENTS = {
     "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
 }
 BASELINE_SOURCES = {
-    "wave-clock": ("mi300x-wave-clock.json.gz", "mi300x-empty-streams.json.gz", "mi300x-store-ack.json.gz"),
+    "wave-clock": ("mi300x-wave-clock.json.gz", "mi300x-empty-streams.json.gz", "mi300x-store-ack.json.gz",
+                   "mi300x-instruction-fetch-layout.json.gz"),
     "v1.4": ("mi300x-v1.4.json.gz", "mi300x-dispatch-variants.json.gz"),
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
@@ -141,6 +142,7 @@ MI355X_FLAGS = ["-arch=cdna4", "-gpu=mi355x", *SHARED_FLAGS]
 UNSPECIFIED = "(unspecified)"
 UNITS = {
     "offset_bytes": "B",
+    "shift_bytes": "B",
     "kib_per_wave": "KiB",
     "loop_head_offset": "B",
     "array_bytes": "B",
@@ -366,7 +368,7 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
                     if set(clock) == {"manifest"}:
                         clock, env = wave_reference.prepare(clock, directory, env)
                     elif (set(clock) != {"inline", "images", "launches"}
-                          or clock["inline"] != "store_ack_latency"):
+                          or clock["inline"] not in ("store_ack_latency", "instruction_fetch_layout")):
                         raise ValueError("Unknown wave clock format")
                 command.append(empty_streams.prepare(clock, directory))
             except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error) as exc:
