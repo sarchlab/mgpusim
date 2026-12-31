@@ -143,6 +143,20 @@ func (u *ScalarUnit) executeSMEMInst() bool {
 			return u.executeCoherent(scalaratomic.Load)
 		}
 		return u.executeSMEMLoad(4)
+	case 37: // S_MEMREALTIME
+		if !isCDNAALU(u.alu.ArchName()) {
+			panic("S_MEMREALTIME requires CDNA3 or CDNA4")
+		}
+		// AMD CDNA3 ISA §8.2.5 and CDNA4 ISA p. 81 specify a global
+		// 100 MHz counter independent of the shader clock. Sample at
+		// execution. Scalar writeback retires the instruction before
+		// the wave can issue a wait or a consumer. No memory request.
+		wf := u.cu.wave(u.state().Stages.Exec)
+		wf.WriteOperand(inst.Data, 0, uint64(u.cu.CurrentTime())/10_000)
+		u.endIssueSubtask(wf.InstID())
+		u.state().Stages.Write = u.state().Stages.Exec
+		u.state().Stages.Exec = 0
+		return true
 	case 16:
 		return u.executeCoherent(scalaratomic.Store)
 	case 140:

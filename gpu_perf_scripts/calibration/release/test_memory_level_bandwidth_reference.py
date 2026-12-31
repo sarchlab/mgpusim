@@ -16,7 +16,7 @@ from build_memory_level_bandwidth_reference import (
     case_mib, configurations, provenance, readings, series_cost, series_order, source_bytes, symbol, tier,
 )
 from build_reference import write
-from workflow import BUDGET_SECONDS, REFERENCES, matrix_batches, matrix_jobs, read_reference
+from workflow import BUDGET_SECONDS, REFERENCES, matrix_batches, matrix_jobs, read_reference, reference_paths
 
 ROOT = Path(__file__).parent
 REFERENCE = ROOT / "mi300x-memory-level-bandwidth.json.gz"
@@ -85,9 +85,9 @@ class MemoryLevelBandwidthReferenceTests(unittest.TestCase):
                         unfinished.append((key[4], passes))
         self.assertTrue(all(passes == 4 and mib >= 320 for mib, passes in unfinished), unfinished)
 
-    def test_default_plan_runs_each_configuration_once_in_order(self):
+    def test_v12_plan_runs_each_configuration_once_in_order(self):
         self.assertTrue((ROOT.parents[2] / "amd" / "samples" / SAMPLE / "main.go").is_file())
-        reference = read_reference(REFERENCES)
+        reference = read_reference(reference_paths("v1.2"))
         seen, order = [], []
         for batch in matrix_batches(matrix_jobs(reference, None)):
             for job in batch["jobs"]:

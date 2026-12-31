@@ -1,318 +1,145 @@
 # Release calibration
 
-The **AMD Release Calibration** workflow runs on stable MGPUSim releases at
-the commit referenced by the release tag. Run it manually for a preview; the
-optional benchmark parameter limits a manual run to one benchmark.
+[AMD Release Calibration](../../../.github/workflows/mi300x_release_calibration.yml)
+uses one GitHub Actions job to build the selected samples, upload their
+inputs and submit independent tasks to
+[Calibration Report](https://sarchlab-calibration-report.netlify.app/?project=mgpusim).
+Connected executors run all simulations. The GitHub job ends after
+submission and links the live reports in its summary. A green check
+confirms submission. Use the report to check execution and results.
+The six-hour job timeout covers serial cross-compilation, upload and
+submission. Full-release elapsed time has not yet been measured.
 
-Stable releases plan MI300X and MI355X independently. Manual runs default
-to MI300X and accept `mi355x` or `both` as the device choice. Each device
-has its own pool, worker matrices, deadline and finalization. Both share the
-same logical run (tag or preview ID) in the mgpusim project. A lab worker
-uses the physical run key to load the right manifest and architecture.
-The historical schema name `mi300x` remains unchanged. No additional
-queue schema is needed. The report must provide the device-aware writer
-from migrations 0007 and 0008 before planning new runs.
+Stable releases submit both MI300X and MI355X at the release commit.
+Only these automatic submissions use `job.intent` to request the lowest
+priority and spare capacity.
+For a preview, run the workflow manually. Choose `mi300x` (default),
+`mi355x` or `both` and optionally restrict it to one benchmark.
+Each device has its own pool within the same logical run. Different
+release tags and separate manual previews can submit concurrently.
+Actions groups submissions by event and release tag or preview run ID.
+With `queue: max`, retries for the same group wait their turn.
 
-### Deployment and scheduling
+## Deployment and scheduling
 
-Before enabling this workflow, the calibration-report database owner must apply
-[`pool.sql`](pool.sql) once after calibration-report migration 0008. It creates
-the `mi300x` schema and grants the existing trusted `cr_ingest` role read,
-insert and update access only to the new queue tables. Report access still
-uses the existing ingest functions. Use the same `CALIBRATION_REPORT_DSN`
-secret. The workflow never performs DDL. Deleting a report cascades to its
-queue and runtime history. To retire this feature, switch the workflow back
-before removing the queue schema, after all workers have stopped.
+The [Calibration Report task API](https://github.com/sarchlab/calibration-report/blob/e6a592f355145a2fa08eea4486e15a456c73847b/docs/task-pools.md)
+must have private artifact storage configured. New runs need no database
+credential or resident dispatcher.
 
-The plan opens the report, declares its total hardware dispatch count and
-inserts one task per configuration in one PostgreSQL transaction. A replay
-must match the revision, ordered manifest and round count. The manual
-`rounds` input accepts 1–8 (8 by default, 4 for a 24-hour cap). Stable
-releases use eight rounds. The hosted deadline is six hours per round
-from planning, including scheduling delays. A late runner shares that
-deadline. Cleanup and reporting may extend beyond it.
+1. In **Admin → API tokens**, select the **mgpusim** project and issue a
+   project token. Save it as the GitHub Actions secret
+   `CALIBRATION_REPORT_PROJECT_TOKEN`. Only the upload and plan steps use it.
+2. The default origin is `https://sarchlab-calibration-report.netlify.app`.
+   For another trusted installation, set the repository variable
+   `CALIBRATION_REPORT_URL` to its HTTPS origin without a path.
+   The workflow sends the token to that origin.
+3. Configure the trusted executor supervisor with the same project token
+   and the site's `/api/tasks` endpoint. Keep the token out of worker
+   commands and files. Optionally issue separate project tokens for
+   independent revocation. Each attempt uses one token for claim, renewal
+   and report. Check connectivity and machine eligibility before submitting.
 
-Each round starts at most 40 standard Linux runners and at most one per
-eligible series. Only slot numbers travel through the Actions matrix. A
-round ends with a small gate job that releases expired claims and sizes
-the next matrix. Empty matrices skip all remaining rounds. Workers exit
-when only leased or blocked work remains. Workers holding leases can keep
-taking successors immediately, without waiting for other series.
+Every project token can schedule commands on connected machines, control
+pools and access project files. Restrict workflows and their configuration
+to trusted maintainers and revisions. The project is determined by the token.
+Check that the token belongs to `mgpusim`. Legacy scoped tokens were revoked
+on migration. Old URL or inline-file plans need a new run with uploaded files.
 
-`pool_plan.py` uses one source series and its ascending x order, with stable
-ties for case-specific fields such as layout and ops_per_iter. Old
-`dedicated_job` and large-case splits apply only to the legacy local
-`workflow.py` commands. Among eligible tasks the queue prefers a minimum per
-benchmark, then other series minima and then increasing depth. Deferred
-work gets first access to a fresh budget within its priority. Previous
-successful pool runs supply mean simulator wall times for matching
-benchmark, sample, arguments and x. The v5.6.5 FAST_SAMPLES list supplies
-a conservative 900-second fallback. Shorter estimates precede unknown
-costs. Every eighth pick per worker, staggered by slot, prefers the oldest
-eligible work. Each worker builds a sample once on demand and caches pinned
-fixtures in its own temporary directory.
+### Building and delivering samples
 
-### Ownership, timeouts and progress
+1. CI uses Go from `go.mod` to build each distinct selected sample once
+   per target with `-tags=calibration`. Targets are Linux and macOS, each
+   for ARM64 and x86-64. Both devices share the same binaries.
+2. The credential-free build also archives the exact Git commit, writes the
+   worker bootstrap script and verifies pinned CPython downloads. Tier 5
+   uses 3.13.18 for NumPy 2.2.6. All other samples use 3.14.11, including
+   hipBLASLt for its standard-library zstd support.
+3. CI rechecks each file's SHA-256 and asks the report service to prepare
+   the upload with its size and digest. Verified project files are reused.
+   New bytes go to a short-lived signed HTTPS URL without the project
+   token. The report service verifies the stored size and checksum before
+   accepting the file. CI writes `published.json` only once all files are ready.
+4. Each device's plan contains only the file names and SHA-256 digests
+   required by its samples. The executor downloads files by hash and
+   stages the runtime and executable matching its machine. The worker
+   verifies files before populating its cache and never compiles a fallback.
 
-Claims use row locks with SKIP LOCKED, a unique token and a fifteen-minute
-lease renewed every minute. The worker runs one simulator process per
-configuration, including every launch. A live token gates the transaction
-that writes all points, records the result, releases the successor and
-marks dominated tasks. Replays cannot write twice. A dead worker can lose
-its claim up to three times per task before the series stalls and the
-summary marks it exhausted. A lost heartbeat signals the worker to stop
-the simulator. The lease remains a strict fence even if no new owner has
-claimed the case. A longer outage than the lease can waste in-flight work.
-Hosted build or fixture errors return claims for recovery and exclude the affected
-sample on this runner. Other samples can continue. Matrix jobs tolerate
-individual runner failures so the gate can size the next round. The final
-queue summary determines success. Gate jobs allow 45 minutes for setup
-and the 30-minute database retry window.
+Each device gets its own draft. The planner submits up to 1,000
+configurations per request, keeping all launches for a configuration
+together. It publishes each draft once the service has all tasks. A
+planning failure on one device fails the submission job and leaves
+published work for the other device available. Rerun the same workflow
+with the same revision and inputs to retry an interrupted submission.
 
-The six-hour GitHub job clock starts before checkout. Five minutes are
-reserved for upload and cleanup. A fresh claim with at least 340 minutes
-remaining after that reservation preserves at least 320 minutes for the
-simulation. If setup alone runs out of time on a short tail, return the
-configuration for fresh setup. Setup errors never imply simulation timeout.
+Even after successful publication, a rerun fails CI if the existing pool
+is failed or cancelled, or if any task is failed or cancelled. The rerun
+reports the current counts and does not reset attempts. Inspect the pool
+in **Admin → Task pools** and retry eligible failed tasks there. Cancelled
+work requires a new run key.
 
-After **one** hosted simulator timeout, even on a short tail, discard the
-partial result and route the same configuration to the lab only. It does
-not consume a crash attempt or advance the series. Lab workers prefer these
-tasks and can also claim ordinary work. Only a lab simulation timeout
-reports a failed case, discards the prefix and prunes unstarted work.
-Within a series this
-covers strictly larger scaling values with other parameters fixed. For
-benchmarks listed in `pool_plan.MORE_AXES`, the scaling axis and explicitly
-named work dimensions may grow together across series. Each must be at
-least as large and one strictly larger. For example, instruction_cost uses
-iterations, ops_per_iter and num_blocks. Instruction, dependency and
-threads_per_block must match. Strides and cache policies stay fixed. This
-is a workload heuristic, not a runtime guarantee. Leased, previously
-attempted and completed cases remain untouched. A pruned task has no
-simulation. Its report upload uses `unsupported` with ↷ and a reason
-identifying the timeout source. Pending skip uploads, unmeasured queued
-cases and exhausted claims are counted separately in the Actions summary.
+Each task requests one CPU core, 8,192 MB memory and 8,192 MB disk by
+default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
+`--sample-memory SAMPLE=MB` overrides. Workers need native Linux (glibc)
+or macOS, ARM64 or x86-64, bash, tar, curl, git, c++filt and sha256sum
+or shasum. CI supplies Python and the executable. Allow outbound access
+for fixture downloads and the Tier 5 Python virtual environment.
+On Intel Macs only, Tier 5 also needs native build tools for the pinned
+`sentencepiece==0.2.3`, which lacks an x86-64 macOS wheel. Workers
+do not need Go or a preinstalled Python interpreter.
+Workers remove per-task copies and reuse the verified inputs under
+`~/.cache/mgpusim-calibration/v2/<OS>_<arch>/`. This worker cache is
+separate from the report site's artifact storage. Clean up unused entries only
+when the worker is idle and no tasks can start during cleanup. This
+includes leftover `fixture-tier5/gfx942/.weights.XXXXXXXX` staging
+directories if a killed helper could not run its cleanup trap.
 
-The last hosted job summarizes the pool. The gate only reclaims expired
-leases. A hosted setup error explicitly releases its own claim and consumes
-one attempt. If every pending series has a live lease or needs lab time,
-the next matrix may be empty. A lab worker can pick up expired work later.
-If any configurations are ready or leased, the pool stays
-open beyond the GitHub deadline. Lab workers can continue to claim and
-upload without a GitHub runner. An idle report can appear finished after
-24 hours without writes and resume when new results arrive. The last
-summary on a drained queue closes it. If only exhausted tasks and blocked
-successors remain, the summary closes the pool as failed. Hosted CI fails
-on exhaustion but may succeed while lab work is pending. Check the summary
-for outstanding counts.
+Executors schedule configurations independently. GitHub worker rounds,
+predecessor ordering and timeout-based pruning of larger cases no
+longer apply. The planner submits small cases first, but execution can
+occur in any order. Each simulation attempt can run for 24 hours after
+setup. A timeout consumes one of up to three automatic attempts for
+that configuration.
+The report service accepts one ordered `result.json` per attempt. Reference
+values and launch identities come from the submitted point definitions.
 
-### Linux lab worker
+### Progress and recovery
 
-For a database already using the previous pool schema, apply
-[`pool_lab.sql`](pool_lab.sql) as the database owner **before upgrading
-workers or releasing**. This additive migration can run twice. Fresh
-installations only need `pool.sql`. Do not mix old and new worker code
-within a run. Older workflows do not honor lab leases or timeout routing.
+The project quota defaults to 50 GiB. A 409 at preparation can indicate
+insufficient quota. Check the project's storage totals in the admin
+interface. Draft, running and paused pools keep files referenced.
+Unused artifacts expire after 30 days. If a required file has expired,
+restore the same bytes before retrying the affected tasks.
 
-Start one worker per Linux machine under a trusted account. Use a clean,
-dedicated checkout at the exact SHA recorded in the pool. Keep that checkout
-fixed until the worker exits. Use a virtual environment outside the checkout
-with Python 3.12, `psycopg[binary]==3.2.13` and `zstandard==0.23.0`, Go from go.mod, and the
-fixture tools used in Actions (including bash, jq, tar, curl and git). Set
-`CALIBRATION_REPORT_DSN` privately in the environment. Do not pass it on the
-command line. Start in the repository root after the plan has been created.
+A changed digest prevents exact replay, even if a different toolchain
+built the same commit. Verify the original artifacts before retrying.
+For a changed preview, start a new manual workflow run to get a new
+key. A release tag fixes the run key. A changed plan cannot be
+republished under that tag. Preserve the original run and use a new
+release tag for the changed plan.
 
-```bash
-systemd-run --user --scope --unit=mgpusim-lab --property=Delegate=yes \
-  python gpu_perf_scripts/calibration/release/pool.py lab-worker \
-  --run-key "$RUN_KEY" --max-concurrency 6 --timeout-hours 24 \
-  --memory-high-gib 18 --memory-max-gib 20 --memory-swap-max-gib 2 \
-  --memory-reserve-gib 3 --poll-seconds 2
-```
+Use **Admin → Task pools** for leases, attempts, retries and worker
+statistics. Each configuration allows three attempts. A lost attempt
+becomes eligible for recovery when a subsequent claim finds its lease
+expired. Pausing the pool stops new claims and lets leased work finish.
+Retry failed tasks from the report site. **Cancel** on the report site
+invalidates outstanding attempts. Cancelling GitHub Actions alone leaves
+published work available to executors.
 
-All values shown are defaults except concurrency (default 1) and the run
-key (required via flag or `RUN_KEY`). Each slot has its own build and
-fixture cache. Set `TMPDIR` to a writable disk-backed scratch directory
-with space for all slots, especially for Tier 5 weights. A tmpfs-backed
-`/tmp` may charge these files against the memory budget.
+Running pools may appear idle in the public report after 24 hours
+without writes. Check the pool state in **Admin** before resubmitting.
+If nothing starts, check the executor connection and machine eligibility.
 
-All slots share one cgroup v2 budget covering builds,
-fixture commands and simulations. The controller and its heartbeat threads
-live in a separate sibling cgroup. A slot OOM during simulation records a
-failure without pruning. An OOM during a build or fixture setup counts as
-an infrastructure error, consumes an attempt and drains that host.
-A scope without delegated memory control fails
-before claiming. Only on unsupported hosts, explicitly passing
-`--allow-unprotected` bypasses cgroup setup and removes this hard limit.
+### Existing SQL pools
 
-Preinstall zstandard in the active environment for hipBLASLt. Lab slots do
-not run concurrent pip installs into the worker environment. The worker
-runs at normal priority. Every poll can start one more slot if
-host available memory exceeds the reserve, aggregate usage is below the
-soft limit and one-minute load is below the CPU affinity count. No-claim
-polls back off exponentially to 120 seconds (or the configured interval
-if larger). Every configuration has a separate wall budget including
-setup. Keep the timeout consistent across lab machines. Slow setup or
-memory throttling reduces simulation time and a lab simulation timeout
-prunes larger cases for the entire pool, including other workers.
+Keep existing jobs on their original commit with their original
+credentials, dispatcher and journal. Resume an interrupted SQL run from
+that checkout. Never submit a second plan for its key or point the API
+workers at a legacy pool.
 
-For a graceful drain use the printed `kill -TERM <controller-pid>` command.
-The controller stops admissions and waits for active slots. Child commands
-start in separate sessions to protect them from terminal Ctrl-C. Stopping
-the entire scope also signals children. If the controller survives to see
-a child interrupted by SIGINT, SIGTERM, SIGHUP or non-OOM SIGKILL, it
-stops admissions and refunds that claim without publishing a result. If
-the controller is killed first, lease expiry handles recovery.
-A lab setup or infrastructure error consumes one attempt, stops admissions
-before releasing that claim, drains other slots and exits nonzero. Correct
-the host issue before restarting. Lease loss alone stops only that case.
-Keep the session open or use a persistent service. Tune concurrency and
-memory budgets per machine, allowing space for the OS and other users.
-
-The PR workflow `mi300x_pool_test.yml` runs the release tests on a disposable
-PostgreSQL 17 service with pinned upstream migrations. It includes an
-offline two-round AITER fixture failure and recovery, a local Tier 5 sparse
-checkout and cache, and checks on the eight-round workflow structure.
-This does not exercise the hosted release chain or real model downloads.
-Smoke-test a small preview before publishing the first pooled release.
-Fixture preparation receives no DSN in its child environment. The pinned
-helper and packages still run as the worker account, so review pin changes
-as trusted code. Keep the legacy local scheduler for rollback through
-the first successful pooled release.
-
-For local testing use a disposable PostgreSQL database with migrations
-0001–0006 and `pool.sql`, set `CALIBRATION_REPORT_TEST_DSN` (ingest) and
-`CALIBRATION_REPORT_TEST_ADMIN_DSN` (owner), install psycopg and PyYAML
-as in the PR workflow, and run `python -m unittest discover` here. Database tests write
-only to the configured test database.
-
-The workflow keeps no artifacts. For a case that is not complete, the job log
-shows the series ID, scaling value, status, full reason and the end of the
-simulator output.
-
-### Dispatch through SLAIM
-
-Run one dispatcher per device pool after the Actions plan opens the run.
-Use the physical run key printed by the plan, such as
-`mgpusim-mi300x-v5.8.0`. Hosted and direct lab workers can keep using the
-same pool. Do not also start a direct worker on a SLAIM-managed node.
-
-Start at the root of a clean MGPUSim checkout with Python 3.12 or newer,
-psycopg 3, Git and `c++filt`. Supply the ingest role's
-`CALIBRATION_REPORT_DSN` and a personal `SLAIM_TOKEN` only to the dispatcher.
-The [SLAIM head](https://slaim.huscarl.space/llms.txt) chooses the machines.
-Use only trusted nodes. Job inputs, commands and environment settings may
-be visible to other SLAIM users.
-
-For a Linux ARM64 cluster, install Go on the controller and point
-`--simulation-root` to a clean checkout of the exact pool revision. This
-lets a newer dispatcher run an older release. It checks that the hardware
-references match in both trees. For MI300X it also compares the gfx942
-archive pins, hipBLASLt extractor and solutions, AITER kernel catalogs and
-Tier 5 reference. The controller builds each sample
-once per job and supplies the executable, fixture catalogs and Python
-helpers as checksummed inputs.
-
-```bash
-python gpu_perf_scripts/calibration/release/pool.py slaim-worker \
-  --run-key "$RUN_KEY" --simulation-root "$RELEASE_CHECKOUT" \
-  --prebuilt-runtime "$RUNTIME_TAR" --architecture arm64 --label '' \
-  --upload-url "https://$PRIVATE_IP:18746" \
-  --upload-cert "$CERT_PEM" --upload-key "$KEY_PEM" \
-  --batch-seconds 600 --batch-size 512 --timeout-hours 24 \
-  --queue-depth 64 --max-in-flight 4096 --poll-seconds 30 \
-  --cores 1 --memory-mb 8192 --disk-mb 4096 --state-dir "$STATE_DIR"
-```
-
-- Prepare a trusted, redistributable runtime tar with `python.tar.gz`
-  (a relocatable Linux Python containing `python/bin/python3` and
-  `python/bin/python`) and matching unpackable `wheels/*.whl` for psycopg,
-  psycopg-binary, typing-extensions, PyYAML and zstandard. Match the ABI and
-  architecture. The nodes need a shell, Bash, curl, tar, gzip, sha256sum,
-  mktemp and disk for the runtime and fixtures. AITER uses jq. Tier 5
-  uses Git, venv and pip. Allow the pinned fixture downloads. The node
-  verifies cached inputs in `~/.cache/mgpusim-slaim` before extraction.
-- Bind to a private IPv4 address reachable by the workers. Use a dedicated
-  self-signed certificate with that IP in its subject alternative names
-  and keep its private key on the controller. For example, set
-  `umask 077` and run
-  `openssl req -x509 -newkey rsa:2048 -nodes -days 8 -subj /CN=mgpusim -addext "subjectAltName=IP:$PRIVATE_IP" -keyout "$KEY_PEM" -out "$CERT_PEM"`.
-  Keep the certificate valid through the run and restrict inbound connections
-  to the trusted cluster.
-- Each worker posts its entire result to the private HTTPS listener. The
-  dispatcher accepts only SLAIM's injected `slaim_job_` bearer and checks it
-  against a one-byte input for its own job. This requires the head to deny
-  job B's bearer access to job A's inputs. Personal tokens may read those
-  files but are rejected by the listener. All nodes in one job share this
-  trust. Each batch has a distinct public ID and an ordered list of
-  configurations.
-  Retrying an identical upload is safe. The worker removes the job token
-  before invoking fixture helpers or the simulator. Database leases, database
-  credentials and the personal SLAIM token stay on the controller.
-- For nodes with Go and the lab Python dependencies installed, omit
-  `--prebuilt-runtime`, `--architecture` and `--simulation-root` to build
-  from a Git archive of the checked-out pool revision on each node. Omit
-  all three `--upload-*` options for file collection only.
-
-#### Capacity and recovery
-
-- On two-level heads, `--queue-depth` sets the target number of globally
-  `queued` tasks for this job (default 16). Once the policy agent assigns
-  a task to a machine's `pending` queue, it frees a place in that reserve.
-  For example, with a target of 64 and 60 globally queued, the dispatcher
-  can add four tasks even if many large jobs are waiting on individual
-  machines. Free slots help spread short batches without changing the target.
-- `--max-in-flight` caps leased **configurations** (default 128), including
-  those queued, assigned, running or awaiting collection. Allow room for
-  the global reserve and the batches already on machines. With placement
-  enabled but no eligible machines, the dispatcher returns waiting work
-  and lets running work finish. An empty `--label` drops the default
-  `mgpusim` label requirement and uses Linux and the selected architecture.
-- When `/api/agent/status` reports `enabled: false`, the dispatcher pauses
-  new claims, keeps outstanding leases alive and collects completed results.
-  It resumes on the next poll after the agent returns. A 404 indicates a
-  legacy head with direct scheduling. There the dispatcher targets free
-  slots plus `--queue-depth`, counting all waiting tasks toward that total.
-  Check `sessionId` and `awaitingReply` in the dispatcher log for a waiting
-  job. Open its session on SLAIM to read any question. A failing but enabled
-  agent may delay placement.
-- Set `--slaim-url` or `SLAIM_URL` to change the head. The default priority
-  is omitted for compatibility. Use `--priority` from -100 to 100 only on
-  heads supporting that field. Repeat `--sample-memory SAMPLE=MB` for
-  sample-specific scheduling estimates. These are requests, not hard limits.
-  Poll every 30–300 seconds. Only loopback test heads allow faster polling.
-- Each task runs ready configurations of one sample sequentially in separate
-  directories. The dispatcher sums historical estimates up to 600 seconds
-  by default. Long and unknown configurations run alone. A short final batch
-  can split across idle slots. The worker stops between cases at the target
-  and returns unstarted work without charging a retry. Each simulation gets
-  its own 24-hour limit by default. Setup has a separate one-hour limit.
-  Only a full simulation timeout triggers pruning.
-- The worker checkpoints complete cases in `result.json` after each
-  simulation. If the upload fails, the dispatcher retrieves that file
-  through SLAIM. It retries unreachable nodes for up to 15 minutes.
-  A failed task can still publish its valid prefix. A crash or malformed
-  result charges only the first incomplete configuration. Cancellation
-  returns the remaining work without a charge.
-- Collectors (six by default, set with `--collectors`) validate results,
-  pair dispatches with the hardware reference and publish up to 64
-  configurations or 500 launch points per transaction. A single large
-  configuration stays atomic. Refilling continues during collection.
-- The dispatcher renews leases every minute. During a temporary database
-  outage it retries heartbeats and polls without cancelling the SLAIM job.
-  On recovery it checks ownership before using results. Leases expire after
-  15 minutes without renewal. If an unacknowledged batch loses a lease, the
-  dispatcher cancels the job to avoid replaying work owned by another worker.
-- After an interruption restart
-  with the same arguments and `--state-dir` (default
-  `~/.local/state/mgpusim`). Keep this directory private. The journal records
-  the job, indices and lease tokens. Retried appends use the same batch ID.
-  Expired owners cannot publish. After an unclean shutdown, restart promptly
-  or cancel the stranded job in SLAIM to avoid wasting compute.
-- SIGINT, SIGTERM or SIGHUP cancels outstanding work and returns unfinished claims
-  without charging a retry. Closing the database pool also cancels outstanding
-  tasks. Closing only the SLAIM job stops new submissions and lets existing
-  tasks finish. When the pool drains normally the controller closes the job.
+Follow the recovery instructions in the checkout that created the pool.
+For v5.8.2 see the [original dispatcher guide](https://github.com/sarchlab/mgpusim/blob/dbe4b3ddfebadebcc9172969b274478220d1b398/gpu_perf_scripts/calibration/release/README.md#capacity-and-recovery).
+Confirm the previous controller has stopped before resuming that same
+journal. Keep the legacy credentials and state until all old jobs drain.
 
 ### Benchmark names
 
@@ -343,20 +170,255 @@ characters fails the `plan` job.
 Each MI355X run uses [the MI355X reference](../mi355x/README.md) and
 `-arch=cdna4 -gpu=mi355x`. The hardware value under `mi355x` is the raw
 per-dispatch median in ns. Interpolated clock estimates are for diagnostics
-only. All 3,056 configurations are scheduled, subject to the normal worker
-timeouts, verification and pruning rules. Select `both` and `empty_kernel`
+only. All 3,056 configurations are scheduled independently, with the same
+timeout and verification requirements. Select `both` and `empty_kernel`
 for a small cross-device preview. Only matching workloads contribute to
 the cross-device chart.
 
-The MI300X report uses **MI300X v1.2 kernel time
-(median)**, under the stable `mi300x` key for every benchmark. This includes
-`code_fetch_latency`, `instruction_cost`, `loop_wait`, `loop_wait_layout` and
-`strided_access`.
-`BASELINE_VERSION` in `workflow.py` selects both the legend and the ordered
-source files from `BASELINE_SOURCES`. Collection dates, machine details,
-toolchain versions and input hashes describe the individual measurements.
+### MI300X hardware-clock baseline
 
-`mi300x-v1.2.json.gz` is the main reference. It holds the GPU Benchmarks v1.2
+Release runs and manual previews select the same `wave-clock` sources.
+For each launch position, the hardware reference is the median of five
+independent processes. Each measures the latest wave end minus the earliest
+wave start, in 10 ns ticks converted to nanoseconds. This measures work
+between the instrumented instructions. The historical profiler measured
+dispatch intervals, so changes across this boundary also reflect the timer.
+
+| Report group | Benchmarks | Series | Configurations | Scored launches |
+|---|---:|---:|---:|---:|
+| Micro | 41 | 10,026 | 41,972 | 81,955 |
+| Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
+| Total | 103 | 10,569 | 49,167 | 950,671 |
+
+The original sealed selection takes 38,866 configurations from GPU Benchmarks
+`34b0d697`, 6,021 independent-process replacements and additions from
+`804e0348`, and 4,182 fixed-stream cases from `12ef9d6a`. The reference
+records the exact collector revisions and SHA-256 of the selection.
+The 363 primers are replayed and checked before scoring. For each of the
+112 L2 placement probes, `replay_rep` identifies the round contributing the
+median and `-slot` uses its actual allocation. For 16 SpGEMM numeric cases
+the capture includes a preceding runtime `__amd_rocclr_copyBuffer`.
+`runtime_prefix` preserves its identity and time separately. Replay and
+scoring cover the numeric operator only. A device copy that is itself the
+benchmark, as in `memory_bandwidth`, is replayed and scored.
+
+The [Store Ack Latency](../../../docs/gfx942-kernel-build.md#store-ack-latency)
+supplement adds 98 cases from GPU Benchmarks `22fab130`. Each series fixes
+one workgroup of 1–7 waves and a 0 or 2,048 byte offset from a 2 MiB
+aligned virtual base. Each wave streams 64 times over its own 512 KiB.
+The horizontal axis K is the number of stores before each VMEM wait.
+A larger K can reduce execution time, so each K has an independent
+timeout family. All K values share a chart label. The exact ELF and
+kernel symbol are checked separately before pairing results.
+
+Rebuild from the original verified output of `scripts/collect_rocm.py`.
+Run from this directory, with `CAPTURE` set to the directory containing
+`clocks.jsonl` and `collection/`.
+
+```sh
+python3 build_store_ack_reference.py "$CAPTURE/collection" mi300x-store-ack.json.gz
+```
+
+The physical ledger retains all 294 positional medians and their identities.
+Two ROCclr copy dispatches bracket the target in each of the five processes.
+The simulator transfers the same guarded buffers through its runtime.
+Only dispatch 2 contributes to the operator score. The clocked image
+travels with each case. This sweep leaves placement to the scheduler
+and measures the wave-clock span. It does not identify a physical L2 partition
+or time an individual acknowledgement.
+
+Workers resolve a dispatch sequence from `mi300x-wave-manifests.json.gz`.
+The source bundle carries the shared replay materials once per
+machine. An ordinary case passes an integer manifest key, independent of
+launch count. The two fixed-stream Empty Kernel images travel with those
+cases.
+`mi300x-wave-images.zip` contains per-image differences against existing
+sample objects or the pinned inputs fetched by `pool_fixture.sh`. Each
+worker materializes only the selected case. Third-party libraries, weights
+and per-process traces remain external. The original copy kernel source
+and its AMD MIT notice are in
+[the native port](../../../amd/benchmarks/microbench/memorybandwidth/native/memory_bandwidth.cl).
+
+For 44 Tier 1 and 2 inputs and 14 rocFFT inputs, the measured ELF differs
+from the earlier sample build. [Source bindings](mi300x-wave-bindings.csv)
+identify both SHA-256 values. The worker checks the pinned input, restores
+and hashes the measured source, then reconstructs and hashes the exact
+instrumented object. Only a calibration-tagged MI300X run with the clock
+option uses the case-local bindings. The hook checks the loaded source,
+symbols, launch order and ABI against the measurement. The 72-byte AITER
+TopK entry receives only the declared explicit arguments. A mismatch or
+missing input fails the case. The calibration never substitutes a prior
+timing or an approximate kernel.
+
+To rebuild from the sealed private capture, extract the original, isolated,
+streams and manifests directories together. Supply a private ZIP with
+uncompressed source ELFs as members named by lowercase SHA-256. Include
+the original gfx942 benchmark objects extracted from the capture, the
+pinned and measured rocFFT inputs, and the Tier 3–5 inputs from the same
+fixture catalogs as the workers. The importer uses Python 3.12 and bsdtar.
+It verifies the pinned selection and each selected archive, checks the
+five-process seals and imports the verified per-position medians from
+`verified.jsonl.gz`. For fixed streams it recomputes medians from all five
+spans. It round-trips each image before publication. Keep these inputs
+outside the checkout.
+
+The batch numbers in `build_wave_reference.py` belong to this sealed
+selection. The importer reads setup traces for Sequential Memory Scan
+(99), Instruction Startup (103), vector and scalar pointer chasing (104
+and 105), and H2D Overwrite (108). Both pointer chases have one untimed
+primer per configuration. Batch 107 supplies L2 placement slots and batch
+298 supplies the rocSPARSE runtime prefix records. Recheck these mappings
+when preparing a new capture.
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python3 build_wave_reference.py "$CAPTURE" "$SOURCES_ZIP"
+python3 -m unittest test_wave_reference
+```
+
+### MI300X fixed-stream Empty Kernel
+
+`mi300x-empty-streams.json.gz` replaces all prior MI300X Empty Kernel
+configurations, including the direct AQL probes. For a standalone
+[GPU Benchmarks fixed-stream capture](https://github.com/sarchlab/gpu_benchmarks/pull/270),
+the supplement can also be built separately.
+Keep the raw per-process dispatch and queue logs, metadata, lineage, scope
+checks and matching instrumented objects.
+
+```sh
+cd gpu_perf_scripts/calibration/release
+python3 build_empty_streams_reference.py "$CAPTURE" mi300x-empty-streams.json.gz \
+    --objects "$OBJECTS"
+```
+
+The capture root contains `single/` from standalone Empty Kernel
+`collect-dispatches`, `relaunch/` and `sequences/` from the three-launch
+collector with both synchronization modes. Supply the shared wave-clock
+objects directory. Each case runs five fresh processes with Vector Add
+warmup disabled. The builder checks queue creation order and launch identity,
+then recomputes medians from the raw clock spans at each launch position.
+The `collectors` field records the single-launch benchmark revision and the
+host executable SHA-256 for each of the two three-launch captures.
+For isolated checks only, `--pilot` accepts a paired subset and permits
+`cases.json` in place of the relaunch metadata and scope checks. Pilot files
+omit collector hashes where this metadata was unavailable. Read this
+with `workflow.read_reference([path], allow_pilot=True)`. Release and preview
+reject pilot files.
+
+The full grid has 374 single-launch, 544 repeated and 3,264 named-sequence
+cases (4,182 configurations, 11,798 launch positions). The horizontal axis is
+`num_blocks`. At fixed block size, `stream_index` selects independent curves
+for the second and fourth queues among eight created before the first kernel.
+The index identifies queue creation order. It does not identify a particular
+CU or guarantee a latency. The repeated cases retain synchronization after
+each launch or only at the end. Named sequences also retain AAA, ABA or BAA
+and the agent or system fence scope.
+
+The [wave-clock replay](../../../docs/amd-wave-clock.md) records the latest
+end clock minus the earliest start clock in each dispatch, in nanoseconds.
+Workers execute the matching precompiled calibration sample on
+native Linux or macOS, for ARM64 or x86_64.
+The worker unpacks the instrumented ELF and launch manifest for the
+selected case. The calibration hook verifies the source and replay hashes.
+After successful verification the worker reads `mgpusim$kernel_wave_spans`
+in `timing.sqlite3` by `LaunchID`. It checks the launch count, symbols,
+target, hashes, layout and segment sizes, then verifies that each duration
+equals the tick difference times 10 ns. A missing or mismatched span fails
+the case. Historical references retain dispatch timing.
+
+All MI300X release and preview workers enable `-mi300x-xcd-skew`.
+Ordinary samples leave the option off by default. MI355X keeps its
+existing settings. A standalone replay uses, for example, `-stream-index=4 -num-blocks=64
+-block-size=128 -mi300x-xcd-skew` in addition to the wave-clock flags.
+Omit `-stream-index` or set it to zero for the legacy queue.
+
+### Historical MI300X v1.4
+
+Use `reference_paths("v1.4")` to read the archived
+[profiler reference](mi300x-v1.4.json.gz) followed by the
+[dispatch variants supplement](mi300x-dispatch-variants.json.gz).
+Their order and recorded timings are unchanged.
+
+The December 23–24, 2026 campaign used [GPU Benchmarks v1.4](https://github.com/sarchlab/gpu_benchmarks/commit/8653f894e3dec217005003f86076e9c98d885fb4)
+on an MI300X VF with ROCm 10.2.0. Both GFX clock limits were set to 1680 MHz.
+These settings do not measure the frequency of individual dispatches.
+All configurations ran seven times with the extra vector-add warmer disabled,
+including both shared and private strided writes. Benchmark-specific primers
+remain part of replay. The hardware value is the median duration in nanoseconds
+at each measured dispatch position. Summing these medians excludes gaps.
+The reference retains the measured values even for large changes from v1.2.
+
+Of 47,436 planned configurations, 480 plotting aliases refer to the same
+physical experiments. The primary capture contributes 46,956 distinct cases
+across 101 benchmarks and 10,299 series. The pool schedules each case once,
+alongside 28 additional [dispatch variants](#dispatch-variants) cases.
+
+| Group | Benchmarks | Series | Configurations | Dispatch points |
+|---|---:|---:|---:|---:|
+| Micro | 40 | 9,763 | 39,789 | 75,976 |
+| Full | 62 | 543 | 7,195 | 868,716 |
+| Total | 102 | 10,306 | 46,984 | 944,692 |
+
+The primary capture reuses the selected v1.2 simulator arguments and launch signatures.
+The global strided read now uses the symbol `strided_access` in place of
+`byte_load_coalescing`. The first `instruction_startup/same_pc` dispatch
+conditions the target. For `l2_index_placement`, each case replays the slot
+of its own median-duration repetition. Tier 5 still pins the plans, weights
+revision and archive digest from `mi300x-tier5.json.gz`. Preparation checks
+the ordered cases, arguments, kernel symbols and launch dimensions against
+that catalog independently of the new durations and warmup settings.
+
+The primary campaign manifest has SHA-256
+`175950f9a0fd8bf28ed6fb91491407b586c9d7e6d48bd8dcdb50f71a5392aa80`.
+The compressed primary reference has SHA-256
+`6893cb1284626c12522e9e90199aa217af73cc8d76068f4754c707ede2f1a357`.
+To verify both captures, replay mappings and scheduler coverage offline,
+run the following from this directory.
+
+```sh
+python3 -m unittest test_v14_reference test_dispatch_variants_reference test_pool.PoolTest.test_baseline
+```
+
+### Dispatch variants
+
+The [MI300X sample](../../../amd/samples/dispatch_variants/README.md)
+adds seven Tier 1 series and 28 cases (2,500,001–2,500,028). Each series
+fixes the variant, grid side (4) and block side (16) and sweeps
+`launch_count` over 1, 16, 256 and 4096. The collector ran seven fresh
+processes per case without a Vector Add warmup. Each launch was followed
+by a HIP event wait. Both buffers passed verification in all 196 traced
+processes and all 196 unprofiled controls.
+
+The recorded device was an MI300X VF with ROCm 10.2.0, amdgpu
+7.1.3.31500000 and rocprofv3 1.4.2. Minimum and maximum GFX clock
+targets were 1,680 MHz on all eight domains. Eleven sparse readings ranged
+from 371 to 1,324 MHz and cannot establish the frequency of any launch.
+
+The checked-in CSV contains 214,081 target dispatches. Two uploads and
+two readbacks lie outside each measured sequence. For each launch
+position, the reference takes the median of the seven rocprofv3 end
+minus start durations in ns. The report sums these 30,583 per-launch
+points by configuration, including the first launch. HIP event times,
+host times and gaps between launches do not enter the comparison. A
+mismatched symbol, geometry or count invalidates the sequence.
+
+Run `python3 build_dispatch_variants_reference.py` from this directory
+with Python 3.12 to regenerate `mi300x-dispatch-variants.json.gz` from
+`mi300x-dispatch-variants-dispatches.csv.gz`. The builder verifies the
+plan, embedded code object and measurements against
+`mi300x-dispatch-variants-provenance.json` and checks dispatch IDs,
+order and timestamps in each process.
+
+### Historical MI300X collections
+
+The individual collection notes and rebuild commands below describe the
+historical source files. Their counts, clock warmers and per-repetition
+records apply to those captures. Use `reference_paths("v1.2")` for the
+v1.2 release set or `reference_paths("v1.2-original")` for the original
+subset. For current release coverage, see the
+[MI300X hardware-clock baseline](#mi300x-hardware-clock-baseline).
+
+`mi300x-v1.2.json.gz` is the main v1.2 reference. It holds the GPU Benchmarks v1.2
 tier 1/2 collection, taken from GPU Benchmarks revision
 `7f2c5552a43b16ad95b90fed88e61f0c80c5236b` with ROCm 10.2.0 (amdgpu 7.1.3) on
 an AMD Developer Cloud instance that reports an "AMD Instinct MI300X VF". The
@@ -402,7 +464,7 @@ The preset drives the CUs, caches and command dispatcher. DRAM has its own
 to longer times than under the previous 2100 MHz preset.
 
 ### CU issue and concurrency
-The default release plan includes `cu_loop` (132 configurations), `cu_grid`
+The v1.2 release plan includes `cu_loop` (132 configurations), `cu_grid`
 (30), and `cu_vmem` (768). The grid series fix the work per group and vary
 the number of workgroups from 1 to 8,192. The other series use four round
 counts so that kernel time per iteration can be fitted separately for each
@@ -420,14 +482,14 @@ python build_cu_issue_reference.py case-spec.json passes.jsonl mi300x-cu-issue.j
 
 ### Empty kernel dispatch sweep
 
-The release runs one series per block size at 32 threads and every multiple of 64
+The v1.2 release runs one series per block size at 32 threads and every multiple of 64
 through 1024. Each series sweeps the same 11 grid sizes (1 through 2,097,152
 workgroups). The original baseline supplies 32, 64, 256 and 1024 threads.
 `mi300x-empty-kernel.json.gz` adds the other 13 sizes. Its per-case samples
 are seven independent ROCprofiler dispatch durations in nanoseconds, collected
 with the standard vector-add warmer and a 1680 MHz GPU clock cap.
 
-The default release plan also includes 272 three-dispatch sequences from
+The v1.2 release plan also includes 272 three-dispatch sequences from
 `mi300x-empty-kernel-relaunch.json.gz`. It pairs every launch by ordinal,
 kernel and launch shape. It covers all 17 block sizes above and the original
 eight grid sizes from 1 through 262,144 workgroups. Each geometry has a host
@@ -436,7 +498,7 @@ original single-dispatch series are unchanged.
 
 The simulator enqueues the same zero-work gfx942 kernel on one queue in both
 modes. The runner drains the queue between host phases, so each mode uses three
-submission phases and end mode uses one. Hardware runs use the vector-add warmer
+submission phases and end mode uses one. The archived v1.2 runs use the vector-add warmer
 once per process to stabilize clocks. The fixed-frequency simulation keeps its
 existing start state. Calibration pairs kernel dispatch durations. Inter-dispatch
 gaps stay in the archived data.
@@ -522,7 +584,7 @@ python3 build_empty_kernel_relaunch_reference.py \
   --executable-sha256 "$HIP_EXECUTABLE_SHA256" --code-object-sha256 "$GFX942_OBJECT_SHA256"
 ```
 
-### LDS slope regression
+### Historical v1.2 LDS slope regression
 
 The gfx942 CU models 32 four-byte LDS banks, with broadcasts and conflicts
 computed separately inside each instruction phase. The CU reserves bank
@@ -541,12 +603,13 @@ go build -o /tmp/shared_mem_bandwidth ./amd/samples/shared_mem_bandwidth
 python3 gpu_perf_scripts/calibration/release/check_lds_slopes.py /tmp/shared_mem_bandwidth
 ```
 
-The check verifies each output, matches the recorded kernel and geometry,
+The check uses v1.2 because v1.4 omits the 128-iteration point.
+It verifies each output, matches the recorded kernel and geometry,
 and fits duration against 64, 128 and 256 inner iterations with a free
 intercept on both sides. Each simulated slope must be within 5% of the
 hardware slope. The table reports microseconds per iteration.
 
-### Regenerating the reference
+### Regenerating the v1.2 reference
 
 Each reference stores exact simulator sample arguments and the median time of
 each matched hardware launch across successful repetitions. Regenerate the
@@ -571,7 +634,7 @@ through 5 belong to Full benchmarks, the headline group for accuracy
 summaries. Reference files retain the original `micro`, `full`, `library`
 and `dsl` kinds. The workflow maps each kind to its group when it writes
 report points.
-The default v1.2 plan covers 65,616 configurations and 932,954 dispatch
+The v1.2 plan covers 65,616 configurations and 932,954 dispatch
 points across 14,372 series.
 
 | Group | Benchmarks | Series | Configurations | Dispatch points |
@@ -627,7 +690,7 @@ python3 scripts/collect_rocm.py --gpu 0 --tier 1 --benchmark atomic_operations \
   --cpu-verify on --reps 7 --output /path/to/atomic-results
 ```
 
-From this directory, generate the release baseline. The builder requires
+From this directory, generate the v1.2 baseline. The builder requires
 all 441 cases with seven warmed kernel traces each. Keep the original
 `clocks.jsonl` next to the `collection/` directory. The builder checks each kernel
 symbol and launch geometry and preserves the seven individual durations
@@ -640,7 +703,7 @@ python3 build_atomic_operations_reference.py mi300x-atomic-operations.json.gz \
 
 ### Wide and sustained vector memory collections
 
-The default MI300X reference also includes two single-workgroup bandwidth
+The v1.2 MI300X reference also includes two single-workgroup bandwidth
 probes. `wide_memory` pairs temporal reads and writes at 1, 2, 3, 4 and 8
 dwords per lane; 8 uses two native dwordx4 operations. Each round ends with a
 wait. `sustained_memory` issues 32 packed dwordx4 operations per loop tile,
@@ -682,7 +745,7 @@ after host initialization. The simulator follows the release workflow's
 ordinary host uploads and starts the producer immediately afterward. This
 difference can affect the initial cache contents.
 
-The default release reference pairs both consumer modes at all 13 payload
+The v1.2 release reference pairs both consumer modes at all 13 payload
 sizes (512 KiB through 384 MiB). Its 12 series cover 156 cases and 312
 median dispatch durations. Each median uses seven counter-free kernel-trace
 repetitions. The launch CSV retains every timestamp pair and actual kernel
@@ -716,7 +779,7 @@ points vary reads per lane (1, 8, 64, 512). Stride 0 broadcasts. Larger strides
 include 1, 2, 4, 16 and 512 KiB. For indexed buffers the last two use an
 8192-byte descriptor stride with a record index step of 2 or 64.
 
-The global baseline contains 2,800 measured MI300X VF dispatch medians
+The archived global baseline contains 2,800 measured MI300X VF dispatch medians
 (three repetitions, 1680 MHz cap, ROCm 10.2). The recorded symbol
 `byte_load_coalescing` at source revision `12fd9ed` and its replacement
 `strided_access` have identical global T and NT instruction bytes, launch
@@ -761,7 +824,7 @@ python3 build_strided_access_reference.py mi300x-strided-access-global.csv mi300
 
 ### Strided read and write page sweep
 
-The default release includes 69 read series and 63 write series with
+The v1.2 release includes 69 read series and 63 write series with
 `sweep=page`. Each series times 64 and 512 operations per lane. The
 264 dispatch configurations come from a separate GPU Benchmarks plan,
 so the byte and cache-line grids retain their previous combinations.
@@ -796,7 +859,7 @@ python3 build_strided_page_reference.py /path/to/page-results mi300x-strided-pag
 
 ### Strided read and write tile sweep
 
-The default release includes 992 single-block temporal global dword cases.
+The v1.2 release includes 992 single-block temporal global dword cases.
 Each wave reads or writes one word per lane per round at the same address
 for 1, 8, 64 or 512 rounds. Layouts use 2, 4, 8 or 16 lanes per row and
 256, 384, 448, 512, 576 or 1024 bytes between row starts. A single wave
@@ -849,9 +912,9 @@ To recreate the compact dispatch files from their source archives, run
 exporter checks the recorded archive SHA-256 and extracts the timing fields
 from `results/native.jsonl`.
 
-### Carrying measurements into the next baseline
+### Historical example of a partial reference update
 
-For a v1.3 baseline, add a `v1.3` entry in `BASELINE_SOURCES`. Reuse each
+For a hypothetical v1.3 baseline, add a `v1.3` entry in `BASELINE_SOURCES`. Reuse each
 unchanged v1.2 file at its existing position, and put a new file at the same
 position for each changed collection. Set `BASELINE_VERSION` to `v1.3` when the
 new baseline is ready. Keep earlier collection metadata on inherited series.
@@ -915,7 +978,7 @@ the v1.2 source list intact.
 
 The [four MI300X diagnostics](../../../amd/benchmarks/microbench/diagnostics)
 contribute 527 single-dispatch configurations across 189 series. The
-default plan includes 80 fetch interference, 240 scalar service, 111
+v1.2 plan includes 80 fetch interference, 240 scalar service, 111
 scalar polling and 96 matrix issue cases. It preserves the original
 single-wave code fetch collection.
 
@@ -1041,7 +1104,7 @@ python3 build_instruction_sequence_reference.py mi300x-instruction-sequence.json
 
 The importer requires seven CPU-verified measurements with a vector-add
 warmer and a 1680 MHz clock limit on all eight XCDs. It checks every symbol,
-launch dimension and simulator argument against the template. The default
+launch dimension and simulator argument against the template. The v1.2
 release baseline includes the verified file.
 
 ### Fixed-clock loop-head layout sweep
@@ -1049,7 +1112,7 @@ release baseline includes the verified file.
 `loop_wait_layout` compares the first instruction of a loop at every
 four-byte offset from 0 to 256 bytes, inclusive, measured from the kernel's
 256-byte-aligned anchor. Each iteration executes two dependent `v_add_u32`
-instructions in one workgroup of 64 or 1,024 threads. The default release
+instructions in one workgroup of 64 or 1,024 threads. The v1.2 release
 schedules 130 series, one per offset and workgroup size. Each runs the
 `loop_wait` sample at 64, 128, 256 and 512 iterations, for 520 configurations.
 
@@ -1186,8 +1249,11 @@ grid coordinates and the CU component that accepted it, with its process ID,
 dispatch packet address, kernel name, work-group ID and simulated acceptance
 time in picoseconds. The flag also works with `-kernel-only-tracing`.
 On the default MI300X platform, CU names include a shader-array index and a
-CU index within that array. Each XCD owns 19 consecutive arrays with two CUs
-each. These component names identify simulated CUs.
+CU index within that array. Each XCD owns 20 consecutive arrays. Within
+each XCD, arrays 4 and 14 have a single active CU and the other 18 have
+two. Earlier models used 19 uniform pairs. Interpret placement records
+with the [topology](../../../docs/cdna-hws.md#instruction-and-scalar-cache-sharing)
+of the version that produced them.
 
 A comparison requires matching kernel names, launch order and grid and
 workgroup dimensions. The report shows
@@ -1201,7 +1267,7 @@ Both launches use one workgroup of either 1 or 64 threads. Pairing requires both
 simulated launches in order and compares the second one. The sample omits the
 hardware harness's optional vector-add clock warm-up.
 
-The `global_memory_concurrency` microbenchmark contributes 16 series, one
+The original `global_memory_concurrency` collection contributes 16 series, one
 per operation (read, write, control_read, control_write) and grid (fixed8,
 fixed64, fixed256, cfd5). Each series sweeps 25 payload sizes from 64 KiB
 through 128 MiB including the two CFD payload sizes. The axis is allocated
@@ -1218,7 +1284,7 @@ in this order:
 python3 build_global_memory_concurrency_reference.py original/final.tgz extended/final.tgz mi300x-global-memory-concurrency.json.gz
 ```
 
-The release includes 52 vector chase configurations from GPU Benchmarks
+The v1.2 release includes 52 vector chase configurations from GPU Benchmarks
 revision `bf41ccd6155b55b15820c250c2a4fe9450edf190`. Each active-lane count
 (1 or 64) has one series, covering 26 working sets from 4 KiB to
 4 GiB under the pool budget. A budget expiry can leave larger
@@ -1226,7 +1292,7 @@ working sets unmeasured. The MI300X vector chase sample configures 8 GiB of
 simulated device memory to accommodate the largest chain alongside launch
 metadata, page tables and results.
 
-The baseline retains all seven measured kernel durations in ns for each case.
+The v1.2 baseline retains all seven measured kernel durations in ns for each case.
 The plotted value is their median. The archive hash is recorded in the
 reference. To rebuild it from the November 30 MI300X capture, run this from
 the release calibration directory:
@@ -1263,22 +1329,62 @@ it only when the parameter is one of its declared non-scaling parameters. The
 report fixes `promote` when a run is opened, so a run opened without it, or with
 a different one, cannot be reopened by this workflow.
 
+For MI300X micro benchmarks, releases and manual previews use the same
+chart defaults. `loop_wait_layout` keeps its original `iterations` axis.
+These additional promotions apply in both Program and Kernel charts.
+
+| Benchmarks | Promoted axis |
+| --- | --- |
+| `fp16_throughput`, `fp32_throughput`, `fp64_throughput`, `int32_throughput` | `threads_per_block` |
+| `memory_level_bandwidth` | `workgroups` |
+| `mfma_issue`, `wide_memory` | `num_waves` |
+| `shared_mem_bandwidth` | `block_size` |
+| `mixbench` | `flops_per_byte` |
+
+On both levels, `strided_read` and `strided_write` split the promoted
+`lane_stride_bytes` axis at 256 B and 32,768 B. Each boundary belongs
+to the range on its left. Use **Split X** to restore a continuous axis.
+Two benchmarks default to **Y ÷ X** on both levels. `sequential_memory_scan`
+shows ns/B with `array_bytes` and `memory_bandwidth` shows ns/MiB with
+`buffer_size_mb`. Turn off **Y ÷ X** to see total time.
+
+The following MI300X defaults use `display_level: program`. Kernel charts
+keep the original scaling axis and total time. This setting leaves the
+initial chart level unchanged.
+
+| Benchmark | Program chart default |
+| --- | --- |
+| `instruction_cost` | Promote `ops_per_iter` |
+| `instruction_sequence` | Promote `instruction_gap` |
+| `loop_wait` | Promote `layout` |
+| `code_fetch_latency` | Promote `loops` |
+| `grouped_memory_access` | Promote `ops_per_group` |
+| `sustained_memory` | Promote `burst` |
+| `instruction_pointer_chase` | Divide time by `target_blocks` |
+
+A promoted axis takes precedence over **Y ÷ X**. These settings leave the
+original timings, groupings and error statistics unchanged.
+
 ## Tests
 
-Run `python -m unittest` in this directory with Python 3.12, `psycopg` 3 and
-`c++filt`. `test_report_db_integration.py` runs only when
+Run `python -m unittest discover -v` in this directory with Python 3.12,
+PyYAML, `psycopg` 3 and `c++filt`. The pull request workflow uses a disposable
+PostgreSQL 17 database for legacy coverage. API tests use local fixtures
+and require no production credentials. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and
 `CALIBRATION_REPORT_TEST_ADMIN_DSN` (a role that can read schema `cr`) point at
-a database with the calibration-report migrations (`0001` to `0006`) applied.
+a database with the calibration-report migrations pinned in `mi300x_pool_test.yml`.
 Apply them in order with `psql -v ON_ERROR_STOP=1`, then give `cr_ingest` a
-login password.
+login password. Apply [pool.sql](pool.sql) for legacy pool tests.
+
+## Historical v1.2 benchmark collections
 
 ### H2D overwrite
 
 The eight `h2d_overwrite` series combine the initial state (`gpu_written` or
 `swept`), equal-sized H2D destination (`same` or `other`) and probe geometry
 (`cfd5` or `fixed8`). Each series sweeps 48–112 MiB in 8 MiB increments.
-The hardware clock warmer runs before `h2d_prepare` establishes the initial
+The v1.2 hardware clock warmer runs before `h2d_prepare` establishes the initial
 state. In the swept arm a second preparation kernel writes a disjoint 768 MiB.
 After the host transfer both reads target the original buffer; the report
 identifies them by occurrence 1 and 2. The measured quantity is each kernel's
@@ -1320,7 +1426,7 @@ host copies even when ROCm launches a copy kernel for small buffers.
 The ordered setup launches and single-thread geometry must match before a
 simulation time is accepted.
 
-The default plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
+The v1.2 plan contains 26 sizes per condition, from 4 KiB through 4 GiB.
 Hardware values appear after seven verified, vec-add-warmed kernel traces per
 configuration. A blank hardware reference permits reporting the simulated
 duration independently.
@@ -1340,7 +1446,7 @@ python build_sequential_scan_reference.py mi300x-sequential-scan-controls.json.g
 
 ### Instruction pointer chase
 
-The default plan includes 128 configurations for the gfx942 instruction
+The v1.2 plan includes 128 configurations for the gfx942 instruction
 pointer chase. A single wave visits 16–4,096 distinct 64-byte-spaced
 targets in sequential or shuffled order. Each case measures one, two,
 four, or eight full passes. Each reference duration is the median of
@@ -1350,7 +1456,7 @@ warmer, with 1,680 MHz configured as the GFX clock minimum and maximum.
 Build the reference with `build_instruction_pointer_chase_reference.py`
 from the target kernel rows, retaining the case fields and raw timestamps.
 Pass the measured ROCm code object to `--code-object` so the reference
-retains its digest. The default plan runs the byte-identical object to match
+retains its digest. The v1.2 plan runs the byte-identical object to match
 the target entry, geometry and hop count in MGPUSim.
 
 ### Instruction startup and code-region pressure
@@ -1419,9 +1525,9 @@ as `W × k × 2 / (t(4) − t(2))`, where `W` is the working set and `k` the
 sweeps per pass. It cancels costs common to both pass counts, such as the
 launch and the cold first sweep, only to the extent they are equal.
 
-All 3,240 configurations are in the release plan: 1,080 series of three pass
-counts. The archived order retains the original collection priority and
-case numbers start at 2000001. The pool gives each series one eligible
+The v1.2 plan has 3,240 configurations in 1,080 series of three pass
+counts. The v1.4 plan retains 2,636 configurations. The archived order retains the original collection priority and
+case numbers start at 2000001. The legacy SQL pool gave each series one eligible
 configuration at a time.
 To rebuild the reference, run this in this directory:
 
@@ -1433,9 +1539,9 @@ python build_memory_level_bandwidth_reference.py \
   --output mi300x-memory-level-bandwidth.json.gz
 ```
 
-## L2 index probe
+### L2 index probe
 
-The default MI300X reference includes nine series of 24 base counts for
+The v1.2 MI300X reference includes nine series of 24 base counts for
 `l2_index_probe`. They cross `modulo`, `xor` and `spread` with `single`,
 `tile` and `tile_shifted`. Each case uses the median kernel duration
 from seven counter-free rocprofv3 traces of one work-item, following
@@ -1459,15 +1565,15 @@ checked-in dispatch CSV in this directory.
 python3 build_l2_index_probe_reference.py --revision 4c1f8aa54fb1ea855d242ffc377ed64abaa4802c
 ```
 
-## L2 placement
+### L2 placement
 
-The default MI300X release adds four `l2_index_placement` series of 28
+The v1.2 MI300X release adds four `l2_index_placement` series of 28
 base counts using the `l2_index_probe` executable. Each point reports
 one 65,537-step target dispatch. Seven independent allocations supply
 the median trace duration for each point. The CSV retains each slot, VA
 and scout gap. A small gap does not exclude a repetition.
 
-For each layout and cohort, replay the slot from the repetition with
+For v1.2 only, each layout and cohort replays the slot from the repetition with
 the median duration at 128 bases, sorting ties by repetition number.
 Hold that slot fixed for all 28 counts. This represents one relative
 placement per curve. Each median may draw from a different allocation,

@@ -1,11 +1,23 @@
 package cdna
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 )
+
+func TestScalarToVMemDistanceOnlyOnMI300X(t *testing.T) {
+	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
+	mi355x := MakeBuilder(Device{ISA: arch.CDNA4})
+	if got := mi300x.issueTiming.ScalarToVMemCycles; got != 8 {
+		t.Fatalf("MI300X scalar to VMEM distance = %d, want 8", got)
+	}
+	if got := mi355x.issueTiming.ScalarToVMemCycles; got != 0 {
+		t.Fatalf("MI355X scalar to VMEM distance = %d, want 0", got)
+	}
+}
 
 func TestIndependentScalarSectorsOnlyOnMI300X(t *testing.T) {
 	mi300x := MakeBuilder(Device{ISA: arch.CDNA3})
@@ -18,4 +30,37 @@ func TestIndependentScalarSectorsOnlyOnMI300X(t *testing.T) {
 // Both devices use this cache geometry for the address mapping tests.
 func testBuilder() Builder {
 	return MakeBuilder(Device{ISA: arch.CDNA3, L2CacheSize: 4 * mem.MB})
+}
+
+func TestShaderEngineTopology(t *testing.T) {
+	engines := [4]int{9, 10, 9, 10}
+	b := MakeBuilder(Device{ISA: arch.CDNA3, NumShaderArray: 20 * NumXCD, NumCUPerShaderArray: 2,
+		CUsPerSE: engines})
+	for _, tc := range []struct {
+		name   string
+		device Device
+		widths []int
+		layout []int
+	}{
+		{"se pairs", b.Device(), []int{2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2}, engines[:]},
+		{"uniform pairs", b.WithNumShaderArray(19 * NumXCD).Device(), slices.Repeat([]int{2}, 19), engines[:]},
+		{"small", b.WithNumShaderArray(NumXCD).Device(), []int{2}, nil},
+		{"private", b.WithNumShaderArray(38 * NumXCD).WithNumCUPerShaderArray(1).Device(), slices.Repeat([]int{1}, 38), nil},
+		{"wide", b.WithNumCUPerShaderArray(4).Device(), slices.Repeat([]int{4}, 20), nil},
+		{"no SE data", Device{NumShaderArray: 20 * NumXCD, NumCUPerShaderArray: 2}, slices.Repeat([]int{2}, 20), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			widths := tc.device.shaderArrayWidths()
+			if !slices.Equal(widths, tc.widths) {
+				t.Fatalf("CUs per array %v, want %v", widths, tc.widths)
+			}
+			var active int
+			for _, n := range widths {
+				active += n
+			}
+			if got := tc.device.shaderEngineSizes(active); !slices.Equal(got, tc.layout) {
+				t.Fatalf("CUs per SE %v, want %v", got, tc.layout)
+			}
+		})
+	}
 }

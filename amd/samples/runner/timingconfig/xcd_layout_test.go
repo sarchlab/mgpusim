@@ -8,6 +8,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/vm/addresstranslator"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 )
 
@@ -40,15 +41,15 @@ func TestEveryXCDInstructionScalarAndVectorPathUsesItsPrivateL2(t *testing.T) {
 		}
 		for _, addr := range privateRouteAddresses() {
 			slice := privateSlice(addr)
-			want := fmt.Sprintf("GPU[1].XCD[%d].L2Cache[%d].Top", sa/19, slice)
+			want := fmt.Sprintf("GPU[1].XCD[%d].L2Cache[%d].Top", sa/mi300x.NumShaderArrayPerXCD, slice)
 			if got := bottom.Find(addr); string(got) != want {
 				t.Fatalf("%s address %#x: %s, want %s", c.Name(), addr, got, want)
 			}
 		}
 		paths++
 	}
-	if paths != 8*19*4 {
-		t.Fatalf("checked %d paths, want two vector, one scalar and one instruction path per shader array", paths)
+	if paths != 304+2*mi300x.NumShaderArray {
+		t.Fatalf("checked %d paths, want one vector per CU and one scalar and instruction path per array", paths)
 	}
 }
 

@@ -31,3 +31,10 @@ func TestLegacyMI355XConstructor(t *testing.T) {
 		t.Fatal("legacy and current MI355X presets differ")
 	}
 }
+
+func TestShaderEnginePreset(t *testing.T) {
+	if mi300x.MakeBuilder().Device().CUsPerSE != [4]int{9, 10, 9, 10} ||
+		mi355x.MakeBuilder().Device().CUsPerSE != [4]int{} {
+		t.Fatal("expected measured shader engine rotation only on MI300X")
+	}
+}

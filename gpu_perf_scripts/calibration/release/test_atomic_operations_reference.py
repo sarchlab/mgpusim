@@ -1,4 +1,4 @@
-"""Check trace validation and the unfiltered release plan for atomic_operations."""
+"""Check trace validation and the v1.2 release plan for atomic_operations."""
 
 import csv
 import gzip
@@ -11,19 +11,19 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from build_atomic_operations_reference import DIMS, OBJECT, ROOT, SAMPLE, build, clock_metadata, dispatch_time, read_measurements
-from workflow import (REFERENCES, case_points, matrix_batches, matrix_jobs, read_reference,
+from workflow import (case_points, matrix_batches, matrix_jobs, read_reference, reference_paths,
                       select_series, series_ids)
 
 
 class AtomicOperationsTest(unittest.TestCase):
-    def test_default_plan(self):
+    def test_v12_plan(self):
         path = ROOT / "mi300x-atomic-operations.json.gz"
-        self.assertIn(path, REFERENCES)
+        self.assertIn(path, reference_paths("v1.2"))
         with gzip.open(path, "rt") as f:
             reference = json.load(f)
         self.assertEqual(reference["code_object_sha256"], sha256(OBJECT.read_bytes()).hexdigest())
         self.assertTrue(reference["vector_add_warmup"])
-        complete = read_reference(REFERENCES)
+        complete = read_reference(reference_paths("v1.2"))
         scheduled = []
         for batch in matrix_batches(matrix_jobs(complete, None)):
             for job in batch["jobs"]:

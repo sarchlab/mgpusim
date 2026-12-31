@@ -1,6 +1,7 @@
 """Feed one open SLAIM job from one calibration pool, without sharing DB access."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
@@ -23,6 +24,9 @@ import slaim_batch
 import slaim_upload
 import workflow
 
+# Unacknowledged appends must replay the same command, environment and inputs.
+JOURNAL_LAYOUT = "native-inputs-v1"
+
 
 def memory_setting(text):
     sample, _, value = text.partition("=")
@@ -34,10 +38,12 @@ def memory_setting(text):
 def arguments(parser):
     group = parser.add_argument_group("slaim-worker")
     group.add_argument("--slaim-url", default=os.getenv("SLAIM_URL", "https://slaim.huscarl.space"))
-    group.add_argument("--label", default="mgpusim", help="Use an empty string to omit labels")
-    group.add_argument("--architecture", choices=("arm64", "x86_64"))
+    group.add_argument("--label", default="", help="Optional required worker label")
     group.add_argument("--simulation-root", type=Path)
-    group.add_argument("--prebuilt-runtime", type=Path, help="Linux Python and wheels tar archive")
+    group.add_argument("--prebuilt-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
+                       help="Linux Python and wheels archives, required with --macos-runtime")
+    group.add_argument("--macos-runtime", type=Path, nargs=2, metavar=("ARM64_TAR", "X86_64_TAR"),
+                       help="macOS Python and wheels archives, required with --prebuilt-runtime")
     group.add_argument("--upload-url", help="Private HTTPS listener, e.g. https://10.0.0.1:8443")
     group.add_argument("--upload-cert", type=Path)
     group.add_argument("--upload-key", type=Path)
@@ -59,8 +65,8 @@ def arguments(parser):
 def free_slots(machines, args, samples):
     """Estimate free slots. SLAIM makes the actual placement decisions."""
     ready = [m for m in machines if m["status"] == "ready" and not m["draining"]
-             and m["os"] == "linux" and (not args.label or args.label in m["labels"])
-             and (not args.architecture or m["arch"] == args.architecture)
+             and m.get("os") in ("linux", "macos") and m.get("arch") in ("arm64", "x86_64")
+             and (not args.label or args.label in m["labels"])
              and m["capacity"]["cores"] >= args.cores
              and (m["freeDiskMb"] or 0) >= args.disk_mb]
     largest = max((m["capacity"]["memoryMb"] for m in ready), default=0)
@@ -155,17 +161,37 @@ class Dispatcher:
         # Store the claim before POST. Replaying an unacknowledged batch is safe.
         tmp = self.journal.with_suffix(".tmp")
         with open(tmp, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-            json.dump(dict(url=self.api.base, path=self.path, digest=self.digest,
+            json.dump(dict(layout=JOURNAL_LAYOUT, revision=self.revision, label=self.args.label,
+                           url=self.api.base, path=self.path, digest=self.digest,
                            active=self.active, pending=self.pending, skips=self.skips,
                            binaries=self.binaries), stream, default=str)
         tmp.replace(self.journal)
 
+    def read_journal(self):
+        data = json.loads(self.journal.read_text())
+        if data.get("layout") != JOURNAL_LAYOUT:
+            raise ValueError("Incompatible SLAIM journal. Resume with the original dispatcher.")
+        return data
+
     def restore(self):
         def task(row):
             return pool_db.Task(*row)._replace(token=uuid.UUID(row[3]))
-        data = json.loads(self.journal.read_text())
+        data = self.read_journal()
         if data["url"] != self.api.base or not re.fullmatch("jobs/[0-9]+", data["path"]):
             raise ValueError("Unexpected SLAIM endpoint in dispatcher state")
+        if data["revision"] != self.revision or data["label"] != self.args.label:
+            raise ValueError("Resume with the same simulator revision and worker label")
+        runtimes = slaim_artifacts.runtimes(self.args)
+        expected = {"SOURCE_SHA": data["digest"]["SOURCE_SHA"]}
+        for target, runtime in runtimes.items():
+            expected[f"TOOL_SHA_{target.upper()}"] = hashlib.sha256(runtime.read_bytes()).hexdigest()
+        if data["digest"] != expected or not re.fullmatch("[0-9a-f]{64}", expected["SOURCE_SHA"]):
+            raise ValueError("Resume with the same delivery mode and runtime archives")
+        keys = {f"BIN_SHA_{target.upper()}" for target in runtimes}
+        for sample, binaries in data["binaries"].items():
+            if (not keys or sample not in self.samples or not isinstance(binaries, dict) or binaries.keys() != keys
+                    or not all(re.fullmatch("[0-9a-f]{64}", sha) for sha in binaries.values())):
+                raise ValueError("Invalid SLAIM executable digests in dispatcher state")
         self.path, self.digest = data["path"], data["digest"]
         if self.api.request(self.path)["name"] != self.key:
             raise ValueError("SLAIM job does not match pool")
@@ -210,10 +236,16 @@ class Dispatcher:
             if self.args.prebuilt_runtime:
                 sample = self.series[group[0].series]["sample"]
                 if sample not in self.binaries:
-                    print(f"Building Linux {self.args.architecture} sample {sample}", flush=True)
-                    data = slaim_artifacts.build(self.args, self.revision, sample)
-                    self.binaries[sample] = slaim_artifacts.send(self.api, self.path, sample + ".gz", data)
-                digest["BIN_SHA"] = self.binaries[sample]
+                    binaries = {}
+                    for target in slaim_artifacts.TARGETS:
+                        print(f"Building {target} sample {sample}", flush=True)
+                        data = slaim_artifacts.build(self.args, self.revision, sample, target)
+                        binaries[f"BIN_SHA_{target.upper()}"] = slaim_artifacts.send(
+                            self.api, self.path, f"{sample}-{target}.gz", data)
+                    self.binaries[sample] = binaries
+                    # An ambiguous append must reuse the exact binaries already uploaded.
+                    self.save()
+                digest.update(self.binaries[sample])
             self.inbox.expected.add(slaim_upload.identity(group))
             tasks.append(slaim_batch.task_spec(self.args, digest, self.series, group, self.inbox.certificate))
         # Never put a lease token in the remote command, batch ID or environment.
@@ -299,13 +331,17 @@ class Dispatcher:
         self.inbox.forget(self.active.pop(idx))
         self.unavailable.pop(idx, None)
 
+    def finish_harvests(self, *, wait=False):
+        for idx, future in list(self.harvesting.items()):
+            if (wait or future.done()) and self.harvesting.pop(idx).result():
+                self.forget(idx)
+
     def collect(self, owned, excluded, mode):
         backlog = ("queued",) if mode == "global" else ("pending", "queued", "lost")
         waiting = 0
+        start_failure = None
         before = len(self.active)
-        for idx, future in list(self.harvesting.items()):
-            if future.done() and self.harvesting.pop(idx).result():
-                self.forget(idx)
+        self.finish_harvests()
         indices = {idx: group for idx, group in self.active.items() if idx not in self.harvesting}
         rows = self.api.tasks(self.path, indices) if indices else {}
         for idx, remote in rows.items():
@@ -321,6 +357,11 @@ class Dispatcher:
                     continue
             if state not in ("succeeded", "failed", "cancelled"):
                 raise ValueError("Unknown SLAIM task state")
+            if state == "failed" and "exitCode" in remote and remote["exitCode"] is None:
+                # A missing upload can never run. Still collect the other
+                # results from this poll before stopping and refunding leases.
+                start_failure = f"SLAIM task {remote['id']} failed before start: {remote['errorLine']}"
+                continue
             if (state == "cancelled" and not remote.get("machine")
                     and not self.inbox.file(slaim_upload.identity(group)).exists()):
                 self.refund(group)
@@ -329,6 +370,11 @@ class Dispatcher:
                 self.harvesting[idx] = self.executor.submit(self.harvest, idx, remote, group)
             elif self.harvest(idx, remote, group):
                 self.forget(idx)
+        if start_failure:
+            # Normal shutdown cancels queued downloads. Drain them here while
+            # the heartbeat still renews leases, then refund unfinished work.
+            self.finish_harvests(wait=True)
+            raise RuntimeError(start_failure)
         if before != len(self.active):
             self.save()
         return waiting
@@ -458,6 +504,7 @@ def main(args):
             args.collectors) <= 0 or not minimum <= args.poll_seconds <= 300
             or not -100 <= args.priority <= 100):
         raise ValueError(f"Require positive limits, poll {minimum}–300 s and priority -100 to 100")
+    slaim_artifacts.runtimes(args)
     api = slaim_api.Client(args.slaim_url)
     series = workflow.pool_reference(args.run_key)["series"]
     dispatcher = Dispatcher(args, api, series)
@@ -467,10 +514,14 @@ def main(args):
     args.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with dispatcher.journal.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Reject old job formats before contacting the pool or SLAIM.
+        resume = dispatcher.journal.exists()
+        if resume:
+            dispatcher.read_journal()
         # A controller that died before the pool closed must still be able
         # to cancel its stranded job. tick() checks closure before claiming.
         root = slaim_artifacts.checkout(args)
-        revision = lab_worker.validate_checkout(args, allow_closed=dispatcher.journal.exists(), root=root)
+        revision = lab_worker.validate_checkout(args, allow_closed=resume, root=root)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda *_: dispatcher.stop.set())
         dispatcher.run(revision)

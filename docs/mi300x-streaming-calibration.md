@@ -2,6 +2,11 @@
 
 ## Vector store contention at the private L2
 
+The measurements below used the earlier model with 152 two-CU shader
+arrays. The [current MI300X preset](cdna-hws.md#instruction-and-scalar-cache-sharing)
+has 160 array links serving the same 304 CUs. Both models have 128 L2
+store inputs.
+
 At 32 workgroups, the existing 64 B per shader array per core cycle
 closely predicts the default store stream. At 304 workgroups, 152
 independent links can send 16.34 TB/s. A tag lookup can accept a full

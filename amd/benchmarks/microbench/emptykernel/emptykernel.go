@@ -1,10 +1,8 @@
 // Package emptykernel implements the empty_kernel launch-overhead microbenchmark,
 // ported from sarchlab/gpu_benchmarks (tier1/empty_kernel) for the MGPUSim MI300X and MI355X models.
 //
-// The kernel does no application work. Calibration compares the simulator's
-// command-processor dispatch interval with the GPU-side profiler duration for
-// the corresponding launch. The hardware benchmark also reports a separate
-// host launch-and-synchronize time.
+// The kernel does no application work. Fixed-stream calibration compares
+// the span of wave clock readings. Legacy references use dispatch intervals.
 package emptykernel
 
 import (
@@ -59,6 +57,10 @@ func NewBenchmark(rt *gpuruntime.Runtime) *Benchmark {
 
 func (b *Benchmark) loadProgram() {
 	if b.LaunchSequence == "" {
+		if b.HIPImage {
+			b.kernels[0] = loadKernel(cdna3SequenceHSACOBytes, "_Z12empty_kernelv")
+			return
+		}
 		program := cdnakernel.Select(b.Arch, cdna3HSACOBytes, cdna4HSACOBytes)
 		b.kernels[0] = program.Load("empty_kernel", "_Z12empty_kernelv")
 		return
@@ -90,10 +92,24 @@ func (b *Benchmark) SetUnifiedMemory() {
 
 // Prepare the inputs for the first queued phase.
 func (b *Benchmark) setup() {
+	// The HIP collector embeds both symbols even for a single launch.
+	// Older archives and the direct AQL probe use the standalone image.
+	b.HIPImage = b.Arch == arch.CDNA3 && b.LaunchSequence == "" && b.ReleaseFence == "" &&
+		(b.StreamIndex != 0 || b.replayHIPImage())
 	b.loadProgram()
 
 	b.rt.SelectGPU(b.Context, b.Gpus[0])
-	b.Queue = b.rt.CreateCommandQueue(b.Context)
+	if b.StreamIndex == 0 {
+		b.Queue = b.rt.CreateCommandQueue(b.Context)
+		return
+	}
+
+	// Newer queues affect the starting XCD even when they remain empty.
+	var queues [8]gpuruntime.CommandQueue
+	for i := range queues {
+		queues[i] = b.rt.CreateCommandQueue(b.Context)
+	}
+	b.Queue = queues[b.StreamIndex-1]
 }
 
 func (b *Benchmark) exec(launch int) {
@@ -178,6 +194,17 @@ func (b *Benchmark) Step() error {
 }
 
 func (b *Benchmark) validateLaunchSequence() error {
+	if b.StreamIndex != 0 {
+		if b.StreamIndex != 2 && b.StreamIndex != 4 {
+			return fmt.Errorf("stream-index must be 0, 2 or 4")
+		}
+		if b.Arch != arch.CDNA3 || b.ReleaseFence != "" {
+			return fmt.Errorf("stream-index requires MI300X HIP launches")
+		}
+		if b.LaunchCount > 5 {
+			return fmt.Errorf("fixed-stream HIP supports at most five launches")
+		}
+	}
 	if b.FenceScope != "" && b.FenceScope != "agent" && b.FenceScope != "system" {
 		return fmt.Errorf("fence-scope must be agent or system")
 	}

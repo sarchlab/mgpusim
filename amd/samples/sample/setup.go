@@ -28,6 +28,8 @@ type Config struct {
 	MI300XMemoryBytes                          uint64
 	MI300XL2DirIssueWindow                     int
 	MI300XProfilerPass                         bool
+	MI300XXCDSkew                              bool
+	MI300XCUStart                              [8][4]int
 	GPUIDs                                     []int
 	// WaferMeshWidth and WaferMeshHeight set the mesh of a waferscale GPU.
 	// Zero keeps the default mesh.
@@ -64,7 +66,13 @@ func (c *Config) Build() (*simulation.Simulation, *gpuruntime.Runtime, func() er
 	a.createUnifiedGPUs()
 	c.GPUIDs = a.GPUIDs
 	s, r, report := a.simulation, a.gpuDriver, a.reporter
-	return s, r, sync.OnceValue(func() error { return finishSimulation(s, report) })
+	publish, err := c.installHooks(s, r)
+	if err != nil {
+		panic(err)
+	}
+	return s, r, sync.OnceValue(func() error {
+		return errors.Join(publish(), finishSimulation(s, report))
+	})
 }
 
 // Configure applies software workload choices without constructing hardware.
@@ -149,7 +157,8 @@ func (r *assembly) buildTimingPlatform() {
 		WithGPUType(r.GPUType).
 		WithMI300XMemoryBytes(r.MI300XMemoryBytes).
 		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow).
-		WithMI300XProfilerPass(r.MI300XProfilerPass)
+		WithMI300XProfilerPass(r.MI300XProfilerPass).
+		WithMI300XPlacement(r.MI300XCUStart, r.MI300XXCDSkew)
 
 	if r.WaferMeshWidth != 0 && r.WaferMeshHeight != 0 {
 		b = b.WithWaferScaleMesh(r.WaferMeshWidth, r.WaferMeshHeight)

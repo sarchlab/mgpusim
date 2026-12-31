@@ -6,6 +6,7 @@ import (
 
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 	"github.com/sarchlab/mgpusim/v5/amd/benchmarks"
+	"github.com/sarchlab/mgpusim/v5/amd/benchmarks/internal/clocksource"
 	rt "github.com/sarchlab/mgpusim/v5/amd/runtime"
 )
 
@@ -82,7 +83,9 @@ func (b *Benchmark) submit() error {
 	b.Queue = b.runtime.CreateCommandQueue(b.Context)
 	buffers := b.prepareBuffers(s)
 	for _, l := range s.Launches {
-		co, err := l.Code(b.Catalog)
+		dir, source := clocksource.Object(b.Catalog, l.ObjectSHA256)
+		l.ObjectSHA256 = source
+		co, err := l.Code(dir)
 		if err != nil {
 			return err
 		}

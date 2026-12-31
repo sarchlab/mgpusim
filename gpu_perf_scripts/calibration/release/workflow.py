@@ -11,12 +11,14 @@ import signal
 import sqlite3
 import subprocess
 import time
+import zlib
 from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
-import report_db
+import empty_streams
+import wave_reference
 from benchmark_names import canonical_name
 
 BUDGET_SECONDS = 5.5 * 60 * 60
@@ -62,7 +64,7 @@ REASON_BYTES = 1000
 RUN_KEY = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
 SITE_URL = "https://sarchlab-calibration-report.netlify.app/?run="
 # One logical hardware baseline. Source files retain collection-specific provenance.
-BASELINE_VERSION = "v1.2"
+BASELINE_VERSION = "wave-clock"
 ORIGINAL_SOURCES = (
     "mi300x-v1.2.json.gz",
     "mi300x-code-fetch-latency.json.gz",
@@ -82,6 +84,8 @@ WARMED_REPLACEMENTS = {
     "mi300x-cu-issue.json.gz": "mi300x-cu-issue-warmed.json.gz",
 }
 BASELINE_SOURCES = {
+    "wave-clock": ("mi300x-wave-clock.json.gz", "mi300x-empty-streams.json.gz", "mi300x-store-ack.json.gz"),
+    "v1.4": ("mi300x-v1.4.json.gz", "mi300x-dispatch-variants.json.gz"),
     "v1.2-original": ORIGINAL_SOURCES,
     "v1.2": tuple(WARMED_REPLACEMENTS.get(name, name) for name in ORIGINAL_SOURCES)
     + ("mi300x-empty-kernel-sequences.json.gz",
@@ -116,7 +120,8 @@ def reference_paths(version):
 
 
 REFERENCES = reference_paths(BASELINE_VERSION)
-HARDWARE_VALUE_NAME = f"MI300X {BASELINE_VERSION} kernel time (median)"
+# Compatibility label for the historical profiler path only. Clocked series override both names.
+HARDWARE_VALUE_NAME = "MI300X v1.4 kernel time (median)"
 # Preserve the collection kind in the reference. Only Tier 1 reports as Micro.
 REPORT_GROUP_BY_KIND = {"micro": "micro", "full": "full", "library": "full", "dsl": "full"}
 GROUPS = {
@@ -131,10 +136,12 @@ SHARED_FLAGS = [
     "-report-kernel-dispatches",
     "-metric-file-name=timing",
 ]
-COMMON = ["-arch=cdna3", "-gpu=mi300x", *SHARED_FLAGS]
+COMMON = ["-arch=cdna3", "-gpu=mi300x", "-mi300x-xcd-skew", *SHARED_FLAGS]
 MI355X_FLAGS = ["-arch=cdna4", "-gpu=mi355x", *SHARED_FLAGS]
 UNSPECIFIED = "(unspecified)"
 UNITS = {
+    "offset_bytes": "B",
+    "kib_per_wave": "KiB",
     "loop_head_offset": "B",
     "array_bytes": "B",
     "payload_bytes": "B",
@@ -163,6 +170,38 @@ PROMOTE = {
     "loop_wait_layout": "loop_head_offset",
     "code_fetch_latency": "loops",
 }
+# Only MI300X micro benchmarks override the shared defaults. None keeps
+# the original scaling axis even when PROMOTE lists the benchmark.
+MI300X_MICRO_PROMOTE = {
+    "loop_wait_layout": None,
+    "fp16_throughput": "threads_per_block",
+    "fp32_throughput": "threads_per_block",
+    "fp64_throughput": "threads_per_block",
+    "int32_throughput": "threads_per_block",
+    "memory_level_bandwidth": "workgroups",
+    "mfma_issue": "num_waves",
+    "wide_memory": "num_waves",
+    "shared_mem_bandwidth": "block_size",
+    "mixbench": "flops_per_byte",
+    "instruction_cost": "ops_per_iter",
+    "instruction_sequence": "instruction_gap",
+    "loop_wait": "layout",
+}
+MI300X_MICRO_DIVIDE_BY_X = {
+    "sequential_memory_scan": "array_bytes",
+    "memory_bandwidth": "buffer_size_mb",
+    "instruction_pointer_chase": "target_blocks",
+}
+# Bind the level to the exact promoted axis. A different promotion does
+# not inherit the restriction, even for a benchmark with the same name.
+MI300X_PROGRAM_PROMOTE = {
+    "instruction_cost": "ops_per_iter",
+    "instruction_sequence": "instruction_gap",
+    "loop_wait": "layout",
+    "code_fetch_latency": "loops",
+    "grouped_memory_access": "ops_per_group",
+    "sustained_memory": "burst",
+}
 
 
 def report_group(series):
@@ -172,13 +211,26 @@ def report_group(series):
     return REPORT_GROUP_BY_KIND[kind]
 
 
-def read_reference(paths):
+def read_reference(paths, *, allow_pilot=False):
     # A series is identified by its position, so the order of the files and of
     # the series within each file must stay stable.
-    series = []
+    sources = []
+    streams = None
     for path in paths:
         with gzip.open(path, "rt") as file:
-            series += json.load(file)["series"]
+            data = json.load(file)
+        if data.get("format") == empty_streams.FORMAT:
+            if streams is not None:
+                raise ValueError("Duplicate Empty Kernel clock reference")
+            streams = empty_streams.series(data, allow_pilot=allow_pilot)
+            sources.append(streams)
+        else:
+            sources.append(data["series"])
+    # Replace legacy MI300X Empty Kernel in place in the list of sources.
+    # Later supplements must not move the fixed-stream series IDs.
+    series = [row for source in sources for row in source
+              if streams is None or source is streams or row["benchmark"] != "empty_kernel"
+              or row.get("device", "mi300x") != "mi300x"]
     kinds = {}
     for row in series:
         row["benchmark"] = canonical_name(row["benchmark"])
@@ -300,10 +352,26 @@ def interrupted_child(returncode):
 def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=True, lost=None,
              prefix=(), lab=False, device="mi300x", raise_on_interrupt=False):
     directory.mkdir()
+    clock = case.get("wave_clock")
     with (directory / "stdout.log").open("w+") as log:
+        indexed = any(arg.startswith("-stream-index=") for arg in case["args"])
+        fixed_stream = isinstance(clock, dict) and set(clock) == {"launches", "images"}
+        if indexed != fixed_stream or (clock is not None and device != "mi300x"):
+            return {"status": "failed", "reason": "Invalid fixed-stream clock configuration."}
+        flags = MI355X_FLAGS if device == "mi355x" else COMMON
+        command = [*prefix, str(binary), *flags, *case["args"]]
+        if clock is not None:
+            try:
+                if not indexed:
+                    if set(clock) == {"manifest"}:
+                        clock, env = wave_reference.prepare(clock, directory, env)
+                    elif (set(clock) != {"inline", "images", "launches"}
+                          or clock["inline"] != "store_ack_latency"):
+                        raise ValueError("Unknown wave clock format")
+                command.append(empty_streams.prepare(clock, directory))
+            except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error) as exc:
+                return {"status": "failed", "reason": f"Invalid wave clock input: {exc}"}
         try:
-            flags = MI355X_FLAGS if device == "mi355x" else COMMON
-            command = [*prefix, str(binary), *flags, *case["args"]]
             with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
                                   stdout=log, stderr=subprocess.STDOUT) as process:
                 deadline = time.monotonic() + remaining
@@ -326,7 +394,7 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
                 "status": "timeout",
                 "reason": "Series budget expired during this configuration.",
             }
-            if recover_prefix and "-flush-kernel-dispatches" in case["args"]:
+            if clock is None and recover_prefix and "-flush-kernel-dispatches" in case["args"]:
                 try:
                     result["launches"] = simulated_launches(directory / "timing.sqlite3", recover=True)
                 except sqlite3.Error:
@@ -334,10 +402,18 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
             return result
         if (lab or raise_on_interrupt) and interrupted_child(process.returncode):
             raise subprocess.CalledProcessError(process.returncode, command)
-        try:
-            launches = simulated_launches(directory / "timing.sqlite3")
-        except sqlite3.Error:
-            launches = []
+        launches = []
+        if clock is not None:
+            if process.returncode == 0:
+                try:
+                    return empty_streams.results(clock, directory)
+                except (OSError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+                    return {"status": "verification_failed", "reason": f"Invalid wave clock report: {exc}"}
+        else:
+            try:
+                launches = simulated_launches(directory / "timing.sqlite3")
+            except sqlite3.Error:
+                pass
         if process.returncode == 0 and launches:
             return {"status": "complete", "launches": launches}
         log.seek(0)
@@ -430,9 +506,12 @@ def report_header(version, revision, device="mi300x"):
 
 def benchmark_definitions(series_list):
     benchmarks = {}
+    mi300x_micro = set()
     for series in series_list:
         device = series.get("device", "mi300x")
         bench, axis = series["benchmark"], series["axis"]
+        if device == "mi300x" and series.get("kind") == "micro":
+            mi300x_micro.add(bench)
         # A case may add parameters of its own to those of its series.
         params = {axis: {"unit": UNITS.get(axis, "")}}
         for row in (series, *series["cases"]):
@@ -460,10 +539,26 @@ def benchmark_definitions(series_list):
             },
         )
         definition["params"].update(params)
+        if device == "mi300x" and series["cases"] and "wave_clock" in series["cases"][0]:
+            definition["values"][device]["name"] = "MI300X wave-clock span (median)"
+            definition["values"]["mgpusim"]["name"] = "MGPUSim wave-clock span"
     for bench, definition in benchmarks.items():
         promote = PROMOTE.get(bench)
+        is_mi300x_micro = bench in mi300x_micro
+        if is_mi300x_micro:
+            promote = MI300X_MICRO_PROMOTE.get(bench, promote)
         if promote in definition["params"] and promote != definition["scaling_param"]:
             definition["promote"] = promote
+            if not is_mi300x_micro:
+                continue
+            if MI300X_PROGRAM_PROMOTE.get(bench) == promote:
+                definition["display_level"] = "program"
+            if bench in ("strided_read", "strided_write") and promote == "lane_stride_bytes":
+                definition["promote_breaks"] = [256, 32768]
+        elif is_mi300x_micro and MI300X_MICRO_DIVIDE_BY_X.get(bench) == definition["scaling_param"]:
+            definition["divide_by_x"] = True
+            if bench == "instruction_pointer_chase":
+                definition["display_level"] = "program"
     return benchmarks
 
 
@@ -562,8 +657,12 @@ def case_points(series, case, result, *, non_scaling=()):
                             prefix=incremental and state == "timeout")
     # A mismatched earlier dispatch can change the cache state of every later
     # launch, even when a later symbol and its geometry still match.
-    ordered = bench == "empty_kernel" and "launch_sequence" in fixed or incremental and state != "timeout"
-    if ordered and any(value is None for value in paired):
+    ordered = ("wave_clock" in case or bench == "dispatch_variants" or
+               bench == "empty_kernel" and "launch_sequence" in fixed or
+               incremental and state != "timeout")
+    if (("wave_clock" in case and (state != "complete" or result.get("timer") != empty_streams.ABI
+                                   or not wave_reference.matches(case["wave_clock"], simulated)))
+            or ordered and any(value is None for value in paired)):
         paired = [None] * len(hardware)
     # Only report data uses the benchmark-wide union. An absent field
     # (e.g. launch_sequence) must stay absent for dispatch matching above.
@@ -625,6 +724,8 @@ def report_case(series_id, case, result, points, log):
 
 def run_series(series_list, binary, output, key, *, benchmarks, budget=BUDGET_SECONDS, start=None):
     """Run the cases of every series, given by ID, within one budget."""
+    import report_db
+
     start = time.monotonic() if start is None else start
     deadline = start + budget
     write = partial(report_db.put_points, key, deadline=start + WRITE_DEADLINE_SECONDS)
@@ -660,6 +761,8 @@ def run_series(series_list, binary, output, key, *, benchmarks, budget=BUDGET_SE
 
 
 def plan(reference, args):
+    import report_db
+
     report_db.dsn()  # Fail before any work when the secret is missing.
     key = run_key(args.tag, args.run_id)
     jobs = matrix_jobs(reference, args.benchmark)
@@ -688,6 +791,8 @@ def select_series(reference, ids, part="all"):
 
 
 def sweep(reference, args):
+    import report_db
+
     start = time.monotonic()
     series_list = select_series(reference, args.series, args.part)
     names = {series["benchmark"] for series in series_list.values()}
@@ -707,6 +812,8 @@ def sweep(reference, args):
 
 
 def finalize(reference, args):
+    import report_db
+
     state = "completed" if args.sweep_result == "success" else "failed"
     # Keeps the progress that plan declared; the report counts the stored points.
     report_db.finish_run(args.run_key, state, None)
@@ -724,7 +831,7 @@ def main():
         type=Path,
         action="append",
         help="reference file; repeat to append the series of further files "
-        "(default: every checked-in reference)",
+        "(default: the active MI300X baseline)",
     )
     sub = p.add_subparsers(dest="command", required=True)
     plan_parser = sub.add_parser("plan")

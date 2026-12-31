@@ -206,3 +206,43 @@ func TestInvalidIssueTiming(t *testing.T) {
 		}()
 	}
 }
+
+func TestScalarToVMemIssue(t *testing.T) {
+	const (
+		mov = uint32(0xbe9f001e) // s_mov_b32 s31, s30
+		nop = uint32(0xbf800000) // s_nop 0
+	)
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.ScalarToVMemCycles = 8
+	for _, tc := range []struct {
+		name   string
+		a, b   uint32
+		cycles uint64
+	}{
+		{"mov then nop", mov, nop, 8},
+		{"nop then mov", nop, mov, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// global_load_dwordx4 v[4:7], v1, s[20:21] sc1
+			h := newFetchHarness(t, spec, issueCode(tc.a, tc.b, 0xde5c8000, 0x04140001), 1)
+			h.waves[0].SetEXEC(0)
+			h.runEventDriven(100)
+			checkIssueDelta(t, h, 0, 8, tc.cycles)
+		})
+	}
+}
+
+func TestScalarToVMemCheckpoint(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.ScalarToVMemCycles = 8
+	// s_mov_b32 s31, s30 and global_store_dwordx4 v1, v[4:7], s[20:21]
+	code := issueCode(0xbe9f001e, 0xdc7c8000, 0x00140401)
+	h := newFetchHarness(t, spec, code, 1)
+	h.waves[0].SetEXEC(0)
+	for h.cycle() < 80 && len(h.issueCycles(0, h.base)) == 0 {
+		h.step()
+	}
+	h.checkpointAt = h.cycle() + 2
+	h.retiredAt(120)
+	checkIssueDelta(t, h, 0, 4, 8)
+}

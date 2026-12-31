@@ -79,6 +79,7 @@ The existing scalar-result-to-SCC-branch delay still applies independently.
 | --- | --- | ---: |
 | VALU produces a scalar result | Scalar ALU | 20 |
 | VALU produces a scalar result | VCC or EXEC conditional branch | 24 |
+| Scalar ALU | Vector memory instruction | 8 |
 | Scalar ALU writes EXEC | EXEC conditional branch | 8 |
 | VCC or EXEC branch falls through | Instruction in the next fetch block | 20 |
 | Native DS or vector load reports a result | Instruction after a zero-count wait for that path | 12 |
@@ -88,6 +89,32 @@ and carry outputs. It applies across register numbers. A VALU writing a
 VGPR can still issue on the next SIMD turn. A mask branch can use the
 remaining instructions in its current block on fallthrough. A taken branch
 clears the fallthrough deadline and uses the normal redirect path.
+
+The scalar-to-vector-memory distance is measured from the last scalar ALU
+issue in the same wave. A following `s_nop 0` occupies the intervening
+SIMD turn without renewing the deadline. A memory operation in another
+wave remains eligible. The distance also applies when the memory operation
+does not consume the scalar result.
+
+On MI300X, AMD Thread Trace recorded 20 single-wave dispatches with
+eight bursts of eight global dwordx4 loads or stores each. Each row below
+covers 112 adjacent loads and 112 adjacent stores within bursts. The
+interval is between successful issues, using the trace time plus stall.
+M denotes an independent `s_mov_b32` and N denotes `s_nop 0`.
+
+| Four intervening instructions | Load to load (cycles) | Store to store (cycles) |
+| --- | ---: | ---: |
+| M M M N | 20 | 20 |
+| N M M M | 24 | 24 |
+| M N N N | 20 | 20 |
+| N N N M | 24 | 24 |
+| ADD, ADDC, CMP, CSELECT advancing a 1 KiB address | 24 | 24 |
+
+The address update and both sequences ending in a move left eight cycles
+from the last scalar ALU issue to the next memory issue. These traces
+motivate a same-wave eligibility rule. They do not identify the physical
+cause or establish the distance for all scalar and vector memory opcodes.
+The rule alone leaves a throughput gap for four waves reading in parallel.
 
 For a native DS read, the notice is its LDS return. For a vector load, it
 is the [vector read notification](mi300x-vector-memory.md). The delay

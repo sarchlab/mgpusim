@@ -183,3 +183,24 @@ func TestParseMeshShape(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCUStart(t *testing.T) {
+	const valid = "0,1,2,3,1,2,3,4,2,3,4,5,3,4,5,6,4,5,6,7,5,6,7,8,6,7,8,0,7,8,9,1"
+	got := parseCUStart(valid)
+	for die, engines := range got {
+		want := [4]int{die, die + 1, die + 2, (die + 3) % 9}
+		if engines != want {
+			t.Fatalf("XCD %d: got %v, want %v", die, engines, want)
+		}
+	}
+	for _, bad := range []string{valid[2:], valid + ",0", "-1" + valid[1:], "q" + valid[1:]} {
+		t.Run(bad, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("invalid cursor list accepted")
+				}
+			}()
+			parseCUStart(bad)
+		})
+	}
+}

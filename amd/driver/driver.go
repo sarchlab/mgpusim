@@ -165,12 +165,15 @@ func (m *executionMW) launch(e *Execution) {
 		uint64((p.GridSizeZ-1)/uint32(p.WorkgroupSizeZ)+1)
 	for i, gpu := range cmd.GPUs {
 		req := protocol.LaunchKernelReq{
-			QueueID: uint64(e.Queue), PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
-			CodeObject:    cmd.Code.Metadata(),
-			Packet:        cmd.Packets[i].Packet,
-			Preload:       cmd.Packets[i].Preload,
-			PacketAddress: uint64(cmd.PacketAddresses[i]),
-			CodeRanges:    m.codeRanges(pid, cmd.Packets[i].Packet.KernelObject, uint64(len(cmd.Code.Data))),
+			QueueID: uint64(e.Queue), YoungerQueues: r.YoungerQueues(e.Queue),
+			PID: pid, InternalCopy: cmd.Kind != gpuruntime.LaunchKernel,
+			LaunchID:        cmd.LaunchID,
+			TrailingRelease: cmd.TrailingRelease,
+			CodeObject:      cmd.Code.Metadata(),
+			Packet:          cmd.Packets[i].Packet,
+			Preload:         cmd.Packets[i].Preload,
+			PacketAddress:   uint64(cmd.PacketAddresses[i]),
+			CodeRanges:      m.codeRanges(pid, cmd.Packets[i].Packet.KernelObject, uint64(len(cmd.Code.Data))),
 		}
 		if cmd.AQLIndex != 0 {
 			r.PublishPacket(e.Queue, *cmd)

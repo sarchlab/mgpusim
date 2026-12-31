@@ -293,13 +293,87 @@ class PromoteTest(unittest.TestCase):
             with self.subTest(benchmark=bench):
                 self.assertNotIn("promote", definitions[bench])
 
-    def test_checked_in_references_promote_every_listed_benchmark(self):
+    def test_mi300x_reference_chart_defaults(self):
         definitions = benchmark_definitions(read_reference(REFERENCES)["series"])
         promoted = {b: d["promote"] for b, d in definitions.items() if "promote" in d}
-        self.assertEqual(promoted, PROMOTE)
+        self.assertEqual(promoted, {
+            **{b: p for b, p in PROMOTE.items() if b != "loop_wait_layout"},
+            "fp16_throughput": "threads_per_block",
+            "fp32_throughput": "threads_per_block",
+            "fp64_throughput": "threads_per_block",
+            "int32_throughput": "threads_per_block",
+            "memory_level_bandwidth": "workgroups",
+            "mfma_issue": "num_waves",
+            "wide_memory": "num_waves",
+            "shared_mem_bandwidth": "block_size",
+            "mixbench": "flops_per_byte",
+            "instruction_cost": "ops_per_iter",
+            "instruction_sequence": "instruction_gap",
+            "loop_wait": "layout",
+        })
         for bench, param in promoted.items():
             self.assertIn(param, definitions[bench]["params"])
             self.assertNotEqual(param, definitions[bench]["scaling_param"])
+        defaults = {b: d["divide_by_x"] for b, d in definitions.items() if "divide_by_x" in d}
+        self.assertEqual(defaults, {
+            "sequential_memory_scan": True, "memory_bandwidth": True, "instruction_pointer_chase": True,
+        })
+        levels = {b: d["display_level"] for b, d in definitions.items() if "display_level" in d}
+        self.assertEqual(levels, dict.fromkeys((
+            "instruction_cost", "instruction_sequence", "loop_wait", "code_fetch_latency",
+            "grouped_memory_access", "sustained_memory", "instruction_pointer_chase",
+        ), "program"))
+        breaks = {b: d["promote_breaks"] for b, d in definitions.items() if "promote_breaks" in d}
+        self.assertEqual(breaks, {"strided_read": [256, 32768], "strided_write": [256, 32768]})
+
+    def test_level_and_breaks_require_the_matching_promotion(self):
+        for bench, axis in (("code_fetch_latency", "loops"), ("strided_write", "lane_stride_bytes")):
+            row = {**SERIES, "kind": "micro", "benchmark": bench}
+            for changed in (row, {**row, "axis": axis}):
+                definition = benchmark_definitions([changed])[bench]
+                self.assertNotIn("promote", definition)
+                self.assertNotIn("display_level", definition)
+                self.assertNotIn("promote_breaks", definition)
+            with patch.dict(PROMOTE, {bench: "block_size"}):
+                definition = benchmark_definitions([row])[bench]
+                self.assertEqual(definition["promote"], "block_size")
+                self.assertNotIn("display_level", definition)
+                self.assertNotIn("promote_breaks", definition)
+
+    def test_mi300x_micro_overrides_do_not_change_other_reports(self):
+        rows = [
+            {**SERIES, "benchmark": "mfma_issue", "parameters": {"num_waves": 2}},
+            {**SERIES, "benchmark": "loop_wait_layout", "parameters": {"loop_head_offset": 4}},
+            {**SERIES, "benchmark": "instruction_cost", "parameters": {"ops_per_iter": 2}},
+            {**SERIES, "benchmark": "strided_read", "parameters": {"lane_stride_bytes": 4}},
+            {**SERIES, "benchmark": "code_fetch_latency", "parameters": {"loops": 2}},
+        ]
+        for device, kind in (("mi355x", "micro"), ("mi300x", "full"), ("mi300x", "library"), ("mi300x", "dsl")):
+            with self.subTest(device=device, kind=kind):
+                definitions = benchmark_definitions(dict(row, device=device, kind=kind) for row in rows)
+                self.assertNotIn("promote", definitions["mfma_issue"])
+                self.assertEqual(definitions["loop_wait_layout"]["promote"], "loop_head_offset")
+                self.assertNotIn("promote", definitions["instruction_cost"])
+                self.assertNotIn("promote_breaks", definitions["strided_read"])
+                self.assertNotIn("display_level", definitions["code_fetch_latency"])
+
+
+class DivideByXTest(unittest.TestCase):
+    def test_default_requires_the_matching_device_kind_axis_and_no_promotion(self):
+        for name, axis in (("sequential_memory_scan", "array_bytes"), ("memory_bandwidth", "buffer_size_mb"),
+                           ("instruction_pointer_chase", "target_blocks")):
+            row = {**SERIES, "benchmark": name, "kind": "micro", "device": "mi300x", "axis": axis}
+            self.assertIs(benchmark_definitions([row])[name]["divide_by_x"], True)
+            for change in ({"device": "mi355x"}, {"kind": "full"}, {"axis": "size"}):
+                with self.subTest(benchmark=name, change=change):
+                    definition = benchmark_definitions([{**row, **change}])[name]
+                    self.assertNotIn("divide_by_x", definition)
+                    self.assertNotIn("display_level", definition)
+            with patch.dict(PROMOTE, {name: "block_size"}):
+                definition = benchmark_definitions([row])[name]
+                self.assertEqual(definition["promote"], "block_size")
+                self.assertNotIn("divide_by_x", definition)
+                self.assertNotIn("display_level", definition)
 
 
 class ReferenceTest(unittest.TestCase):
@@ -392,8 +466,8 @@ class ReferenceTest(unittest.TestCase):
     def test_default_report_covers_all_five_tiers_in_two_groups(self):
         rows = read_reference(REFERENCES)["series"]
         self.assertEqual(Counter(row["kind"] for row in rows),
-                         {"micro": 13829, "full": 206, "library": 121, "dsl": 216})
-        for group, expected in (("micro", (39, 13829, 58412, 64044)), ("full", (62, 543, 7204, 868910))):
+                         {"micro": 10026, "full": 206, "library": 121, "dsl": 216})
+        for group, expected in (("micro", (41, 10026, 41972, 81955)), ("full", (62, 543, 7195, 868716))):
             selected = [row for row in rows if report_group(row) == group]
             benchmarks = {row["benchmark"] for row in selected}
             cases = [case for row in selected for case in row["cases"]]
@@ -407,8 +481,8 @@ class ReferenceTest(unittest.TestCase):
             for key, value in row["values"].items():
                 names.setdefault(key, set()).add(value["name"])
         self.assertEqual(names, {
-            "mi300x": {HARDWARE_VALUE_NAME},
-            "mgpusim": {"MGPUSim kernel time"},
+            "mi300x": {"MI300X wave-clock span (median)"},
+            "mgpusim": {"MGPUSim wave-clock span"},
         })
 
     def test_new_baseline_can_replace_one_measurement_and_reuse_sources(self):
@@ -751,7 +825,7 @@ class RunTest(unittest.TestCase):
                          revision="sha")
         with (
             patch.dict(os.environ, {"CALIBRATION_REPORT_DSN": "postgresql://test"}),
-            patch("workflow.report_db.open_run") as open_run,
+            patch("report_db.open_run") as open_run,
             patch("builtins.print"),
         ):
             plan({"series": [SERIES, micro]}, args)
@@ -775,7 +849,7 @@ class RunTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as folder,
             patch("workflow.time.monotonic", side_effect=clock),
             patch("workflow.run_case", side_effect=run_case),
-            patch("workflow.report_db.put_points", side_effect=put_points),
+            patch("report_db.put_points", side_effect=put_points),
             redirect_stdout(log),
         ):
             output = Path(folder) / "result"
@@ -861,7 +935,7 @@ class RunTest(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             patch("workflow.run_case", side_effect=run_case) as run,
-            patch("workflow.report_db.put_points", side_effect=psycopg.OperationalError()),
+            patch("report_db.put_points", side_effect=psycopg.OperationalError()),
             patch("builtins.print"),
             self.assertRaises(psycopg.OperationalError),
         ):
@@ -872,20 +946,20 @@ class RunTest(unittest.TestCase):
     def test_single_series_upload_uses_parameters_from_other_collections(self):
         reference = read_reference(REFERENCES)
         # Sweep one series per parameter shape in isolation, including all
-        # historical empty-kernel variants and all strided-read grids.
+        # fixed-stream empty-kernel variants and all strided-read grids.
         examples = {}
         for i, series in enumerate(reference["series"]):
             if series["benchmark"] in ("empty_kernel", "strided_read"):
                 examples.setdefault((series["benchmark"], frozenset(series["parameters"])), i)
-        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 4, "strided_read": 4})
+        self.assertEqual(Counter(name for name, _ in examples), {"empty_kernel": 2, "strided_read": 4})
         for i in examples.values():
             series = reference["series"][i]
             fixed = series["parameters"].copy()
             with (
                 self.subTest(series=i),
                 tempfile.TemporaryDirectory() as folder,
-                patch("workflow.report_db.open_run") as opened,
-                patch("workflow.report_db.put_points") as written,
+                patch("report_db.open_run") as opened,
+                patch("report_db.put_points") as written,
                 patch("workflow.run_series", partial(run_series, budget=0)),
                 redirect_stdout(io.StringIO()),
             ):
@@ -905,7 +979,7 @@ class RunTest(unittest.TestCase):
                          version="v", revision="r")
         with (
             patch("workflow.time.monotonic", return_value=1000),
-            patch("workflow.report_db.open_run") as open_run,
+            patch("report_db.open_run") as open_run,
             patch("workflow.run_series") as run,
         ):
             other = {**SERIES, "benchmark": "other"}
@@ -930,7 +1004,7 @@ class RunTest(unittest.TestCase):
                               ("cancelled", "failed")):
             with (
                 self.subTest(result=result),
-                patch("workflow.report_db.finish_run") as finish,
+                patch("report_db.finish_run") as finish,
                 patch("builtins.print"),
             ):
                 finalize({}, Namespace(run_key="key", sweep_result=result))

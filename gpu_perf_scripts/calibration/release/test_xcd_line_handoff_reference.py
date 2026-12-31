@@ -7,15 +7,15 @@ import unittest
 from pathlib import Path
 
 from build_xcd_line_handoff_reference import BENCHMARK, CONSUMER_OPS, PAYLOAD_KIB, build
-from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
+from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference, reference_paths
 
 ROOT = Path(__file__).resolve().parent
 
 
 class TestLineHandoffReference(unittest.TestCase):
-    def test_default_reference_matches_complete_raw_collection(self):
+    def test_v12_reference_matches_complete_raw_collection(self):
         path = ROOT / "mi300x-xcd-line-handoff-consumers.json.gz"
-        self.assertIn(path, REFERENCES)
+        self.assertIn(path, reference_paths("v1.2"))
         with gzip.open(path, "rt") as f:
             ref = json.load(f)
         obj = ROOT.parents[2] / "amd/benchmarks/microbench/xcdlinehandoff/xcd_line_handoff.hsaco"
@@ -51,7 +51,7 @@ class TestLineHandoffReference(unittest.TestCase):
 
     def test_original_read_reference_remains_reproducible(self):
         old = ROOT / "mi300x-xcd-line-handoff.json.gz"
-        self.assertNotIn(old, REFERENCES)
+        self.assertNotIn(old, reference_paths("v1.2"))
         with gzip.open(old, "rt") as source:
             original = json.load(source)
         raw = ROOT / original["raw_input"]["name"]

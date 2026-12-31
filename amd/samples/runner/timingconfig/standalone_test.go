@@ -553,11 +553,11 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 	}
 }
 
-// Both CUs of an array share a link. All arrays on the XCD write each
+// The active CUs of an array share a link. All arrays on the XCD write each
 // private slice through one input, while reads go directly to that slice.
 func checkStoreRoutes(t *testing.T, p standaloneGPU, links, inputs map[messaging.RemotePort]*lineadapter.Comp) {
 	t.Helper()
-	if len(links) != 152 || len(inputs) != 128 {
+	if len(links) != mi300x.NumShaderArray || len(inputs) != 128 {
 		t.Fatalf("got %d array links and %d L2 store inputs", len(links), len(inputs))
 	}
 	for _, group := range []map[messaging.RemotePort]*lineadapter.Comp{links, inputs} {
@@ -592,10 +592,16 @@ func checkStoreRoutes(t *testing.T, p standaloneGPU, links, inputs map[messaging
 			}
 		}
 	}
+	singles := 0
 	for dst := range links {
-		if users[dst] != 2 {
-			t.Errorf("%s: store link serves %d CUs, want two", dst, users[dst])
+		if users[dst] == 1 {
+			singles++
+		} else if users[dst] != 2 {
+			t.Errorf("%s: store link serves %d CUs, want one or two", dst, users[dst])
 		}
+	}
+	if singles != 16 {
+		t.Errorf("%d links serve one CU, want 16", singles)
 	}
 }
 

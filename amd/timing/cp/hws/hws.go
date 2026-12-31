@@ -21,6 +21,11 @@ type Spec struct {
 	NumACEs        int                 `json:"num_aces"`
 	QueuesPerACE   int                 `json:"queues_per_ace"`
 	CUs            []resource.CUConfig `json:"cus"`
+	CUsPerSE       []int               `json:"cus_per_se"` // In issue order. Empty selects CursorStride.
+	FirstSE        int                 `json:"first_se"`
+	FirstCU        []int               `json:"first_cu,omitempty"`
+	FirstDelayNS   uint64              `json:"first_delay_ns"`
+	ReuseDelayNS   uint64              `json:"reuse_delay_ns"`
 	CursorStride   int                 `json:"cursor_stride"`
 	MinWGCycles    int                 `json:"min_wg_cycles"`
 	WaveCycles     int                 `json:"wave_cycles"`
@@ -51,6 +56,10 @@ type ACE struct {
 	NextSlot int
 }
 type Slot struct {
+	QueueID       uint64
+	Stripe        int
+	Ready         timing.VTimeInPicoSec
+	LaunchID      int
 	Request, Task uint64
 	Reply         messaging.RemotePort
 	PID           vm.PID
@@ -59,6 +68,7 @@ type Slot struct {
 	Completed     int
 	First, Last   timing.VTimeInPicoSec
 	NextStart     int
+	Rotation      dispatching.Rotation
 }
 type Work struct {
 	ACE, Slot int
@@ -78,7 +88,26 @@ func (s *State) Initialize(c *Comp) {
 	s.ACEs = make([]ACE, spec.NumACEs)
 	for i := range s.ACEs {
 		s.ACEs[i].Slots = make([]Slot, spec.QueuesPerACE)
+		for j := range s.ACEs[i].Slots {
+			s.ACEs[i].Slots[j].Rotation = spec.newRotation()
+		}
 	}
+}
+
+func (s Spec) newRotation() dispatching.Rotation {
+	r := dispatching.NewRotation(s.CUsPerSE, len(s.CUs))
+	if s.FirstSE < 0 || s.FirstSE >= max(1, len(s.CUsPerSE)) ||
+		len(s.FirstCU) != 0 && len(s.FirstCU) != len(s.CUsPerSE) {
+		panic("hws: invalid initial shader engine or cursor count")
+	}
+	r.NextSE = s.FirstSE
+	for se, cu := range s.FirstCU {
+		if cu < 0 || cu >= s.CUsPerSE[se] {
+			panic("hws: invalid initial CU")
+		}
+		r.NextCU[se] = cu
+	}
+	return r
 }
 
 type Middlewares struct{ Scheduler *scheduler }
@@ -117,12 +146,25 @@ func (m *scheduler) accept() bool {
 	if slot.Request != 0 {
 		return false
 	}
-	n := dispatching.PartitionCount(launch.Grid.NumWG, c.Spec.NumDies, c.Spec.Die)
+	stripe := (c.Spec.Die + c.Spec.NumDies - launch.FirstXCD) % c.Spec.NumDies
+	n := dispatching.PartitionCount(launch.Grid.NumWG, c.Spec.NumDies, stripe)
 	if n <= 0 {
 		panic("hws: empty partition")
 	}
+	delay := c.Spec.FirstDelayNS
+	if slot.QueueID == launch.QueueID && slot.QueueID != 0 {
+		delay = c.Spec.ReuseDelayNS
+	}
+	ready := c.Spec.Freq.ThisTick(c.CurrentTime() + timing.VTimeInPicoSec(delay*1000))
+	if ready > c.CurrentTime() {
+		c.TickAt(ready)
+	}
+	slot.Rotation.StartGrid()
 	*slot = Slot{Request: msg.ID, Reply: msg.Src, PID: launch.PID, Preload: launch.Preload,
+		Stripe: stripe, QueueID: launch.QueueID, Ready: ready,
+		LaunchID:  launch.LaunchID,
 		Task:      c.TaskTracker().StartReqIn(c, msg),
+		Rotation:  slot.Rotation,
 		Partition: dispatching.PartitionState{Grid: launch.Grid, Count: n, NextCU: slot.NextStart}}
 	c.Ports.ToCP.RetrieveIncoming()
 	return true
@@ -141,10 +183,11 @@ func (m *scheduler) issue() bool {
 		for b := range ace.Slots {
 			j := (ace.NextSlot + b) % len(ace.Slots)
 			slot := &ace.Slots[j]
-			if slot.Partition.Dispatched >= slot.Partition.Count {
+			if slot.Partition.Dispatched >= slot.Partition.Count || c.CurrentTime() < slot.Ready {
 				continue
 			}
-			loc := slot.Partition.ReserveLocal(c.Spec.Die, c.Spec.NumDies, c, m.pool)
+			loc := slot.Partition.ReserveLocal(slot.Stripe, c.Spec.NumDies, c, m.pool,
+				c.Spec.CUsPerSE, &slot.Rotation)
 			if !loc.Valid {
 				continue
 			}
@@ -165,7 +208,8 @@ func (m *scheduler) send(i, j int, loc dispatching.Location) {
 	}
 	loc.WG.Packet.Preload = slot.Preload
 	req := messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCUs.AsRemote(), Dst: loc.CU,
-		Payload: protocol.MapWGReq{WorkGroup: loc.WG, PID: slot.PID, Wavefronts: loc.Locations}}
+		Payload: protocol.MapWGReq{WorkGroup: loc.WG, PID: slot.PID,
+			LaunchID: slot.LaunchID, Wavefronts: loc.Locations}}
 	c.State.Pending[req.ID] = Work{ACE: i, Slot: j, Location: loc, Task: c.TaskTracker().StartReqOut(c, req, slot.Task)}
 	c.Ports.ToCUs.Send(req)
 	width := c.Spec.WavesPerPeriod
@@ -216,7 +260,8 @@ func (m *scheduler) reply() bool {
 			c.Ports.ToCP.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCP.AsRemote(), Dst: slot.Reply,
 				RspTo: slot.Request, Payload: protocol.XCDDone{First: slot.First, Last: slot.Last}})
 			c.TaskTracker().EndReqIn(slot.Task)
-			*slot = Slot{NextStart: slot.Partition.NextStart(c.Spec.CursorStride, len(c.Spec.CUs))}
+			*slot = Slot{Rotation: slot.Rotation, QueueID: slot.QueueID,
+				NextStart: slot.Partition.NextStart(c.Spec.CursorStride, len(c.Spec.CUs))}
 			return true
 		}
 	}

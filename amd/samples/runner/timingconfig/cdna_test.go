@@ -1,6 +1,8 @@
 package timingconfig
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,9 +55,7 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 			checkScheduler(t, m, tc, schedulers)
 		case *cu.Comp:
 			cores++
-			if strings.Contains(string(m.Spec.InstMem), ".L1IROB.") != tc.cdna4 {
-				t.Fatalf("%s: unexpected instruction destination %s", m.Name(), m.Spec.InstMem)
-			}
+			checkCUCacheTargets(t, m, tc.cdna4)
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
 				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq || m.Spec.Texture.SC1ReadLimit != tc.sc1 {
 				t.Fatalf("wrong resources for %s", m.Name())
@@ -95,6 +95,44 @@ func checkScheduler(t *testing.T, m *hws.Comp, tc cdnaTopology, schedulers map[i
 		t.Fatalf("unexpected HWS topology for %s", m.Name())
 	}
 	schedulers[s.Die] = true
+	if s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 {
+		t.Fatal("XCD timing must be opt-in")
+	}
+
+	// KFD cache siblings in HWS issue order. Engines 0 and 3 each end
+	// with one active CU. MI355X uses uniform pairs and the flat cursor.
+	widths := []int{2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2}
+	engines := []int{9, 10, 9, 10}
+	if tc.cdna4 {
+		widths = slices.Repeat([]int{2}, 16)
+		engines = nil
+	}
+	if !slices.Equal(s.CUsPerSE, engines) {
+		t.Fatalf("%s: CUs per SE %v, want %v", m.Name(), s.CUsPerSE, engines)
+	}
+	index := 0
+	for local, width := range widths {
+		array := s.Die*len(widths) + local
+		for i := range width {
+			want := fmt.Sprintf("GPU[1].SA[%d].CU[%d].Top", array, i)
+			if got := s.CUs[index].Port; string(got) != want {
+				t.Fatalf("%s: CU %d dispatches to %s, want %s", m.Name(), index, got, want)
+			}
+			index++
+		}
+	}
+}
+
+func checkCUCacheTargets(t *testing.T, c *cu.Comp, cdna4 bool) {
+	t.Helper()
+	array, _, _ := strings.Cut(c.Name(), ".CU[")
+	instruction := array + ".L1ICache.Top"
+	if cdna4 {
+		instruction = array + ".L1IROB.Top"
+	}
+	if string(c.Spec.InstMem) != instruction || string(c.Spec.ScalarMem) != array+".L1SROB.Top" {
+		t.Fatalf("%s: unexpected instruction/scalar destinations %s, %s", c.Name(), c.Spec.InstMem, c.Spec.ScalarMem)
+	}
 }
 
 func TestCDNAPlatformOverrides(t *testing.T) {
@@ -106,6 +144,48 @@ func TestCDNAPlatformOverrides(t *testing.T) {
 		b.adjustConfigForGPUType()
 		if b.gpuMemSize != 8*mem.GB || b.cpuMemSize != b.gpuMemSize || b.log2PageSize != 12 {
 			t.Fatalf("%s did not preserve device range and page size overrides", model)
+		}
+	}
+}
+
+func TestMI300XPlacementOverride(t *testing.T) {
+	first := [8]uint64{830, 0, 270, 400, 360, 640, 540, 370}
+	reuse := [8]uint64{560, 0, 305, 275, 360, 380, 335, 340}
+	var starts [8][4]int
+	for xcd := range starts {
+		starts[xcd] = [4]int{xcd, 4, 9, 6}
+	}
+	for _, model := range []string{"mi300x", "mi355x"} {
+		p := buildMigrationPlatform(t, model, func(b Builder) Builder {
+			return b.WithNumGPUs(1).WithMI300XPlacement(starts, true)
+		})
+		seen := make(map[int]bool)
+		for _, c := range p.sim.Components() {
+			m, ok := c.(*hws.Comp)
+			if !ok {
+				continue
+			}
+			s := m.Spec
+			if s.Die < 0 || s.Die >= len(first) || seen[s.Die] {
+				t.Fatalf("%s: unexpected XCD %d", model, s.Die)
+			}
+			seen[s.Die] = true
+			if model == "mi355x" {
+				if len(s.FirstCU) != 0 || s.FirstSE != 0 || s.FirstDelayNS != 0 || s.ReuseDelayNS != 0 {
+					t.Fatal("MI300X placement changed MI355X")
+				}
+				continue
+			}
+			if s.FirstSE != 1 || !slices.Equal(s.FirstCU, []int{s.Die, 4, 6, 9}) {
+				t.Fatalf("XCD %d initial rotation %+v", s.Die, s.FirstCU)
+			}
+			if s.FirstDelayNS != first[s.Die] || s.ReuseDelayNS != reuse[s.Die] {
+				t.Fatalf("XCD %d first/reuse delays %d/%d ns, want %d/%d ns",
+					s.Die, s.FirstDelayNS, s.ReuseDelayNS, first[s.Die], reuse[s.Die])
+			}
+		}
+		if len(seen) != len(first) {
+			t.Fatalf("%s: got %d XCD schedulers, want %d", model, len(seen), len(first))
 		}
 	}
 }

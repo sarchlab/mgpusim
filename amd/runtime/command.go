@@ -22,8 +22,13 @@ type Command struct {
 	ID CommandID
 	// AQLIndex is one-based, zero for a direct (non-ring) launch.
 	AQLIndex uint64
-	Kind     CommandKind
-	Src, Dst Ptr
+	// LaunchID is one-based across all queues, zero for non-kernel work.
+	LaunchID int
+	// TrailingRelease requests a release after the dispatch, including
+	// when the application's packet specifies no release of its own.
+	TrailingRelease bool
+	Kind            CommandKind
+	Src, Dst        Ptr
 	// Owned lists the allocations of the runtime itself that the command
 	// releases when it completes: the host staging of an upload, and the
 	// kernel arguments and packets of a launch, on every GPU it ran on.

@@ -30,6 +30,10 @@ there with ROCm 10.2.0 and embedded unchanged, so that the simulator runs the
 bytes the MI300X measured. Rebuild them in GPU Benchmarks.
 For `sequence.hsaco`, see the [pinned source, build command and digest](../amd/samples/instruction_sequence/README.md#rebuild-the-recorded-mi300x-object).
 
+The [dispatch variants sample](../amd/samples/dispatch_variants/README.md#rebuild-the-measured-gfx942-object)
+also embeds the measured assembly object from GPU Benchmarks. Its rebuild
+instructions include the source commit, ISA check and SHA-256 digest.
+
 The `strided_write` sample embeds separate temporal and non-temporal objects
 assembled from [GPU Benchmarks' gfx942 store kernel](https://github.com/sarchlab/gpu_benchmarks/blob/c239a34d12a26405374cc21e8c8120173d2d91ef/tier1/strided_store/hip/strided_store.S).
 Rebuild both with `make -C amd/benchmarks/microbench/stridedstore/native update-embedded`.
@@ -329,3 +333,27 @@ The embedded object was built with ROCm 10.2.0 at GPU Benchmarks commit
 [`424bb319fe79cc37856cf74529cd93ad38131de5`](https://github.com/sarchlab/gpu_benchmarks/tree/424bb319fe79cc37856cf74529cd93ad38131de5/tier1/l2_index_probe/hip)
 by [run 48986292464](https://github.com/sarchlab/gpu_benchmarks/actions/runs/48986292464).
 Its SHA-256 is `632aa2bb47155b7b8595a61681f169027d7f3b07514c8ca119561d193d3d3871`.
+
+## Store Ack Latency
+
+The MI300X sample embeds the seven original HSACOs used for the
+hardware capture with ROCm 10.2.0 and [GPU Benchmarks #272](https://github.com/sarchlab/gpu_benchmarks/pull/272)
+at [22fab130](https://github.com/sarchlab/gpu_benchmarks/tree/22fab13001abceffec80d3f2c96acdfe7f0c06c6/tier1/store_ack_latency/hip).
+Set `MGPUSIM` to the absolute path of the simulator checkout. Rebuild with
+ROCm 10.2.0 in that GPU Benchmarks checkout and check the entire objects
+against the measured files before replacing any embedded object.
+
+```sh
+make -B -C tier1/store_ack_latency/hip PLATFORM=rocm all check-isa &&
+  (cd "$MGPUSIM/amd/benchmarks/microbench/storeacklatency" && sha256sum store_ack_latency_k*.hsaco) |
+  (cd tier1/store_ack_latency/hip && sha256sum -c -)
+```
+
+The release reference builder checks each embedded source SHA-256 against
+the measured source before packing the clocked object. The sample can
+also run without instrumentation from the simulator checkout.
+
+```sh
+go run ./amd/samples/store_ack_latency -arch=cdna3 -gpu=mi300x -timing -verify \
+  -waves=4 -burst=8 -offset-bytes=2048 -kib-per-wave=512 -sweeps=64 -workgroups=1
+```

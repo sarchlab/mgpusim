@@ -24,7 +24,7 @@ class H2DOverwriteTest(unittest.TestCase):
                 key = state, dst, grid, size
                 self.assertNotIn(key, seen)
                 seen.add(key)
-                self.assertEqual(case["repetitions"], 7)
+                self.assertEqual(case["repetitions"], 5)
                 self.assertEqual(case["setup_launches"], [["h2d_prepare", *shape(size, "cfd5")]] +
                                  ([["h2d_prepare", *shape(768, "cfd5")]] if state == "swept" else []))
                 self.assertEqual(len(case["launches"]), 2)

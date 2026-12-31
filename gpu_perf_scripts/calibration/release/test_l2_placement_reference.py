@@ -9,7 +9,7 @@ import unittest
 from build_l2_placement_reference import (
     BENCHMARK, COHORTS, COUNTS, DISPATCHES, REFERENCE, SAMPLE, build_reference, collect,
 )
-from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference
+from workflow import matrix_batches, matrix_jobs, read_reference, reference_paths
 
 
 class PlacementTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class PlacementTests(unittest.TestCase):
             collect(rows[1:])
 
     def test_placement_plan(self):
-        reference = read_reference(REFERENCES)
+        reference = read_reference(reference_paths("v1.2"))
         seen = []
         for batch in matrix_batches(matrix_jobs(reference, None)):
             for job in batch["jobs"]:

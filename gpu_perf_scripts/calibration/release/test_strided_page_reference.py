@@ -8,7 +8,7 @@ import unittest
 
 import build_strided_page_reference as page
 import pool_plan
-from workflow import REFERENCES, matrix_batches, matrix_jobs, read_reference, series_ids
+from workflow import matrix_batches, matrix_jobs, read_reference, reference_paths, series_ids
 
 
 def expected():
@@ -55,8 +55,8 @@ class PageReferenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing measurements"):
             page.add_measurements(plan, cases, valid[:-1])
 
-    def test_default_plan(self):
-        reference = read_reference(REFERENCES)
+    def test_v12_plan(self):
+        reference = read_reference(reference_paths("v1.2"))
         jobs = [job for batch in matrix_batches(matrix_jobs(reference, None)) for job in batch["jobs"]]
         selected = [reference["series"][n] for job in jobs for n in series_ids(job["series"])]
         rows = [s for s in selected if s["benchmark"] in page.KERNELS and s["parameters"].get("sweep") == "page"]
@@ -75,7 +75,7 @@ class PageReferenceTest(unittest.TestCase):
                                   tile_width=width, row_stride_bytes=pitch, num_waves=waves, wave_layout=layout,
                                   lane_order=order, rounds=rounds))
         self.assertEqual(len(set(map(page.identity, cases))), 992)
-        reference = read_reference(REFERENCES)
+        reference = read_reference(reference_paths("v1.2"))
         selected = pool_plan.select(reference, None)
         tiles = {i: s for i, s in selected.items() if s["parameters"].get("sweep") == "tile"}
         tasks = [(i, idx, fingerprint) for i, _, idx, fingerprint, *_ in pool_plan.tasks(selected) if i in tiles]

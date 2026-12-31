@@ -40,8 +40,6 @@ type Builder struct {
 	monitor    *monitoring2.Monitor
 
 	numGPUs                int
-	numCUPerSA             int
-	numSAPerGPU            int
 	cpuMemSize             uint64
 	gpuMemSize             uint64
 	log2PageSize           uint64
@@ -61,6 +59,8 @@ type Builder struct {
 	mi300xMemoryBytes      uint64
 	mi300xL2DirIssueWindow int
 	mi300xProfilerPass     bool
+	mi300xSkew             bool
+	mi300xCU               [cdna.NumXCD][4]int
 
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
@@ -71,8 +71,6 @@ func MakeBuilder() Builder {
 	return Builder{
 		aqlSlots: 64, aqlPrefetch: 4,
 		numGPUs:                1,
-		numCUPerSA:             4,
-		numSAPerGPU:            16,
 		cpuMemSize:             4 * mem.GB,
 		gpuMemSize:             4 * mem.GB,
 		log2PageSize:           12,
@@ -166,6 +164,16 @@ func (b Builder) WithMI300XL2DirIssueWindow(window int) Builder {
 	return b
 }
 
+// WithMI300XPlacement takes the next CU in each XCD and SE, both in
+// hardware ID order. The scheduler numbers SEs in issue order instead.
+func (b Builder) WithMI300XPlacement(first [cdna.NumXCD][4]int, skew bool) Builder {
+	for i, cu := range first {
+		b.mi300xCU[i] = [4]int{cu[0], cu[1], cu[3], cu[2]}
+	}
+	b.mi300xSkew = skew
+	return b
+}
+
 // WithMI300XProfilerPass makes each CDNA kernel start as it does between
 // two dispatches of a rocprofv3 PMC or ATT pass (see cdna.Builder).
 // Other GPU types ignore it.
@@ -231,9 +239,10 @@ func (b Builder) Build() *gpuruntime.Runtime {
 		spec.GPUs = append(spec.GPUs, gpu.CommandProcessorPort.AsRemote())
 		spec.MigrationAgents = append(spec.MigrationAgents,
 			gpu.PageMigrationPort.AsRemote())
+		// Count the dispatch destinations. An array can have inactive CUs.
 		runtimeSpec.Devices = append(
 			runtimeSpec.Devices,
-			gpuruntime.DeviceProperties{CUCount: b.numCUPerSA * b.numSAPerGPU, DRAMSize: b.gpuMemSize},
+			gpuruntime.DeviceProperties{CUCount: len(gpu.CommandProcessor.Spec.CUs), DRAMSize: b.gpuMemSize},
 		)
 	}
 	runtime := gpuruntime.NewRuntime(b.simulation, "Runtime", runtimeSpec, pageTable, b.globalStorage)
@@ -295,8 +304,6 @@ func (b *Builder) cpuGPUMemSizeMustEqual() {
 func (b *Builder) adjustConfigForGPUType() {
 	if newGPU := b.cdnaFactory(); newGPU != nil {
 		device := newGPU().Device()
-		b.numCUPerSA = device.NumCUPerShaderArray
-		b.numSAPerGPU = device.NumShaderArray
 		b.log2PageSize = device.Log2PageSize
 		b.gpuMemSize = device.DRAMSize
 		if b.mi300xMemoryBytes != 0 {
@@ -320,8 +327,6 @@ func (b *Builder) adjustConfigForWaferScale(tile waferscale.Tile) {
 	b.waferMesh.MustBeValid()
 	// The wafer has a fixed number of tiles, whatever GPUs a run uses.
 	b.numGPUs = b.waferMesh.NumTiles()
-	b.numCUPerSA = tile.NumCUPerShaderArray
-	b.numSAPerGPU = tile.NumShaderArray
 	b.gpuMemSize = tile.DRAMSize
 	b.switchLatency = waferscale.SwitchLatency
 	// The default IOMMU pool cannot map the memory of all the tiles. Keep
@@ -384,7 +389,9 @@ func (b *Builder) buildPort(
 func (b *Builder) cdnaFactory() func() cdna.Builder {
 	switch b.gpuType {
 	case "mi300x":
-		return mi300x.MakeBuilder
+		return func() cdna.Builder {
+			return mi300x.MakeBuilder().WithPlacement(b.mi300xCU, b.mi300xSkew)
+		}
 	case "mi355x":
 		return mi355x.MakeBuilder
 	default:

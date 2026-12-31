@@ -91,6 +91,8 @@ func linkEntries(start uint64, text []byte, warm, target *insts.KernelCodeObject
 	// Only the terminal word is executed by the conditioner.
 	warm.Symbol.Value = base + warm.KernelCodeEntryByteOffset
 	warm.Symbol.Size = 4
+	// The redirected conditioner no longer executes the archived entry.
+	warm.SourceSHA256 = [32]byte{}
 	target.KernelCodeEntryByteOffset = target.Symbol.Value - base
 	return nil
 }

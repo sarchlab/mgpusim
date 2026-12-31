@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+import wave_reference
 from workflow import matrix_rows
 
 # Every series declares its scaling axis. Only these additional dimensions
@@ -35,6 +36,10 @@ def coordinates(i, series, case):
     # GPU, simulator revision and mode are fixed by the run. Default to no
     # cross-series comparison even for otherwise identical parameter maps.
     scope = None if benchmark in MORE_AXES else i
+    # K increases outstanding stores while reducing the number of waits.
+    # A timeout at small K therefore cannot prune a larger burst.
+    if benchmark == "store_ack_latency":
+        fixed["burst"] = case["x"]
     family = digest([scope, benchmark, series["sample"], series["kind"], series["axis"], fixed])
     return family, values
 
@@ -52,7 +57,12 @@ def tasks(selected):
         ordered = sorted(enumerate(series["cases"]), key=lambda item: item[1]["x"])
         for pos, (index, case) in enumerate(ordered):
             family, axes = coordinates(i, series, case)
-            fingerprint = digest([bench, series["sample"], case["args"], case["x"]])
+            identity = [bench, series["sample"], case["args"], case["x"]]
+            if "wave_clock" in case:
+                identity.extend((case["wave_clock"], case["launches"]))
+                if "manifest" in case["wave_clock"]:
+                    identity.append(wave_reference.digest())
+            fingerprint = digest(identity)
             breadth = 0 if pos == 0 and i == minimum[bench][1] else pos + 1
             yield i, pos, index, fingerprint, family, axes, breadth
 
