@@ -13,10 +13,10 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig"
 
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/sim"
 	"github.com/sarchlab/akita/v5/sim/queueing"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/emusystem"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 )
 
 func TestExplicitMetricFileReplacesPreviousRun(t *testing.T) {
@@ -243,7 +243,7 @@ func TestMI300XL2IssueWindow(t *testing.T) {
 
 			count := 0
 			for _, comp := range s.Components() {
-				if l2, ok := comp.(*writeback.Comp); ok && strings.Contains(l2.Name(), ".L2Cache[") {
+				if l2, ok := comp.(*l2cache.Comp); ok && strings.Contains(l2.Name(), ".L2Cache[") {
 					count++
 					if l2.Spec.DirIssueWindow != tc.want || l2.Spec.DirPipelineStall != queueing.PipelineStallLastStageBlocking {
 						t.Errorf("%s: got window %d, pipeline %q; want window %d and ordered directory output",

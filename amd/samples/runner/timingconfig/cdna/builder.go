@@ -7,7 +7,6 @@ import (
 
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache"
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
@@ -34,6 +33,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/rdma"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/scalaratomic"
@@ -136,7 +136,7 @@ type Builder struct {
 	hostMover          *datamover.Comp
 	dataMover          *datamover.Comp
 	sas                []*shaderarray.ShaderArray
-	l2Caches           []*writeback.Comp
+	l2Caches           []*l2cache.Comp
 	malls              []*writethroughcache.Comp
 	lineAdapters       []*lineadapter.Comp
 	storeLinks         []*lineadapter.Comp
@@ -882,11 +882,9 @@ const instructionBlocksPerWave = 2
 // ways, indexed by the line number folded with the 4 KiB page number, reading
 // 16 lines ahead within the page. A hit reaches the CU 16 cycles after
 // its request, including the two link cycles on the direct path or five
-// cycles with the shared reorder buffer. Read-ahead stops at 10 outstanding
-// lines per 4 KiB page per active stream. Single-wave cold sequential code
-// streams at 31 to 32 ns per line on MI300X (code_fetch_latency and the first
-// pass of a sequential chase), while a cold page chase takes about 0.3 us
-// per miss.
+// cycles with the shared reorder buffer. Both CDNA presets use the same
+// per-page fill window inferred from MI300X instruction-fetch measurements.
+// See docs/mi300x-cu-issue.md for the evidence and limits of this assumption.
 func (b *Builder) instructionCacheSpec(directFetch bool) instcache.Spec {
 	const pageLog2 = 12
 	spec := instcache.DefaultSpec()
@@ -895,12 +893,10 @@ func (b *Builder) instructionCacheSpec(directFetch bool) instcache.Spec {
 		// latency. Preserve the measured 16-cycle hit round trip.
 		spec.HitLatency = 14
 		spec.FillLatency = 12
-		spec.BlocksPerWave = instructionBlocksPerWave
-		// The MI300X fetch interference and page chase sweeps suggest
-		// partial overlap across pages for reads starting in the same
-		// group of 16 lines. See docs/mi300x-cu-issue.md.
-		spec.SharedFillWindow = 13
 	}
+	// A demand and all its read-ahead lines fit without counting waves.
+	// Demands retain priority over speculative reads.
+	spec.MaxFillsInFlight = spec.Lines.ReadAheadLines + 1
 	spec.Lines.Log2BlockSize = b.log2CacheLineSize
 	spec.Lines.NumSets = int(64 * mem.KB >> b.log2CacheLineSize / uint64(spec.Lines.NumWays))
 	spec.Lines.IndexFoldShift = pageLog2 - b.log2CacheLineSize
@@ -919,6 +915,7 @@ func (b *Builder) buildSA(saBuilder shaderarray.Builder, i int) {
 			WithL1VThroughMemory(b.sharedMemory, 80)
 	}
 	sa := array.Build(saName)
+	b.writeDirectory.AddInstructionSource(die, sa.L1IAT.Ports.Bottom.AsRemote())
 	for _, l1 := range sa.TextureCaches {
 		for _, port := range l1.Ports.Through {
 			b.writeDirectory.AddWriter(die, port.AsRemote())
@@ -1026,7 +1023,7 @@ func (b *Builder) l2SetIndexing() (cache.SetIndexing, []uint64) {
 func (b *Builder) buildL2Caches() {
 	byteSize := b.device.L2CacheSize / l2SlicesPerXCD
 
-	spec := writeback.DefaultSpec()
+	spec := l2cache.DefaultSpec()
 	spec.Freq = b.device.L2Freq
 	spec.Log2BlockSize = b.log2DataCacheLineSize
 	spec.NumWays = 16
@@ -1074,11 +1071,12 @@ func (b *Builder) buildL2Caches() {
 	}
 }
 
-func (b *Builder) buildPrivateL2(die int, spec writeback.Spec) {
+func (b *Builder) buildPrivateL2(die int, spec l2cache.Spec) {
 	for slice := range l2SlicesPerXCD {
 		name := fmt.Sprintf("%s.XCD[%d].L2Cache[%d]", b.name, die, slice)
-		l2 := modeling.MakeBuilder[*writeback.Comp](spec).WithSimulation(b.simulation).
-			WithResources(writeback.Resources{
+		l2 := modeling.MakeBuilder[*l2cache.Comp](spec).WithSimulation(b.simulation).
+			WithResources(l2cache.Resources{
+				XCDDirectory: b.writeDirectory,
 				Storage: mem.MakeStorageBuilder().WithSimulation(b.simulation).
 					WithCapacity(spec.ByteSize()).Build(name + ".Storage"),
 			}).Build(name)

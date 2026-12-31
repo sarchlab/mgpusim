@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/mem/memcontrolprotocol"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/hooking"
@@ -18,6 +17,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/mi300x"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
 )
@@ -25,7 +25,7 @@ import (
 type xcdReleaseRig struct {
 	p                                      standaloneGPU
 	routes                                 [8]mem.AddressMapper
-	cache                                  [2]*writeback.Comp
+	cache                                  [2]*l2cache.Comp
 	data, dispatch, peer, page, memorySide messaging.Port
 	processor                              *cp.Comp
 }
@@ -50,7 +50,7 @@ func newXCDReleaseRig(t *testing.T) xcdReleaseRig {
 		}
 		for die := range r.cache {
 			if component.Name() == fmt.Sprintf("GPU[1].XCD[%d].L2Cache[0]", die) {
-				r.cache[die] = component.(*writeback.Comp)
+				r.cache[die] = component.(*l2cache.Comp)
 			}
 		}
 	}
@@ -384,7 +384,7 @@ func TestCleanKernelReleaseKeepsResidentLinesWithoutWritingToMemory(t *testing.T
 		}
 	}}
 	for _, c := range r.p.sim.Components() {
-		if l2, ok := c.(*writeback.Comp); ok {
+		if l2, ok := c.(*l2cache.Comp); ok {
 			l2.Ports.Bottom.AcceptHook(probe)
 		}
 	}

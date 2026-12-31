@@ -16,6 +16,46 @@ func twoDies() *Directory {
 	return d
 }
 
+func TestLocalInstructionReadRequiresSameDieSliceAndReader(t *testing.T) {
+	d := twoDies()
+	d.AddInstructionSource(1, "Inst")
+	d.AddWriter(1, "L1.Through")
+	for _, tc := range []struct {
+		slice, source messaging.RemotePort
+		want          bool
+	}{
+		{"X1.Bottom", "Inst", true},
+		{"X0.Bottom", "Inst", false},
+		{"X1.Bottom", "Unknown", false},
+		{"Unknown", "Inst", false},
+		{"L1.Through", "Inst", false},
+	} {
+		if got := d.LocalInstructionRead(tc.slice, tc.source); got != tc.want {
+			t.Errorf("LocalInstructionRead(%q, %q) = %t, want %t", tc.slice, tc.source, got, tc.want)
+		}
+	}
+}
+
+func TestInstructionSourceRejectsInvalidRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		die  int
+		port messaging.RemotePort
+	}{
+		{-1, "Inst"}, {2, "Inst"}, {0, ""}, {1, "Taken"},
+	} {
+		d := twoDies()
+		d.AddInstructionSource(0, "Taken")
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("accepted instruction source %q on XCD %d", tc.port, tc.die)
+				}
+			}()
+			d.AddInstructionSource(tc.die, tc.port)
+		}()
+	}
+}
+
 func TestRestoreWriteSetAcrossPrivateAndExternalWrites(t *testing.T) {
 	d := twoDies()
 	d.RecordFill("X0.Bottom", 0)

@@ -45,7 +45,7 @@ type Spec struct {
 	BlocksPerWave int `json:"blocks_per_wave"`
 }
 
-// DefaultSpec describes the instruction cache of an MI300X shader array.
+// DefaultSpec provides generic instruction cache defaults. The platform builder applies the device preset.
 func DefaultSpec() Spec {
 	return Spec{
 		Freq: timing.GHz,

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	writethroughcache "github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/datamover"
 	"github.com/sarchlab/akita/v5/mem/datamoverprotocol"
@@ -28,6 +27,7 @@ import (
 	gpuruntime "github.com/sarchlab/mgpusim/v5/amd/runtime"
 	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/gpubuilder"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 )
 
 // The memory of a writebackPlatform: pages of 4 KiB and lines of 64 bytes.
@@ -159,7 +159,7 @@ type writebackPlatform struct {
 
 	driver *driver.Comp
 	cps    [2]*cp.Comp
-	l2     *writeback.Comp
+	l2     *l2cache.Comp
 	mover  *datamover.Comp
 	bench  *bench
 
@@ -282,12 +282,12 @@ func newWritebackPlatform(t *testing.T, memory belowL2) *writebackPlatform {
 	p.bench.l1, p.bench.gateTop, p.bench.gateBottom = benchPorts[0], benchPorts[1], benchPorts[2]
 
 	// The L2 of GPU 2 reaches the memory below it through the gate.
-	l2Spec := writeback.DefaultSpec()
+	l2Spec := l2cache.DefaultSpec()
 	l2Spec.NumSets = 1
 	l2Spec.NumWays = benchL2Lines
 	l2Spec.Bottom = mem.AddressMapper{Destinations: []messaging.RemotePort{p.bench.gateTop.AsRemote()}}
-	p.l2 = modeling.MakeBuilder[*writeback.Comp](l2Spec).WithSimulation(p.sim).
-		WithResources(writeback.Resources{Storage: p.cacheStorage("GPU[2].L2Cache", l2Spec.ByteSize())}).
+	p.l2 = modeling.MakeBuilder[*l2cache.Comp](l2Spec).WithSimulation(p.sim).
+		WithResources(l2cache.Resources{Storage: p.cacheStorage("GPU[2].L2Cache", l2Spec.ByteSize())}).
 		Build("GPU[2].L2Cache")
 	p.ports(p.l2, "Top", "Bottom", "Control")
 	p.bench.l2Bottom = p.l2.Ports.Bottom

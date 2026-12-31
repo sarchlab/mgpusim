@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/sarchlab/akita/v5/mem/cache/writeback"
 	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/messaging/twowaybuffered"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 )
 
 // A store that overlaps a migration can leave a private L2 dirty even when
@@ -18,7 +18,7 @@ func withPendingStores(cfg *config) { cfg.pendingStores = true }
 
 type testStorePort struct {
 	name     string
-	cache    *writeback.Comp
+	cache    *l2cache.Comp
 	response messaging.Port
 }
 
@@ -43,7 +43,7 @@ func (s *system) attachTestStores(cfg config) {
 		name := fmt.Sprintf("GPU[%d].XCD[7].L2Cache[0]", i+1)
 		for _, c := range s.sim.Components() {
 			if c.Name() == name {
-				p.cache = c.(*writeback.Comp)
+				p.cache = c.(*l2cache.Comp)
 				break
 			}
 		}

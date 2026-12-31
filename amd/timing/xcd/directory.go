@@ -1,7 +1,7 @@
-// Package xcd models the memory-side metadata used at an MI300X dispatch fence:
-// which lines were written since the last fence, and which private L2s may
-// hold a copy of them. It does not snoop loads or forward writes between
-// running work-groups.
+// Package xcd tracks lines written since the last CDNA dispatch fence
+// and which private L2s may hold copies. It also identifies instruction
+// readers local to each XCD. It does not snoop loads or forward writes
+// between running work-groups.
 package xcd
 
 import (
@@ -17,21 +17,22 @@ import (
 	"github.com/sarchlab/akita/v5/sim/messaging"
 )
 
-// Directory records the writers of a physical L2 line since the last fence
-// and the XCDs that filled or wrote the line. Ports and geometry are wiring;
-// the write set and the presence sets are checkpointed.
+// Directory checkpoints the write set since the last fence and which XCDs
+// may hold each physical L2 line. Assembly fixes the geometry, writer ports
+// and instruction reader ports for the lifetime of the simulation.
 type Directory struct {
-	mu          sync.Mutex
-	name        string
-	lineBytes   uint64
-	sectorBytes uint64
-	writers     map[messaging.RemotePort]writerPort
-	control     []mem.AddressMapper
-	modified    map[uint64]uint64
-	sectors     map[uint64]uint64
-	published   map[uint64]publication
-	holders     []presence
-	external    bool
+	mu           sync.Mutex
+	name         string
+	lineBytes    uint64
+	sectorBytes  uint64
+	writers      map[messaging.RemotePort]writerPort
+	instructions map[messaging.RemotePort]int
+	control      []mem.AddressMapper
+	modified     map[uint64]uint64
+	sectors      map[uint64]uint64
+	published    map[uint64]publication
+	holders      []presence
+	external     bool
 }
 
 const externalWriter = uint64(1) << 63
@@ -64,7 +65,8 @@ func NewDirectory(s *sim.Simulation, name string, dies int, lineBytes, stripe ui
 		panic("invalid XCD write-set geometry")
 	}
 	d := &Directory{name: name, lineBytes: lineBytes, sectorBytes: lineBytes,
-		writers: make(map[messaging.RemotePort]writerPort), control: make([]mem.AddressMapper, dies),
+		writers: make(map[messaging.RemotePort]writerPort), instructions: make(map[messaging.RemotePort]int),
+		control:  make([]mem.AddressMapper, dies),
 		modified: make(map[uint64]uint64), sectors: make(map[uint64]uint64),
 		holders: make([]presence, dies), published: make(map[uint64]publication)}
 	for die := range d.control {
@@ -104,6 +106,23 @@ func (d *Directory) Name() string { return d.name }
 func (d *Directory) AddSlice(die int, writePort, control messaging.RemotePort) {
 	d.addWriter(die, writePort, false)
 	d.control[die].Destinations = append(d.control[die].Destinations, control)
+}
+
+// AddInstructionSource records an instruction translator's bottom port during
+// assembly. It identifies a reader only and never contributes to the write set.
+func (d *Directory) AddInstructionSource(die int, port messaging.RemotePort) {
+	if _, exists := d.instructions[port]; exists || die < 0 || die >= len(d.control) || port == "" {
+		panic("invalid or duplicate XCD instruction port")
+	}
+	d.instructions[port] = die
+}
+
+// LocalInstructionRead checks the slice and requester's wiring. The maps are
+// built before simulation and remain unchanged across fences and restores.
+func (d *Directory) LocalInstructionRead(slice, source messaging.RemotePort) bool {
+	die, reader := d.instructions[source]
+	w, registered := d.writers[slice]
+	return reader && registered && !w.through && w.die == die
 }
 
 // AddWriter registers an SC1 write-through port. Its XCD's private L2

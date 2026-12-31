@@ -9,9 +9,13 @@ import (
 	"github.com/sarchlab/akita/v5/mem"
 	"github.com/sarchlab/akita/v5/mem/cache/writethrough"
 	"github.com/sarchlab/akita/v5/mem/simplebankedmemory"
+	"github.com/sarchlab/akita/v5/mem/vm/addresstranslator"
+	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 )
 
 type cdnaTopology struct {
@@ -42,6 +46,7 @@ func TestCDNATopology(t *testing.T) {
 func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	t.Helper()
 	p := buildMigrationPlatform(t, tc.model, func(b Builder) Builder { return b.WithNumGPUs(1) })
+	checkCDNAInstructionFills(t, p, tc.cdna4)
 	rt := p.driver.Resources.Runtime
 	if rt.DeviceCUCount(1) != tc.cores || rt.DeviceIDByPAddr(tc.dramSize-1) != 0 ||
 		rt.DeviceIDByPAddr(tc.dramSize) != 1 {
@@ -84,6 +89,53 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	}
 	if cores != tc.cores || channels != 128 || malls != 128 {
 		t.Fatalf("%d CUs, %d HBM channels and %d MALL slices", cores, channels, malls)
+	}
+}
+
+// Determine the expected local readers from the actual L1I-to-translator and
+// translator-to-slice routes, independently of the directory's registration.
+func checkCDNAInstructionFills(t *testing.T, p migrationPlatform, cdna4 bool) {
+	t.Helper()
+	arrays, hit, fill := 160, 14, 12
+	if cdna4 {
+		arrays, hit, fill = 128, 11, 9
+	}
+	readers := make(map[messaging.RemotePort]bool)
+	var slicesL2 []*l2cache.Comp
+	var translators []*addresstranslator.Comp
+	for _, c := range p.sim.Components() {
+		switch m := c.(type) {
+		case *instcache.Comp:
+			s := m.Spec
+			if s.MaxFillsInFlight != 17 || s.SharedFillWindow != 0 || s.BlocksPerWave != 0 ||
+				s.HitLatency != hit || s.FillLatency != fill || s.Lines.ReadAheadPageBytes != 4096 {
+				t.Fatalf("%s: unexpected instruction timing %+v", m.Name(), s)
+			}
+			readers[s.Bottom.Find(0)] = true
+		case *l2cache.Comp:
+			slicesL2 = append(slicesL2, m)
+		case *addresstranslator.Comp:
+			translators = append(translators, m)
+		}
+	}
+	if len(readers) != arrays || len(slicesL2) != 128 {
+		t.Fatalf("got %d instruction translators and %d L2 slices", len(readers), len(slicesL2))
+	}
+	for _, slice := range slicesL2 {
+		count := 0
+		for _, at := range translators {
+			want := readers[at.Ports.Top.AsRemote()] && slices.Contains(at.Spec.Bottom.Destinations, slice.Ports.Top.AsRemote())
+			got := slice.Resources.XCDDirectory.LocalInstructionRead(slice.Ports.Bottom.AsRemote(), at.Ports.Bottom.AsRemote())
+			if got != want {
+				t.Fatalf("%s forwarding from %s: %t, want %t", slice.Name(), at.Name(), got, want)
+			}
+			if got {
+				count++
+			}
+		}
+		if count != arrays/8 {
+			t.Fatalf("%s has %d local instruction readers", slice.Name(), count)
+		}
 	}
 }
 

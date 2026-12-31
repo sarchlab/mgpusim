@@ -37,6 +37,7 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/sampling"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/l2cache"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/lineadapter"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorat"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/vectorcache"
@@ -481,6 +482,8 @@ func checkBuiltGeometry(t *testing.T, p standaloneGPU, vectorLog2 uint64, geomet
 			continue
 		case *vectorcache.Comp:
 			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
+		case *l2cache.Comp:
+			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
 		case *writeback.Comp:
 			log2, ways, bytes = c.Spec.Log2BlockSize, c.Spec.NumWays, c.Spec.ByteSize()
 		case *writethrough.Comp:
@@ -542,7 +545,7 @@ func TestCacheGeometryAndMALLRoutes(t *testing.T) {
 			if !c.Spec.CombineWrites {
 				t.Errorf("%s: several XCDs' writes to one MALL line are not combined", c.Name())
 			}
-		case *writeback.Comp:
+		case *l2cache.Comp:
 			banks++
 			checkPrivateL2(t, c)
 		}
@@ -626,7 +629,7 @@ func checkMALLReadPolicy(t *testing.T, p standaloneGPU) {
 	}
 }
 
-func checkPrivateL2(t *testing.T, c *writeback.Comp) {
+func checkPrivateL2(t *testing.T, c *l2cache.Comp) {
 	t.Helper()
 	if tags := c.Spec.TagBanks; tags.NumBanks != 1 || tags.PortsPerBank != 1 {
 		t.Errorf("%s: expected one L2 lookup port", c.Name())
