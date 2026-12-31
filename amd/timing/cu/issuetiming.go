@@ -16,8 +16,8 @@ type IssueTimingSpec struct {
 	// vector memory operation on the same wave, even with disjoint operands.
 	ScalarToVMemCycles int `json:"scalar_to_vmem_cycles"`
 	// Minimum issue distance from V_RCP_IFLAG_F32 or V_RCP_F64 to
-	// the next VALU instruction in the same wave.
-	ReciprocalToVALUCycles int `json:"reciprocal_to_valu_cycles"`
+	// the next instruction in the same wave.
+	ReciprocalIssueCycles int `json:"reciprocal_issue_cycles"`
 	// Minimum distance from a scalar EXEC write to an EXEC branch.
 	ExecBranchCycles int `json:"exec_branch_cycles"`
 	// Minimum distance from a mask branch to issue in the next fetch block
@@ -35,7 +35,7 @@ type IssueTimingSpec struct {
 
 func (s IssueTimingSpec) validate(rotation bool, block int) {
 	if min(s.ScalarResultCycles, s.MaskBranchCycles, s.ExecBranchCycles,
-		s.ScalarToVMemCycles, s.ReciprocalToVALUCycles, s.MaskFallthroughCycles,
+		s.ScalarToVMemCycles, s.ReciprocalIssueCycles, s.MaskFallthroughCycles,
 		s.ReadResumeCycles, s.VectorResumePriorityCycles) < 0 {
 		panic("cu: issue timing cycle counts must be non-negative")
 	}
@@ -56,7 +56,7 @@ type IssueTimingState struct {
 	VectorReady, DSReady           timing.VTimeInPicoSec
 	PriorityUntil                  timing.VTimeInPicoSec
 	Scalar, MaskBranch, ExecBranch timing.VTimeInPicoSec
-	VMem, VALU                     timing.VTimeInPicoSec
+	VMem                           timing.VTimeInPicoSec
 	Fallthrough, Resume            timing.VTimeInPicoSec
 	BranchBlock                    uint64
 }
@@ -105,10 +105,11 @@ func (cu *ComputeUnit) noteIssue(w *Wavefront, i *insts.Inst) {
 	if cfg.ScalarToVMemCycles > 0 && isScalarALU(i) {
 		s.VMem = after(cfg.ScalarToVMemCycles)
 	}
-	// VOP1 V_RCP_IFLAG_F32 and V_RCP_F64 also delay independent VALU
-	// instructions. Keep register readiness on the ordinary scoreboard.
-	if cfg.ReciprocalToVALUCycles > 0 && i.FormatType == insts.VOP1 && (i.Opcode == 35 || i.Opcode == 37) {
-		s.VALU = after(cfg.ReciprocalToVALUCycles)
+	// VOP1 V_RCP_IFLAG_F32 and V_RCP_F64 delay the next issue even
+	// for an independent branch. Leave register readiness and load-resume
+	// priority unchanged.
+	if cfg.ReciprocalIssueCycles > 0 && i.FormatType == insts.VOP1 && (i.Opcode == 35 || i.Opcode == 37) {
+		s.Resume = max(s.Resume, after(cfg.ReciprocalIssueCycles))
 	}
 	switch {
 	case vectorScalarResult(i):
@@ -146,9 +147,6 @@ func (cu *ComputeUnit) issueDelayed(w *Wavefront, i *insts.Inst) bool {
 	s := &w.state().Issue
 	now := cu.CurrentTime()
 	wait := s.Resume
-	if i.ExeUnit == insts.ExeUnitVALU {
-		wait = max(wait, s.VALU)
-	}
 	if i.ExeUnit == insts.ExeUnitVMem {
 		wait = max(wait, s.VMem)
 	}

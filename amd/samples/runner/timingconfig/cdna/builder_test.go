@@ -8,9 +8,9 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
 )
 
-func TestCDNAReciprocalToVALU(t *testing.T) {
+func TestCDNAReciprocalIssue(t *testing.T) {
 	for _, isa := range []arch.Type{arch.CDNA3, arch.CDNA4} {
-		if got := MakeBuilder(Device{ISA: isa}).issueTiming.ReciprocalToVALUCycles; got != 16 {
+		if got := MakeBuilder(Device{ISA: isa}).issueTiming.ReciprocalIssueCycles; got != 16 {
 			t.Fatalf("%s reciprocal to VALU distance = %d, want 16", isa, got)
 		}
 	}

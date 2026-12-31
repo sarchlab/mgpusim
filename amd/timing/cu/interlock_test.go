@@ -191,7 +191,7 @@ func TestWaitInterlockStartsAtRelease(t *testing.T) {
 
 func TestInvalidIssueTiming(t *testing.T) {
 	for _, bad := range []IssueTimingSpec{
-		{ReciprocalToVALUCycles: -1},
+		{ReciprocalIssueCycles: -1},
 		{ScalarResultCycles: -1}, {MaskBranchCycles: -1}, {ExecBranchCycles: -1},
 		{ReadResumeCycles: -1}, {VectorResumePriorityCycles: -1},
 		{VectorResumePriorityCycles: 64}, {MaskFallthroughCycles: 4}, {AsymmetricVALU: true},
@@ -210,8 +210,10 @@ func TestInvalidIssueTiming(t *testing.T) {
 	}
 }
 
-func TestReciprocalToVALU(t *testing.T) {
+func TestReciprocalIssue(t *testing.T) {
 	const (
+		sMov   = uint32(0xbe8a000a) // s_mov_b32 s10, s10
+		vMov   = uint32(0x7e16030b) // v_mov_b32 v11, v11
 		cvtF32 = uint32(0x7e220d0f) // v_cvt_f32_u32 v17, v15
 		cvtF64 = uint32(0x7e202c02) // v_cvt_f64_u32 v[16:17], s2
 		rcpF32 = uint32(0x7e1c450e) // v_rcp_f32 v14, v14
@@ -226,8 +228,13 @@ func TestReciprocalToVALU(t *testing.T) {
 		{"independent f32 conversion", []uint32{rcpIFlag, cvtF32}, 16, 16},
 		{"independent f64 conversion", []uint32{rcpF64, cvtF64}, 16, 16},
 		{"other VALU", []uint32{rcpF64, shiftK}, 16, 16},
-		{"independent scalar", []uint32{rcpF64, encSCount}, 16, 4},
-		{"intervening scalar", []uint32{rcpIFlag, encSCount, cvtF32}, 16, 16},
+		{"scalar move", []uint32{rcpF64, sMov}, 16, 16},
+		{"vector move", []uint32{rcpIFlag, vMov}, 16, 16},
+		{"scalar then vector", []uint32{rcpF64, sMov, vMov}, 16, 20},
+		{"scalar then conversion", []uint32{rcpIFlag, sMov, cvtF32}, 16, 20},
+		{"scalar add", []uint32{rcpIFlag, encSCount}, 16, 16},
+		{"scalar nop", []uint32{rcpF64, encSNop[0]}, 16, 16},
+		{"ordinary move", []uint32{vMov, sMov}, 16, 4},
 		{"ordinary reciprocal", []uint32{rcpF32, cvtF32}, 16, 4},
 		{"same opcode in SOP2", []uint32{bfeU32, cvtF32}, 16, 4},
 		{"disabled", []uint32{rcpF64, cvtF64}, 0, 4},
@@ -235,7 +242,7 @@ func TestReciprocalToVALU(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := mi300xFetchSpec()
-			spec.IssueTiming.ReciprocalToVALUCycles = tc.cycles
+			spec.IssueTiming.ReciprocalIssueCycles = tc.cycles
 			h := newFetchHarness(t, spec, issueCode(tc.words...), 1)
 			h.runEventDriven(120)
 			checkIssueDelta(t, h, 0, 4*(len(tc.words)-1), tc.want)
@@ -245,8 +252,9 @@ func TestReciprocalToVALU(t *testing.T) {
 
 func TestReciprocalDeadlineCheckpoint(t *testing.T) {
 	spec := mi300xFetchSpec()
-	spec.IssueTiming.ReciprocalToVALUCycles = 16
-	h := newFetchHarness(t, spec, issueCode(rcpF64, shiftK), 1)
+	spec.IssueTiming.ReciprocalIssueCycles = 16
+	const branch = uint32(0xbf820001) // s_branch 1 skips the NOP
+	h := newFetchHarness(t, spec, issueCode(rcpF64, branch, encSNop[0], shiftK), 1)
 	for h.cycle() < 80 && len(h.issueCycles(0, h.base)) == 0 {
 		h.step()
 	}
@@ -256,6 +264,9 @@ func TestReciprocalDeadlineCheckpoint(t *testing.T) {
 	h.checkpointAt = h.cycle() + 8
 	h.retiredAt(120)
 	checkIssueDelta(t, h, 0, 4, 16)
+	if len(h.issueCycles(0, h.base+8)) != 0 || len(h.issueCycles(0, h.base+12)) != 1 {
+		t.Fatal("expected the branch to skip the NOP and issue its target once")
+	}
 }
 
 func TestScalarToVMemIssue(t *testing.T) {

@@ -91,7 +91,7 @@ The table gives the MI300X defaults.
 
 | Event | Earliest issue in the same wave | Cycles |
 | --- | --- | ---: |
-| VOP1 `v_rcp_iflag_f32` or `v_rcp_f64` | VALU | 16 |
+| VOP1 `v_rcp_iflag_f32` or `v_rcp_f64` | Any instruction | 16 |
 | VALU produces a scalar result | Scalar ALU | 20 |
 | VALU produces a scalar result | VCC or EXEC conditional branch | 24 |
 | Scalar ALU | Vector memory instruction | 8 |
@@ -99,21 +99,24 @@ The table gives the MI300X defaults.
 | VCC or EXEC branch falls through | Instruction in the next fetch block | 20 |
 | Native DS or vector load reports a result | Instruction after a zero-count wait for that path | 12 |
 
-On MI300X, AMD Thread Trace captured 252 waves in a hipBLASLt GEMM
-and 384 waves in the instruction fetch layout with a 512-byte shift.
-Each wave issued five `v_rcp_f64` and four `v_rcp_iflag_f32` instructions.
-Each was immediately followed by a vector conversion that read a different
-register. Of 5,724 issue intervals, 5,708 were exactly 16 cycles and the
-other 16 were longer. The previous model issued these pairs four cycles
-apart.
+MI300X AMD Thread Trace showed a minimum of 16 cycles between either
+of these VOP1 reciprocal instructions and an independent vector
+conversion. The previous model issued the pair four cycles apart.
+Inserting an independent `s_mov_b32`, `v_mov_b32`, `s_nop 0` or taken
+`s_branch` immediately after the reciprocal gave the same 16-cycle
+minimum to the inserted instruction. With a scalar move followed by
+a vector move, the two issued at offsets of 16 and 20 cycles. An
+ordinary vector move followed by a scalar move typically took four
+cycles between issues.
 
-`ReciprocalToVALUCycles` applies the measured minimum to the next VALU
-instruction in that wave. Scalar instructions can issue in the interval.
-Other waves keep their issue slots, and the register scoreboard keeps
-its usual latency. The model assumes the same interval for other VALU
-instructions and for MI355X, which was not measured. The traces do not
-establish result latency or throughput across waves. This rule leaves the
-long gap between the two scalar moves in the GEMM trace unexplained.
+`ReciprocalIssueCycles` sets the earliest time that wave can issue
+again. It shares the existing resume deadline without granting the
+wave load-resume priority. Other waves remain eligible and the register
+scoreboard keeps its usual latency. The model assumes the same minimum
+for untested successors and for MI355X, which was not measured.
+The traces do not establish result latency or throughput across waves.
+The long gap between the two scalar moves in the GEMM trace remains
+unexplained.
 
 The scalar-result rule covers explicit SGPR outputs, implicit VCC writes
 and carry outputs. It applies across register numbers. A VALU writing a
