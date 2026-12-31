@@ -95,7 +95,7 @@ type InstructionTrace struct {
 	AddressCompress   int
 	MemAddress        uint64
 	MemAddressSuffix1 int
-	MemAddressSuffix2 []int32
+	MemAddressSuffix2 []int64
 	Immediate         uint64
 	// SharedWavefronts is the number of shared-memory bank cycles of a
 	// shared-memory access (LDS, STS, LDSM, ATOMS): the largest number of

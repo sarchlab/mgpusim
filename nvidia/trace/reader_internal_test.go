@@ -10,7 +10,7 @@ type memFormatCase struct {
 	line    string
 	addr    uint64
 	suffix1 int
-	suffix2 []int32
+	suffix2 []int64
 	imm     uint64
 }
 
@@ -33,14 +33,14 @@ var memFormatCases = []memFormatCase{
 		name:    "v5 base and deltas",
 		line:    "0100 00000007 1 R1 LDG.E 1 R2 4 2 0x1000 8 16 9",
 		addr:    0x1000,
-		suffix2: []int32{8, 16},
+		suffix2: []int64{8, 16},
 		imm:     9,
 	},
 	{
 		name:    "v6 base and deltas with register values",
 		line:    "0100 00000007 1 R1 LDG.E 1 R2 4 2 0x1000 8 16 5 0 Val 1 3 0x1 0x2 0x3",
 		addr:    0x1000,
-		suffix2: []int32{8, 16},
+		suffix2: []int64{8, 16},
 		imm:     5,
 	},
 	{
@@ -48,7 +48,7 @@ var memFormatCases = []memFormatCase{
 		name:    "v6 address list",
 		line:    "0100 00000003 1 R1 LDG.E 1 R2 4 0 0x1000 0x2000 7 0 NoVal",
 		addr:    0x1000,
-		suffix2: []int32{4096},
+		suffix2: []int64{4096},
 		imm:     7,
 	},
 	{
