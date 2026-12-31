@@ -186,9 +186,9 @@ dispatch intervals, so changes across this boundary also reflect the timer.
 
 | Report group | Benchmarks | Series | Configurations | Scored launches |
 |---|---:|---:|---:|---:|
-| Micro | 41 | 10,026 | 41,972 | 81,955 |
+| Micro | 42 | 10,028 | 41,988 | 81,987 |
 | Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
-| Total | 103 | 10,569 | 49,167 | 950,671 |
+| Total | 104 | 10,571 | 49,183 | 950,703 |
 
 The original sealed selection takes 38,866 configurations from GPU Benchmarks
 `34b0d697`, 6,021 independent-process replacements and additions from
@@ -226,6 +226,35 @@ Only dispatch 2 contributes to the operator score. The clocked image
 travels with each case. This sweep leaves placement to the scheduler
 and measures the wave-clock span. It does not identify a physical L2 partition
 or time an individual acknowledgement.
+
+#### Instruction Fetch Layout
+
+The [instruction fetch layout sample](../../../docs/gfx942-kernel-build.md#instruction-fetch-layout)
+adds 16 MI300X configurations from GPU Benchmarks `25fecfc8`. Each workgroup
+runs four waves. The two series use 1 or 16 workgroups. The horizontal axis
+`shift_bytes` moves the same 2,496 instruction bytes by 0, 64, 128, 256,
+508, 512, 516 or 768 bytes. The body fits in a single 4 KiB region for
+the first two shifts. At 508, 512 and 516 the same eight-byte move ends
+at the boundary, straddles it or starts at it. Each shift has an independent
+timeout family because code position need not increase runtime.
+
+Each of five fresh processes makes two synchronized launches in one queue,
+without a vector-add warmup. MGPUSim drains the queue before the next
+launch and inserts no measured host delay. The report uses the same chart
+label across shifts and preserves launch positions 1 and 2. Both count
+toward the program sum. Each position uses its own median across processes.
+Neither position includes the gap between launches.
+
+To rebuild, use the original capture containing `clocks.jsonl`, `objects/`
+and `collection/`. Run from this directory. The importer verifies the
+source, the instrumented image for every symbol, dispatch order, queue,
+geometry, CPU checks and medians before publishing the reference.
+
+```sh
+python3 build_instruction_fetch_layout_reference.py "$CAPTURE/collection" mi300x-instruction-fetch-layout.json.gz
+```
+
+#### Wave-clock replay materials
 
 Workers resolve a dispatch sequence from `mi300x-wave-manifests.json.gz`.
 The source bundle carries the shared replay materials once per

@@ -26,8 +26,8 @@ class WaveReferenceTest(unittest.TestCase):
         cls.cases = {(s["benchmark"], c["case"]): (s, c) for s in cls.series for c in s["cases"]}
 
     def test_identity_and_shapes(self):
-        self.assertEqual(len(self.cases), 49167)
-        self.assertEqual(len(self.series), 10569)
+        self.assertEqual(len(self.cases), 49183)
+        self.assertEqual(len(self.series), 10571)
         prefixes, images, streams = Counter(), set(), Counter()
         for (bench, _), (s, c) in self.cases.items():
             self.assertEqual(c["repetitions"], 5)
@@ -39,7 +39,7 @@ class WaveReferenceTest(unittest.TestCase):
             prefixes[bench] += prefix
             if bench == "empty_kernel":
                 streams[s["parameters"]["stream_index"]] += 1
-            elif bench == "store_ack_latency":
+            elif bench in ("store_ack_latency", "instruction_fetch_layout"):
                 self.assertEqual(c["wave_clock"]["inline"], bench)
             else:
                 self.assertEqual(list(c["wave_clock"]), ["manifest"])
@@ -48,10 +48,11 @@ class WaveReferenceTest(unittest.TestCase):
                                 for r, e in zip(hardware, entries[prefix:], strict=True)))
         self.assertEqual(streams, {2: 2091, 4: 2091})
         self.assertEqual(sum(prefixes.values()), 363)
-        self.assertEqual(len(images), 1842)
+        self.assertEqual(len(images), 1850)
         supplemental = {e["object_sha256"] for (b, _), (_, case) in self.cases.items()
-                        if b == "store_ack_latency" for e in wave_reference.manifest(case["wave_clock"])}
-        self.assertEqual(len(supplemental), 7)
+                        if b in ("store_ack_latency", "instruction_fetch_layout")
+                        for e in wave_reference.manifest(case["wave_clock"])}
+        self.assertEqual(len(supplemental), 15)
         with ZipFile(wave_reference.IMAGES) as archive:
             self.assertEqual({p[:-6] for p in archive.namelist() if p.endswith(".delta")},
                              images - supplemental - {e["sha256"] for e in self.empty_images()})
@@ -117,7 +118,7 @@ class WaveReferenceTest(unittest.TestCase):
                             self.assertNotEqual(state, "complete")
                             self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
                         rejected.add(bench)
-        self.assertEqual((len(rejected), total), (103, 950671))
+        self.assertEqual((len(rejected), total), (104, 950703))
 
     def test_chase_must_have_both_launches(self):
         series, case = self.cases["pointer_chasing_scalar", 130]
