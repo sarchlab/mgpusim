@@ -70,7 +70,7 @@ func TestImageGeometryBelongsToTheDispatch(t *testing.T) {
 	const offset = 0x1040
 	co := &insts.KernelCodeObject{
 		Data:                 make([]byte, 64),
-		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{ImageEnd: 0x3000},
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{ImageEnd: 0x3000, ImageOffset: 0x2040},
 		Symbol:               &elf.Symbol{Name: "k", Value: offset, Size: 64},
 	}
 	grid, group := [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}

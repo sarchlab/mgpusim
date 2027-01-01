@@ -482,6 +482,7 @@ func (b Builder) WithInstBlockFetch(blockBytes, blocks, cycles int) Builder {
 }
 
 // WithInstructionTranslationProbe enables the two-level code mapping experiment.
+// It requires WithInstBlockFetch.
 func (b Builder) WithInstructionTranslationProbe(enabled bool) Builder {
 	b.fetchProbe = enabled
 	return b

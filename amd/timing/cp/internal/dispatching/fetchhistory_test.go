@@ -36,7 +36,7 @@ func TestFetchHistory(t *testing.T) {
 	if len(h.Warm) > 0 {
 		t.Fatal("late response reinstated old tags")
 	}
-	for i := range 3 {
+	for i := range 4 {
 		h.record(protocol.InstructionWindows{0})
 		h.complete()
 		switch i {
@@ -46,6 +46,8 @@ func TestFetchHistory(t *testing.T) {
 			k.Packet.KernelObject += 4096
 		case 2:
 			k.CodeObject.Meta.ImageEnd += 4096
+		case 3:
+			k.CodeObject.Meta.ImageOffset += 4096
 		}
 		h.begin(k)
 		if len(h.Warm) > 0 {

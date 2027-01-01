@@ -115,7 +115,7 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 	if r.config.CodeAtImageOffset && !l.SharedImage && cmd.Code.Meta.ImageEnd != 0 {
 		cmd.Code.Meta.ImageOffset = l.ImageAddress
 	} else {
-		cmd.Code.Meta.ImageEnd = 0
+		cmd.Code.Meta.ImageEnd, cmd.Code.Meta.ImageOffset = 0, 0
 	}
 
 	image := cmd.Code
