@@ -5,7 +5,11 @@ import (
 	"testing"
 
 	"github.com/sarchlab/akita/v5/mem"
+	"github.com/sarchlab/akita/v5/sim"
+	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/mgpusim/v5/amd/arch"
+	"github.com/sarchlab/mgpusim/v5/amd/samples/runner/timingconfig/shaderarray"
+	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 )
 
 func TestCDNARealtimeWait(t *testing.T) {
@@ -78,5 +82,28 @@ func TestShaderEngineTopology(t *testing.T) {
 				t.Fatalf("CUs per SE %v, want %v", got, tc.layout)
 			}
 		})
+	}
+}
+
+func TestInstructionTranslationProbeReachesCU(t *testing.T) {
+	for _, isa := range []arch.Type{arch.CDNA3, arch.CDNA4} {
+		for _, enabled := range []bool{false, true} {
+			s := sim.MakeBuilder().Build()
+			t.Cleanup(func() { _ = s.Terminate() })
+			b := MakeBuilder(Device{ISA: isa, Log2PageSize: 21, InstructionTranslationProbe: enabled})
+			mapper := &mem.AddressMapper{Destinations: []messaging.RemotePort{"L2.Top"}}
+			sa := shaderarray.MakeBuilder().WithSimulation(s).WithNumCUs(1).
+				WithLog2PageSize(b.Device().Log2PageSize).WithL1AddressMapper(mapper).WithL1TLBAddressMapper(mapper)
+			got := b.withInstructionFetch(sa).Build("SA").CUs[0].Spec.InstructionTranslation
+			var want cu.InstructionTranslationSpec
+			if enabled {
+				want = cu.InstructionTranslationSpec{
+					PageBits: 21, RegionCycles: 100, WindowCycles: 635, OnlyPartialWindows: true,
+				}
+			}
+			if got != want {
+				t.Fatalf("%s probe enabled=%t: got %+v, want %+v", isa, enabled, got, want)
+			}
+		}
 	}
 }

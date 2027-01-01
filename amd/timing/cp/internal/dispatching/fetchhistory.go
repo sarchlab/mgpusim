@@ -5,9 +5,10 @@ import (
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
 
-// FetchHistory belongs to one dispatcher. Keep the last mapping only.
-// The dispatcher transports timing tags at the launch and completion fences,
-// so moving a work-group to another CU does not make its code cold again.
+// FetchHistory keeps only the last mapping on this dispatcher. Any different
+// mapping, including an intervening runtime copy kernel, evicts its tags.
+// Every work-group in a launch sees the same Warm snapshot, even across CUs.
+// Touched collects new tags for the next launch of the same mapping.
 type FetchHistory struct {
 	PID                 vm.PID
 	Object, Offset, End uint64
@@ -51,5 +52,8 @@ func (h *FetchHistory) Invalidate(req protocol.PageShootdownReq) {
 	} else if req.VAddr >= h.Object && req.VAddr-h.Object >= h.End-h.Offset {
 		return
 	}
-	*h = FetchHistory{Invalidated: true}
+	// Direct work-groups and delayed XCD submissions must still see the
+	// snapshot sent to earlier XCDs. The next begin discards it.
+	h.Invalidated = true
+	h.Touched = nil
 }

@@ -1,6 +1,7 @@
 package cu
 
 import (
+	"encoding/binary"
 	"slices"
 	"testing"
 
@@ -149,5 +150,27 @@ func TestInstructionTranslationSplit(t *testing.T) {
 		if cold[i] != warm[i]+80 || warm[i] <= native[i] || warm[i] >= native[i]+40 {
 			t.Fatalf("unexpected split instruction cycles: native=%v cold=%v warm=%v", native, cold, warm)
 		}
+	}
+}
+
+// The branch skips the rest of its block. Its target is in a new region
+// of the same window, so only the region lookup adds to the normal redirect.
+func TestInstructionTranslationTakenBranch(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.InstPrefetchLines = 0
+	spec.InstructionTranslation = InstructionTranslationSpec{PageBits: 21, RegionCycles: 40, WindowCycles: 80}
+	code, _ := (loopKernel{32, "v"}).code(0)
+	binary.LittleEndian.PutUint32(code, sBranch|7)
+	h := newFetchHarness(t, spec, code, 1)
+	h.base += 4*codePage - 32
+	h.wg.raw().Packet.Packet.KernelObject = h.base
+	h.wg.raw().CodeObject.Meta.ImageOffset = 4*codePage - 32
+	h.wg.raw().CodeObject.Meta.ImageEnd = 7 * codePage
+	h.wg.state().Request.Payload = protocol.MapWGReq{}
+	h.waves[0].SetPC(h.base)
+	h.runEventDriven(200)
+	branch, target := h.issueCycles(0, h.base), h.issueCycles(0, h.base+32)
+	if !h.retired() || len(branch) != 1 || len(target) != 1 || target[0]-branch[0] != 20+40 {
+		t.Fatalf("branch issued at %v, target at %v", branch, target)
 	}
 }

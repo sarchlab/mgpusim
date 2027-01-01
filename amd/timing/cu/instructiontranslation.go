@@ -134,6 +134,9 @@ func (s *SchedulerImpl) translationReady(wf *Wavefront) bool {
 	if !ok {
 		wave := wf.state()
 		since := wave.RegionCandidate.start(addr, wave.Execution.FetchEpoch, now)
+		// An untagged region releases its first block only on demand.
+		// This can forgo read-ahead even on a native page's first lookup,
+		// where the probe adds no service cycles.
 		if !s.needsRegion(wf, addr) {
 			return false
 		}

@@ -347,8 +347,8 @@ func (m *ctrlMiddleware) advanceShootdown() bool {
 	}
 
 	s.Jobs, s.Waiting = s.Waiting, nil
-	// A shootdown may change the mapping behind a code address. Drop
-	// the probe's history and ignore older completions until next launch.
+	// An overlapping shootdown prevents the next launch from reusing
+	// timing tags. The current launch keeps its original snapshot.
 	for _, id := range s.Jobs {
 		req := m.comp.State.PageJobs[id].Req.Payload.(protocol.PageShootdownReq)
 		for i := range m.comp.State.Dispatchers {
