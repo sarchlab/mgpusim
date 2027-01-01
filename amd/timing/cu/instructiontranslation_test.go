@@ -28,6 +28,15 @@ func TestEffectiveInstructionRegions(t *testing.T) {
 	}
 }
 
+func TestInstructionUploadWithLargeOffset(t *testing.T) {
+	var p instructionTranslation
+	const upload, offset, size = uint64(0x801000), uint64(0xa01000), uint64(0xd00000)
+	if !p.configure(upload, offset, size) || p.Base != 0 || p.End != upload+size-offset ||
+		p.region(upload) != 0x800000 || p.region(upload+65536) != 0x810000 {
+		t.Fatalf("large symbol mapping: %+v", p)
+	}
+}
+
 func TestInstructionWindowOverlap(t *testing.T) {
 	const f = timing.GHz
 	spec := InstructionTranslationSpec{PageBits: 21, RegionCycles: 20, WindowCycles: 80}

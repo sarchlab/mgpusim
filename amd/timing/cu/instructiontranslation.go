@@ -35,15 +35,19 @@ type instructionTranslation struct {
 }
 
 func (t *instructionTranslation) configure(object, offset, end uint64) bool {
-	if object < offset || end <= offset || end+codePage-1 < end {
+	if end <= offset || end+codePage-1 < end {
 		return false
 	}
-	base := object - offset
+	// The runtime places a selected symbol, not every byte before it.
+	// In a large image its original ELF offset can exceed the selected
+	// symbol's VA. Clip the unused prefix at zero, retaining the actual
+	// address and alignment for all fetched blocks.
 	size := (end + codePage - 1) &^ (codePage - 1)
-	if base%codePage != 0 || base+size < base {
+	remaining := size - offset
+	if object%codePage != offset%codePage || object+remaining < object {
 		return false
 	}
-	t.Base, t.End = base, base+size
+	t.Base, t.End = object-min(offset, object), object+remaining
 	t.Regions = make(map[uint64]timing.VTimeInPicoSec)
 	t.WindowReady = make(map[uint64]timing.VTimeInPicoSec)
 	return true
