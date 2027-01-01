@@ -754,7 +754,7 @@ func (b *Builder) cuSpec() cu.Spec {
 		// Rounded effective costs from the independent MI300X branch probes.
 		// They are not measured hardware page-table timings.
 		spec.InstructionTranslation = cu.InstructionTranslationSpec{
-			PageBits: b.log2PageSize, RegionCycles: 100, WindowCycles: 635,
+			PageBits: b.log2PageSize, RegionCycles: 100, WindowCycles: 635, OnlyPartialWindows: true,
 		}
 	}
 	if b.instBlockByteSize > 0 {

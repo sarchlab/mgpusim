@@ -37,6 +37,26 @@ func TestInstructionUploadWithLargeOffset(t *testing.T) {
 	}
 }
 
+func TestPartialWindowCostDependsOnAlignedRange(t *testing.T) {
+	spec := InstructionTranslationSpec{PageBits: 21, RegionCycles: 20, WindowCycles: 80, OnlyPartialWindows: true}
+	// The same 80 KiB image contains two complete windows and one partial.
+	// At +16 KiB the middle windows still align, but the first does not.
+	for _, c := range []struct{ base, from, to, cost uint64 }{
+		{0, 0, 8, 20}, {0, 0, 16, 100}, {4, 5, 8, 20}, {4, 8, 5, 100},
+	} {
+		var p instructionTranslation
+		if !p.configure(c.base*codePage, 0, 20*codePage) {
+			t.Fatal("mapping")
+		}
+		from, to := c.from*codePage, c.to*codePage
+		p.start(p.region(from), from, spec, nil, timing.GHz, 0)
+		r := p.start(p.region(to), to, spec, nil, timing.GHz, 0)
+		if got := timing.GHz.Cycle(r); got != c.cost {
+			t.Fatalf("%+v: cost %d", c, got)
+		}
+	}
+}
+
 func TestInstructionWindowOverlap(t *testing.T) {
 	const f = timing.GHz
 	spec := InstructionTranslationSpec{PageBits: 21, RegionCycles: 20, WindowCycles: 80}

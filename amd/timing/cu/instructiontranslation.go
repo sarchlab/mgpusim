@@ -12,9 +12,12 @@ import (
 // is the existing backing page size in log2 bytes. Zero disables the probe.
 // The costs are incremental, in CU cycles, over the real fetch path.
 type InstructionTranslationSpec struct {
-	PageBits     uint64 `json:"page_bits"`
-	RegionCycles int    `json:"region_cycles"`
-	WindowCycles int    `json:"window_cycles"`
+	// OnlyPartialWindows charges the cold-window term only when the
+	// aligned 32 KiB range is not fully backed by the image.
+	OnlyPartialWindows bool   `json:"only_partial_windows"`
+	PageBits           uint64 `json:"page_bits"`
+	RegionCycles       int    `json:"region_cycles"`
+	WindowCycles       int    `json:"window_cycles"`
 }
 
 const (
@@ -77,7 +80,8 @@ func (t *instructionTranslation) start(region, addr uint64, spec InstructionTran
 	if !slices.Contains(t.Native, native) {
 		t.Native = append(t.Native, native)
 	} else {
-		if !slices.Contains(warm, win) {
+		complete := win >= t.Base && codeWindow <= t.End-win
+		if (!spec.OnlyPartialWindows || !complete) && !slices.Contains(warm, win) {
 			until, exists := t.WindowReady[win]
 			if !exists {
 				until = freq.NCyclesLater(spec.WindowCycles, now)
