@@ -161,7 +161,8 @@ func (m *scheduler) accept() bool {
 		c.TickAt(ready)
 	}
 	slot.Rotation.StartGrid()
-	*slot = Slot{Request: msg.ID, Warm: launch.InstructionWindows, Reply: msg.Src, PID: launch.PID, Preload: launch.Preload,
+	*slot = Slot{Request: msg.ID, Warm: launch.InstructionWindows, Reply: msg.Src,
+		PID: launch.PID, Preload: launch.Preload,
 		Stripe: stripe, QueueID: launch.QueueID, Ready: ready,
 		LaunchID:  launch.LaunchID,
 		Task:      c.TaskTracker().StartReqIn(c, msg),
@@ -260,7 +261,8 @@ func (m *scheduler) reply() bool {
 				return false
 			}
 			c.Ports.ToCP.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCP.AsRemote(), Dst: slot.Reply,
-				RspTo: slot.Request, Payload: protocol.XCDDone{First: slot.First, InstructionWindows: slot.Touched, Last: slot.Last}})
+				RspTo:   slot.Request,
+				Payload: protocol.XCDDone{First: slot.First, InstructionWindows: slot.Touched, Last: slot.Last}})
 			c.TaskTracker().EndReqIn(slot.Task)
 			*slot = Slot{Rotation: slot.Rotation, QueueID: slot.QueueID,
 				NextStart: slot.Partition.NextStart(c.Spec.CursorStride, len(c.Spec.CUs))}

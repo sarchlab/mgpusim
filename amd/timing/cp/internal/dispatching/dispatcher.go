@@ -429,7 +429,8 @@ func (d *DispatcherImpl) completeKernel() (
 func (d *DispatcherImpl) mapWG(wg kernels.WorkGroupValue, locations []protocol.WfDispatchLocation) protocol.MapWGReq {
 	launch := d.state().Dispatching.Payload.(protocol.LaunchKernelReq)
 	wg.Packet.Preload = launch.Preload
-	return protocol.MapWGReq{WorkGroup: wg, InstructionWindows: d.state().FetchHistory.Warm, PID: launch.PID, Wavefronts: locations}
+	return protocol.MapWGReq{WorkGroup: wg, InstructionWindows: d.state().FetchHistory.Warm,
+		PID: launch.PID, Wavefronts: locations}
 }
 
 func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {

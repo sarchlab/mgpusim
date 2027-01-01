@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
+	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 )
 
 // With CodeAtImageOffset a kernel starts as far into its page as its image
@@ -60,5 +61,42 @@ func TestCodeStartsAtItsImageOffset(t *testing.T) {
 	pending = f.r.queue(f.q).Pending
 	if got := pending[len(pending)-1].Packets[0].Packet.KernelObject; got%page != 0 {
 		t.Fatalf("code at %#x does not start its page", got)
+	}
+}
+
+func TestImageGeometryBelongsToTheDispatch(t *testing.T) {
+	f := newRuntimeFixture(t)
+	f.r.config.CodeAtImageOffset = true
+	const offset = 0x1040
+	co := &insts.KernelCodeObject{
+		Data:                 make([]byte, 64),
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{ImageEnd: 0x3000},
+		Symbol:               &elf.Symbol{Name: "k", Value: offset, Size: 64},
+	}
+	grid, group := [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}
+	last := func() Command {
+		pending := f.r.queue(f.q).Pending
+		return pending[len(pending)-1]
+	}
+	f.r.EnqueueLaunchKernel(f.q, co, grid, group, nil)
+	first := last()
+	co.ImageEnd = 0x4000
+	f.r.EnqueueLaunchKernel(f.q, co, grid, group, nil)
+	second := last()
+	if first.Code.Meta.ImageEnd != 0x3000 || second.Code.Meta.ImageEnd != 0x4000 ||
+		first.Code.Meta.ImageOffset != offset || second.Code.Meta.ImageOffset != offset {
+		t.Fatal("dispatch lost its image geometry")
+	}
+	if first.Packets[0].Packet.KernelObject != second.Packets[0].Packet.KernelObject || len(f.r.state.Codes) != 1 {
+		t.Fatal("changing the image extent caused a second upload")
+	}
+	f.r.EnqueueLaunchKernelWithSharedImage(f.q, co, grid, group, nil, kernels.FenceScopeAgent, kernels.FenceScopeAgent)
+	shared := last()
+	f.r.config.CodeAtImageOffset = false
+	f.r.EnqueueLaunchKernel(f.q, co, grid, group, nil)
+	for _, cmd := range []Command{shared, last()} {
+		if cmd.Code.Meta.ImageEnd != 0 || cmd.Code.Meta.ImageOffset != 0 {
+			t.Fatalf("dispatch %d inherited image geometry without offset placement", cmd.ID)
+		}
 	}
 }

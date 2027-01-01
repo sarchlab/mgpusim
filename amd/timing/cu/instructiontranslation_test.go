@@ -81,63 +81,66 @@ func TestInstructionWindowOverlap(t *testing.T) {
 	}
 }
 
+func runInstructionTranslationSplit(t *testing.T, enabled, warm bool, checkpoint uint64) ([]uint64, uint64) {
+	t.Helper()
+	spec := mi300xFetchSpec()
+	spec.InstPrefetchLines = 0
+	if enabled {
+		spec.InstructionTranslation = InstructionTranslationSpec{PageBits: 21, RegionCycles: 40, WindowCycles: 80}
+	}
+	code, _ := (loopKernel{28, "Vv"}).code(0)
+	h := newFetchHarness(t, spec, code, 4)
+	h.base += 8*codePage - 32
+	h.wg.raw().Packet.Packet.KernelObject = h.base
+	h.wg.raw().CodeObject.Meta.ImageOffset = 4*codePage - 32
+	h.wg.raw().CodeObject.Meta.ImageEnd = 7 * codePage
+	for _, w := range h.waves {
+		w.SetPC(h.base)
+	}
+	var req protocol.MapWGReq
+	if warm {
+		req.InstructionWindows = protocol.InstructionWindows{h.base + 32}
+	}
+	h.wg.state().Request.Payload = req
+	h.checkpointAt = checkpoint
+	if checkpoint == 0 {
+		h.runEventDriven(300)
+	} else {
+		h.retiredAt(300)
+	}
+	if !h.retired() {
+		t.Fatal("stalled fetch")
+	}
+	var at []uint64
+	for i := range h.waves {
+		cycles := h.issueCycles(i, h.base+28)
+		if len(cycles) != 1 {
+			t.Fatalf("wave %d issued at %v", i, cycles)
+		}
+		at = append(at, cycles[0])
+	}
+	for i, msg := range h.port.sent {
+		if msg.Payload.(memprotocol.ReadReq).Address == h.base+32 {
+			return at, h.sentAt[i]
+		}
+	}
+	t.Fatal("no request for second block")
+	return nil, 0
+}
+
 // A real 8-byte instruction begins one word before an unseen page. The
 // requests for its high word must wait, even after checkpoint/restore.
 // All four waves should still retire on their own SIMD turns.
 func TestInstructionTranslationSplit(t *testing.T) {
-	run := func(enabled, warm bool, checkpoint uint64) ([]uint64, uint64) {
-		spec := mi300xFetchSpec()
-		spec.InstPrefetchLines = 0
-		if enabled {
-			spec.InstructionTranslation = InstructionTranslationSpec{PageBits: 21, RegionCycles: 40, WindowCycles: 80}
-		}
-		code, _ := (loopKernel{28, "Vv"}).code(0)
-		h := newFetchHarness(t, spec, code, 4)
-		h.base += 8*codePage - 32
-		h.wg.raw().Packet.Packet.KernelObject = h.base
-		h.wg.raw().CodeObject.Meta.ImageOffset = 4*codePage - 32
-		h.wg.raw().CodeObject.Meta.ImageEnd = 7 * codePage
-		for _, w := range h.waves {
-			w.SetPC(h.base)
-		}
-		var req protocol.MapWGReq
-		if warm {
-			req.InstructionWindows = protocol.InstructionWindows{h.base + 32}
-		}
-		h.wg.state().Request.Payload = req
-		h.checkpointAt = checkpoint
-		if checkpoint == 0 {
-			h.runEventDriven(300)
-		} else {
-			h.retiredAt(300)
-		}
-		if !h.retired() {
-			t.Fatal("stalled fetch")
-		}
-		var at []uint64
-		for i := range h.waves {
-			cycles := h.issueCycles(i, h.base+28)
-			if len(cycles) != 1 {
-				t.Fatalf("wave %d issued at %v", i, cycles)
-			}
-			at = append(at, cycles[0])
-		}
-		for i, msg := range h.port.sent {
-			if msg.Payload.(memprotocol.ReadReq).Address == h.base+32 {
-				return at, h.sentAt[i]
-			}
-		}
-		t.Fatal("no request for second block")
-		return nil, 0
-	}
-	native, nativeAt := run(false, false, 0)
-	cold, coldAt := run(true, false, 0)
-	warm, warmAt := run(true, true, 0)
-	t.Logf("second block requested at native=%d warm=%d cold=%d, split instruction issued at native=%v warm=%v cold=%v", nativeAt, warmAt, coldAt, native, warm, cold)
+	native, nativeAt := runInstructionTranslationSplit(t, false, false, 0)
+	cold, coldAt := runInstructionTranslationSplit(t, true, false, 0)
+	warm, warmAt := runInstructionTranslationSplit(t, true, true, 0)
+	t.Logf("second block requested at native=%d warm=%d cold=%d", nativeAt, warmAt, coldAt)
+	t.Logf("split instruction issued at native=%v warm=%v cold=%v", native, warm, cold)
 	if coldAt != warmAt+80 || warmAt != nativeAt+40 {
 		t.Fatalf("requests: native=%d cold=%d warm=%d", nativeAt, coldAt, warmAt)
 	}
-	restored, restoredAt := run(true, false, 80)
+	restored, restoredAt := runInstructionTranslationSplit(t, true, false, 80)
 	if !slices.Equal(cold, restored) || coldAt != restoredAt {
 		t.Fatal("checkpoint changed outstanding translation")
 	}
