@@ -201,7 +201,7 @@ func TestCDNAPlatformOverrides(t *testing.T) {
 }
 
 func TestMI300XPlacementOverride(t *testing.T) {
-	first := [8]uint64{830, 0, 270, 400, 360, 640, 540, 370}
+	first := [8]uint64{2360, 110, 0, 770, 570, 750, 870, 90}
 	reuse := [8]uint64{560, 0, 305, 275, 360, 380, 335, 340}
 	var starts [8][4]int
 	for xcd := range starts {
