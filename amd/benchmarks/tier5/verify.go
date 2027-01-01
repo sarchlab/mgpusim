@@ -31,31 +31,58 @@ func (b *Benchmark) loadExpected(p *plan) error {
 	return nil
 }
 
+// scoreLimits bounds the error of simulated scores by precision. Errors are
+// relative to 1 + |hardware maximum|. The README explains the values.
+var scoreLimits = map[string]struct{ each, mean float64 }{
+	"fp16": {each: 0.01, mean: 0.003},
+	"bf16": {each: 0.05, mean: 0.015},
+	"fp8":  {each: 0.1, mean: 0.035},
+}
+
+// verify checks every logit and GPU token, then compares scores with the
+// hardware. A row leaves the comparison after its first different token since
+// its later inputs differ.
 func (b *Benchmark) verify(raw []byte) error {
-	dtype, tolerance := "fp16", 0.002
-	if b.Precision != "fp16" {
-		dtype, tolerance = "bf16", 0.01
+	dtype := "bf16"
+	if b.Precision == "fp16" {
+		dtype = "fp16"
 	}
+	limit := scoreLimits[b.Precision]
+	diverged := make([]bool, b.Batch)
+	total, compared := 0.0, 0
 	for i, token := range b.Tokens {
-		row := raw[2*i*b.Vocab : 2*(i+1)*b.Vocab]
-		argmax, score := int32(-1), math.Inf(-1)
+		step, row := i/b.Batch, i%b.Batch
+		logits := raw[2*i*b.Vocab : 2*(i+1)*b.Vocab]
+		argmax, top := int32(-1), math.Inf(-1)
 		for j := range b.Vocab {
-			value := librarydata.OutputValue(row[2*j:], dtype)
+			value := librarydata.OutputValue(logits[2*j:], dtype)
 			if math.IsNaN(value) || math.IsInf(value, 0) {
-				return fmt.Errorf("non-finite logit at step %d row %d index %d", i/b.Batch, i%b.Batch, j)
+				return fmt.Errorf("non-finite logit at step %d row %d index %d", step, row, j)
 			}
-			if value > score {
-				argmax, score = int32(j), value
+			if value > top {
+				argmax, top = int32(j), value
 			}
 		}
 		if token != argmax {
-			return fmt.Errorf("step %d row %d: GPU token %d, first maximum at %d", i/b.Batch, i%b.Batch, token, argmax)
+			return fmt.Errorf("step %d row %d: GPU token %d, first maximum at %d", step, row, token, argmax)
+		}
+		if diverged[row] {
+			continue
 		}
 		want, peak := b.Expected.Tokens[i], b.Expected.Maxima[i]
-		if token != want || math.Abs(score-peak) > tolerance*(1+math.Abs(peak)) {
+		score := librarydata.OutputValue(logits[2*want:], dtype)
+		scale := 1 + math.Abs(peak)
+		scoreError := math.Abs(score-peak) / scale
+		if scoreError > limit.each || (top-score)/scale > limit.each {
 			return fmt.Errorf("step %d row %d: token %d score %g, reference token %d score %g (simulated score %g)",
-				i/b.Batch, i%b.Batch, token, score, want, peak, librarydata.OutputValue(row[2*want:], dtype))
+				step, row, token, top, want, peak, score)
 		}
+		total += scoreError
+		compared++
+		diverged[row] = token != want
+	}
+	if mean := total / float64(compared); mean > limit.mean {
+		return fmt.Errorf("mean relative score error %.4g over %d scores exceeds %g", mean, compared, limit.mean)
 	}
 	return nil
 }

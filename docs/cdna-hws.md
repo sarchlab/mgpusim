@@ -128,65 +128,70 @@ MI355X calibrations omit the flag.
 
 | HWS delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First | 830 | 0 | 270 | 400 | 360 | 640 | 540 | 370 |
+| First | 2360 | 110 | 0 | 770 | 570 | 750 | 870 | 90 |
 | Reuse | 560 | 0 | 305 | 275 | 360 | 380 | 335 | 340 |
 
-**Original measurements.** On one MI300X in SPX/NPS1 mode, we ran an
-eight-group HIP grid with 64 threads per group, one queue, a 1,680 MHz cap
-and no Vector Add warmup. Six processes made one launch each and another
-16 made five launches each, synchronizing after each launch. Each wave
-wrote two 100 MHz clock samples to HBM and recorded the XCD ID after
-the second read. We subtracted the earliest first sample in each launch
-and took a median per XCD. The 64 subsequent launches still supply
-the reuse row. The 22 first launches supplied the original first row
-(`2000, 0, 215, 630, 605, 845, 770, 270` ns), used as the baseline below.
-In the separate eight-stream probe, seven stream selections moved group 2
-away from XCD 0. XCD 0 read its clock later than group 2 in all 112 first
-launches across those selections. This motivated indexing delays by XCD.
+**First row.** A queue that has been used before loses its state on an XCD
+after a short idle time, and the next launch starts that XCD later. We ran
+three synchronized launches on one queue and controlled the wait before
+each. The grid had eight groups of 256 threads, one per XCD, with
+a 1,680 MHz cap, and each wave recorded its XCD ID and a 100 MHz clock. Eight
+processes each used eight HIP queues, with Empty Kernel and Vector Add.
+We subtracted the earliest first read in each launch and took the median
+per XCD, rounded to 10 ns.
 
-**First launch fit.** Clearing the GPU clock log before dispatch changed
-the observed first wave times. We measured Empty Kernel without that clear
-or Vector Add warmup on HIP streams 2 and 4 of eight, in creation order.
-Each stream ran grids of 8, 16, 64, 256 and 1,024 groups of 128 threads,
-with five fresh processes per configuration and one launch per process.
-The single-group control was excluded. The 1,680 MHz setting did not
-guarantee a steady core clock. We used the `gpu_benchmarks` host program
-at `c547b26840ed` and collector at `34b0d697cf55` with host-side logging
-of queue order and wave records. MGPUSim `0b8ebae26b55` replayed the same
-instrumented image (SHA-256 prefix `6a9aaff5faee`).
+| Measured start (ns) | Launches | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle for at least 200 us | 1,408 | 2360 | 110 | 0 | 770 | 570 | 750 | 870 | 90 |
+| Idle for at most 105 us | 1,280 | 0 | 90 | 270 | 290 | 370 | 360 | 320 | 300 |
+| New queue, 1 ms after creation | 20 | 985 | 0 | 345 | 460 | 610 | 1020 | 590 | 455 |
 
-We inferred XCDs from the queue rule above. For each launch we subtracted
-the earliest clock read from each wave's first read. We paired the hardware
-median at each group and wave index with the corresponding simulated start.
-For each XCD, we averaged hardware minus baseline simulation over its waves
-within each configuration, then equally over the ten configurations.
-We added these corrections to the original first row, subtracted the
-smallest value and rounded to 10 ns. Both streams use the same delays.
+XCD 0 started last in 99.9% of the idle launches, and the two kernels agreed
+within 60 ns on every XCD. The first row of the model is this idle profile.
+
+**Reuse row.** The reuse row comes from an earlier run on one queue. 16
+processes made five synchronized launches each, with eight groups of 64
+threads, and the 64 launches after the first supply the medians. It
+does not reproduce the early start of XCD 0 in the table above.
+
+**What the model leaves out.** The simulator has no host idle time, so it
+cannot tell these states apart. It treats every first use of a slot as
+the idle state.
+
+- A kernel that is the first work ever submitted to its queue, as in
+  Empty Kernel, starts about 1.4 us sooner on hardware than in the model.
+  The previous first row (`830, 0, 270, 400, 360, 640, 540, 370` ns) was
+  fitted to Empty Kernel alone. It raised the first-launch error in all 32
+  other small configurations we had tested.
+- Between about 125 and 130 us of idle time XCDs 1 to 7 have gone idle and
+  XCD 0 has not. XCD 0 then starts 4 to 5 us before the others.
+
+**Validation.** We replayed 573 release configurations from 102 benchmarks
+with the previous and the new first row, and changed nothing else. The set
+has 31 Empty Kernel configurations and at most 14 from any other benchmark.
+The error is the larger wave-clock span divided by the smaller, minus one,
+against the release reference.
+
+| Median error | Configurations | Previous row | New row |
+| --- | ---: | ---: | ---: |
+| First launch, at least 3 groups | 446 | 44.1% | 10.0% |
+| Whole program, same configurations | 446 | 24.0% | 8.7% |
+| First launch, 1 or 2 groups | 97 | 6.9% | 6.9% |
+| First launch, Empty Kernel | 30 | 21.4% | 130.3% |
+
+The first two rows leave out Empty Kernel. Among those 446 configurations the
+first launch improved by more than one point in 358 and worsened in 47.
+
+- The gain is largest for first launches of 3 to 10 us on hardware (81.5% to
+  11.0%, 238 configurations).
+- First launches under 3 us got worse (24.7% to 46.2%, 47 configurations).
+  Hardware starts some of them in a faster state that the model leaves out.
+- Programs with more than 20 launches hardly change (4.9% to 5.0%, 33
+  configurations), because the first launch is a small part of them.
+- A later launch also sees the first delay on each XCD that it is the first
+  to use, for example when the first launch has a single group.
+
 Clock reads include instruction delivery and cannot isolate HWS latency.
-
-**Validation.** A launch spans the earliest start to the latest end.
-Against the median hardware span, the median error (longer span divided
-by shorter span minus one) fell from 117.3% to 10.5% on the fit data.
-Refitting with both streams of one grid size held out at a time gave
-10.25% across the ten held-out predictions. Only 674 of 5,472 wave starts
-in those predictions were within 2% of the reference span. No configuration
-met that tolerance for every wave. We retain this comparison as a diagnostic.
-The [wave-clock example](amd-wave-clock.md#compare-individual-waves) explains
-why the per-wave bound was retired.
-
-**Other small kernels.** We compared `d1664f07` and the fitted table with
-XCD skew enabled. We used the same MI300X collector (`34b0d697cf55`)
-without clearing the log and ran five fresh processes per configuration.
-Both models replayed the same instrumented images as hardware, with
-temporary source-to-image bindings for Jacobi2D, FDTD2D, Parboil Stencil
-and SHOC Stencil2D. We tested 18 small configurations across those
-applications and 14 Dispatch Variants configurations (seven variants at
-both one and 16 launches), covering 577 launch positions per model.
-First-launch error increased in all 32 configurations. Error in the sum
-of launch spans increased in 28 of 32, including 17 of 18 application
-cases. The median for those 18 rose from 8.11% to 17.26%. This sample
-does not establish how the fit transfers to larger workloads.
-
 The profile applies to every workload when enabled. AQL reuse, different
 synchronization modes and other devices may show different behavior.
 The model leaves the clock samples unmodified.

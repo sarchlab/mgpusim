@@ -51,12 +51,37 @@ The last options commit each completed application dispatch in `timing.sqlite3`.
 The simulator reserves a 16 GiB address range per device for large KV and
 prefill workspaces. The maximum grid has yet to be validated at this size.
 
-With `-verify`, every returned logit must be finite. The GPU token must
-select the first maximal logit and match the reference token exactly. The
-absolute score error may be at most `t * (1 + abs(reference))`, with
-`t = 0.002` for FP16 and `0.01` for BF16 and mixed FP8. A token mismatch
-reports the simulated score of the reference token to expose ties. Verification
-data never enters a kernel. The gfx942 pack path models the wave's
+With `-verify`, every returned logit must be finite and the GPU token must
+select the first maximal logit. Each batch row is then compared with the
+hardware. The simulated score of the reference token must lie within
+`t * (1 + abs(reference))` of both the hardware score and the simulated
+maximum. The GPU may therefore select another token when the two scores are
+nearly tied. Later steps of that row have different inputs and are not
+compared. Finally, the mean of `abs(error) / (1 + abs(reference))` over all
+compared scores of the case may not exceed `m`. A case with a single compared
+score must meet `m`.
+
+| Precision | One score, `t` | Mean, `m` |
+|---|---:|---:|
+| FP16 | 0.01 | 0.003 |
+| BF16 | 0.05 | 0.015 |
+| Mixed FP8 | 0.1 | 0.035 |
+
+Rounding sets these limits. On the same prompt, MI300X scores differ between
+batch sizes by up to 0.007 for FP16 and 0.045 for BF16 in this measure.
+FP8 hardware scores do not vary with batch size, but per-row quantization
+amplifies small differences. Changing only the last bit of the emulator's
+exponentials and reciprocal square roots moves FP8 scores by as much as the
+simulator differs from the hardware. The mean limits lie above the means seen
+in those two comparisons and below the means of trials with deliberately broken
+matrix and conversion instructions.
+
+The check can miss errors as small as normal rounding differences. In our
+trials, exponentials and reciprocal square roots that were 0.4% too large
+passed in six of seven BF16 and FP8 cases. Instruction tests must cover such
+errors.
+
+Verification data never enters a kernel. The gfx942 pack path models the wave's
 `MODE.FP16_OVFL` setting for FP8 conversions, including saturation of infinities.
 Other mode register fields remain unsupported.
 
