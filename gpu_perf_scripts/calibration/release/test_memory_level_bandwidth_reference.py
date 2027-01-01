@@ -11,12 +11,15 @@ from statistics import median
 import unittest
 from unittest.mock import patch
 
+import build_memory_level_clock_reference as clock
 from build_memory_level_bandwidth_reference import (
     CORE_WORKGROUPS, GROUP_SIZE, HEADLINE, PASSES, SAMPLE, SECONDS_PER_MIB, WORKING_SETS_MIB, build_series,
     case_mib, configurations, provenance, readings, series_cost, series_order, source_bytes, symbol, tier,
 )
 from build_reference import write
-from workflow import BUDGET_SECONDS, REFERENCES, matrix_batches, matrix_jobs, read_reference, reference_paths
+from workflow import (
+    BUDGET_SECONDS, REFERENCES, benchmark_definitions, matrix_batches, matrix_jobs, read_reference, reference_paths,
+)
 
 ROOT = Path(__file__).parent
 REFERENCE = ROOT / "mi300x-memory-level-bandwidth.json.gz"
@@ -84,6 +87,40 @@ class MemoryLevelBandwidthReferenceTests(unittest.TestCase):
                     if seconds > BUDGET_SECONDS:
                         unfinished.append((key[4], passes))
         self.assertTrue(all(passes == 4 and mib >= 320 for mib, passes in unfinished), unfinished)
+
+    def test_wave_clock_times_come_from_the_checked_in_readings(self):
+        with gzip.open(REFERENCES[0], "rt") as source:
+            series = json.load(source)["series"]
+        measured = clock.readings(clock.READINGS)
+        rows = [row for row in series if row["benchmark"] == SAMPLE]
+        self.assertEqual(list(clock.replace(rows, measured)), rows)
+        cases = {(*row["parameters"].values(), case["x"]): case for row in rows for case in row["cases"]}
+        self.assertEqual((len(rows), len(cases)), (120, 240))
+        self.assertCountEqual(cases, clock.CONFIGURATIONS)
+        for key, case in cases.items():
+            operation, policy, burst, groups, _, _ = key
+            self.assertEqual(case["launches"], [[symbol(operation, burst, policy), groups * GROUP_SIZE, 1, 1,
+                                                 GROUP_SIZE, 1, 1, median(measured[key][1])]])
+        # The report charts the slope over passes, which needs both counts in every series.
+        self.assertTrue(all([case["x"] for case in row["cases"]] == [1, 4] for row in rows))
+        definition = benchmark_definitions(rows)[SAMPLE]
+        self.assertEqual((definition["scaling_param"], definition["promote"]), ("passes", "workgroups"))
+
+        key = clock.CONFIGURATIONS[0]
+        with self.assertRaisesRegex(ValueError, "another kernel"):
+            list(clock.replace(rows, {**measured, key: (("0" * 64, "0" * 64), measured[key][1])}))
+        with self.assertRaisesRegex(ValueError, "lacks measured"):
+            list(clock.replace(rows[1:], measured))
+
+    def test_wave_clock_readings_must_be_complete(self):
+        lines = gzip.decompress(clock.READINGS.read_bytes()).decode().splitlines(keepends=True)
+        self.assertEqual(len(lines), 1 + 5 * 240)
+        for name, text in {"missing": lines[:-1], "duplicate": [*lines[:-1], lines[1]]}.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "readings.csv.gz"
+                path.write_bytes(gzip.compress("".join(text).encode()))
+                with self.assertRaises(ValueError):
+                    clock.readings(path)
 
     def test_v12_plan_runs_each_configuration_once_in_order(self):
         self.assertTrue((ROOT.parents[2] / "amd" / "samples" / SAMPLE / "main.go").is_file())
