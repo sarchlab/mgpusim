@@ -46,6 +46,11 @@ type KernelCodeObject struct {
 // KernelCodeObjectMeta contains the metadata of an HSACO kernel
 // This struct is populated from either V2/V3 header or V5 kernel descriptor
 type KernelCodeObjectMeta struct {
+	// ImageEnd is the exclusive PT_LOAD extent including zero-fill.
+	// The runtime supplies ImageOffset for the code bytes it actually uploads.
+	// These describe the original image, not a change to GPU allocations.
+	ImageEnd, ImageOffset uint64
+
 	// Common fields across versions
 	ComputePgmRsrc1        uint32
 	ComputePgmRsrc2        uint32
@@ -310,6 +315,7 @@ func loadKernelCodeObjectFromELF(executable *elf.File, kernelName string, machID
 				// raw .kd value here would push the PC far past the code and
 				// execute unrelated memory (an infinite hang).
 				v5Meta.KernelCodeEntryByteOffset = 0
+				v5Meta.ImageEnd = elfImageEnd(executable)
 
 				co := new(KernelCodeObject)
 				co.Data = kernelData // V5: entire kernel data is instructions
@@ -815,4 +821,18 @@ func (h *KernelCodeObjectMeta) Info() string {
 	s += fmt.Sprintf("\t\tEnable VGPR Work-Item ID Z: %t\n", h.EnableVgprWorkItemID() > 1)
 
 	return s
+}
+
+func elfImageEnd(f *elf.File) uint64 {
+	var end uint64
+	for _, p := range f.Progs {
+		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
+			continue
+		}
+		if p.Vaddr+p.Memsz < p.Vaddr {
+			return 0
+		}
+		end = max(end, p.Vaddr+p.Memsz)
+	}
+	return end
 }

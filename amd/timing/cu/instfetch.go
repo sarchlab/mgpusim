@@ -57,6 +57,9 @@ func (s *SchedulerImpl) blockFetchCandidate() *Wavefront {
 				s.cu.comp.TickAt(state.BlockFetchNotBefore)
 				continue
 			}
+			if s.cu.comp.Spec.InstructionTranslation.PageBits != 0 && !s.translationReady(wf) {
+				continue
+			}
 
 			if toFetch == nil || fetchesBlockBefore(wf, toFetch) {
 				toFetch = wf

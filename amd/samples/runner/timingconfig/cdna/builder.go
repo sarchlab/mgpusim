@@ -71,6 +71,10 @@ const (
 // Device holds the hardware parameters supplied by each CDNA preset.
 // Cache sizes and DRAMSize are in bytes. L2CacheSize is per XCD.
 type Device struct {
+	// InstructionTranslationProbe enables an experimental instruction-only
+	// timing model. Both CDNA presets leave it off.
+	InstructionTranslationProbe bool
+
 	NumACEs             int
 	QueuesPerACE        int
 	QueueStartXCD       int
@@ -832,6 +836,7 @@ func (b *Builder) buildSAs() {
 		// 1024 threads per block): of the CU's one block request per cycle, a
 		// branch target goes before the blocks that wavefronts read ahead.
 		WithInstBlockFetch(32, instructionBlocksPerWave, 16).
+		WithInstructionTranslationProbe(b.device.InstructionTranslationProbe).
 		WithInstructionCache(b.instructionCacheSpec(directFetch)).
 		WithDirectInstFetch(directFetch).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the

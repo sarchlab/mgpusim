@@ -33,11 +33,12 @@ type WaveState struct {
 	Issue               IssueTimingState
 }
 type WorkGroupState struct {
-	Occupied bool
-	Raw      kernels.WorkGroupValue
-	Request  messaging.Msg
-	LDS      []byte
-	Waves    []waveHandle
+	InstructionTranslation instructionTranslation
+	Occupied               bool
+	Raw                    kernels.WorkGroupValue
+	Request                messaging.Msg
+	LDS                    []byte
+	Waves                  []waveHandle
 }
 type FetchState struct {
 	Req           messaging.Msg

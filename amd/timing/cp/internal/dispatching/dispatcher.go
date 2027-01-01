@@ -121,6 +121,7 @@ func (d *DispatcherImpl) StartDispatching(req messaging.Msg) {
 	d.state().Started = d.cp.CurrentTime()
 
 	d.state().Dispatching = req
+	d.state().FetchHistory.begin(payload)
 	d.state().IsDispatching = true
 
 	if len(d.hws) > 0 {
@@ -300,6 +301,7 @@ func (d *DispatcherImpl) processCompletionPort(port messaging.Port) bool {
 					"all finished WGs must be from the same dispatcher")
 			}
 
+			d.state().FetchHistory.record(msg.Payload.(protocol.WGCompletionMsg).InstructionWindows)
 			for _, rspToID := range msg.Payload.(protocol.WGCompletionMsg).RspToIDs {
 				location := d.state().Inflight[rspToID]
 				d.alg.FreeResources(mustRestore(location))
@@ -409,6 +411,7 @@ func (d *DispatcherImpl) completeKernel() (
 	port.Send(rsp)
 
 	d.state().PrevKernelWGCount = d.state().NumDispatchedWGs
+	d.state().FetchHistory.complete()
 	d.state().Dispatching = messaging.Msg{Payload: protocol.LaunchKernelReq{}}
 	d.state().IsDispatching = false
 
@@ -426,7 +429,7 @@ func (d *DispatcherImpl) completeKernel() (
 func (d *DispatcherImpl) mapWG(wg kernels.WorkGroupValue, locations []protocol.WfDispatchLocation) protocol.MapWGReq {
 	launch := d.state().Dispatching.Payload.(protocol.LaunchKernelReq)
 	wg.Packet.Preload = launch.Preload
-	return protocol.MapWGReq{WorkGroup: wg, PID: launch.PID, Wavefronts: locations}
+	return protocol.MapWGReq{WorkGroup: wg, InstructionWindows: d.state().FetchHistory.Warm, PID: launch.PID, Wavefronts: locations}
 }
 
 func (d *DispatcherImpl) dispatchNextWG() (madeProgress bool) {

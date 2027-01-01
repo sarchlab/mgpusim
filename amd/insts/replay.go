@@ -61,6 +61,7 @@ func (image *replayELF) entry(name string) (*KernelCodeObject, error) {
 	meta := parseV5KernelDescriptor(desc, mach)
 	applyAMDGPUNotes(meta, note, mach)
 	meta.KernelCodeEntryByteOffset = 0
+	meta.ImageEnd = elfImageEnd(f)
 	image.descriptor, image.address = desc, kd.Value
 	return &KernelCodeObject{KernelCodeObjectMeta: meta, Version: CodeObjectV5, Symbol: &entry, Data: code}, nil
 }

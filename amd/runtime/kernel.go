@@ -112,7 +112,15 @@ func (r *Runtime) prepareDispatch(q CommandQueue, cmd Command, co *insts.KernelC
 		CodeObject: co, SharedImage: opts.shareImage,
 	}, args)
 	cmd.Code, cmd.GPUs = insts.CodeObjectSnapshot(l.CodeObject), gpus
+	if r.config.CodeAtImageOffset && !l.SharedImage && cmd.Code.Meta.ImageEnd != 0 {
+		cmd.Code.Meta.ImageOffset = l.ImageAddress
+	} else {
+		cmd.Code.Meta.ImageEnd = 0
+	}
+
 	image := cmd.Code
+	// Dispatch-only geometry must not change upload reuse or placement.
+	image.Meta.ImageEnd, image.Meta.ImageOffset = 0, 0
 	if l.SharedImage {
 		image = insts.CodeObjectValue{Present: true, Data: cmd.Code.Data}
 	}

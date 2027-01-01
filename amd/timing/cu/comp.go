@@ -47,6 +47,8 @@ const numWfPools = 4
 
 // Spec is the immutable configuration of a timing ComputeUnit.
 type Spec struct {
+	InstructionTranslation InstructionTranslationSpec `json:"instruction_translation"`
+
 	// AtomicWindow is the number of no-return wave atomics that can be
 	// outstanding per wave. Zero keeps the original per-lane protocol.
 	AtomicWindow int `json:"atomic_window"`

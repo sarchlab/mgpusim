@@ -1,0 +1,43 @@
+package dispatching
+
+import (
+	"github.com/sarchlab/akita/v5/mem/vm"
+	"github.com/sarchlab/mgpusim/v5/amd/protocol"
+)
+
+// FetchHistory belongs to one dispatcher. Keep the last mapping only.
+// The dispatcher transports timing tags at the launch and completion fences,
+// so moving a work-group to another CU does not make its code cold again.
+type FetchHistory struct {
+	PID                 vm.PID
+	Object, Offset, End uint64
+	Warm, Touched       protocol.InstructionWindows
+	Invalidated         bool
+}
+
+func (h *FetchHistory) begin(k protocol.LaunchKernelReq) {
+	meta := k.CodeObject.Meta
+	if h.PID != k.PID || h.Object != k.Packet.KernelObject ||
+		h.Offset != meta.ImageOffset || h.End != meta.ImageEnd || h.Invalidated {
+		*h = FetchHistory{PID: k.PID, Object: k.Packet.KernelObject, Offset: meta.ImageOffset, End: meta.ImageEnd}
+	}
+}
+
+func (h *FetchHistory) record(w protocol.InstructionWindows) {
+	if !h.Invalidated {
+		h.Touched.Include(w)
+	}
+}
+
+func (h *FetchHistory) complete() {
+	// A slice already sent to a component must not be changed.
+	if len(h.Touched) > 0 {
+		h.Touched.Include(h.Warm)
+		h.Warm, h.Touched = h.Touched, nil
+	}
+}
+
+// Invalidate keeps late responses for an old mapping out of the next launch.
+func (h *FetchHistory) Invalidate() {
+	*h = FetchHistory{Invalidated: true}
+}
