@@ -7,6 +7,9 @@ MI300X (`gfx942`) or MI355X (`gfx950`). Ordinary sample builds have no
 uses its usual arguments, synchronization, setup kernels and output checks.
 MI300X release and preview runs now use the [hardware-clock baseline](../gpu_perf_scripts/calibration/release/README.md#mi300x-hardware-clock-baseline).
 The archived v1.4 reference and MI355X still use dispatch intervals.
+To reproduce the timing settings of a release or preview task, also pass
+[`-calibration-mode`](cdna-calibration-mode.md). The build tag and the
+clock manifest leave these settings unchanged.
 
 The calibration build registers an Akita hook on the AMD runtime when a
 manifest is supplied. At `HookPosBeforeKernelLaunch`, the hook checks the

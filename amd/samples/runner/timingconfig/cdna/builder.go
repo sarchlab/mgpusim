@@ -337,6 +337,12 @@ func (b Builder) WithPlacement(firstCU [NumXCD][4]int, skew bool) Builder {
 	return b
 }
 
+// WithInstructionTranslationProbe controls the empirical code region delays.
+func (b Builder) WithInstructionTranslationProbe(on bool) Builder {
+	b.device.InstructionTranslationProbe = on
+	return b
+}
+
 // WithProfilerPass makes every kernel start as it does between two
 // instrumented dispatches of a rocprofv3 PMC or ATT pass (see buildCP).
 func (b Builder) WithProfilerPass(on bool) Builder {

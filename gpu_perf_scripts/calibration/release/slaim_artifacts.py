@@ -53,13 +53,13 @@ def checkout(args):
             pinned = root / ref.relative_to(ROOT)
             if not pinned.is_file() or ref.read_bytes() != pinned.read_bytes():
                 raise ValueError(f"Reference mismatch for {ref.relative_to(ROOT)}")
-        if not mi355x:
-            # Every MI300X case passes this flag, even with the v1.4 reference.
-            flags = root / "amd/samples/sample/flag.go"
-            skew = r'(?m)^\s*(?:var\s+)?\w+\s*=\s*flag\.Bool\(\s*"mi300x-xcd-skew"\s*,'
-            if not flags.is_file() or not re.search(skew, flags.read_text()):
-                raise ValueError("MI300X --simulation-root lacks -mi300x-xcd-skew. "
-                                 "Use the original dispatcher for this pool.")
+        # Both devices use the same runtime flag, independently of the
+        # calibration build tag used to replay wave-clock measurements.
+        flags = root / "amd/samples/sample/flag.go"
+        mode = r'(?m)^\s*(?:var\s+)?\w+\s*=\s*flag\.Bool\(\s*"calibration-mode"\s*,'
+        if not flags.is_file() or not re.search(mode, flags.read_text()):
+            raise ValueError("--simulation-root lacks -calibration-mode. "
+                             "Use the original dispatcher for this pool.")
     return root
 
 

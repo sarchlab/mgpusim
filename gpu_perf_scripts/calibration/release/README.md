@@ -20,6 +20,22 @@ release tags and separate manual previews can submit concurrently.
 Actions groups submissions by event and release tag or preview run ID.
 With `queue: max`, retries for the same group wait their turn.
 
+## Calibration mode
+
+Release and manual preview tasks for Calibration Report pass
+`-timing -calibration-mode` to the sample. The report executor, GitHub
+pool worker and SLAIM worker share this command in `workflow.run_case`.
+MI300X enables per-XCD start delays and instruction region timing.
+MI355X uses the same instruction model without the XCD delays.
+The instruction model was fitted on MI300X and has no MI355X validation.
+See [CDNA calibration mode](../../../docs/cdna-calibration-mode.md)
+for measurements, limitations, independent overrides and SQLite queries.
+
+The `calibration` build tag makes wave-clock replay available. It does
+not select the timing model. A dispatcher using `--simulation-root`
+requires a checkout with the runtime flag for either device. Resume pools
+from older revisions with their original dispatcher.
+
 ## Deployment and scheduling
 
 The [Calibration Report task API](https://github.com/sarchlab/calibration-report/blob/e6a592f355145a2fa08eea4486e15a456c73847b/docs/task-pools.md)
@@ -355,10 +371,10 @@ target, hashes, layout and segment sizes, then verifies that each duration
 equals the tick difference times 10 ns. A missing or mismatched span fails
 the case. Historical references retain dispatch timing.
 
-All MI300X release and preview workers enable `-mi300x-xcd-skew`.
-Ordinary samples leave the option off by default. MI355X keeps its
-existing settings. A standalone replay uses, for example, `-stream-index=4 -num-blocks=64
--block-size=128 -mi300x-xcd-skew` in addition to the wave-clock flags.
+To reproduce a calibration task in a standalone replay, include
+`-calibration-mode` alongside the wave-clock flags. For example, add
+`-stream-index=4 -num-blocks=64 -block-size=128 -calibration-mode` for
+the corresponding Empty Kernel configuration.
 Omit `-stream-index` or set it to zero for the legacy queue.
 
 ### Historical MI300X v1.4
