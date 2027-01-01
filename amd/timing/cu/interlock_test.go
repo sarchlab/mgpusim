@@ -17,6 +17,8 @@ const (
 	setExec    = uint32(0xbefe01c1) // s_mov_b64 exec, -1
 	shiftK     = uint32(0x24140082) // v_lshlrev_b32 v10, 2, v0
 	broadcast  = uint32(0x7e06020c) // v_mov_b32 v3, s12
+	rcpIFlag   = uint32(0x7e1c470e) // v_rcp_iflag_f32 v14, v14
+	rcpF64     = uint32(0x7e1c4b0e) // v_rcp_f64 v[14:15], v[14:15]
 )
 
 func issueCode(words ...uint32) []byte {
@@ -189,6 +191,7 @@ func TestWaitInterlockStartsAtRelease(t *testing.T) {
 
 func TestInvalidIssueTiming(t *testing.T) {
 	for _, bad := range []IssueTimingSpec{
+		{ReciprocalIssueCycles: -1}, {RealtimeWaitCycles: -1},
 		{ScalarResultCycles: -1}, {MaskBranchCycles: -1}, {ExecBranchCycles: -1},
 		{ReadResumeCycles: -1}, {VectorResumePriorityCycles: -1},
 		{VectorResumePriorityCycles: 64}, {MaskFallthroughCycles: 4}, {AsymmetricVALU: true},
@@ -204,6 +207,65 @@ func TestInvalidIssueTiming(t *testing.T) {
 			builder := MakeBuilder().WithSpec(spec)
 			builder.mustHaveValidSpec()
 		}()
+	}
+}
+
+func TestReciprocalIssue(t *testing.T) {
+	const (
+		sMov   = uint32(0xbe8a000a) // s_mov_b32 s10, s10
+		vMov   = uint32(0x7e16030b) // v_mov_b32 v11, v11
+		cvtF32 = uint32(0x7e220d0f) // v_cvt_f32_u32 v17, v15
+		cvtF64 = uint32(0x7e202c02) // v_cvt_f64_u32 v[16:17], s2
+		rcpF32 = uint32(0x7e1c450e) // v_rcp_f32 v14, v14
+		bfeU32 = uint32(0x92840201) // s_bfe_u32 s4, s1, s2 (SOP2 opcode 37)
+	)
+	for _, tc := range []struct {
+		name   string
+		words  []uint32
+		cycles int
+		want   uint64
+	}{
+		{"independent f32 conversion", []uint32{rcpIFlag, cvtF32}, 16, 16},
+		{"independent f64 conversion", []uint32{rcpF64, cvtF64}, 16, 16},
+		{"other VALU", []uint32{rcpF64, shiftK}, 16, 16},
+		{"scalar move", []uint32{rcpF64, sMov}, 16, 16},
+		{"vector move", []uint32{rcpIFlag, vMov}, 16, 16},
+		{"scalar then vector", []uint32{rcpF64, sMov, vMov}, 16, 20},
+		{"scalar then conversion", []uint32{rcpIFlag, sMov, cvtF32}, 16, 20},
+		{"scalar add", []uint32{rcpIFlag, encSCount}, 16, 16},
+		{"scalar nop", []uint32{rcpF64, encSNop[0]}, 16, 16},
+		{"ordinary move", []uint32{vMov, sMov}, 16, 4},
+		{"ordinary reciprocal", []uint32{rcpF32, cvtF32}, 16, 4},
+		{"same opcode in SOP2", []uint32{bfeU32, cvtF32}, 16, 4},
+		{"disabled", []uint32{rcpF64, cvtF64}, 0, 4},
+		{"configured", []uint32{rcpIFlag, cvtF32}, 12, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := mi300xFetchSpec()
+			spec.IssueTiming.ReciprocalIssueCycles = tc.cycles
+			h := newFetchHarness(t, spec, issueCode(tc.words...), 1)
+			h.runEventDriven(120)
+			checkIssueDelta(t, h, 0, 4*(len(tc.words)-1), tc.want)
+		})
+	}
+}
+
+func TestReciprocalDeadlineCheckpoint(t *testing.T) {
+	spec := mi300xFetchSpec()
+	spec.IssueTiming.ReciprocalIssueCycles = 16
+	const branch = uint32(0xbf820001) // s_branch 1 skips the NOP
+	h := newFetchHarness(t, spec, issueCode(rcpF64, branch, encSNop[0], shiftK), 1)
+	for h.cycle() < 80 && len(h.issueCycles(0, h.base)) == 0 {
+		h.step()
+	}
+	if got := h.waves[0].scoreboard().VGPRBusyUntil[14]; got != 4 {
+		t.Fatalf("reciprocal register busy for %d cycles, want 4", got)
+	}
+	h.checkpointAt = h.cycle() + 8
+	h.retiredAt(120)
+	checkIssueDelta(t, h, 0, 4, 16)
+	if len(h.issueCycles(0, h.base+8)) != 0 || len(h.issueCycles(0, h.base+12)) != 1 {
+		t.Fatal("expected the branch to skip the NOP and issue its target once")
 	}
 }
 

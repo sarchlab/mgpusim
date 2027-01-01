@@ -80,6 +80,29 @@ var _ = Describe("Issue rotation", func() {
 		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[2], scalar}))
 	})
 
+	It("holds only the reciprocal wave without granting it load-resume priority", func() {
+		cu.comp.Spec.IssueTiming.ReciprocalIssueCycles = 16
+		other := readyWaveWithNext(insts.ExeUnitVALU)
+		testAddWave(wfPools[0], other)
+		rcp, err := gfx942Decoder().Decode(issueCode(rcpF64))
+		Expect(err).NotTo(HaveOccurred())
+		cu.noteIssue(waves[0], rcp)
+		Expect(waves[0].state().Issue.PriorityUntil).To(BeZero())
+		engine.now = 4 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{other}))
+		engine.now = 16 * period
+		Expect(arbiter.Arbitrate(wfPools)).To(Equal([]*Wavefront{waves[0]}))
+	})
+
+	It("keeps a later resume deadline when recording reciprocal issue", func() {
+		cu.comp.Spec.IssueTiming.ReciprocalIssueCycles = 16
+		rcp, err := gfx942Decoder().Decode(issueCode(rcpIFlag))
+		Expect(err).NotTo(HaveOccurred())
+		waves[0].state().Issue.Resume = 20 * period
+		cu.noteIssue(waves[0], rcp)
+		Expect(waves[0].state().Issue.Resume).To(Equal(20 * period))
+	})
+
 	It("rejects negative scalar-to-VMEM distances", func() {
 		cfg := IssueTimingSpec{ScalarToVMemCycles: -1}
 		Expect(func() { cfg.validate(true, 32) }).To(PanicWith("cu: issue timing cycle counts must be non-negative"))

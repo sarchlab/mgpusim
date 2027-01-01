@@ -1,10 +1,10 @@
 # MI300X instruction issue
 
-The MI300X preset enables `cu.Spec.IssueTiming` through
+The CDNA presets enable `cu.Spec.IssueTiming` through
 `shaderarray.Builder.WithIssueTiming`. Its zero value preserves the previous
-issue policy. Other presets keep that value. The new rules affect issue
-eligibility and arbitration. They leave the emulator, ISA decoder, register
-contents, instruction count and dispatch timing boundaries unchanged.
+issue policy. The rules affect issue eligibility and arbitration. They leave
+the emulator, ISA decoder, register contents, instruction count and dispatch
+timing boundaries unchanged.
 
 ## Kernel entry and instruction fetch
 
@@ -87,14 +87,60 @@ wake-up if an otherwise ready instruction has to wait. Deadlines overlap
 one another and independent issue. The longest applicable deadline wins.
 The existing scalar-result-to-SCC-branch delay still applies independently.
 
+The table gives the MI300X defaults.
+
 | Event | Earliest issue in the same wave | Cycles |
 | --- | --- | ---: |
+| VOP1 `v_rcp_iflag_f32` or `v_rcp_f64` | Any instruction | 16 |
+| `s_memrealtime` | Instruction after `s_waitcnt lgkmcnt(0)` | 40 |
 | VALU produces a scalar result | Scalar ALU | 20 |
 | VALU produces a scalar result | VCC or EXEC conditional branch | 24 |
 | Scalar ALU | Vector memory instruction | 8 |
 | Scalar ALU writes EXEC | EXEC conditional branch | 8 |
 | VCC or EXEC branch falls through | Instruction in the next fetch block | 20 |
 | Native DS or vector load reports a result | Instruction after a zero-count wait for that path | 12 |
+
+MI300X AMD Thread Trace showed a minimum of 16 cycles between either
+of these VOP1 reciprocal instructions and an independent vector
+conversion. The previous model issued the pair four cycles apart.
+Inserting an independent `s_mov_b32`, `v_mov_b32`, `s_nop 0` or taken
+`s_branch` immediately after the reciprocal gave the same 16-cycle
+minimum to the inserted instruction. With a scalar move followed by
+a vector move, the two issued at offsets of 16 and 20 cycles. An
+ordinary vector move followed by a scalar move typically took four
+cycles between issues.
+
+`ReciprocalIssueCycles` sets the earliest time that wave can issue
+again. It shares the existing resume deadline without granting the
+wave load-resume priority. Other waves remain eligible and the register
+scoreboard keeps its usual latency. The model assumes the same minimum
+for untested successors and for MI355X, which was not measured.
+The traces do not establish result latency or throughput across waves.
+The long gap between the two scalar moves in the GEMM trace remains
+unexplained.
+
+MI300X traces showed a 40-cycle interval from `s_memrealtime` to
+the instruction after an immediate `s_waitcnt lgkmcnt(0)` in 780
+sampled waves. In separate controls the median stayed at 40 cycles
+with four or eight independent NOPs before the wait. Nine, ten and
+twelve NOPs gave 44, 48 and 56 cycles. Independent scalar moves
+gave the same medians as the corresponding NOPs. Without a wait,
+the instruction following one NOP issued eight cycles after the
+clock read.
+
+One clock read followed by `s_waitcnt lgkmcnt(1)` allowed the next
+issue after eight cycles. With two reads four cycles apart, the
+same partial wait allowed issue at cycle 40 or later from the first
+read. A full drain took at least 44 cycles and often took 48.
+
+Each read contributes one pending LGKM count in the issuing wave
+for `RealtimeWaitCycles` cycles from issue. A wait checks the sum
+of pending clocks and ordinary LGKM operations. Either kind of
+completion can satisfy a partial wait. Independent work overlaps
+the delay and the scalar unit still samples the 100 MHz counter at
+execution. This models the minimum intervals. Contention between
+clock reads and the observed longer intervals remain unmodeled.
+Applying the same timing to MI355X is an unmeasured assumption.
 
 The scalar-result rule covers explicit SGPR outputs, implicit VCC writes
 and carry outputs. It applies across register numbers. A VALU writing a

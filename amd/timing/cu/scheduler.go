@@ -613,7 +613,16 @@ func (s *SchedulerImpl) evalSWaitCnt(
 	done := true
 	inst := wf.Inst()
 
-	if wf.execution().OutstandingScalarMemAccess > inst.LKGMCNT {
+	// A clock read contributes one LGKM count until its deadline.
+	// A real memory reply can satisfy a partial wait sooner, so leave
+	// the wait active and recheck the combined count on either event.
+	issue := &wf.state().Issue
+	issue.retireClocks(s.cu.CurrentTime())
+	pending := wf.execution().OutstandingScalarMemAccess
+	if need := pending + len(issue.RealtimeReady) - inst.LKGMCNT; need > 0 {
+		if need <= len(issue.RealtimeReady) {
+			s.cu.comp.TickAt(issue.RealtimeReady[need-1])
+		}
 		done = false
 	}
 

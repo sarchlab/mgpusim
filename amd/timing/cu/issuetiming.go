@@ -15,6 +15,12 @@ type IssueTimingSpec struct {
 	// Minimum issue distance from a scalar ALU instruction to a
 	// vector memory operation on the same wave, even with disjoint operands.
 	ScalarToVMemCycles int `json:"scalar_to_vmem_cycles"`
+	// Minimum issue distance from V_RCP_IFLAG_F32 or V_RCP_F64 to
+	// the next instruction in the same wave.
+	ReciprocalIssueCycles int `json:"reciprocal_issue_cycles"`
+	// Minimum distance from S_MEMREALTIME issue to the instruction
+	// after a wait that needs this read. Independent issue can overlap.
+	RealtimeWaitCycles int `json:"realtime_wait_cycles"`
 	// Minimum distance from a scalar EXEC write to an EXEC branch.
 	ExecBranchCycles int `json:"exec_branch_cycles"`
 	// Minimum distance from a mask branch to issue in the next fetch block
@@ -32,7 +38,8 @@ type IssueTimingSpec struct {
 
 func (s IssueTimingSpec) validate(rotation bool, block int) {
 	if min(s.ScalarResultCycles, s.MaskBranchCycles, s.ExecBranchCycles,
-		s.ScalarToVMemCycles, s.MaskFallthroughCycles, s.ReadResumeCycles, s.VectorResumePriorityCycles) < 0 {
+		s.ScalarToVMemCycles, s.ReciprocalIssueCycles, s.MaskFallthroughCycles,
+		s.RealtimeWaitCycles, s.ReadResumeCycles, s.VectorResumePriorityCycles) < 0 {
 		panic("cu: issue timing cycle counts must be non-negative")
 	}
 	if s.VectorResumePriorityCycles > 0 && s.ReadResumeCycles == 0 {
@@ -50,6 +57,7 @@ func (s IssueTimingSpec) validate(rotation bool, block int) {
 // periods as well as checkpoint/restore.
 type IssueTimingState struct {
 	VectorReady, DSReady           timing.VTimeInPicoSec
+	RealtimeReady                  []timing.VTimeInPicoSec
 	PriorityUntil                  timing.VTimeInPicoSec
 	Scalar, MaskBranch, ExecBranch timing.VTimeInPicoSec
 	VMem                           timing.VTimeInPicoSec
@@ -101,6 +109,18 @@ func (cu *ComputeUnit) noteIssue(w *Wavefront, i *insts.Inst) {
 	if cfg.ScalarToVMemCycles > 0 && isScalarALU(i) {
 		s.VMem = after(cfg.ScalarToVMemCycles)
 	}
+	// Keep sampling in the scalar unit. Equal latency puts clock
+	// deadlines in issue order, even with several reads outstanding.
+	if cfg.RealtimeWaitCycles > 0 && i.FormatType == insts.SMEM && i.Opcode == 37 {
+		s.retireClocks(cu.CurrentTime())
+		s.RealtimeReady = append(s.RealtimeReady, after(cfg.RealtimeWaitCycles))
+	}
+	// VOP1 V_RCP_IFLAG_F32 and V_RCP_F64 delay the next issue even
+	// for an independent branch. Leave register readiness and load-resume
+	// priority unchanged.
+	if cfg.ReciprocalIssueCycles > 0 && i.FormatType == insts.VOP1 && (i.Opcode == 35 || i.Opcode == 37) {
+		s.Resume = max(s.Resume, after(cfg.ReciprocalIssueCycles))
+	}
 	switch {
 	case vectorScalarResult(i):
 		s.Scalar = after(cfg.ScalarResultCycles)
@@ -113,9 +133,14 @@ func (cu *ComputeUnit) noteIssue(w *Wavefront, i *insts.Inst) {
 	}
 }
 
-// A zero-count wait consuming a load result can delay the next issue.
-// Anchor the deadline at the read notice, so independent work can hide
-// it. Neither a later wait nor a later store renews the delay.
+func (s *IssueTimingState) retireClocks(now timing.VTimeInPicoSec) {
+	for len(s.RealtimeReady) > 0 && s.RealtimeReady[0] <= now {
+		s.RealtimeReady = s.RealtimeReady[1:]
+	}
+}
+
+// A zero-count wait can delay the next issue until the relevant
+// deadlines expire. A later wait does not renew the delay.
 func (cu *ComputeUnit) resumeAfterWait(w *Wavefront, i *insts.Inst) {
 	s := &w.state().Issue
 	now := cu.CurrentTime()
