@@ -99,6 +99,22 @@ func (t *instructionTranslation) start(region, addr uint64, spec InstructionTran
 	return ready
 }
 
+// A request that could have read ahead may begin the timing lookup while
+// the buffered instructions issue. A redirect cancels its head start. Only
+// the stream that actually needs these bytes can populate a timing tag.
+type regionCandidate struct {
+	Address, Epoch uint64
+	Since          timing.VTimeInPicoSec
+	Valid          bool
+}
+
+func (r *regionCandidate) start(addr, epoch uint64, now timing.VTimeInPicoSec) timing.VTimeInPicoSec {
+	if !r.Valid || r.Epoch != epoch || r.Address != addr {
+		*r = regionCandidate{Address: addr, Epoch: epoch, Since: now, Valid: true}
+	}
+	return r.Since
+}
+
 func (s *SchedulerImpl) translationReady(wf *Wavefront) bool {
 	g := wf.group().state()
 	t := &g.InstructionTranslation
@@ -116,12 +132,14 @@ func (s *SchedulerImpl) translationReady(wf *Wavefront) bool {
 	now := s.cu.CurrentTime()
 	ready, ok := t.Regions[region]
 	if !ok {
+		wave := wf.state()
+		since := wave.RegionCandidate.start(addr, wave.Execution.FetchEpoch, now)
 		if !s.needsRegion(wf, addr) {
 			return false
 		}
 		warm := g.Request.Payload.(protocol.MapWGReq).InstructionWindows
 		spec := &s.cu.comp.Spec
-		ready = t.start(region, addr, spec.InstructionTranslation, warm, spec.Freq, now)
+		ready = t.start(region, addr, spec.InstructionTranslation, warm, spec.Freq, since)
 	}
 	if ready > now {
 		s.cu.comp.TickAt(ready)

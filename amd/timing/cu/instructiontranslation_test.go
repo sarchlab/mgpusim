@@ -57,6 +57,13 @@ func TestPartialWindowCostDependsOnAlignedRange(t *testing.T) {
 	}
 }
 
+func TestSpeculativeRegionLookup(t *testing.T) {
+	var r regionCandidate
+	if r.start(0, 0, 20) != 20 || r.start(0, 0, 25) != 20 || r.start(0, 1, 30) != 30 || r.start(1024, 1, 40) != 40 {
+		t.Fatal("wrong stream reused speculative progress")
+	}
+}
+
 func TestInstructionWindowOverlap(t *testing.T) {
 	const f = timing.GHz
 	spec := InstructionTranslationSpec{PageBits: 21, RegionCycles: 20, WindowCycles: 80}
@@ -122,7 +129,7 @@ func TestInstructionTranslationSplit(t *testing.T) {
 		t.Fatal("checkpoint changed outstanding translation")
 	}
 	for i := range cold {
-		if cold[i] != warm[i]+80 || warm[i] < native[i]+40 {
+		if cold[i] != warm[i]+80 || warm[i] < native[i]+36 || warm[i] > native[i]+44 {
 			t.Fatalf("unexpected split instruction cycles: native=%v cold=%v warm=%v", native, cold, warm)
 		}
 	}
