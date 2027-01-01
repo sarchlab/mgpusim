@@ -44,6 +44,10 @@ type RuntimeSpec struct {
 	// bits above the line number then see the layout of the image. Without
 	// it the code starts its first page.
 	CodeAtImageOffset bool `json:"code_at_image_offset,omitempty"`
+	// PlaceLinkedImageAtBase makes CodeAtImageOffset use the address of
+	// the first uploaded byte when .rodata precedes a kernel's entry.
+	// Otherwise retain the historical placement at the entry symbol.
+	PlaceLinkedImageAtBase bool `json:"place_linked_image_at_base,omitempty"`
 }
 
 func DefaultRuntimeSpec() RuntimeSpec { return RuntimeSpec{Log2PageSize: 12} }

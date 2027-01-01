@@ -241,7 +241,7 @@ class EmptyStreamsTest(unittest.TestCase):
         packed = json.loads(json.dumps(slaim_batch.config(rows, task)))
 
         def launch(command, *, cwd, **kwargs):
-            self.assertIn("-mi300x-xcd-skew", command)
+            self.assertIn("-calibration-mode", command)
             self.assertIn("-stream-index=4", command)
             self.assertIn("-sync-mode=end", command)
             self.assertIn("-launch-sequence=ABA", command)

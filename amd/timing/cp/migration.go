@@ -347,6 +347,14 @@ func (m *ctrlMiddleware) advanceShootdown() bool {
 	}
 
 	s.Jobs, s.Waiting = s.Waiting, nil
+	// An overlapping shootdown prevents the next launch from reusing
+	// timing tags. The current launch keeps its original snapshot.
+	for _, id := range s.Jobs {
+		req := m.comp.State.PageJobs[id].Req.Payload.(protocol.PageShootdownReq)
+		for i := range m.comp.State.Dispatchers {
+			m.comp.State.Dispatchers[i].FetchHistory.Invalidate(req)
+		}
+	}
 	// Pause and Enable are shared by the round. Attribute each actual
 	// request to the first page job; invalidations belong to their own job.
 	s.Step = shootdownPause

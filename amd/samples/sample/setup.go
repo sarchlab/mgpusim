@@ -29,6 +29,7 @@ type Config struct {
 	MI300XL2DirIssueWindow                     int
 	MI300XProfilerPass                         bool
 	MI300XXCDSkew                              bool
+	InstructionTranslationProbe                bool
 	MI300XCUStart                              [8][4]int
 	GPUIDs                                     []int
 	// WaferMeshWidth and WaferMeshHeight set the mesh of a waferscale GPU.
@@ -113,7 +114,7 @@ func (r *assembly) initSimulation() {
 	// Only honor -metric-file-name when it is explicitly set, so the
 	// default output name stays the v4-compatible "akita_sim_<id>".
 	output := "akita_sim_" + xid.New().String()
-	explicitOutput := metricFileNameFlagIsSet() && *filenameFlag != ""
+	explicitOutput := flagIsSet("metric-file-name") && *filenameFlag != ""
 	if explicitOutput {
 		output = *filenameFlag
 	}
@@ -158,6 +159,7 @@ func (r *assembly) buildTimingPlatform() {
 		WithMI300XMemoryBytes(r.MI300XMemoryBytes).
 		WithMI300XL2DirIssueWindow(r.MI300XL2DirIssueWindow).
 		WithMI300XProfilerPass(r.MI300XProfilerPass).
+		WithInstructionTranslationProbe(r.InstructionTranslationProbe).
 		WithMI300XPlacement(r.MI300XCUStart, r.MI300XXCDSkew)
 
 	if r.WaferMeshWidth != 0 && r.WaferMeshHeight != 0 {

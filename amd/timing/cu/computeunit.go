@@ -933,7 +933,8 @@ func (cu *ComputeUnit) sendWGCompletionMessage(
 		Src: cu.acePort().AsRemote(),
 		Dst: dispatcher,
 		Payload: protocol.WGCompletionMsg{RspToIDs: []uint64{mapReq.ID},
-			Timings: workGroupTimings(wg)}}
+			InstructionWindows: wg.state().InstructionTranslation.Touched,
+			Timings:            workGroupTimings(wg)}}
 
 	cu.acePort().Send(msg)
 

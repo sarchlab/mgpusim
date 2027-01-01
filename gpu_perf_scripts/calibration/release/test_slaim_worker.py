@@ -104,6 +104,8 @@ class ProtocolTest(unittest.TestCase):
 import os, sys, sqlite3
 assert 'SLAIM_JOB_TOKEN' not in os.environ
 assert sys.argv[1:3] == ['-arch=cdna4','-gpu=mi355x']
+assert sys.argv.count('-calibration-mode') == 1
+assert '-mi300x-xcd-skew' not in sys.argv
 with sqlite3.connect('timing.sqlite3') as db:
     db.execute('CREATE TABLE mgpusim_kernel_dispatches (Location, Kernel, GridX, GridY, GridZ, GroupX, GroupY, GroupZ, StartPS, EndPS, TaskID)')
     db.execute("INSERT INTO mgpusim_kernel_dispatches VALUES (0,'kernel',1,1,1,1,1,1,0,123000,1)")
@@ -415,16 +417,17 @@ chmod +x "$3"
             (root/"amd/benchmarks/aiter").symlink_to(slaim_artifacts.ROOT/"amd/benchmarks/aiter")
             flags = root/"amd/samples/sample/flag.go"
             flags.parent.mkdir(parents=True)
-            flags.write_text('// var skew = flag.Bool("mi300x-xcd-skew", false, "old")')
-            with self.assertRaisesRegex(ValueError, "mi300x-xcd-skew.*original dispatcher"):
-                slaim_artifacts.checkout(args)
-            with patch.object(args, "run_key", "mgpusim-mi355x-release"):
-                ref = Path("gpu_perf_scripts/calibration/mi355x/reference.json.gz")
-                (root/ref).parent.mkdir(parents=True)
-                (root/ref).symlink_to(slaim_artifacts.ROOT/ref)
-                self.assertEqual(slaim_artifacts.checkout(args), root)
-            flags.write_bytes((slaim_artifacts.ROOT/"amd/samples/sample/flag.go").read_bytes())
-            self.assertEqual(slaim_artifacts.checkout(args), root)
+            ref = Path("gpu_perf_scripts/calibration/mi355x/reference.json.gz")
+            (root/ref).parent.mkdir(parents=True)
+            (root/ref).symlink_to(slaim_artifacts.ROOT/ref)
+            for device in ("mi300x", "mi355x"):
+                with self.subTest(device=device), patch.object(args, "run_key", f"mgpusim-{device}-release"):
+                    flags.write_text('var skew = flag.Bool("mi300x-xcd-skew", false, "old")\n'
+                                     '// var mode = flag.Bool("calibration-mode", false, "new")')
+                    with self.assertRaisesRegex(ValueError, "calibration-mode.*original dispatcher"):
+                        slaim_artifacts.checkout(args)
+                    flags.write_bytes((slaim_artifacts.ROOT/"amd/samples/sample/flag.go").read_bytes())
+                    self.assertEqual(slaim_artifacts.checkout(args), root)
 
     def test_pack_uses_history_and_preserves_ready_order(self):
         args = options("--batch-size", "3")

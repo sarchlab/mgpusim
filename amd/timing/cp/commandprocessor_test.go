@@ -1285,7 +1285,13 @@ var _ = Describe("CommandProcessor", func() {
 
 		It("shoots the pages that wait down in one round of the TLBs", func() {
 			useMockDispatcher()
+			history := &cp.State.Dispatchers[0].FetchHistory
+			*history = dispatching.FetchHistory{PID: 1, Object: 0x1040, Offset: 0x40, End: 0x9000,
+				Warm: protocol.InstructionWindows{0}, Touched: protocol.InstructionWindows{32768}}
 			first := migrationReq(protocol.PageShootdownReq{PID: 1, VAddr: 0x1000, PageSize: 4096})
+			Expect(history.Invalidated).To(BeTrue())
+			Expect(history.Warm).To(Equal(protocol.InstructionWindows{0}))
+			Expect(history.Touched).To(BeEmpty())
 
 			pauses := collectCtrlReqs(toTranslation)
 			Expect(pauses).To(HaveLen(2))

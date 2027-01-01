@@ -71,6 +71,10 @@ const (
 // Device holds the hardware parameters supplied by each CDNA preset.
 // Cache sizes and DRAMSize are in bytes. L2CacheSize is per XCD.
 type Device struct {
+	// InstructionTranslationProbe enables an experimental instruction-only
+	// timing model. Both CDNA presets leave it off.
+	InstructionTranslationProbe bool
+
 	NumACEs             int
 	QueuesPerACE        int
 	QueueStartXCD       int
@@ -330,6 +334,12 @@ func (b Builder) WithAQLFetch(prefetch int, host bool) Builder {
 // first and reuse delays are optional, independently of CU placement.
 func (b Builder) WithPlacement(firstCU [NumXCD][4]int, skew bool) Builder {
 	b.firstCU, b.xcdSkew = firstCU, skew
+	return b
+}
+
+// WithInstructionTranslationProbe controls the empirical code region delays.
+func (b Builder) WithInstructionTranslationProbe(on bool) Builder {
+	b.device.InstructionTranslationProbe = on
 	return b
 }
 
@@ -754,7 +764,6 @@ func (b *Builder) buildSAs() {
 		l1vBankLatency, l1vReadSlots = 13, 352
 	}
 
-	directFetch := b.device.ISA == arch.CDNA3
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
 		WithCoherentScalar(b.coherentScalar.Ports.Top.AsRemote()).
 		WithAtomicWindow(b.atomicWindow(), b.coherentScalar.Resources.Directory).
@@ -819,21 +828,8 @@ func (b *Builder) buildSAs() {
 		// (MI300 ISA guide). The 16 fp16 and 32 fp32 cycles of the 16x16
 		// forms bound the hipBLASLt GEMMs measured on MI300X at 1680 MHz:
 		// 0.80 and 0.94 of the kernel time at most.
-		WithMatrixCoreTiming(true).
-		// instruction_cost and loop_wait on MI300X: a wavefront buffers two
-		// 32-byte instruction blocks and requests the next block once it has
-		// issued the instruction holding the last byte of one, at most one
-		// request every 16 cycles. A block that hits in the L1
-		// instruction cache reaches the CU 16 cycles after
-		// its request and can issue in the cycle after. A taken branch requests
-		// its target block 3 cycles after it issues, so the target issues on
-		// the SIMD's turn 20 cycles after the branch. That holds with 16
-		// wavefronts on the CU too (s_branch chains cost the same at 64 to
-		// 1024 threads per block): of the CU's one block request per cycle, a
-		// branch target goes before the blocks that wavefronts read ahead.
-		WithInstBlockFetch(32, instructionBlocksPerWave, 16).
-		WithInstructionCache(b.instructionCacheSpec(directFetch)).
-		WithDirectInstFetch(directFetch).
+		WithMatrixCoreTiming(true)
+	saBuilder = b.withInstructionFetch(saBuilder).
 		// A conditional branch on SCC issues no earlier than 8 cycles after the
 		// scalar ALU instruction before it: one idle turn after s_cmp. The
 		// same wait holds s_setpc_b64 after the scalar ALU instructions that
@@ -858,6 +854,36 @@ func (b *Builder) buildSAs() {
 		b.buildSA(saBuilder.WithNumCUs(widths[i%len(widths)]), i)
 	}
 	b.connectCoherentScalar()
+}
+
+func (b *Builder) withInstructionFetch(sa shaderarray.Builder) shaderarray.Builder {
+	directFetch := b.device.ISA == arch.CDNA3
+	// instruction_cost and loop_wait on MI300X: a wavefront buffers two
+	// 32-byte instruction blocks and requests the next block once it has
+	// issued the instruction holding the last byte of one, at most one
+	// request every 16 cycles. A block that hits in the L1
+	// instruction cache reaches the CU 16 cycles after
+	// its request and can issue in the cycle after. A taken branch requests
+	// its target block 3 cycles after it issues, so the target issues on
+	// the SIMD's turn 20 cycles after the branch. That holds with 16
+	// wavefronts on the CU too (s_branch chains cost the same at 64 to
+	// 1024 threads per block): of the CU's one block request per cycle, a
+	// branch target goes before the blocks that wavefronts read ahead.
+	return sa.WithInstBlockFetch(32, instructionBlocksPerWave, 16).
+		WithInstructionTranslation(b.instructionTranslationSpec()).
+		WithInstructionCache(b.instructionCacheSpec(directFetch)).
+		WithDirectInstFetch(directFetch)
+}
+
+// These shared CDNA costs are fitted to MI300X branch probes. They do
+// not measure the hardware page walk or establish MI355X timings.
+func (b *Builder) instructionTranslationSpec() cu.InstructionTranslationSpec {
+	if !b.device.InstructionTranslationProbe {
+		return cu.InstructionTranslationSpec{}
+	}
+	return cu.InstructionTranslationSpec{
+		PageBits: b.device.Log2PageSize, RegionCycles: 100, WindowCycles: 635, OnlyPartialWindows: true,
+	}
 }
 
 // Vector-to-scalar results hold up scalar issue even when a different

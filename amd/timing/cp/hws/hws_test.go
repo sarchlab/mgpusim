@@ -70,7 +70,8 @@ func TestSharedIssueAndCheckpoint(t *testing.T) {
 		Selection: kernels.WGSelection{Partitioned: true, First: 2, End: 7}})
 	for q := uint64(1); q <= 2; q++ {
 		c.Ports.ToCP.Deliver(messaging.Msg{ID: c.NewID(), Src: "CP.ToHWS", Dst: c.Ports.ToCP.AsRemote(),
-			Payload: protocol.XCDLaunch{QueueID: q, Grid: grid.Snapshot()}})
+			Payload: protocol.XCDLaunch{QueueID: q, Grid: grid.Snapshot(),
+				InstructionWindows: protocol.InstructionWindows{q * 32768}}})
 	}
 	if err := s.Engine().(*timing.SerialEngine).RunUntil(5000); err != nil {
 		t.Fatal(err)
@@ -99,12 +100,22 @@ func finish(t *testing.T, s *sim.Simulation, c *Comp) []int {
 	for i := 5; i < 80; i++ {
 		if req, ok := c.Ports.ToCUs.RetrieveOutgoing(); ok {
 			issues = append(issues, i)
-			groups = append(groups, req.Payload.(protocol.MapWGReq).WorkGroup.IDX)
-			aces = append(aces, c.State.Pending[req.ID].ACE)
+			wg := req.Payload.(protocol.MapWGReq)
+			ace := c.State.Pending[req.ID].ACE
+			groups = append(groups, wg.WorkGroup.IDX)
+			aces = append(aces, ace)
+			if !reflect.DeepEqual(wg.InstructionWindows, protocol.InstructionWindows{uint64(ace+1) * 32768}) {
+				t.Fatalf("ACE %d forwarded %v", ace, wg.InstructionWindows)
+			}
 			c.Ports.ToCUs.Deliver(messaging.Msg{ID: c.NewID(), Src: req.Dst, Dst: req.Src,
-				Payload: protocol.WGCompletionMsg{RspToIDs: []uint64{req.ID}}})
+				Payload: protocol.WGCompletionMsg{RspToIDs: []uint64{req.ID},
+					InstructionWindows: protocol.InstructionWindows{uint64(wg.WorkGroup.IDX) * 32768}}})
 		}
-		if _, ok := c.Ports.ToCP.RetrieveOutgoing(); ok {
+		if reply, ok := c.Ports.ToCP.RetrieveOutgoing(); ok {
+			got := reply.Payload.(protocol.XCDDone).InstructionWindows
+			if !reflect.DeepEqual(got, protocol.InstructionWindows{3 * 32768, 5 * 32768}) {
+				t.Fatalf("returned windows %v", got)
+			}
 			done++
 		}
 		if err := s.Engine().(*timing.SerialEngine).RunUntil(timing.VTimeInPicoSec(i+1) * 1000); err != nil {

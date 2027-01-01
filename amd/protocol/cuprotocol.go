@@ -1,10 +1,26 @@
 package protocol
 
 import (
+	"slices"
+
 	"github.com/sarchlab/akita/v5/mem/vm"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/kernels"
 )
+
+// InstructionWindows carries probe-only timing tags, never translations.
+// Launches see an immutable snapshot of older completed work. Completions
+// return only windows touched by work in this dispatch.
+type InstructionWindows []uint64
+
+// Include collects a response in receiver-owned storage.
+func (w *InstructionWindows) Include(other InstructionWindows) {
+	for _, addr := range other {
+		if !slices.Contains(*w, addr) {
+			*w = append(*w, addr)
+		}
+	}
+}
 
 // WfDispatchLocation records the information about where to place the
 // wavefront in a compute unit.
@@ -19,25 +35,28 @@ type WfDispatchLocation struct {
 // XCDLaunch submits one strided slice of a grid. Each participating XCD
 // receives the same grid and derives its stripe relative to FirstXCD.
 type XCDLaunch struct {
-	FirstXCD int
-	LaunchID int
-	QueueID  uint64
-	PID      vm.PID
-	Grid     kernels.GridBuilderState
-	Preload  kernels.KernargPreload
+	InstructionWindows InstructionWindows
+	FirstXCD           int
+	LaunchID           int
+	QueueID            uint64
+	PID                vm.PID
+	Grid               kernels.GridBuilderState
+	Preload            kernels.KernargPreload
 }
 
 // XCDDone reports local retirement, not global completion or fence release.
 type XCDDone struct {
-	First, Last timing.VTimeInPicoSec
+	InstructionWindows InstructionWindows
+	First, Last        timing.VTimeInPicoSec
 }
 
 // MapWGReq is a request that dispatches a work-group to a compute unit.
 type MapWGReq struct {
-	LaunchID   int
-	WorkGroup  kernels.WorkGroupValue
-	PID        vm.PID
-	Wavefronts []WfDispatchLocation
+	InstructionWindows InstructionWindows
+	LaunchID           int
+	WorkGroup          kernels.WorkGroupValue
+	PID                vm.PID
+	Wavefronts         []WfDispatchLocation
 }
 
 // WGCompletionMsg notifies the dispatcher that work-groups have completed
@@ -45,8 +64,9 @@ type MapWGReq struct {
 // it can acknowledge multiple MapWGReqs at once, hence a separate field
 // rather than Msg.RspTo.
 type WGCompletionMsg struct {
-	RspToIDs []uint64
-	Timings  []WavefrontTiming
+	InstructionWindows InstructionWindows
+	RspToIDs           []uint64
+	Timings            []WavefrontTiming
 }
 
 // WavefrontTiming replaces sampling information formerly shared by pointer.

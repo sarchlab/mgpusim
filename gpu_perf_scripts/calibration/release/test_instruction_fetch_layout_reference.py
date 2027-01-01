@@ -87,7 +87,7 @@ class LayoutTest(unittest.TestCase):
         dispatches = case["wave_clock"]["launches"]
 
         def simulate(cmd, *, cwd, **kwargs):
-            for flag in ("-mi300x-xcd-skew", "-verify", "-timing", "-shift-bytes=0"):
+            for flag in ("-calibration-mode", "-verify", "-timing", "-shift-bytes=0"):
                 self.assertIn(flag, cmd)
             self.assertEqual(json.loads((cwd/"replay.json").read_text())["launches"], dispatches)
             digest = dispatches[0]["object_sha256"]

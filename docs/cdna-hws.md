@@ -122,9 +122,10 @@ group of a partition can issue. A waiting queue leaves the issue port
 available to other queues. For a queue still resident in the same slot
 on this XCD the scheduler uses the reuse delay. A new occupant sees the
 first delay. Ordinary simulations keep both delays at zero by default.
-For MI300X release and manual preview calibrations, the task executor
-explicitly enables `-mi300x-xcd-skew`.
-MI355X calibrations omit the flag.
+Release and manual preview tasks enable
+[calibration mode](cdna-calibration-mode.md), which applies this profile
+only to MI300X. The standalone option `-mi300x-xcd-skew` selects the
+same profile without the instruction timing probe.
 
 | HWS delay (ns) | XCD 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

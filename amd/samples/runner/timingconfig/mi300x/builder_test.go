@@ -12,6 +12,9 @@ import (
 func TestIndependentPresets(t *testing.T) {
 	a, b := mi300x.MakeBuilder(), mi355x.MakeBuilder()
 	beforeA, beforeB := a.Device(), b.Device()
+	if beforeA.InstructionTranslationProbe || beforeB.InstructionTranslationProbe {
+		t.Fatal("CDNA presets must leave the instruction translation probe disabled")
+	}
 	if beforeA.Log2PageSize != 21 || beforeB.Log2PageSize != 21 {
 		t.Fatal("expected 2 MiB system pages")
 	}

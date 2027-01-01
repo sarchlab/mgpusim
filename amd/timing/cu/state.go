@@ -18,6 +18,7 @@ type InstructionState struct {
 	ExecutionPending bool
 }
 type WaveState struct {
+	RegionCandidate     regionCandidate
 	AtomicPackets       []atomicPacket
 	CoherentIssue       struct{ Inst, Remaining uint64 } // active through the final ordered VMEM reply
 	SleepUntil          timing.VTimeInPicoSec            // wake time of an issued S_SLEEP
@@ -33,11 +34,12 @@ type WaveState struct {
 	Issue               IssueTimingState
 }
 type WorkGroupState struct {
-	Occupied bool
-	Raw      kernels.WorkGroupValue
-	Request  messaging.Msg
-	LDS      []byte
-	Waves    []waveHandle
+	InstructionTranslation instructionTranslation
+	Occupied               bool
+	Raw                    kernels.WorkGroupValue
+	Request                messaging.Msg
+	LDS                    []byte
+	Waves                  []waveHandle
 }
 type FetchState struct {
 	Req           messaging.Msg

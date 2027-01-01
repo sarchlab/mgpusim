@@ -3,6 +3,7 @@ package insts
 import (
 	"debug/elf"
 	"encoding/binary"
+	"os"
 	"testing"
 )
 
@@ -176,12 +177,19 @@ func TestNewKernelCodeObjectFromEntireTextSection_NonV2V3(t *testing.T) {
 	}
 }
 
+// The final PT_LOAD segment in this image is one zero-filled byte at
+// 0x56b0. Its memory extent includes that byte even though the file does not.
+const (
+	stencilV5Path = "../../amd/benchmarks/shoc/stencil2d/kernels_gfx942.hsaco"
+	stencilV5End  = 0x56b1
+)
+
 func TestLoadKernelCodeObjectFromFS_V5(t *testing.T) {
 	// Test loading a V5 (gfx942) kernel
-	co := LoadKernelCodeObjectFromFS(
-		"../../amd/benchmarks/shoc/stencil2d/kernels_gfx942.hsaco",
-		"StencilKernel",
-	)
+	co := LoadKernelCodeObjectFromFS(stencilV5Path, "StencilKernel")
+	if co.ImageEnd != stencilV5End {
+		t.Errorf("image end %#x, want %#x", co.ImageEnd, stencilV5End)
+	}
 
 	if co.Version != CodeObjectV5 {
 		t.Errorf("expected V5, got %d", co.Version)
@@ -196,6 +204,20 @@ func TestLoadKernelCodeObjectFromFS_V5(t *testing.T) {
 	if co.Symbol.Size != uint64(len(co.Data)) {
 		t.Errorf("expected Data length (%d) to match symbol size (%d) for V5 kernel",
 			len(co.Data), co.Symbol.Size)
+	}
+}
+
+func TestReplayImageEnd(t *testing.T) {
+	raw, err := os.ReadFile(stencilV5Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := LoadCDNAImage(raw, "gfx942", "StencilKernel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image.Code.ImageEnd != stencilV5End {
+		t.Errorf("replay image end %#x, want %#x", image.Code.ImageEnd, stencilV5End)
 	}
 }
 

@@ -157,6 +157,7 @@ type Builder struct {
 	issueTiming               cu.IssueTimingSpec
 	instBlockFetchCycles      int
 	instPrefetchLines         int
+	instructionTranslation    cu.InstructionTranslationSpec
 	directInstFetch           bool
 	l1iCacheSize              uint64
 	l1iNumWays                int
@@ -480,6 +481,13 @@ func (b Builder) WithInstBlockFetch(blockBytes, blocks, cycles int) Builder {
 	return b
 }
 
+// WithInstructionTranslation sets the CU's instruction region timing.
+// It requires WithInstBlockFetch.
+func (b Builder) WithInstructionTranslation(spec cu.InstructionTranslationSpec) Builder {
+	b.instructionTranslation = spec
+	return b
+}
+
 // WithInstPrefetchLines makes each CU read n instruction lines ahead of a
 // wavefront's block fetches into the L1 instruction cache. It requires
 // WithInstBlockFetch.
@@ -743,6 +751,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec.InstBlockFetchCycles = b.instBlockFetchCycles
 	spec.IndirectJumpFetchCycles = b.indirectJumpFetchCycles
 	spec.InstPrefetchLines = b.instPrefetchLines
+	spec.InstructionTranslation = b.instructionTranslation
 	if b.instBlockByteSize > 0 {
 		spec.InstBufByteSize = b.instBlockByteSize * b.instBlocks
 	}

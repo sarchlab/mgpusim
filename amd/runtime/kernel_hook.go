@@ -66,6 +66,14 @@ func (r *Runtime) captureLaunch(cmd *Command, l KernelLaunch, args any) (KernelL
 	co := l.CodeObject
 	if co.Symbol != nil {
 		l.ImageAddress = co.Symbol.Value
+		// A linked upload can start before the entry symbol. A launch hook
+		// replacing the image still supplies its own upload address.
+		if r.config.CodeAtImageOffset && r.config.PlaceLinkedImageAtBase && co.LinkedReadOnlyData && !l.SharedImage {
+			if co.KernelCodeEntryByteOffset > l.ImageAddress {
+				panic("runtime: linked kernel entry offset exceeds its symbol address")
+			}
+			l.ImageAddress -= co.KernelCodeEntryByteOffset
+		}
 	}
 	l.GroupSegmentSize = co.GroupSegmentByteSize
 	if args != nil {

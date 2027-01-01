@@ -115,7 +115,7 @@ class StoreAckTest(unittest.TestCase):
         entry, = case["wave_clock"]["launches"]
 
         def simulate(cmd, *, cwd, **kwargs):
-            self.assertIn("-mi300x-xcd-skew", cmd)
+            self.assertIn("-calibration-mode", cmd)
             self.assertIn("-verify", cmd)
             manifest = json.loads((cwd / "replay.json").read_text())
             self.assertEqual(manifest["launches"], [entry])

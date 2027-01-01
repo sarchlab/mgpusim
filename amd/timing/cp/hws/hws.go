@@ -56,6 +56,7 @@ type ACE struct {
 	NextSlot int
 }
 type Slot struct {
+	Warm, Touched protocol.InstructionWindows
 	QueueID       uint64
 	Stripe        int
 	Ready         timing.VTimeInPicoSec
@@ -160,7 +161,8 @@ func (m *scheduler) accept() bool {
 		c.TickAt(ready)
 	}
 	slot.Rotation.StartGrid()
-	*slot = Slot{Request: msg.ID, Reply: msg.Src, PID: launch.PID, Preload: launch.Preload,
+	*slot = Slot{Request: msg.ID, Warm: launch.InstructionWindows, Reply: msg.Src,
+		PID: launch.PID, Preload: launch.Preload,
 		Stripe: stripe, QueueID: launch.QueueID, Ready: ready,
 		LaunchID:  launch.LaunchID,
 		Task:      c.TaskTracker().StartReqIn(c, msg),
@@ -208,7 +210,7 @@ func (m *scheduler) send(i, j int, loc dispatching.Location) {
 	}
 	loc.WG.Packet.Preload = slot.Preload
 	req := messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCUs.AsRemote(), Dst: loc.CU,
-		Payload: protocol.MapWGReq{WorkGroup: loc.WG, PID: slot.PID,
+		Payload: protocol.MapWGReq{WorkGroup: loc.WG, InstructionWindows: slot.Warm, PID: slot.PID,
 			LaunchID: slot.LaunchID, Wavefronts: loc.Locations}}
 	c.State.Pending[req.ID] = Work{ACE: i, Slot: j, Location: loc, Task: c.TaskTracker().StartReqOut(c, req, slot.Task)}
 	c.Ports.ToCUs.Send(req)
@@ -238,6 +240,7 @@ func (m *scheduler) retire() bool {
 		dispatching.CollectSamplingData(c.Resources.Sampler, w.Location.Locations, done.Timings)
 		slot := &c.State.ACEs[w.ACE].Slots[w.Slot]
 		slot.Completed++
+		slot.Touched.Include(done.InstructionWindows)
 		slot.Last = c.CurrentTime()
 		c.TaskTracker().EndReqOut(w.Task)
 		delete(c.State.Pending, id)
@@ -258,7 +261,8 @@ func (m *scheduler) reply() bool {
 				return false
 			}
 			c.Ports.ToCP.Send(messaging.Msg{ID: c.NewID(), Src: c.Ports.ToCP.AsRemote(), Dst: slot.Reply,
-				RspTo: slot.Request, Payload: protocol.XCDDone{First: slot.First, Last: slot.Last}})
+				RspTo:   slot.Request,
+				Payload: protocol.XCDDone{First: slot.First, InstructionWindows: slot.Touched, Last: slot.Last}})
 			c.TaskTracker().EndReqIn(slot.Task)
 			*slot = Slot{Rotation: slot.Rotation, QueueID: slot.QueueID,
 				NextStart: slot.Partition.NextStart(c.Spec.CursorStride, len(c.Spec.CUs))}

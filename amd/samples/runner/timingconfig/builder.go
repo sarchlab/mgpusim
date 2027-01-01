@@ -54,13 +54,14 @@ type Builder struct {
 	allocator              gpuruntime.AllocatorType
 	waferMesh              waferscale.Mesh
 
-	aqlSlots, aqlPrefetch  int
-	aqlHost                bool
-	mi300xMemoryBytes      uint64
-	mi300xL2DirIssueWindow int
-	mi300xProfilerPass     bool
-	mi300xSkew             bool
-	mi300xCU               [cdna.NumXCD][4]int
+	aqlSlots, aqlPrefetch       int
+	aqlHost                     bool
+	mi300xMemoryBytes           uint64
+	mi300xL2DirIssueWindow      int
+	mi300xProfilerPass          bool
+	mi300xSkew                  bool
+	instructionTranslationProbe bool
+	mi300xCU                    [cdna.NumXCD][4]int
 
 	globalStorage     *mem.Storage
 	rdmaAddressMapper mem.AddressMapper
@@ -174,6 +175,13 @@ func (b Builder) WithMI300XPlacement(first [cdna.NumXCD][4]int, skew bool) Build
 	return b
 }
 
+// WithInstructionTranslationProbe enables the empirical code region delays
+// on CDNA. Other GPU types ignore it.
+func (b Builder) WithInstructionTranslationProbe(on bool) Builder {
+	b.instructionTranslationProbe = on
+	return b
+}
+
 // WithMI300XProfilerPass makes each CDNA kernel start as it does between
 // two dispatches of a rocprofv3 PMC or ATT pass (see cdna.Builder).
 // Other GPU types ignore it.
@@ -221,6 +229,7 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	if b.cdnaFactory() != nil {
 		// The CDNA instruction cache indexes lines by page number.
 		runtimeSpec.CodeAtImageOffset = true
+		runtimeSpec.PlaceLinkedImageAtBase = b.instructionTranslationProbe
 		runtimeSpec.AQLSlots, runtimeSpec.AQLHost = b.aqlSlots, b.aqlHost
 		if !b.useMagicMemoryCopy {
 			runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes
@@ -421,6 +430,7 @@ func (b *Builder) createGPUBuilder(
 			WithDramSize(b.gpuMemSize).
 			WithL2DirIssueWindow(b.mi300xL2DirIssueWindow).
 			WithProfilerPass(b.mi300xProfilerPass).
+			WithInstructionTranslationProbe(b.instructionTranslationProbe).
 			WithAQLFetch(b.aqlPrefetch, b.aqlHost).
 			WithSimulation(b.simulation).
 			WithLog2PageSize(b.log2PageSize).

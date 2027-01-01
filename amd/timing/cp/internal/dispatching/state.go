@@ -52,6 +52,7 @@ type AlgorithmState struct {
 }
 
 type State struct {
+	FetchHistory FetchHistory
 	// Outstanding HWS requests indexed by logical grid stripe.
 	XCDRequests []uint64
 
