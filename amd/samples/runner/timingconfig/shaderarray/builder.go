@@ -157,7 +157,7 @@ type Builder struct {
 	issueTiming               cu.IssueTimingSpec
 	instBlockFetchCycles      int
 	instPrefetchLines         int
-	fetchProbe                bool
+	instructionTranslation    cu.InstructionTranslationSpec
 	directInstFetch           bool
 	l1iCacheSize              uint64
 	l1iNumWays                int
@@ -481,10 +481,10 @@ func (b Builder) WithInstBlockFetch(blockBytes, blocks, cycles int) Builder {
 	return b
 }
 
-// WithInstructionTranslationProbe enables the two-level code mapping experiment.
+// WithInstructionTranslation sets the CU's instruction region timing.
 // It requires WithInstBlockFetch.
-func (b Builder) WithInstructionTranslationProbe(enabled bool) Builder {
-	b.fetchProbe = enabled
+func (b Builder) WithInstructionTranslation(spec cu.InstructionTranslationSpec) Builder {
+	b.instructionTranslation = spec
 	return b
 }
 
@@ -751,13 +751,7 @@ func (b *Builder) cuSpec() cu.Spec {
 	spec.InstBlockFetchCycles = b.instBlockFetchCycles
 	spec.IndirectJumpFetchCycles = b.indirectJumpFetchCycles
 	spec.InstPrefetchLines = b.instPrefetchLines
-	if b.fetchProbe {
-		// Rounded effective costs from the independent MI300X branch probes.
-		// They are not measured hardware page-table timings.
-		spec.InstructionTranslation = cu.InstructionTranslationSpec{
-			PageBits: b.log2PageSize, RegionCycles: 100, WindowCycles: 635, OnlyPartialWindows: true,
-		}
-	}
+	spec.InstructionTranslation = b.instructionTranslation
 	if b.instBlockByteSize > 0 {
 		spec.InstBufByteSize = b.instBlockByteSize * b.instBlocks
 	}

@@ -18,13 +18,17 @@ func calibrationConfig(t *testing.T, args string) Config {
 		"calibration-mode", "mi300x-xcd-skew", "instruction-translation-probe",
 	} {
 		f := old.Lookup(name)
+		reset := func() {
+			if err := f.Value.Set(f.DefValue); err != nil {
+				t.Errorf("restoring -%s: %v", name, err)
+			}
+		}
+		reset()
+		t.Cleanup(reset)
 		flags.Var(f.Value, name, f.Usage)
 	}
 	flag.CommandLine = flags
-	t.Cleanup(func() {
-		flags.Visit(func(f *flag.Flag) { _ = f.Value.Set(f.DefValue) })
-		flag.CommandLine = old
-	})
+	t.Cleanup(func() { flag.CommandLine = old })
 	if err := flags.Parse(strings.Fields(args)); err != nil {
 		t.Fatal(err)
 	}

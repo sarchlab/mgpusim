@@ -229,6 +229,7 @@ func (b Builder) Build() *gpuruntime.Runtime {
 	if b.cdnaFactory() != nil {
 		// The CDNA instruction cache indexes lines by page number.
 		runtimeSpec.CodeAtImageOffset = true
+		runtimeSpec.PlaceLinkedImageAtBase = b.instructionTranslationProbe
 		runtimeSpec.AQLSlots, runtimeSpec.AQLHost = b.aqlSlots, b.aqlHost
 		if !b.useMagicMemoryCopy {
 			runtimeSpec.HostCopyKernelMaxBytes = b.hostCopyKernelMaxBytes

@@ -870,9 +870,20 @@ func (b *Builder) withInstructionFetch(sa shaderarray.Builder) shaderarray.Build
 	// 1024 threads per block): of the CU's one block request per cycle, a
 	// branch target goes before the blocks that wavefronts read ahead.
 	return sa.WithInstBlockFetch(32, instructionBlocksPerWave, 16).
-		WithInstructionTranslationProbe(b.device.InstructionTranslationProbe).
+		WithInstructionTranslation(b.instructionTranslationSpec()).
 		WithInstructionCache(b.instructionCacheSpec(directFetch)).
 		WithDirectInstFetch(directFetch)
+}
+
+// These shared CDNA costs are fitted to MI300X branch probes. They do
+// not measure the hardware page walk or establish MI355X timings.
+func (b *Builder) instructionTranslationSpec() cu.InstructionTranslationSpec {
+	if !b.device.InstructionTranslationProbe {
+		return cu.InstructionTranslationSpec{}
+	}
+	return cu.InstructionTranslationSpec{
+		PageBits: b.device.Log2PageSize, RegionCycles: 100, WindowCycles: 635, OnlyPartialWindows: true,
+	}
 }
 
 // Vector-to-scalar results hold up scalar issue even when a different

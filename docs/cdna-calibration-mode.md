@@ -44,13 +44,19 @@ measurements on that device.
 
 The model uses the largest aligned 64, 32, 16 or 4 KiB region containing
 the requested block that fits in the mapped ELF extent rounded to 4 KiB.
+With instruction region timing enabled, linked kernels preserve the ELF
+page offset of the first uploaded byte, including any preceding `.rodata`.
+Ordinary runs keep placing the upload at the entry symbol's page offset.
+Wave-clock replay supplies its own instrumented image address in both modes.
 Shared uploads and launches without compatible image geometry keep the
 ordinary fetch path. The real address translation and cache accesses in
 the simulator still run.
 
-Within a work-group, waves share lookup progress. The first region in
-each backing page incurs no extra lookup time. A new region in the same
-page costs **100 CU cycles**. The first lookup of a cold 32 KiB window
+Within a work-group, waves share lookup progress. Each work-group starts
+its own lookups, so even groups on the same CU can pay the same costs
+again during a launch. The first region in each backing page incurs no
+extra lookup time. A new region in the same page costs **100 CU cycles**.
+The first lookup of a cold 32 KiB window
 that is only partly covered by the image can add **635 CU cycles**.
 These are fitted increments. Sequential execution can overlap a lookup
 with instruction issue. A branch redirect cancels that head start.

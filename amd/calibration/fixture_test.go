@@ -38,6 +38,7 @@ func newFixture(t *testing.T) *fixture {
 	spec := runtime.DefaultRuntimeSpec()
 	spec.Log2PageSize = 12
 	spec.AQLSlots, spec.AQLHost, spec.CodeAtImageOffset = 64, true, true
+	spec.PlaceLinkedImageAtBase = true
 	spec.Devices = []runtime.DeviceProperties{{CUCount: 4, DRAMSize: 4 * mem.GB}, {CUCount: 4, DRAMSize: 4 * mem.GB}}
 	table := vm.NewPageTable(12)
 	rt := runtime.NewRuntime(s, "Runtime", spec, table, storage)

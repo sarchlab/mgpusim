@@ -64,6 +64,54 @@ func TestCodeStartsAtItsImageOffset(t *testing.T) {
 	}
 }
 
+func TestLinkedImagePlacement(t *testing.T) {
+	const entry, prefix = 0x2400, 0x1280
+	co := &insts.KernelCodeObject{
+		Data:               make([]byte, prefix+64),
+		LinkedReadOnlyData: true,
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{
+			KernelCodeEntryByteOffset: prefix, ImageEnd: 0x3000,
+		},
+		Symbol: &elf.Symbol{Name: "k", Value: entry, Size: 64},
+	}
+	for _, tc := range []struct {
+		placeAtBase bool
+		want        uint64
+	}{
+		{false, entry},
+		{true, entry - prefix},
+	} {
+		f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+			s.CodeAtImageOffset, s.PlaceLinkedImageAtBase = true, tc.placeAtBase
+		})
+		f.r.EnqueueLaunchKernel(f.q, co, [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}, nil)
+		pending := f.r.queue(f.q).Pending
+		cmd := pending[len(pending)-1]
+		meta := cmd.Code.Meta
+		code := cmd.Packets[0].Packet.KernelObject
+		if meta.ImageOffset != tc.want || meta.ImageEnd != co.ImageEnd || meta.KernelCodeEntryByteOffset != prefix ||
+			code%f.r.pageSize() != tc.want%f.r.pageSize() {
+			t.Fatalf("placeAtBase=%t: image %#x..%#x, entry +%#x, object %#x, want base %#x",
+				tc.placeAtBase, meta.ImageOffset, meta.ImageEnd, meta.KernelCodeEntryByteOffset, code, tc.want)
+		}
+	}
+}
+
+func TestLinkedImagePlacementRejectsUnderflow(t *testing.T) {
+	f := newPageFixture(t, 12, func(s *RuntimeSpec) {
+		s.CodeAtImageOffset, s.PlaceLinkedImageAtBase = true, true
+	})
+	co := &insts.KernelCodeObject{
+		Data:                 make([]byte, 512),
+		LinkedReadOnlyData:   true,
+		KernelCodeObjectMeta: &insts.KernelCodeObjectMeta{KernelCodeEntryByteOffset: 256, ImageEnd: 0x3000},
+		Symbol:               &elf.Symbol{Name: "k", Value: 128, Size: 64},
+	}
+	mustPanic(t, "linked kernel entry offset", func() {
+		f.r.EnqueueLaunchKernel(f.q, co, [3]uint32{1, 1, 1}, [3]uint16{1, 1, 1}, nil)
+	})
+}
+
 func TestImageGeometryBelongsToTheDispatch(t *testing.T) {
 	f := newRuntimeFixture(t)
 	f.r.config.CodeAtImageOffset = true
