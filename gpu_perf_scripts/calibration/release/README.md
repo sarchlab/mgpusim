@@ -251,8 +251,8 @@ or time an individual acknowledgement.
 
 Both sweeps repeated one result many times at a high simulation cost.
 `SWEEPS` in `build_wave_reference.py` lists the values that stay. Each
-remaining measurement is unchanged. The compact MI300X plan of GPU Benchmarks
-selects the same configurations.
+remaining measurement is unchanged. GPU Benchmarks still measures the full
+sweeps.
 
 | Benchmark | Before | Now | Values that stay |
 |---|---:|---:|---|
