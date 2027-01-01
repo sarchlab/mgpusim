@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from build_wave_reference import SWEEPS, shrink
 import empty_streams
 import pool_plan
 import pool_worker
@@ -26,8 +27,8 @@ class WaveReferenceTest(unittest.TestCase):
         cls.cases = {(s["benchmark"], c["case"]): (s, c) for s in cls.series for c in s["cases"]}
 
     def test_identity_and_shapes(self):
-        self.assertEqual(len(self.cases), 46787)
-        self.assertEqual(len(self.series), 9611)
+        self.assertEqual(len(self.cases), 46352)
+        self.assertEqual(len(self.series), 9607)
         prefixes, images, streams = Counter(), set(), Counter()
         for (bench, _), (s, c) in self.cases.items():
             self.assertEqual(c["repetitions"], 5)
@@ -64,6 +65,18 @@ class WaveReferenceTest(unittest.TestCase):
     def empty_images():
         with gzip.open(Path(__file__).with_name("mi300x-empty-streams.json.gz")) as f:
             return json.load(f)["images"].values()
+
+    def test_shortened_sweeps_keep_every_selected_point(self):
+        for benchmark, series, varied in (("mixbench", 20, ("flops_per_byte", "threads_per_block")),
+                                          ("parboil_cutcp", 8, ("lattice_dim", "cutoff_radius"))):
+            rows = [row for row in self.series if row["benchmark"] == benchmark]
+            self.assertEqual(len({tuple(row["parameters"][name] for name in varied) for row in rows}), series)
+            for row in rows:
+                self.assertEqual(tuple(case["x"] for case in row["cases"]), SWEEPS[benchmark]["x"])
+            self.assertEqual(list(shrink(rows)), rows)
+        other = {"benchmark": "parboil_lbm", "parameters": {}, "cases": [{"x": 3}]}
+        long = {"benchmark": "parboil_cutcp", "parameters": {"cutoff_radius": 16}, "cases": [{"x": 5000}]}
+        self.assertEqual(list(shrink([other, long])), [other])
 
     def test_special_cases(self):
         copies = []
@@ -118,7 +131,7 @@ class WaveReferenceTest(unittest.TestCase):
                             self.assertNotEqual(state, "complete")
                             self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
                         rejected.add(bench)
-        self.assertEqual((len(rejected), total), (104, 948307))
+        self.assertEqual((len(rejected), total), (104, 945717))
 
     def test_chase_must_have_both_launches(self):
         series, case = self.cases["pointer_chasing_scalar", 130]
