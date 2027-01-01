@@ -12,11 +12,14 @@ import unittest
 from unittest.mock import patch
 
 from build_memory_level_bandwidth_reference import (
-    CORE_WORKGROUPS, GROUP_SIZE, HEADLINE, PASSES, SAMPLE, SECONDS_PER_MIB, WORKING_SETS_MIB, build_series,
-    case_mib, configurations, provenance, readings, series_cost, series_order, source_bytes, symbol, tier,
+    CORE_WORKGROUPS, GROUP_SIZE, HEADLINE, PASSES, SAMPLE, SECONDS_PER_MIB, VARIANTS, WORKING_SETS_MIB,
+    build_series, case_mib, configurations, provenance, readings, series_cost, series_order, source_bytes, symbol, tier,
 )
 from build_reference import write
-from workflow import BUDGET_SECONDS, REFERENCES, matrix_batches, matrix_jobs, read_reference, reference_paths
+from workflow import (
+    BUDGET_SECONDS, MEMORY_LEVEL_PASSES, MEMORY_LEVEL_WORKGROUPS, REFERENCES, matrix_batches, matrix_jobs,
+    read_reference, reference_paths,
+)
 
 ROOT = Path(__file__).parent
 REFERENCE = ROOT / "mi300x-memory-level-bandwidth.json.gz"
@@ -84,6 +87,21 @@ class MemoryLevelBandwidthReferenceTests(unittest.TestCase):
                     if seconds > BUDGET_SECONDS:
                         unfinished.append((key[4], passes))
         self.assertTrue(all(passes == 4 and mib >= 320 for mib, passes in unfinished), unfinished)
+
+    def test_wave_clock_plan_is_a_subset_of_the_measured_sweep(self):
+        def cases(rows):
+            return {(*row["parameters"].values(), case["x"]): case
+                    for row in rows if row["benchmark"] == SAMPLE for case in row["cases"]}
+
+        with gzip.open(REFERENCES[0], "rt") as source:
+            measured = cases(json.load(source)["series"])
+        plan = cases(read_reference(REFERENCES)["series"])
+        self.assertEqual((len(measured), len(plan)), (2636, 520))
+        self.assertEqual(plan, {key: measured[key] for key in plan})
+        self.assertCountEqual(plan, [
+            (*variant, groups, mib, passes) for variant in VARIANTS for groups in MEMORY_LEVEL_WORKGROUPS
+            for mib, counts in MEMORY_LEVEL_PASSES.items() for passes in counts])
+        self.assertEqual(len(cases(read_reference(reference_paths("v1.4"))["series"])), 2636)
 
     def test_v12_plan_runs_each_configuration_once_in_order(self):
         self.assertTrue((ROOT.parents[2] / "amd" / "samples" / SAMPLE / "main.go").is_file())

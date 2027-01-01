@@ -202,14 +202,16 @@ dispatch intervals, so changes across this boundary also reflect the timer.
 
 | Report group | Benchmarks | Series | Configurations | Scored launches |
 |---|---:|---:|---:|---:|
-| Micro | 42 | 10,028 | 41,988 | 81,987 |
+| Micro | 42 | 9,228 | 39,872 | 79,871 |
 | Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
-| Total | 104 | 10,571 | 49,183 | 950,703 |
+| Total | 104 | 9,771 | 47,067 | 948,587 |
 
 The original sealed selection takes 38,866 configurations from GPU Benchmarks
 `34b0d697`, 6,021 independent-process replacements and additions from
 `804e0348`, and 4,182 fixed-stream cases from `12ef9d6a`. The reference
-records the exact collector revisions and SHA-256 of the selection.
+records the exact collector revisions and SHA-256 of the selection. Runs
+simulate 520 of its 2,636 [Memory-Level Bandwidth](#memory-level-bandwidth)
+configurations, and the table counts only those.
 The 363 primers are replayed and checked before scoring. For each of the
 112 L2 placement probes, `replay_rep` identifies the round contributing the
 median and `-slot` uses its actual allocation. For 16 SpGEMM numeric cases
@@ -1574,6 +1576,19 @@ The v1.2 plan has 3,240 configurations in 1,080 series of three pass
 counts. The v1.4 plan retains 2,636 configurations. The archived order retains the original collection priority and
 case numbers start at 2000001. The legacy SQL pool gave each series one eligible
 configuration at a time.
+
+The wave-clock reference also holds 2,636 configurations. Release and preview
+runs simulate 520 of them, in 280 series: every operation, cache policy and
+burst at 1, 32, 64, 128 and 304 workgroups, with one and four passes at 2, 8,
+32, 64, 128 and 256 MiB and one pass at 384 MiB. `MEMORY_LEVEL_WORKGROUPS` and
+`MEMORY_LEVEL_PASSES` in `workflow.py` hold this selection. The
+2,636 configurations took about 1,450 core hours in the v5.8.4 release, the
+selected ones about 210 of them. On the v5.8.3 results the selection changes
+the median error from 12.9% to 11.5% and the 90th percentile from 73% to 65%,
+and keeps the largest error of 124%. Compare releases across this change on
+the shared configurations only. For a marginal bandwidth from the planned
+points, use `W × k × 3 / (t(4) − t(1))`.
+
 To rebuild the reference, run this in this directory:
 
 ```sh
