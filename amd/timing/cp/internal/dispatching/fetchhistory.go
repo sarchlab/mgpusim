@@ -38,6 +38,18 @@ func (h *FetchHistory) complete() {
 }
 
 // Invalidate keeps late responses for an old mapping out of the next launch.
-func (h *FetchHistory) Invalidate() {
+func (h *FetchHistory) Invalidate(req protocol.PageShootdownReq) {
+	if h.PID != req.PID || h.End <= h.Offset || h.Object < h.Offset || req.PageSize == 0 {
+		return
+	}
+	base := h.Object - h.Offset
+	// Overflow-safe disjointness check using the original PT_LOAD extent.
+	if req.VAddr < base {
+		if base-req.VAddr >= req.PageSize {
+			return
+		}
+	} else if req.VAddr-base >= h.End {
+		return
+	}
 	*h = FetchHistory{Invalidated: true}
 }

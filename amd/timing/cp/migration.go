@@ -349,8 +349,11 @@ func (m *ctrlMiddleware) advanceShootdown() bool {
 	s.Jobs, s.Waiting = s.Waiting, nil
 	// A shootdown may change the mapping behind a code address. Drop
 	// the probe's history and ignore older completions until next launch.
-	for i := range m.comp.State.Dispatchers {
-		m.comp.State.Dispatchers[i].FetchHistory.Invalidate()
+	for _, id := range s.Jobs {
+		req := m.comp.State.PageJobs[id].Req.Payload.(protocol.PageShootdownReq)
+		for i := range m.comp.State.Dispatchers {
+			m.comp.State.Dispatchers[i].FetchHistory.Invalidate(req)
+		}
 	}
 	// Pause and Enable are shared by the round. Attribute each actual
 	// request to the first page job; invalidations belong to their own job.

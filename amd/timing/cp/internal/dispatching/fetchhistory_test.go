@@ -23,7 +23,13 @@ func TestFetchHistory(t *testing.T) {
 	if !slices.Equal(h.Warm, protocol.InstructionWindows{0, 32768}) {
 		t.Fatalf("tags: %v", h.Warm)
 	}
-	h.Invalidate()
+	h.Invalidate(protocol.PageShootdownReq{PID: 2, VAddr: 4096, PageSize: 4096})
+	h.Invalidate(protocol.PageShootdownReq{PID: 1, VAddr: 0, PageSize: 4096})
+	h.Invalidate(protocol.PageShootdownReq{PID: 1, VAddr: 69632, PageSize: 4096})
+	if len(h.Warm) != 2 {
+		t.Fatal("unrelated shootdown cleared instruction tags")
+	}
+	h.Invalidate(protocol.PageShootdownReq{PID: 1, VAddr: 4096, PageSize: 4096})
 	h.record(protocol.InstructionWindows{32768})
 	h.complete()
 	h.begin(k)
