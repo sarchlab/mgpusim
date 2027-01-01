@@ -73,12 +73,13 @@ FP8 hardware scores do not vary with batch size, but per-row quantization
 amplifies small differences. Changing only the last bit of the emulator's
 exponentials and reciprocal square roots moves FP8 scores by as much as the
 simulator differs from the hardware. The mean limits lie above the means seen
-in those two comparisons and below the means of FP8 trials with deliberately
-broken matrix and conversion instructions.
+in those two comparisons and below the means of trials with deliberately broken
+matrix and conversion instructions.
 
-The check cannot see errors as small as normal rounding differences. In our
-trials it missed exponentials and reciprocal square roots that were 0.4% too
-large with BF16 and FP8. Instruction tests must cover such errors.
+The check can miss errors as small as normal rounding differences. In our
+trials, exponentials and reciprocal square roots that were 0.4% too large
+passed in six of seven BF16 and FP8 cases. Instruction tests must cover such
+errors.
 
 Verification data never enters a kernel. The gfx942 pack path models the wave's
 `MODE.FP16_OVFL` setting for FP8 conversions, including saturation of infinities.
