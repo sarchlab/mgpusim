@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sarchlab/akita/v5/mem/memprotocol"
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/protocol"
 )
@@ -84,7 +85,7 @@ func TestInstructionWindowOverlap(t *testing.T) {
 // requests for its high word must wait, even after checkpoint/restore.
 // All four waves should still retire on their own SIMD turns.
 func TestInstructionTranslationSplit(t *testing.T) {
-	run := func(enabled, warm bool, checkpoint uint64) []uint64 {
+	run := func(enabled, warm bool, checkpoint uint64) ([]uint64, uint64) {
 		spec := mi300xFetchSpec()
 		spec.InstPrefetchLines = 0
 		if enabled {
@@ -121,15 +122,28 @@ func TestInstructionTranslationSplit(t *testing.T) {
 			}
 			at = append(at, cycles[0])
 		}
-		return at
+		for i, msg := range h.port.sent {
+			if msg.Payload.(memprotocol.ReadReq).Address == h.base+32 {
+				return at, h.sentAt[i]
+			}
+		}
+		t.Fatal("no request for second block")
+		return nil, 0
 	}
-	native := run(false, false, 0)
-	cold, warm := run(true, false, 0), run(true, true, 0)
-	if !slices.Equal(cold, run(true, false, 80)) {
+	native, nativeAt := run(false, false, 0)
+	cold, coldAt := run(true, false, 0)
+	warm, warmAt := run(true, true, 0)
+	t.Logf("second block requested at native=%d warm=%d cold=%d, split instruction issued at native=%v warm=%v cold=%v", nativeAt, warmAt, coldAt, native, warm, cold)
+	if coldAt != warmAt+80 || warmAt != nativeAt+40 {
+		t.Fatalf("requests: native=%d cold=%d warm=%d", nativeAt, coldAt, warmAt)
+	}
+	restored, restoredAt := run(true, false, 80)
+	if !slices.Equal(cold, restored) || coldAt != restoredAt {
 		t.Fatal("checkpoint changed outstanding translation")
 	}
 	for i := range cold {
-		if cold[i] != warm[i]+80 || warm[i] < native[i]+36 || warm[i] > native[i]+44 {
+		// The first lookup overlaps work in the already resident block.
+		if cold[i] != warm[i]+80 || warm[i] <= native[i] || warm[i] >= native[i]+40 {
 			t.Fatalf("unexpected split instruction cycles: native=%v cold=%v warm=%v", native, cold, warm)
 		}
 	}
