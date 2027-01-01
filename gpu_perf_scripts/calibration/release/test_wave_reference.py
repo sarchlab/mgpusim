@@ -26,8 +26,8 @@ class WaveReferenceTest(unittest.TestCase):
         cls.cases = {(s["benchmark"], c["case"]): (s, c) for s in cls.series for c in s["cases"]}
 
     def test_identity_and_shapes(self):
-        self.assertEqual(len(self.cases), 47067)
-        self.assertEqual(len(self.series), 9771)
+        self.assertEqual(len(self.cases), 46787)
+        self.assertEqual(len(self.series), 9611)
         prefixes, images, streams = Counter(), set(), Counter()
         for (bench, _), (s, c) in self.cases.items():
             self.assertEqual(c["repetitions"], 5)
@@ -118,7 +118,7 @@ class WaveReferenceTest(unittest.TestCase):
                             self.assertNotEqual(state, "complete")
                             self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
                         rejected.add(bench)
-        self.assertEqual((len(rejected), total), (104, 948587))
+        self.assertEqual((len(rejected), total), (104, 948307))
 
     def test_chase_must_have_both_launches(self):
         series, case = self.cases["pointer_chasing_scalar", 130]

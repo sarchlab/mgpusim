@@ -202,15 +202,15 @@ dispatch intervals, so changes across this boundary also reflect the timer.
 
 | Report group | Benchmarks | Series | Configurations | Scored launches |
 |---|---:|---:|---:|---:|
-| Micro | 42 | 9,228 | 39,872 | 79,871 |
+| Micro | 42 | 9,068 | 39,592 | 79,591 |
 | Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
-| Total | 104 | 9,771 | 47,067 | 948,587 |
+| Total | 104 | 9,611 | 46,787 | 948,307 |
 
 The original sealed selection takes 38,866 configurations from GPU Benchmarks
 `34b0d697`, 6,021 independent-process replacements and additions from
 `804e0348`, and 4,182 fixed-stream cases from `12ef9d6a`. The reference
 records the exact collector revisions and SHA-256 of the selection. Runs
-simulate 520 of its 2,636 [Memory-Level Bandwidth](#memory-level-bandwidth)
+simulate 240 of its 2,636 [Memory-Level Bandwidth](#memory-level-bandwidth)
 configurations, and the table counts only those.
 The 363 primers are replayed and checked before scoring. For each of the
 112 L2 placement probes, `replay_rep` identifies the round contributing the
@@ -1578,16 +1578,24 @@ case numbers start at 2000001. The legacy SQL pool gave each series one eligible
 configuration at a time.
 
 The wave-clock reference also holds 2,636 configurations. Release and preview
-runs simulate 520 of them, in 280 series: every operation, cache policy and
-burst at 1, 32, 64, 128 and 304 workgroups, with one and four passes at 2, 8,
-32, 64, 128 and 256 MiB and one pass at 384 MiB. `MEMORY_LEVEL_WORKGROUPS` and
-`MEMORY_LEVEL_PASSES` in `workflow.py` hold this selection. The
-2,636 configurations took about 1,450 core hours in the v5.8.4 release, the
-selected ones about 210 of them. On the v5.8.3 results the selection changes
-the median error from 12.9% to 11.5% and the 90th percentile from 73% to 65%,
-and keeps the largest error of 124%. Compare releases across this change on
-the shared configurations only. For a marginal bandwidth from the planned
-points, use `W × k × 3 / (t(4) − t(1))`.
+runs simulate 240 of them, in 120 series: every operation, cache policy and
+burst at 1, 32, 64, 128 and 304 workgroups, with one and four passes over 8,
+128 and 320 MiB. `MEMORY_LEVEL_WORKGROUPS`, `MEMORY_LEVEL_WORKING_SETS` and
+`MEMORY_LEVEL_PASSES` in `workflow.py` hold this selection.
+
+The three working sets separate the memory levels: 8 MiB fits in the L2 caches,
+128 MiB exceeds them and fits in MALL, and 320 MiB exceeds MALL. One workgroup
+uses a single 4 MiB L2, so its reads miss L2 at 8 MiB too. The report charts
+the least-squares slope of time over `passes` against `workgroups`. The slope
+leaves out the launch and most of the cold first pass, so it gives the bandwidth
+of the level as `W × k / slope`. Hardware slopes give nearly the same bandwidth
+at other working sets of the same level: the medians differ by 1.3% between 64
+and 128 MiB, and by 0.9% between 320 and 384 MiB for reads.
+
+The full set took about 1,450 core hours in the v5.8.4 release, the selected
+configurations about 130 of them. The selection does not show where the
+bandwidth changes between levels. Compare releases across this change on the
+shared configurations only.
 
 To rebuild the reference, run this in this directory:
 

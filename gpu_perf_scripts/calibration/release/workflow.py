@@ -121,10 +121,12 @@ def reference_paths(version):
 
 
 REFERENCES = reference_paths(BASELINE_VERSION)
-# Memory-Level Bandwidth configurations that wave-clock runs simulate, as passes
-# by working set in MiB. The reference keeps every measured configuration.
+# Memory-Level Bandwidth configurations that wave-clock runs simulate: one
+# working set in MiB each for L2, MALL and HBM, and two pass counts for the slope
+# that the report charts. The reference keeps every measured configuration.
 MEMORY_LEVEL_WORKGROUPS = (1, 32, 64, 128, 304)
-MEMORY_LEVEL_PASSES = {**dict.fromkeys((2, 8, 32, 64, 128, 256), (1, 4)), 384: (1,)}
+MEMORY_LEVEL_WORKING_SETS = (8, 128, 320)
+MEMORY_LEVEL_PASSES = (1, 4)
 # Compatibility label for the historical profiler path only. Clocked series override both names.
 HARDWARE_VALUE_NAME = "MI300X v1.4 kernel time (median)"
 # Preserve the collection kind in the reference. Only Tier 1 reports as Micro.
@@ -223,10 +225,11 @@ def planned(rows):
     for row in rows:
         if row["benchmark"] == "memory_level_bandwidth":
             params = row["parameters"]
-            passes = (MEMORY_LEVEL_PASSES.get(params["working_set_mib"], ())
-                      if params["workgroups"] in MEMORY_LEVEL_WORKGROUPS else ())
+            kept = (params["workgroups"] in MEMORY_LEVEL_WORKGROUPS
+                    and params["working_set_mib"] in MEMORY_LEVEL_WORKING_SETS)
             # Historical references have no wave clock and keep their own plans.
-            row["cases"] = [c for c in row["cases"] if "wave_clock" not in c or c["x"] in passes]
+            row["cases"] = [c for c in row["cases"]
+                            if "wave_clock" not in c or kept and c["x"] in MEMORY_LEVEL_PASSES]
             if not row["cases"]:
                 continue
         yield row

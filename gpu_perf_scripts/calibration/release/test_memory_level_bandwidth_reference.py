@@ -17,8 +17,8 @@ from build_memory_level_bandwidth_reference import (
 )
 from build_reference import write
 from workflow import (
-    BUDGET_SECONDS, MEMORY_LEVEL_PASSES, MEMORY_LEVEL_WORKGROUPS, REFERENCES, matrix_batches, matrix_jobs,
-    read_reference, reference_paths,
+    BUDGET_SECONDS, MEMORY_LEVEL_PASSES, MEMORY_LEVEL_WORKGROUPS, MEMORY_LEVEL_WORKING_SETS, REFERENCES,
+    benchmark_definitions, matrix_batches, matrix_jobs, read_reference, reference_paths,
 )
 
 ROOT = Path(__file__).parent
@@ -95,12 +95,17 @@ class MemoryLevelBandwidthReferenceTests(unittest.TestCase):
 
         with gzip.open(REFERENCES[0], "rt") as source:
             measured = cases(json.load(source)["series"])
-        plan = cases(read_reference(REFERENCES)["series"])
-        self.assertEqual((len(measured), len(plan)), (2636, 520))
+        rows = [row for row in read_reference(REFERENCES)["series"] if row["benchmark"] == SAMPLE]
+        plan = cases(rows)
+        self.assertEqual((len(measured), len(plan)), (2636, 240))
         self.assertEqual(plan, {key: measured[key] for key in plan})
         self.assertCountEqual(plan, [
             (*variant, groups, mib, passes) for variant in VARIANTS for groups in MEMORY_LEVEL_WORKGROUPS
-            for mib, counts in MEMORY_LEVEL_PASSES.items() for passes in counts])
+            for mib in MEMORY_LEVEL_WORKING_SETS for passes in MEMORY_LEVEL_PASSES])
+        # The report charts the slope over passes, which needs both counts in every series.
+        self.assertTrue(all([case["x"] for case in row["cases"]] == [1, 4] for row in rows))
+        definition = benchmark_definitions(rows)[SAMPLE]
+        self.assertEqual((definition["scaling_param"], definition["promote"]), ("passes", "workgroups"))
         self.assertEqual(len(cases(read_reference(reference_paths("v1.4"))["series"])), 2636)
 
     def test_v12_plan_runs_each_configuration_once_in_order(self):
