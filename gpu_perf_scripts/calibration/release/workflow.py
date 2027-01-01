@@ -121,12 +121,6 @@ def reference_paths(version):
 
 
 REFERENCES = reference_paths(BASELINE_VERSION)
-# Memory-Level Bandwidth configurations that wave-clock runs simulate: one
-# working set in MiB each for L2, MALL and HBM, and two pass counts for the slope
-# that the report charts. The reference keeps every measured configuration.
-MEMORY_LEVEL_WORKGROUPS = (1, 32, 64, 128, 304)
-MEMORY_LEVEL_WORKING_SETS = (8, 128, 320)
-MEMORY_LEVEL_PASSES = (1, 4)
 # Compatibility label for the historical profiler path only. Clocked series override both names.
 HARDWARE_VALUE_NAME = "MI300X v1.4 kernel time (median)"
 # Preserve the collection kind in the reference. Only Tier 1 reports as Micro.
@@ -220,21 +214,6 @@ def report_group(series):
     return REPORT_GROUP_BY_KIND[kind]
 
 
-def planned(rows):
-    """Yield the series to run, without the unplanned Memory-Level Bandwidth cases."""
-    for row in rows:
-        if row["benchmark"] == "memory_level_bandwidth":
-            params = row["parameters"]
-            kept = (params["workgroups"] in MEMORY_LEVEL_WORKGROUPS
-                    and params["working_set_mib"] in MEMORY_LEVEL_WORKING_SETS)
-            # Historical references have no wave clock and keep their own plans.
-            row["cases"] = [c for c in row["cases"]
-                            if "wave_clock" not in c or kept and c["x"] in MEMORY_LEVEL_PASSES]
-            if not row["cases"]:
-                continue
-        yield row
-
-
 def read_reference(paths, *, allow_pilot=False):
     # A series is identified by its position, so the order of the files and of
     # the series within each file must stay stable.
@@ -249,7 +228,7 @@ def read_reference(paths, *, allow_pilot=False):
             streams = empty_streams.series(data, allow_pilot=allow_pilot)
             sources.append(streams)
         else:
-            sources.append(list(planned(data["series"])))
+            sources.append(data["series"])
     # Replace legacy MI300X Empty Kernel in place in the list of sources.
     # Later supplements must not move the fixed-stream series IDs.
     series = [row for source in sources for row in source
