@@ -20,6 +20,7 @@ from pathlib import Path
 import empty_streams
 import wave_reference
 from benchmark_names import canonical_name
+from kernel_symbols import KERNEL_SYMBOLS
 
 BUDGET_SECONDS = 5.5 * 60 * 60
 # Database retries end before the 360-minute job timeout, leaving time for
@@ -444,17 +445,9 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
 
 
 def kernel_names(rows):
-    names = sorted({row[0] for row in rows})
-    if not names:
-        return {}
-    process = subprocess.run(
-        ["c++filt"],
-        input="".join(name.removesuffix(".kd") + "\n" for name in names),
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    return dict(zip(names, process.stdout.splitlines(), strict=True))
+    """Map each traced symbol to its readable name. C symbols are readable already."""
+    symbols = {row[0]: row[0].removesuffix(".kd") for row in rows}
+    return {name: KERNEL_SYMBOLS.get(symbol, symbol) for name, symbol in symbols.items()}
 
 
 def base_kernel_name(name):

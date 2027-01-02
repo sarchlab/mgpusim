@@ -362,27 +362,31 @@ with sqlite3.connect("timing.sqlite3") as db:
             subprocess.run(command, env=dict(env, CONTENT="fixture"), cwd=root, check=True)
             self.assertEqual((root/"url").read_text(), upstream)
 
-    def test_tier5_sparse_checkout_and_cache(self):
+    def test_tier5_source_archive_and_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            source = root/"origin"
+            revision = "0123456789abcdef"*2+"01234567"
+            source = root/f"gpu_benchmarks-{revision}"
             helper = source/"tier5/llama_common"
             helper.mkdir(parents=True)
             (helper/"requirements.txt").touch()
+            # The real helper reads its cases from the sibling benchmark folders.
+            (source/"tier5/tinystories_inference").mkdir()
+            (source/"tier5/tinystories_inference/params.json").touch()
             (helper/"weights.py").write_text("""
 import pathlib, sys
 assert sys.argv[1] == "--bundle" and sys.argv[3] == "--ids"
+assert (pathlib.Path(__file__).parents[1]/"tinystories_inference/params.json").exists()
 inputs = pathlib.Path(sys.argv[2])/"inputs"
 inputs.mkdir()
 (inputs/(sys.argv[4]+".bin")).touch()
 """)
-            # Fetch by SHA from a temporary local repository. Block all
-            # network protocols, even if the URL rewrite stops matching.
-            subprocess.run(["git", "init", "-q"], check=True, cwd=source)
-            subprocess.run(["git", "add", "tier5"], check=True, cwd=source)
-            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org",
-                            "commit", "-q", "--no-gpg-sign", "-m", "fixture"], check=True, cwd=source)
-            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+            # Serve the archive locally. Any use of git fails, as on a worker
+            # without it or with one too old for partial clones.
+            shutil.make_archive(root/"archive", "gztar", root, source.name)
+            shutil.rmtree(source)
+            script(root/"curl", '#!/bin/sh\nprintf "%s" "$6" > url\ncp archive.tar.gz "$5"\n')
+            script(root/"git", "#!/bin/sh\nexit 128\n")
             scripts = root/"gpu_perf_scripts/calibration/release"
             scripts.mkdir(parents=True)
             (scripts/"prepare_tier5.py").write_text(f"""
@@ -393,15 +397,15 @@ Path("env").write_text("TIER5_BUNDLE=" + str(Path("gfx942").resolve()))
 Path("version").write_text("revision={revision}")
 """)
             (root/"python3").symlink_to(sys.executable)
-            env = dict(os.environ, GITHUB_WORKSPACE=tmp, PIP_NO_INDEX="1", GIT_ALLOW_PROTOCOL="file",
-                       GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
-                       GIT_CONFIG_VALUE_0="https://github.com/sarchlab/gpu_benchmarks.git",
+            env = dict(os.environ, GITHUB_WORKSPACE=tmp, PIP_NO_INDEX="1",
                        PATH=tmp+os.pathsep+os.environ["PATH"])
             env.pop("CALIBRATION_REPORT_DSN", None)
             for idx in ("0", "1"):
                 subprocess.run(["bash", HERE/"pool_fixture.sh", "tier5", "7", idx],
                                env=env, cwd=root, check=True)
                 self.assertTrue((root/"gfx942"/"inputs"/(idx+".bin")).exists())
+            self.assertEqual((root/"url").read_text(),
+                             f"https://github.com/sarchlab/gpu_benchmarks/archive/{revision}.tar.gz")
 
     def test_tier5_replaces_shared_inputs_only_after_success(self):
         with tempfile.TemporaryDirectory() as tmp:
