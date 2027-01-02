@@ -99,38 +99,33 @@ class WaveReferenceTest(unittest.TestCase):
         self.assertEqual(len(placements), 112)
 
     def test_pair_every_launch_and_reject_malformed_envelopes(self):
-        # Demangle once with the host's own c++filt, as on a real worker.
-        names = {entry["kernel_symbol"] for series, case in self.cases.values()
-                 if "kernel_symbols" not in series for entry in wave_reference.manifest(case["wave_clock"])}
-        decoded = workflow.kernel_names([[name] for name in names])
         definitions = workflow.benchmark_definitions(self.series)
         rejected = set()
         total = 0
-        with patch.object(workflow, "kernel_names", new=lambda rows: decoded):
-            for i, series in enumerate(self.series):
-                bench = series["benchmark"]
-                for j, case in enumerate(series["cases"]):
-                    task = SimpleNamespace(series=i, index=j)
-                    entries = wave_reference.manifest(case["wave_clock"])
-                    trace = [[e["kernel_symbol"], *e["grid"], *e["workgroup"], n*10]
-                             for n, e in enumerate(entries, 1)]
-                    good = dict(status="complete", launches=trace, timer=empty_streams.ABI)
-                    _, points, state, _ = pool_worker.paired_record(
-                        task, series, definitions[bench], good, "complete", 0)
-                    self.assertEqual(state, "complete", (bench, case["case"]))
-                    count = len(case["launches"])
-                    self.assertEqual(len(points), count)
-                    self.assertTrue(all(p["values"] == {"mi300x": hw[-1], "mgpusim": sim[-1]}
-                                        for p, hw, sim in zip(points, case["launches"], trace[-count:], strict=True)))
-                    total += count
-                    if bench not in rejected:
-                        for bad in (dict(good, timer="dispatch"), dict(good, launches=trace[:-1]),
-                                    dict(good, launches=trace+trace[:1])):
-                            _, points, state, _ = pool_worker.paired_record(
-                                task, series, definitions[bench], bad, "complete", 0)
-                            self.assertNotEqual(state, "complete")
-                            self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
-                        rejected.add(bench)
+        for i, series in enumerate(self.series):
+            bench = series["benchmark"]
+            for j, case in enumerate(series["cases"]):
+                task = SimpleNamespace(series=i, index=j)
+                entries = wave_reference.manifest(case["wave_clock"])
+                trace = [[e["kernel_symbol"], *e["grid"], *e["workgroup"], n*10]
+                         for n, e in enumerate(entries, 1)]
+                good = dict(status="complete", launches=trace, timer=empty_streams.ABI)
+                _, points, state, _ = pool_worker.paired_record(
+                    task, series, definitions[bench], good, "complete", 0)
+                self.assertEqual(state, "complete", (bench, case["case"]))
+                count = len(case["launches"])
+                self.assertEqual(len(points), count)
+                self.assertTrue(all(p["values"] == {"mi300x": hw[-1], "mgpusim": sim[-1]}
+                                    for p, hw, sim in zip(points, case["launches"], trace[-count:], strict=True)))
+                total += count
+                if bench not in rejected:
+                    for bad in (dict(good, timer="dispatch"), dict(good, launches=trace[:-1]),
+                                dict(good, launches=trace+trace[:1])):
+                        _, points, state, _ = pool_worker.paired_record(
+                            task, series, definitions[bench], bad, "complete", 0)
+                        self.assertNotEqual(state, "complete")
+                        self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
+                    rejected.add(bench)
         self.assertEqual((len(rejected), total), (104, 945717))
 
     def test_chase_must_have_both_launches(self):

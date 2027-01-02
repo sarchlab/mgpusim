@@ -96,8 +96,8 @@ work requires a new run key.
 Each task requests one CPU core, 8,192 MB memory and 8,192 MB disk by
 default. The planner accepts `--memory-mb`, `--disk-mb` and repeatable
 `--sample-memory SAMPLE=MB` overrides. Workers need native Linux (glibc)
-or macOS, ARM64 or x86-64, bash, tar, curl, git, c++filt and sha256sum
-or shasum. CI supplies Python and the executable. Allow outbound access
+or macOS, ARM64 or x86-64, bash, tar, curl and sha256sum or shasum.
+CI supplies Python and the executable. Allow outbound access
 for fixture downloads and the Tier 5 Python virtual environment.
 On Intel Macs only, Tier 5 also needs native build tools for the pinned
 `sentencepiece==0.2.3`, which lacks an x86-64 macOS wheel. Workers
@@ -1438,7 +1438,7 @@ original timings, groupings and error statistics unchanged.
 ## Tests
 
 Run `python -m unittest discover -v` in this directory with Python 3.12,
-PyYAML, `psycopg` 3 and `c++filt`. The pull request workflow uses a disposable
+PyYAML and `psycopg` 3. The pull request workflow uses a disposable
 PostgreSQL 17 database for legacy coverage. API tests use local fixtures
 and require no production credentials. `test_report_db_integration.py` runs only when
 `CALIBRATION_REPORT_TEST_DSN` (the `cr_ingest` login) and

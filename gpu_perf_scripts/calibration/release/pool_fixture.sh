@@ -50,14 +50,15 @@ elif [[ "$SAMPLE" == tier5 ]]; then
     export RUNNER_TEMP=$PWD GITHUB_OUTPUT=$PWD/version
     MGPUSIM_TIER5_ID="$3" python3 "$scripts/prepare_tier5.py" "$2"
     revision=$(sed -n 's/^revision=//p' version)
-    git init -q source
-    git -C source remote add origin https://github.com/sarchlab/gpu_benchmarks.git
-    git -C source sparse-checkout set tier5
-    git -C source fetch --depth=1 --filter=blob:none origin "$revision"
-    git -C source checkout --detach "$revision"
+    # A plain archive needs no particular git version on the worker.
+    curl -fsSL --retry 3 -o source.tar.gz \
+      "https://github.com/sarchlab/gpu_benchmarks/archive/$revision.tar.gz"
+    mkdir source
+    tar -xzf source.tar.gz -C source --strip-components=1 \
+      "gpu_benchmarks-$revision/tier5"
     python3 -m venv weights
     weights/bin/python -m pip install -r source/tier5/llama_common/requirements.txt
-    rm tier5-10.2-gfx942.tar.gz
+    rm source.tar.gz tier5-10.2-gfx942.tar.gz
   fi
   # Other simulations can be reading these same weights and prompts.
   # Generate privately on the destination filesystem, then replace each
