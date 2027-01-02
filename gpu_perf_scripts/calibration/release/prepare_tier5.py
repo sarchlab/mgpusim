@@ -27,8 +27,9 @@ def replay_case(case):
 def same_replay(series, pinned):
     if dict(series, cases=None) != dict(pinned, cases=None):
         return False
-    return ([replay_case(case) for case in series["cases"]]
-            == [replay_case(case) for case in pinned["cases"]])
+    # The release can leave out some of the measured sizes.
+    selected = [replay_case(case) for case in series["cases"]]
+    return selected == [case for case in map(replay_case, pinned["cases"]) if case in selected]
 
 
 def prepare(series, baseline, folder, env, output):

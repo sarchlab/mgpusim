@@ -74,7 +74,7 @@ class InferenceReferenceTest(unittest.TestCase):
         self.assertLess(len(output["batches"].encode("utf-16-le")), 1024**2)
         names = {"tinystories_inference", "smollm2_inference"}
         jobs = [job for batch in json.loads(output["batches"]) for job in batch["jobs"] if job["sample"] in names]
-        self.assertEqual(len(jobs), 96)
+        self.assertEqual(len(jobs), 95)
         self.assertEqual(BUDGET_SECONDS, 19800)
         specs = configurations()
         selected = []
@@ -93,13 +93,19 @@ class InferenceReferenceTest(unittest.TestCase):
                 counts[case["x"]] += len(case["launches"])
                 totals[case["x"]] += sum(launch[-1] for launch in case["launches"])
                 revisions[case["plan_revision"]] += 1
-        self.assertCountEqual(selected, range(264))
+        # Three FP8 cases with the largest batch and context take over a week each.
+        dropped = [c for c in specs if c["id"] not in selected]
+        self.assertEqual([(c["benchmark"], c["model_size"]) for c in dropped], [
+            ("tinystories_inference", 110000000), ("smollm2_inference", 135000000), ("smollm2_inference", 360000000)])
+        for c in dropped:
+            self.assertEqual((c["precision"], c["batch"], c["context"]), ("fp8", 64, 1024))
+        self.assertEqual(len(selected), len(set(selected)))
         self.assertEqual({m: (counts[m], totals[m]) for m in counts}, {
             260000: (19044, 86142590), 15000000: (16016, 107681730),
-            42000000: (30948, 436848280), 110000000: (45748, 974447130),
-            135000000: (143792, 2130350080), 360000000: (153264, 3708960260),
+            42000000: (30948, 436848280), 110000000: (45562, 762077160),
+            135000000: (140151, 1768970680), 360000000: (149383, 2912335880),
         })
-        self.assertEqual(revisions, {INITIAL_REVISION: 5, WEIGHTS_REVISION: 108, LT_REVISION: 151})
+        self.assertEqual(revisions, {INITIAL_REVISION: 5, WEIGHTS_REVISION: 105, LT_REVISION: 151})
 
     def check_measurement(self, spec, job, row, case):
         size = spec["model_size"]
@@ -208,7 +214,7 @@ class InferenceReferenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch("prepare_tier5.extract") as download:
             folder = Path(tmp)
             download.return_value = folder / "gfx942"
-            for changed in (list(reversed(cases)), cases[:-1],
+            for changed in (list(reversed(cases)), cases[:1]*2,
                             [dict(cases[0], args=["other"]), *cases[1:]],
                             [dict(cases[0], launches=[["other", *launch[1:]]]), *cases[1:]]):
                 with self.assertRaises(ValueError):
@@ -220,4 +226,7 @@ class InferenceReferenceTest(unittest.TestCase):
             self.assertEqual((folder/"env").read_text(), f"TIER5_BUNDLE={folder}/gfx942\n")
             self.assertEqual((folder/"outputs").read_text(), f"revision={REVISION}\nids=0 36 72 120\n")
             self.assertTrue(download.call_args.args[1].endswith("/tier5-kernels-v2"))
+            # The release can leave out the largest sizes.
+            prepare(dict(cases=measured[:-1]), data, folder, folder/"env", folder/"fewer")
+            self.assertEqual((folder/"fewer").read_text(), f"revision={REVISION}\nids=0 36 72\n")
             self.assertEqual(download.call_args.args[2:], ("tier5-10.2-gfx942.tar.gz", ARCHIVE))

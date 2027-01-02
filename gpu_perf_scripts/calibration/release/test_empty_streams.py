@@ -86,15 +86,18 @@ class EmptyStreamsTest(unittest.TestCase):
                 self.assertEqual(ref["series"][0]["sample"], "keep")
                 selected = pool_plan.select(ref, "empty_kernel")
                 tasks = list(pool_plan.tasks(selected))
-                self.assertEqual((len(tasks), workflow.point_count(selected.values())), (4182, 11798))
-                self.assertEqual(len({t[3] for t in tasks}), 4182)
-                self.assertEqual(len({case["case"] for s in selected.values() for case in s["cases"]}), 4182)
+                self.assertEqual((len(tasks), workflow.point_count(selected.values())), (3536, 10200))
+                self.assertEqual(len({t[3] for t in tasks}), 3536)
+                self.assertEqual(len({case["case"] for s in selected.values() for case in s["cases"]}), 3536)
                 workflow.matrix_batches(workflow.matrix_jobs(ref, "empty_kernel"))
                 definition = workflow.benchmark_definitions(selected.values())["empty_kernel"]
                 self.assertEqual(definition["scaling_param"], "num_blocks")
                 self.assertIn("stream_index", definition["params"])
                 self.assertNotIn("release_fence", definition["params"])
                 self.assertIn("wave-clock", definition["values"]["mi300x"]["name"])
+                largest = {mode: max(case["x"] for row in selected.values() for case in row["cases"]
+                                     if row["parameters"]["sync_mode"] == mode) for mode in ("each", "end")}
+                self.assertEqual(largest, {"each": 32768, "end": 262144})
                 for row in selected.values():
                     self.assertIn(row["parameters"]["stream_index"], (2, 4))
                     for case in row["cases"]:

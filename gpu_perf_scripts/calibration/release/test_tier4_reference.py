@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from build_tier4_reference import AXIS, FIRST_CASE, MANIFEST, build_series, configurations
+from build_wave_reference import largest
 from workflow import REFERENCES, case_points, matrix_batches, matrix_jobs, read_reference, reference_paths, series_ids
 
 
@@ -49,7 +50,10 @@ class Tier4Test(unittest.TestCase):
                     self.assertEqual(point["group"], "full")
                     self.assertGreater(launch[-1], 0)
                     self.assertEqual(point["values"], {"mi300x": launch[-1], "mgpusim": 120})
-        self.assertCountEqual(selected, range(len(cases)))
+        expected = [idx for idx, c in enumerate(cases) if c["size"] <= largest(
+            {"benchmark": "dsl_" + c["op"], "parameters": dict(dsl=c["dsl"], **c["params"])})]
+        self.assertEqual(len(expected), 2638)
+        self.assertCountEqual(selected, expected)
         self.assertEqual(sum(len(c["launches"]) for row in reference["series"] for c in row["cases"]), 3220)
 
     def test_trace_must_match_pin(self):

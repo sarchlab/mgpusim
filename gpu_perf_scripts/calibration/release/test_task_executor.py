@@ -214,5 +214,6 @@ class SourceTest(unittest.TestCase):
             run.return_value = dict(status="complete", launches=case["launches"])
             executor.execute(cache, output, cache/"s")
             self.assertEqual(json.loads(output.read_text()), {"values": [{"mgpusim": 120}, {"mgpusim": 110}]})
+            self.assertEqual(run.call_args.args[3], 7*24*3600)
             self.assertFalse(run.call_args.kwargs["recover_prefix"])
             self.assertEqual(run.call_args.kwargs["device"], "mi355x")

@@ -15,6 +15,8 @@ from build_empty_kernel_relaunch_reference import (
 
 FORMAT = "mi300x-empty-streams-v1"
 STREAMS = (2, 4)
+# With a wait after each launch, larger grids repeat the result of this one.
+LARGEST_WITH_WAIT = 32_768
 SINGLE_GRIDS = [*GRID_SIZES, 500000, 1000000, 2097152]
 SYMBOL = {"A": "_Z12empty_kernelv", "B": "empty_kernel_b"}
 NAMES = {"_Z12empty_kernelv": "empty_kernel()", "empty_kernel_b": "empty_kernel_b"}
@@ -94,6 +96,8 @@ def series(data, *, allow_pilot):
             continue
         if any(cfg._replace(stream_index=q) not in medians for q in STREAMS):
             raise ValueError(f"Missing paired stream for {cfg}")
+        if cfg.sync_mode == "each" and cfg.num_blocks > LARGEST_WITH_WAIT:
+            continue
         fixed = cfg.fixed()
         group = groups.setdefault(cfg[1:], dict(benchmark="empty_kernel", sample="empty_kernel", kind="micro",
                                                axis="num_blocks", parameters=fixed, kernel_symbols=NAMES, cases=[]))
