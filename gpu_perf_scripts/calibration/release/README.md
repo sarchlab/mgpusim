@@ -202,9 +202,9 @@ dispatch intervals, so changes across this boundary also reflect the timer.
 
 | Report group | Benchmarks | Series | Configurations | Scored launches |
 |---|---:|---:|---:|---:|
-| Micro | 42 | 9,068 | 39,592 | 79,591 |
-| Full, including libraries, DSL and inference | 62 | 543 | 7,195 | 868,716 |
-| Total | 104 | 9,611 | 46,787 | 948,307 |
+| Micro | 42 | 9,068 | 39,252 | 79,251 |
+| Full, including libraries, DSL and inference | 62 | 539 | 7,100 | 866,466 |
+| Total | 104 | 9,607 | 46,352 | 945,717 |
 
 The original sealed selection takes 38,866 configurations from GPU Benchmarks
 `34b0d697`, 6,021 independent-process replacements and additions from
@@ -212,6 +212,8 @@ The original sealed selection takes 38,866 configurations from GPU Benchmarks
 records the exact collector revisions and SHA-256 of the selection. A later
 capture with `804e0348` replaced its 2,636
 [Memory-Level Bandwidth](#memory-level-bandwidth) configurations by 240.
+The release keeps 76 of the 511 captured
+[Mixbench and CUTCP](#mixbench-and-cutcp-sweeps) configurations.
 The 363 primers are replayed and checked before scoring. For each of the
 112 L2 placement probes, `replay_rep` identifies the round contributing the
 median and `-slot` uses its actual allocation. For 16 SpGEMM numeric cases
@@ -244,6 +246,27 @@ Only dispatch 2 contributes to the operator score. The clocked image
 travels with each case. This sweep leaves placement to the scheduler
 and measures the wave-clock span. It does not identify a physical L2 partition
 or time an individual acknowledgement.
+
+#### Mixbench and CUTCP sweeps
+
+Both sweeps repeated one result many times at a high simulation cost.
+`SWEEPS` in `build_wave_reference.py` lists the values that stay. Each
+remaining measurement is unchanged. GPU Benchmarks still measures the full
+sweeps.
+
+| Benchmark | Before | Now | Values that stay |
+|---|---:|---:|---|
+| `mixbench` | 400 | 60 | 1, 8 and 64 MiB. All intensities and workgroup sizes |
+| `parboil_cutcp` | 111 | 16 | 5,000 and 20,000 atoms, cutoffs 8 and 12. All lattices |
+
+Mixbench time grows linearly with the buffer. The hardware slope over the
+three sizes differs from the slope over all 20 sizes by 0.7% at the median
+and 5.8% at most. For CUTCP, the 69 configurations that finished in the
+v5.8.3 run had a median error of 4.7%. The nearest remaining configuration
+predicts the ratio of simulated to hardware time of each of them within
+3.4%. The other 42 did not finish in that run, so this check does not
+cover them. They mostly have many atoms or a cutoff of 16. One of them stays
+in the sweep: lattice 256, cutoff 12 and 20,000 atoms.
 
 #### Instruction Fetch Layout
 

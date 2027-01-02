@@ -30,6 +30,12 @@ COLLECTORS = {
     "isolated": "804e034847582e6cb69679907bd5284d10d81216",
     "streams": "12ef9d6a1a40cf9c59b584d40fd89b45f0290bc1",
 }
+# These sweeps repeat one result many times and cost thousands of core hours.
+# Keep the points that give the same result. Parameter "x" is the scaling value.
+SWEEPS = {
+    "mixbench": {"x": (1, 8, 64)},
+    "parboil_cutcp": {"x": (5000, 20000), "cutoff_radius": (8, 12)},
+}
 FIELDS = ("kernel_symbol", "source_sha256", "object_sha256", "private_segment_size",
           "group_segment_size", "kernarg_storage", "wave_log_storage")
 
@@ -216,6 +222,16 @@ def import_cases(root, selected, objects, cases, plans, index):
         require(not chosen and not copies, f"Missing selected configurations {rel}")
 
 
+def shrink(series):
+    """Keep only the selected configurations of the benchmarks in SWEEPS."""
+    for row in series:
+        keep = SWEEPS.get(row["benchmark"], {})
+        cases = [case for case in row["cases"]
+                 if all(dict(row["parameters"], x=case["x"])[name] in values for name, values in keep.items())]
+        if cases:
+            yield dict(row, cases=cases)
+
+
 def build(root, objects, output):
     selected = root/"manifests/baseline-selection.csv"
     require(streams.digest(selected) == SELECTION, "Unexpected selection")
@@ -236,6 +252,7 @@ def build(root, objects, output):
     index = DispatchIndex()
     import_cases(root, (r for r in rows if r["benchmark"] != "empty_kernel"), objects, cases, plans, index)
     require(not plans and sum(len(c["launches"]) for c in cases.values()) == 938775, "Incomplete capture")
+    series = list(shrink(series))
     write(output/"mi300x-wave-clock.json.gz", dict(series=series, collectors=COLLECTORS, selection=SELECTION))
     write(output/"mi300x-wave-manifests.json.gz", index.export())
 
