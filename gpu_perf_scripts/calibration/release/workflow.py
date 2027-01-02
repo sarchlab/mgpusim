@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import signal
@@ -375,6 +376,9 @@ def run_case(binary, case, directory, remaining, *, env=None, recover_prefix=Tru
                 command.append(empty_streams.prepare(clock, directory))
             except (OSError, EOFError, KeyError, TypeError, ValueError, zlib.error) as exc:
                 return {"status": "failed", "reason": f"Invalid wave clock input: {exc}"}
+        # Collect garbage at 1.5 times the live memory instead of 2 times. The
+        # simulator then needs about a quarter less memory and a few percent more CPU time.
+        env = {"GOGC": "50", **(os.environ if env is None else env)}
         try:
             with subprocess.Popen(command, cwd=directory, env=env, start_new_session=lab,
                                   stdout=log, stderr=subprocess.STDOUT) as process:

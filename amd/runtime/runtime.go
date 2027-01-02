@@ -455,6 +455,16 @@ func (r *Runtime) EnqueueMemCopyH2D(q CommandQueue, dst, src Ptr, size int) Comm
 	return r.enqueueHostCopy(q, Command{Kind: CopyH2D, Dst: dst, Src: src, ByteSize: size})
 }
 
+// EnqueueUpload copies a whole host buffer to dst and discards the contents of
+// the buffer when the copy completes, so that the simulator does not keep a
+// second copy of the data. The buffer stays allocated, which keeps the
+// addresses of later allocations, and reads as zero until it is written again.
+func (r *Runtime) EnqueueUpload(q CommandQueue, dst Ptr, src HostBuffer) CommandID {
+	return r.enqueueHostCopy(q, Command{
+		Kind: CopyH2D, Dst: dst, Src: src.Address, ByteSize: src.ByteSize, DiscardSource: true,
+	})
+}
+
 // EnqueueMemCopyD2H writes CPU storage. Read/reuse/free the destination only
 // after completion; Runtime does not track host buffer occupancy.
 func (r *Runtime) EnqueueMemCopyD2H(q CommandQueue, dst, src Ptr, size int) CommandID {
@@ -520,6 +530,11 @@ func (r *Runtime) CompleteCommand(q CommandQueue, c Command, now timing.VTimeInP
 				delete(pending, allocation)
 			}
 		}
+	}
+	if c.DiscardSource {
+		r.storagePages(queue.Context, c.Src, uint64(c.ByteSize), func(_, paddr, n uint64) {
+			r.storage.Free(paddr, n)
+		})
 	}
 	for _, ptr := range c.Owned {
 		if err := r.FreeMemory(queue.Context, ptr); err != nil {

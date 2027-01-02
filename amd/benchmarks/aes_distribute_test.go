@@ -44,6 +44,11 @@ func TestAESDistributesItsInputThroughItsOwnSteps(t *testing.T) {
 				}
 			}
 
+			// The driver completes the uploads before the next Step.
+			for q := range rt.Unfinished() {
+				drain(rt, gpuruntime.CommandQueue(q+1))
+			}
+
 			// The second Step queues a launch on a queue per GPU; the drain
 			// completes every queue as the driver would.
 			if err := b.Step(); err != nil {

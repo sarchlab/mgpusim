@@ -89,7 +89,7 @@ func (b *Benchmark) uploadFill(dst rt.Ptr, n int, value uint32) error {
 		}
 		offset += slice.ByteSize
 	}
-	b.runtime.EnqueueMemCopyH2D(b.Queue, dst, host.Address, n)
+	b.runtime.EnqueueUpload(b.Queue, dst, host)
 	return nil
 }
 

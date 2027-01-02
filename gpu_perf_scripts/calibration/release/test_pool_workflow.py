@@ -57,6 +57,17 @@ class WorkflowTest(unittest.TestCase):
                     self.assertNotIn("-instruction-translation-probe", flags)
                     self.assertEqual(flags[-1], "-num-blocks=8")
 
+    def test_simulator_collects_garbage_early(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script(root/"probe", '#!/bin/sh\necho "$GOGC $OTHER" > environment\n')
+            for i, (env, want) in enumerate((
+                    (None, "50"), ({"OTHER": "kept"}, "50 kept"), ({"GOGC": "100"}, "100"))):
+                with self.subTest(env=env), patch.dict("os.environ"):
+                    os.environ.pop("GOGC", None)
+                    workflow.run_case(root/"probe", {"args": []}, root/str(i), 10, env=env)
+                    self.assertEqual((root/str(i)/"environment").read_text().strip(), want)
+
     def test_mi355x_manifest(self):
         key = workflow.run_key("v5.8.0", "123", "mi355x")
         self.assertEqual(key, "mgpusim-mi355x-v5.8.0")
