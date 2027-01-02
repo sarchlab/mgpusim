@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import io
 import json
+import math
 import re
 import tarfile
 import tempfile
@@ -35,6 +36,40 @@ COLLECTORS = {
 SWEEPS = {
     "mixbench": {"x": (1, 8, 64)},
     "parboil_cutcp": {"x": (5000, 20000), "cutoff_radius": (8, 12)},
+}
+# The largest size to keep, from the first entry whose parameters match. Above
+# it, time follows the trend of the kept sizes or of a run with fewer
+# repetitions. Otherwise, one configuration would simulate for over a week.
+LARGEST = {
+    "altis_cfd": (({}, 7_500_000),),
+    "altis_raytracing": (({"spheres": 64}, 3072), ({"spheres": 256}, 2560)),
+    "dsl_fp8_gemm": (({"dsl": "flydsl", "shape": "square"}, 4096), ({"dsl": "flydsl"}, 2048)),
+    "dsl_gemm": (({"dsl": "flydsl", "shape": "qkv"}, 512),
+                 ({"dsl": "flydsl", "shape": "projection"}, 768),
+                 ({"dsl": "flydsl"}, 2048)),
+    "dsl_paged_decode": (({"batch": 16}, 8192), ({"batch": 64}, 8192)),
+    "parboil_lbm": (({"num_timesteps": 10}, 224), ({"num_timesteps": 100}, 72), ({}, 32)),
+    "parboil_sgemm": (({}, 2560),),
+    "parboil_stencil": (({"num_timesteps": 10}, 256), ({"num_timesteps": 100}, 256)),
+    "polybench_2mm": (({}, 2560),),
+    "polybench_3mm": (({}, 2048),),
+    "polybench_correlation": (({}, 3072),),
+    "polybench_fdtd2d": (({"tmax": 10}, 5120), ({"tmax": 50}, 1024), ({}, 512)),
+    "polybench_gemm": (({}, 2560),),
+    "polybench_jacobi2d": (({"tsteps": 10}, 6144), ({}, 1024)),
+    "polybench_syr2k": (({"inner_size": 256}, 1792), ({}, 768)),
+    "rodinia_gaussian": (({}, 2048),),
+    "rodinia_hotspot": (({}, 2048),),
+    "rodinia_hotspot3d": (({"num_iterations": 10}, 128), ({"num_iterations": 50}, 64)),
+    "rodinia_lud": (({}, 7168),),
+    "rodinia_nw": (({}, 4096),),
+    "rodinia_pathfinder": (({"rows": 500}, 50_000), ({"rows": 1000}, 50_000), ({"rows": 10_000}, 50_000)),
+    "rodinia_srad": (({"num_iterations": 10}, 1536), ({}, 512)),
+    "shoc_spmv": (({}, 2_097_152),),
+    "shoc_stencil2d": (({"iterations": 50}, 2048),),
+    "smollm2_inference": (({"precision": "fp8", "batch": 64, "context": 1024}, 0),),
+    "tango_binomial_options": (({}, 4096),),
+    "tinystories_inference": (({"precision": "fp8", "batch": 64, "context": 1024}, 42_000_000),),
 }
 FIELDS = ("kernel_symbol", "source_sha256", "object_sha256", "private_segment_size",
           "group_segment_size", "kernarg_storage", "wave_log_storage")
@@ -222,12 +257,17 @@ def import_cases(root, selected, objects, cases, plans, index):
         require(not chosen and not copies, f"Missing selected configurations {rel}")
 
 
+def largest(row):
+    return next((size for match, size in LARGEST.get(row["benchmark"], ())
+                 if match.items() <= row["parameters"].items()), math.inf)
+
+
 def shrink(series):
-    """Keep only the selected configurations of the benchmarks in SWEEPS."""
+    """Keep only the configurations that SWEEPS and LARGEST select."""
     for row in series:
         keep = SWEEPS.get(row["benchmark"], {})
-        cases = [case for case in row["cases"]
-                 if all(dict(row["parameters"], x=case["x"])[name] in values for name, values in keep.items())]
+        cases = [case for case in row["cases"] if case["x"] <= largest(row) and
+                 all(dict(row["parameters"], x=case["x"])[name] in values for name, values in keep.items())]
         if cases:
             yield dict(row, cases=cases)
 

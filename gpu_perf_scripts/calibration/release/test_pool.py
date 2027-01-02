@@ -36,19 +36,19 @@ class PoolTest(unittest.TestCase):
         baseline = workflow.pool_reference("mgpusim-mi300x-preview-1")
         selected = pool_plan.select(baseline, None)
         tasks = list(pool_plan.tasks(selected))
-        self.assertEqual(len(tasks), 46352)
+        self.assertEqual(len(tasks), 45165)
         self.assertEqual(len({r[3] for r in tasks}), len(tasks))
         self.assertEqual(len({(r[0], r[2]) for r in tasks}), len(tasks))
         self.assertEqual(sum(r[-1] == 0 for r in tasks), 104)
-        self.assertEqual(sum(r[1] == 0 for r in tasks), 9607)
-        self.assertEqual(workflow.point_count(selected.values()), 945717)
+        self.assertEqual(sum(r[1] == 0 for r in tasks), 9606)
+        self.assertEqual(workflow.point_count(selected.values()), 684364)
         last = {}
         for series, _, _, _, _, axes, _ in tasks:
             self.assertGreaterEqual(axes[0], last.get(series, 0))
             last[series] = axes[0]
         split = pool_plan.select(baseline, "parboil_sgemm")
         self.assertEqual(len(split), 1)
-        self.assertEqual(len(list(pool_plan.tasks(split))), 22)
+        self.assertEqual(len(list(pool_plan.tasks(split))), 15)
         code = pool_plan.select(baseline, "code_fetch_latency")
         families = {r[4] for r in pool_plan.tasks(code)}
         self.assertLess(len(families), len(code))

@@ -126,7 +126,7 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual(create[1]["logicalRun"], "preview-12")
             self.assertEqual(create[1]["device"], device.upper())
             self.assertEqual(create[1]["total"], 2)
-            self.assertNotIn("intent", create[1]["job"])
+            self.assertEqual(create[1]["job"]["intent"], producer.LONG_TASKS)
             first, second = submit[1]["tasks"]
             self.assertEqual(len(create[1]["job"]["files"]), 10)
             self.assertEqual(first["work"]["inputs"]["sample.gz"], "example-{os}_{arch}.gz")
@@ -138,17 +138,32 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual([p["launch"]["index"] for p in second["points"]], [1, 2])
             self.assertEqual(second["points"][0]["non_scaling_params"]["special"], producer.workflow.UNSPECIFIED)
             self.assertNotIn("statuses", first["points"][0])
+            self.assertNotIn("estimateMinutes", first["work"])
+
+    def test_only_tasks_over_a_day_carry_an_estimate(self):
+        # 2.5 and 10 ms of kernel time, the second in two launches.
+        big = dict(row("mi300x"), benchmark="parboil_lbm")
+        big["cases"] = [dict(case, launches=[["example", 1, 1, 1, 1, 1, 1, ns] for ns in times])
+                        for case, times in zip(big["cases"], ((2_500_000,), (4_000_000, 6_000_000)), strict=True)]
+        args = Mock(memory_mb=8192, disk_mb=8192, sample_memory=[])
+        for benchmark, expected in (("parboil_lbm", [None, 70*60]), ("altis_bfs", [None, None])):
+            selected = {0: dict(big, benchmark=benchmark)}
+            plan = producer.declaration("plan", "mi300x", selected, "version", "f"*40, artifacts("example"))
+            work = [task["work"] for task in producer.tasks(plan, selected, "f"*40, args)]
+            self.assertEqual([w.get("estimateMinutes") for w in work], expected)
 
     def test_only_automatic_releases_request_spare_capacity(self):
         ref = "refs/tags/v5.8.3"
         release, _ = self.submit_both(GITHUB_EVENT_NAME="release", GITHUB_REF=ref, TAG="v5.8.3")
         preview, _ = self.submit_both(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref, TAG="")
         direct, _ = self.submit_both(TAG="v5.8.3")
-        expected = "This is an automated release calibration. Run at the lowest priority using spare capacity."
+        expected = ("This is an automated release calibration. Run at the lowest priority using spare capacity. " +
+                    producer.LONG_TASKS)
         jobs = {plan["device"]: plan["job"] for action, plan in release if action == "create"}
         self.assertEqual(set(jobs), {"MI300X", "MI355X"})
         for job in jobs.values():
-            self.assertEqual(job.pop("intent"), expected)
+            self.assertEqual(job["intent"], expected)
+            job["intent"] = producer.LONG_TASKS
         self.assertEqual(release, direct)
         self.assertEqual(preview, self.submit_both()[0])
 

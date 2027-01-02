@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from build_wave_reference import SWEEPS, shrink
+from build_wave_reference import LARGEST, SWEEPS, shrink
 import empty_streams
 import pool_plan
 import pool_worker
@@ -27,8 +27,8 @@ class WaveReferenceTest(unittest.TestCase):
         cls.cases = {(s["benchmark"], c["case"]): (s, c) for s in cls.series for c in s["cases"]}
 
     def test_identity_and_shapes(self):
-        self.assertEqual(len(self.cases), 46352)
-        self.assertEqual(len(self.series), 9607)
+        self.assertEqual(len(self.cases), 45165)
+        self.assertEqual(len(self.series), 9606)
         prefixes, images, streams = Counter(), set(), Counter()
         for (bench, _), (s, c) in self.cases.items():
             self.assertEqual(c["repetitions"], 5)
@@ -47,7 +47,7 @@ class WaveReferenceTest(unittest.TestCase):
             images.update(e["object_sha256"] for e in entries)
             self.assertTrue(all(r[1:-1] == e["grid"] + e["workgroup"] and empty_streams.valid_ns(r[-1])
                                 for r, e in zip(hardware, entries[prefix:], strict=True)))
-        self.assertEqual(streams, {2: 2091, 4: 2091})
+        self.assertEqual(streams, {2: 1768, 4: 1768})
         self.assertEqual(sum(prefixes.values()), 363)
         self.assertEqual(len(images), 1850)
         supplemental = {e["object_sha256"] for (b, _), (_, case) in self.cases.items()
@@ -74,9 +74,20 @@ class WaveReferenceTest(unittest.TestCase):
             for row in rows:
                 self.assertEqual(tuple(case["x"] for case in row["cases"]), SWEEPS[benchmark]["x"])
             self.assertEqual(list(shrink(rows)), rows)
-        other = {"benchmark": "parboil_lbm", "parameters": {}, "cases": [{"x": 3}]}
+        other = {"benchmark": "altis_bfs", "parameters": {}, "cases": [{"x": 3}]}
         long = {"benchmark": "parboil_cutcp", "parameters": {"cutoff_radius": 16}, "cases": [{"x": 5000}]}
         self.assertEqual(list(shrink([other, long])), [other])
+
+    def test_largest_sizes_use_the_first_matching_limit(self):
+        self.assertEqual(list(shrink(row for row in self.series if row["benchmark"] in LARGEST)),
+                         [row for row in self.series if row["benchmark"] in LARGEST])
+        lbm = {row["parameters"]["num_timesteps"]: max(case["x"] for case in row["cases"])
+               for row in self.series if row["benchmark"] == "parboil_lbm"}
+        self.assertEqual(lbm, {10: 224, 100: 72, 500: 32})
+        # A benchmark can limit only some of its series.
+        rows = [{"benchmark": "shoc_stencil2d", "parameters": {"iterations": n}, "cases": [{"x": 2048}, {"x": 8192}]}
+                for n in (5, 50)]
+        self.assertEqual(list(shrink(rows)), [rows[0], dict(rows[1], cases=[{"x": 2048}])])
 
     def test_special_cases(self):
         copies = []
@@ -126,7 +137,7 @@ class WaveReferenceTest(unittest.TestCase):
                         self.assertNotEqual(state, "complete")
                         self.assertTrue(all(p["values"]["mgpusim"] is None for p in points))
                     rejected.add(bench)
-        self.assertEqual((len(rejected), total), (104, 945717))
+        self.assertEqual((len(rejected), total), (104, 684364))
 
     def test_chase_must_have_both_launches(self):
         series, case = self.cases["pointer_chasing_scalar", 130]

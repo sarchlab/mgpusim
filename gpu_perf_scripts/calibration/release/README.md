@@ -112,9 +112,16 @@ directories if a killed helper could not run its cleanup trap.
 Executors schedule configurations independently. GitHub worker rounds,
 predecessor ordering and timeout-based pruning of larger cases no
 longer apply. The planner submits small cases first, but execution can
-occur in any order. Each simulation attempt can run for 24 hours after
+occur in any order. Each simulation attempt can run for seven days after
 setup. A timeout consumes one of up to three automatic attempts for
-that configuration.
+that configuration. An interrupted simulation starts over.
+
+About 150 configurations may take more than a day. Their tasks carry
+`estimateMinutes`, from the hardware time and the rates in
+`HOURS_PER_MS` in `task_producer.py`. The job's intent asks Slaim to run them
+outside Slurm. Slaim never places a task on a Slurm partition if the estimate
+exceeds the partition's time limit. The estimates are rough.
+
 The report service accepts one ordered `result.json` per attempt. Reference
 values and launch identities come from the submitted point definitions.
 
@@ -202,9 +209,9 @@ dispatch intervals, so changes across this boundary also reflect the timer.
 
 | Report group | Benchmarks | Series | Configurations | Scored launches |
 |---|---:|---:|---:|---:|
-| Micro | 42 | 9,068 | 39,252 | 79,251 |
-| Full, including libraries, DSL and inference | 62 | 539 | 7,100 | 866,466 |
-| Total | 104 | 9,607 | 46,352 | 945,717 |
+| Micro | 42 | 9,068 | 38,606 | 77,653 |
+| Full, including libraries, DSL and inference | 62 | 538 | 6,559 | 606,711 |
+| Total | 104 | 9,606 | 45,165 | 684,364 |
 
 The original sealed selection takes 38,866 configurations from GPU Benchmarks
 `34b0d697`, 6,021 independent-process replacements and additions from
@@ -213,7 +220,8 @@ records the exact collector revisions and SHA-256 of the selection. A later
 capture with `804e0348` replaced its 2,636
 [Memory-Level Bandwidth](#memory-level-bandwidth) configurations by 240.
 The release keeps 76 of the 511 captured
-[Mixbench and CUTCP](#mixbench-and-cutcp-sweeps) configurations.
+[Mixbench and CUTCP](#mixbench-and-cutcp-sweeps) configurations. It leaves out
+another 1,187 configurations at [the largest sizes](#largest-sizes).
 The 363 primers are replayed and checked before scoring. For each of the
 112 L2 placement probes, `replay_rep` identifies the round contributing the
 median and `-slot` uses its actual allocation. For 16 SpGEMM numeric cases
@@ -267,6 +275,30 @@ predicts the ratio of simulated to hardware time of each of them within
 3.4%. The other 42 did not finish in that run, so this check does not
 cover them. They mostly have many atoms or a cutoff of 16. One of them stays
 in the sweep: lattice 256, cutoff 12 and 20,000 atoms.
+
+#### Largest sizes
+
+At the largest sizes, many benchmarks only repeat a trend and take most of
+the simulation time. `LARGEST` in `build_wave_reference.py` and
+`LARGEST_WITH_WAIT` in `empty_streams.py` give the largest size that stays,
+where needed per parameter value. This leaves out 1,187 configurations of
+28 benchmarks and an estimated 87% of the core hours. The remaining
+measurements are unchanged. GPU Benchmarks still measures all sizes.
+
+| Reason | Example |
+|---|---|
+| Time already grows at a constant rate | `tango_binomial_options` above 4,096 options |
+| More repetitions give the same time per repetition | `rodinia_srad` above 512 with 50 to 200 iterations. Sizes up to 1,536 stay with 10 iterations |
+| One configuration takes over a week | `rodinia_lud` at 8,192 and three FP8 inference configurations |
+| Each launch is followed by a wait | `empty_kernel` above 32,768 workgroups |
+
+The v5.8.3 and v5.8.4 runs finished some of these configurations. Their ratio
+of simulated to hardware time was compared with the nearest configuration
+that stays. Of the 538 from full benchmarks other than inference, 150 finished.
+The ratios differ by 1.3% at the median, 2.8% at P90 and 5.5% at most. Of the
+646 from Empty Kernel, 389 could be compared with 32,768 workgroups and
+differ by at most 6.2%. The others did not finish, so a simulator error that
+appears only at those sizes would go unnoticed.
 
 #### Instruction Fetch Layout
 
@@ -376,7 +408,8 @@ with `workflow.read_reference([path], allow_pilot=True)`. Release and preview
 reject pilot files.
 
 The full grid has 374 single-launch, 544 repeated and 3,264 named-sequence
-cases (4,182 configurations, 11,798 launch positions). The horizontal axis is
+cases (4,182 configurations, 11,798 launch positions). The release keeps
+[3,536 of them](#largest-sizes). The horizontal axis is
 `num_blocks`. At fixed block size, `stream_index` selects independent curves
 for the second and fourth queues among eight created before the first kernel.
 The index identifies queue creation order. It does not identify a particular

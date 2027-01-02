@@ -22,6 +22,8 @@ import workflow
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TARGETS = sample_build.TARGETS
+# The largest configurations take several days.
+SIMULATION_SECONDS = 7*24*3600
 COMMAND = r"""set -eu
 cleanup() {
     for file in stage.sh runtime.tar.gz source.tar.gz sample.gz; do
@@ -200,7 +202,7 @@ def execute(cache, output, binary):
             ready.touch()
     with TemporaryDirectory(dir=output.parent) as tmp:
         directory = Path(tmp) / "output"
-        result = workflow.run_case(binary, case, directory, 24*3600,
+        result = workflow.run_case(binary, case, directory, SIMULATION_SECONDS,
                                    env=env, recover_prefix=False, raise_on_interrupt=True,
                                    device=row.get("device", "mi300x"))
         # Only the simulator log from this private attempt, never the
