@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"reflect"
 )
 
 // HostBuffer describes CPU storage in a Runtime address space. It contains no
@@ -39,14 +40,38 @@ func (r *Runtime) AllocateHostBuffer(q CommandQueue, size int) HostBuffer {
 // WriteHost encodes Go values into CPU storage without advancing time. The
 // caller must not overwrite a source still used by submitted work.
 func (r *Runtime) WriteHost(b HostBuffer, src any) error {
-	var data bytes.Buffer
-	if err := binary.Write(&data, binary.LittleEndian, src); err != nil {
-		return err
+	size := binary.Size(src)
+	if size < 0 {
+		return fmt.Errorf("runtime: cannot encode %T into a host buffer", src)
 	}
-	if data.Len() != b.ByteSize {
+	if size != b.ByteSize {
 		return fmt.Errorf("runtime: host buffer size mismatch")
 	}
-	r.writeBytes(b.Context, b.Address, data.Bytes())
+	// Encode a slice in parts, so that a large array needs no full copy here.
+	v := reflect.ValueOf(src)
+	if v.Kind() != reflect.Slice || v.Len() <= hostWritePart {
+		return r.encodeHost(b, src)
+	}
+	stride := size / v.Len()
+	for start := 0; start < v.Len(); start += hostWritePart {
+		end := min(start+hostWritePart, v.Len())
+		part := HostBuffer{Context: b.Context, Address: b.Address + Ptr(start*stride), ByteSize: (end - start) * stride}
+		if err := r.encodeHost(part, v.Slice(start, end).Interface()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hostWritePart is the most elements of a slice that WriteHost encodes at once.
+const hostWritePart = 1 << 16
+
+func (r *Runtime) encodeHost(b HostBuffer, src any) error {
+	data := make([]byte, b.ByteSize)
+	if _, err := binary.Encode(data, binary.LittleEndian, src); err != nil {
+		return err
+	}
+	r.writeBytes(b.Context, b.Address, data)
 	return nil
 }
 

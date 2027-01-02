@@ -7,6 +7,7 @@ import (
 )
 
 // Transfers owns host upload staging until the next globally drained Step.
+// The contents of the staging are gone as soon as each copy completes.
 // Its buffer descriptors are part of the benchmark's actual saved state.
 type Transfers struct{ Uploads []gpuruntime.HostBuffer }
 
@@ -20,12 +21,13 @@ func (t *Transfers) Upload(
 
 // Upload stages Go data in a CPU buffer and submits its address. The caller
 // owns the returned buffer until completion, then releases it or reuses it.
+// Completion discards the contents of the buffer.
 func Upload(r *gpuruntime.Runtime, q gpuruntime.CommandQueue, dst gpuruntime.Ptr, data any) gpuruntime.HostBuffer {
 	b := r.AllocateHostBuffer(q, binary.Size(data))
 	if err := r.WriteHost(b, data); err != nil {
 		panic(err)
 	}
-	r.EnqueueMemCopyH2D(q, dst, b.Address, b.ByteSize)
+	r.EnqueueUpload(q, dst, b)
 	return b
 }
 func (t *Transfers) ReleaseUploads(r *gpuruntime.Runtime) error {

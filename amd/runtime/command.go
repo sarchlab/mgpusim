@@ -37,7 +37,10 @@ type Command struct {
 	// itself: the code of a kernel, or the arguments or the packet of a
 	// launch. The driver keeps such a copy coherent with the caches of a GPU
 	// that may hold lines of its destination (see driver.Spec.UncachedGPUs).
-	Internal        bool
+	Internal bool
+	// DiscardSource drops the contents of the host source when the copy
+	// completes. The source stays allocated and reads as zero.
+	DiscardSource   bool
 	ByteSize        int
 	Code            insts.CodeObjectValue
 	Packets         []kernels.PacketValue
