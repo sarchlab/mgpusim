@@ -9,6 +9,7 @@ import (
 	"log"
 	"sort"
 	"strings"
+	"sync"
 )
 
 func extractBits(number uint32, lo uint8, hi uint8) uint32 {
@@ -52,6 +53,39 @@ type Disassembler struct {
 	// Maps from the format to table
 	decodeTables map[FormatType]*decodeTable
 	nextInstID   int
+
+	sharedMu sync.Mutex
+	shared   map[sharedKey]*Inst
+}
+
+type sharedKey struct {
+	cdna3, cdna4 bool
+	encoding     string
+	pc           uint64
+}
+
+// DecodeShared decodes one instruction as Decode does and sets its PC. It
+// returns the same description to every caller that asks for the same encoding
+// at the same PC, so callers must not change the description. Callers may run
+// in parallel.
+func (d *Disassembler) DecodeShared(encoding []byte, pc uint64) (*Inst, error) {
+	d.sharedMu.Lock()
+	defer d.sharedMu.Unlock()
+
+	key := sharedKey{cdna3: d.IsCDNA3, cdna4: d.IsCDNA4, encoding: string(encoding), pc: pc}
+	if inst, ok := d.shared[key]; ok {
+		return inst, nil
+	}
+	inst, err := d.Decode(encoding)
+	if err != nil {
+		return nil, err
+	}
+	inst.PC = pc
+	if d.shared == nil {
+		d.shared = make(map[sharedKey]*Inst)
+	}
+	d.shared[key] = inst
+	return inst, nil
 }
 
 func (d *Disassembler) addInstType(info *InstType) {

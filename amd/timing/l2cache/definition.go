@@ -127,6 +127,7 @@ func (m *middlewares) Initialize(c *Comp) {
 
 	pipeline := &pipelineMW{
 		comp:    c,
+		names:   makeTaskNames(c.Name()),
 		storage: res.Storage,
 	}
 	pipeline.createInternalStages()

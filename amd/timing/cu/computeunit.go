@@ -25,7 +25,8 @@ import (
 // Mutable execution values belong to comp.State; the middleware holds only
 // behavior, fixed dependencies, and a pure immutable instruction-description cache.
 type ComputeUnit struct {
-	comp *Comp
+	comp  *Comp
+	names taskNames
 
 	WfDispatcher WfDispatcher
 	Decoder      emu.Decoder
@@ -243,7 +244,7 @@ func (cu *ComputeUnit) handleMapWGReq(
 				ParentID: cu.comp.State.WGTasks[req.ID],
 				Kind:     "wavefront",
 				What:     "wavefront",
-				Location: cu.comp.Name() + ".WFPool",
+				Location: cu.names.wavefrontPool,
 			})
 		}
 	}
@@ -278,7 +279,7 @@ func (cu *ComputeUnit) scheduleSampledWaves(wg *WorkGroup, now timing.VTimeInPic
 					// The sampled fast path forgot the location, so the wavefront task
 					// fell back to the bare CU name and collided with fetch. Pin it to
 					// the same .WFPool location the normal path uses.
-					Location: cu.comp.Name() + ".WFPool",
+					Location: cu.names.wavefrontPool,
 				})
 			}
 		}
@@ -793,7 +794,7 @@ func (cu *ComputeUnit) hasCompleteInstruction(wf *Wavefront) bool {
 		return false
 	}
 
-	_, err := cu.Decoder.Decode(state.InstBuffer[offset:])
+	_, err := cu.decodeNext(state.InstBuffer[offset:])
 
 	return err == nil
 }
@@ -845,24 +846,20 @@ func (cu *ComputeUnit) beginInstruction(wf *Wavefront, inst uint64) {
 		// cycle, so it is dominated by waiting for the exec unit to accept the
 		// wave. Attribute it to that unit as a hardware resource.
 		cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource,
-			cu.comp.Name()+"."+cu.execUnitToString(description.ExeUnit))
+			cu.names.units[description.ExeUnit])
 	}
 	wf.execution().InFlightInsts++
 
 	cu.comp.State.InstTasks[inst] = cu.comp.TaskTracker().StartTask(cu.comp, tasks.StartInfo{
 		ParentID: cu.comp.State.WFTasks[wf.UID],
 		Kind:     "inst",
-		What:     cu.execUnitToString(description.ExeUnit),
-		Location: cu.comp.Name() + "." + cu.execUnitToString(description.ExeUnit),
-		Detail: map[string]interface{}{
-			"inst":   inst,
-			"format": description.FormatName,
-			"wf":     wf.UID,
-		},
+		What:     execUnitToString(description.ExeUnit),
+		Location: cu.names.units[description.ExeUnit],
+		Detail:   InstTaskDetail{Wavefront: wf.UID, Instruction: inst, Format: description.FormatName},
 	})
 }
 
-func (cu *ComputeUnit) execUnitToString(u insts.ExeUnit) string {
+func execUnitToString(u insts.ExeUnit) string {
 	switch u {
 	case insts.ExeUnitVALU:
 		return "VALU"

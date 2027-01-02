@@ -148,7 +148,7 @@ func newTestComputeUnit(
 	comp := modeling.MakeBuilder[*Comp](spec).WithSimulation(s).Build(name)
 	comp.State.Initialize(comp)
 
-	cuMW := &ComputeUnit{comp: comp}
+	cuMW := &ComputeUnit{comp: comp, names: makeTaskNames(name)}
 	cuMW.Decoder = fixtureDecoder{}
 	cuMW.InFlightVectorMemAccessLimit = 512
 

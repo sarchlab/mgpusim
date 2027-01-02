@@ -123,9 +123,11 @@ func (v WorkGroupValue) Restore() (*WorkGroup, error) {
 		CurrSizeY:             v.CurrSizeY,
 		CurrSizeZ:             v.CurrSizeZ,
 	}
-	for _, wi := range v.WorkItems {
-		wg.WorkItems = append(wg.WorkItems, &WorkItem{WG: wg, IDX: wi.IDX, IDY: wi.IDY, IDZ: wi.IDZ})
+	items := make([]WorkItem, len(v.WorkItems))
+	for i, wi := range v.WorkItems {
+		items[i] = WorkItem{WG: wg, IDX: wi.IDX, IDY: wi.IDY, IDZ: wi.IDZ}
 	}
+	wg.addWorkItems(items)
 	for _, w := range v.Wavefronts {
 		wf := &Wavefront{
 			UID:           w.UID,

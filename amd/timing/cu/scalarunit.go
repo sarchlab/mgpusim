@@ -61,7 +61,7 @@ func (u *ScalarUnit) startIssueSubtask(inst uint64) {
 	taskID := u.cu.comp.TaskTracker().StartTask(u.cu.comp, tasks.StartInfo{
 		ParentID: u.cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
-		What:     u.cu.comp.Name() + ".smem_issue",
+		What:     u.cu.names.scalarIssue,
 	})
 	u.state().Tasks[inst] = taskID
 }
@@ -76,7 +76,7 @@ func (u *ScalarUnit) endIssueSubtask(inst uint64) {
 	u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: u.cu.comp.State.InstTasks[inst],
 		Kind:   tasks.MilestoneKindWork,
-		What:   u.cu.comp.Name() + ".smem_issue",
+		What:   u.cu.names.scalarIssue,
 	})
 	delete(u.state().Tasks, inst)
 }

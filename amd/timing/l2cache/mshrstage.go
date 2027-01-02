@@ -118,7 +118,7 @@ func (s *mshrStage) respondRead(
 	s.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: trans.RecvTaskID,
 		Kind:   tasks.MilestoneKindDependency,
-		What:   s.cache.comp.Name() + ".fill",
+		What:   s.cache.names.fill,
 	})
 	s.cache.comp.TaskTracker().EndReqIn(trans.RecvTaskID)
 }
@@ -140,7 +140,7 @@ func (s *mshrStage) respondWrite(trans *transactionState) {
 	s.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: trans.RecvTaskID,
 		Kind:   tasks.MilestoneKindDependency,
-		What:   s.cache.comp.Name() + ".fill",
+		What:   s.cache.names.fill,
 	})
 	s.cache.comp.TaskTracker().EndReqIn(trans.RecvTaskID)
 }

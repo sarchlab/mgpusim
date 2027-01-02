@@ -175,7 +175,7 @@ func (b *Builder) equipScalarUnits(cu *ComputeUnit) {
 	cu.BranchUnit = branchUnit
 
 	scalarDecoder := NewDecodeUnit(cu)
-	scalarDecoder.stage = "decode_scalar"
+	scalarDecoder.stage = cu.comp.Name() + ".decode_scalar"
 	scalarDecoder.index = 0
 	cu.ScalarDecoder = scalarDecoder
 	scalarUnit := NewScalarUnit(cu, b.resources.ALU)
@@ -188,7 +188,7 @@ func (b *Builder) equipScalarUnits(cu *ComputeUnit) {
 
 func (b *Builder) equipSIMDUnits(cu *ComputeUnit, name string) {
 	vectorDecoder := NewDecodeUnit(cu)
-	vectorDecoder.stage = "decode_vector"
+	vectorDecoder.stage = cu.comp.Name() + ".decode_vector"
 	vectorDecoder.index = 1
 	cu.VectorDecoder = vectorDecoder
 	for i := 0; i < b.spec.SIMDCount; i++ {
@@ -213,7 +213,7 @@ func (b *Builder) equipSIMDUnits(cu *ComputeUnit, name string) {
 
 func (b *Builder) equipLDSUnit(cu *ComputeUnit) {
 	ldsDecoder := NewDecodeUnit(cu)
-	ldsDecoder.stage = "decode_lds"
+	ldsDecoder.stage = cu.comp.Name() + ".decode_lds"
 	ldsDecoder.index = 2
 	cu.LDSDecoder = ldsDecoder
 
@@ -229,7 +229,7 @@ func (b *Builder) equipLDSUnit(cu *ComputeUnit) {
 
 func (b *Builder) equipVectorMemoryUnit(cu *ComputeUnit, name string) {
 	vectorMemDecoder := NewDecodeUnit(cu)
-	vectorMemDecoder.stage = "decode_vmem"
+	vectorMemDecoder.stage = cu.comp.Name() + ".decode_vmem"
 	vectorMemDecoder.index = 3
 	cu.VectorMemDecoder = vectorMemDecoder
 

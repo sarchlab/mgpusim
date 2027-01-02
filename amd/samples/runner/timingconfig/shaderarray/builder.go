@@ -166,7 +166,7 @@ type Builder struct {
 	l1AddressMapper           *mem.AddressMapper
 	l1TLBAddressMapper        *mem.AddressMapper
 	aluBuilder                func() emu.ALU
-	decoderBuilder            func() emu.Decoder
+	decoder                   emu.Decoder
 
 	sa *ShaderArray
 
@@ -275,13 +275,13 @@ func (b Builder) WithALUBuilder(f func() emu.ALU) Builder {
 	return b
 }
 
-// WithDecoderBuilder sets the function used to create the instruction decoder
-// of each compute unit. This allows using an architecture-specific decoder
-// (e.g. one with IsCDNA3 set) instead of the default GCN3 disassembler, so that
-// architecture-dependent decoding such as FLAT/GLOBAL SADDR addressing is
-// resolved correctly in timing mode.
-func (b Builder) WithDecoderBuilder(f func() emu.Decoder) Builder {
-	b.decoderBuilder = f
+// WithDecoder sets the instruction decoder that all compute units share. This
+// allows using an architecture-specific decoder (e.g. one with IsCDNA3 set)
+// instead of the default GCN3 disassembler, so that architecture-dependent
+// decoding such as FLAT/GLOBAL SADDR addressing is resolved correctly in timing
+// mode. Compute units decode in parallel when the engine runs in parallel.
+func (b Builder) WithDecoder(d emu.Decoder) Builder {
+	b.decoder = d
 	return b
 }
 
@@ -782,12 +782,9 @@ func (b *Builder) buildCUs() {
 		if b.texture.StorePairEntries > 0 {
 			spec.StoreDataTarget = b.sa.L1VBatchATs[i].Ports.StoreData[0].AsRemote()
 		}
-		resources := cu.Resources{Sampler: b.sampler, AtomicDirectory: b.atomicDirectory}
+		resources := cu.Resources{Sampler: b.sampler, AtomicDirectory: b.atomicDirectory, Decoder: b.decoder}
 		if b.aluBuilder != nil {
 			resources.ALU = b.aluBuilder()
-		}
-		if b.decoderBuilder != nil {
-			resources.Decoder = b.decoderBuilder()
 		}
 
 		computeUnit := cu.MakeBuilder().

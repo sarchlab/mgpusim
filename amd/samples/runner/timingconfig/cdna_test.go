@@ -12,6 +12,7 @@ import (
 	"github.com/sarchlab/akita/v5/mem/vm/addresstranslator"
 	"github.com/sarchlab/akita/v5/sim/messaging"
 	"github.com/sarchlab/akita/v5/sim/timing"
+	"github.com/sarchlab/mgpusim/v5/amd/emu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cp/hws"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/cu"
 	"github.com/sarchlab/mgpusim/v5/amd/timing/instcache"
@@ -54,12 +55,14 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 	}
 	schedulers := make(map[int]bool)
 	cores, channels, malls := 0, 0, 0
+	decoders := make(map[emu.Decoder]bool)
 	for _, c := range p.sim.Components() {
 		switch m := c.(type) {
 		case *hws.Comp:
 			checkScheduler(t, m, tc, schedulers)
 		case *cu.Comp:
 			cores++
+			decoders[m.Resources.Decoder] = true
 			checkCUCacheTargets(t, m, tc.cdna4)
 			if m.Spec.IsCDNA4 != tc.cdna4 || m.Spec.IsCDNA3 == tc.cdna4 ||
 				m.Spec.LDSBytes != tc.lds || m.Spec.Freq != tc.freq || m.Spec.Texture.SC1ReadLimit != tc.sc1 {
@@ -83,6 +86,9 @@ func checkCDNATopology(t *testing.T, tc cdnaTopology) {
 				t.Fatalf("wrong HBM service rate or latency for %s", m.Name())
 			}
 		}
+	}
+	if len(decoders) != 1 {
+		t.Fatalf("the CUs of one GPU have %d decoders, want one that they share", len(decoders))
 	}
 	if len(schedulers) != 8 {
 		t.Fatalf("got %d XCD schedulers, want 8", len(schedulers))

@@ -259,8 +259,7 @@ func TestDebuggerRetainsIDsAndResolvesReplacementAtCompletion(t *testing.T) {
 		t.Fatal("debugger did not track instruction")
 	}
 	for _, task := range h.executingInst {
-		detail := task.Detail.(map[string]interface{})
-		if detail["wf"] != w.UID || detail["inst"] != i.ID || detail["format"] != "sopp" {
+		if task.Detail != (InstTaskDetail{Wavefront: w.UID, Instruction: i.ID, Format: "sopp"}) {
 			t.Fatal("tracing detail retains execution objects instead of IDs/metadata")
 		}
 	}
