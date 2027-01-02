@@ -70,7 +70,7 @@ func (p *topParser) acceptTop() bool {
 	// buffer because the directory stage buffer had room. The buffer task is
 	// owned by the port head and ends at RetrieveIncoming below.
 	p.cache.topPort().AddIncomingMilestone(
-		tasks.Reason(tasks.MilestoneKindHardwareResource, p.cache.comp.Name()+".dir_stage_buf"))
+		tasks.Reason(tasks.MilestoneKindHardwareResource, p.cache.names.dirStageBuf))
 
 	next.Transactions[idx].RecvTaskID = p.cache.comp.TaskTracker().StartReqIn(p.cache.comp, msg)
 

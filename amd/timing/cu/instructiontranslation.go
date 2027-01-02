@@ -170,6 +170,6 @@ func (s *SchedulerImpl) needsRegion(wf *Wavefront, addr uint64) bool {
 		st.InstBufferStartPC+uint64(len(st.InstBuffer)) < addr {
 		return false
 	}
-	_, err := s.cu.Decoder.Decode(st.InstBuffer[st.PC-st.InstBufferStartPC:])
+	_, err := s.cu.decodeNext(st.InstBuffer[st.PC-st.InstBufferStartPC:])
 	return err != nil
 }

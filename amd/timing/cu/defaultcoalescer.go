@@ -283,7 +283,7 @@ func (c defaultCoalescer) readFlatAddr(
 	//   RegCount=1 -> SAddr mode (scalar base + 32-bit VGPR offset)
 	//   RegCount=2 -> OFF mode   (64-bit VGPR pair as the full address)
 	// This requires the timing CU to decode with the correct arch; the MI300X
-	// timing config wires a CDNA3 disassembler via WithDecoderBuilder.
+	// timing config wires a CDNA3 disassembler via WithDecoder.
 	hasSAddr := inst.Addr.RegCount == 1
 	var scalarBase uint64
 	if hasSAddr && inst.SAddr != nil {

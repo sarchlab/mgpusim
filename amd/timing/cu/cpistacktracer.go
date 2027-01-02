@@ -100,10 +100,7 @@ func taskTypeFromString(thisTask tasks.Task) (t taskType) {
 }
 
 func separateScalarTask(thisTask tasks.Task) (t taskType) {
-	detail := thisTask.Detail.(map[string]interface{})
-	format := detail["format"].(string)
-
-	if format == "smem" {
+	if thisTask.Detail.(InstTaskDetail).Format == "smem" {
 		return taskTypeScalarMemInst
 	}
 

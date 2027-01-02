@@ -16,7 +16,8 @@ type SIMDUnit struct {
 	cu    *ComputeUnit
 	index int
 
-	name string
+	name      string
+	taskNames unitNames
 
 	alu emu.ALU
 
@@ -44,6 +45,7 @@ func NewSIMDUnit(
 ) *SIMDUnit {
 	u := new(SIMDUnit)
 	u.name = name
+	u.taskNames = makeUnitNames(name)
 	u.cu = cu
 	u.alu = alu
 
@@ -108,7 +110,7 @@ func (u *SIMDUnit) runPipelined() bool {
 	}
 
 	madeProgress := false
-	remaining := make([]SIMDSlotState, 0, len(u.state().Slots))
+	remaining := u.state().Slots[:0]
 
 	for _, slot := range u.state().Slots {
 		slot.Cycles--
@@ -172,7 +174,7 @@ func (u *SIMDUnit) logPipelineTaskStart(inst uint64) uint64 {
 	taskID := u.cu.comp.TaskTracker().StartTask(u, tasks.StartInfo{
 		ParentID: u.cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
-		What:     u.Name() + "." + u.cu.execUnitToString(u.cu.instruction(inst).ExeUnit),
+		What:     u.taskNames[u.cu.instruction(inst).ExeUnit],
 	})
 
 	return taskID

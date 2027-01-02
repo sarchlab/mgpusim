@@ -13,8 +13,8 @@ type DecodeUnit struct {
 
 	index int
 
-	// stage names this decoder in the CU-qualified tracing location
-	// "<cu>.<stage>" (the builder tags each decoder, e.g. "decode_scalar").
+	// stage is the full tracing name of this decoder, which the builder sets,
+	// e.g. "<cu>.decode_scalar".
 	stage string
 }
 
@@ -22,7 +22,7 @@ type DecodeUnit struct {
 func NewDecodeUnit(cu *ComputeUnit) *DecodeUnit {
 	du := new(DecodeUnit)
 	du.cu = cu
-	du.stage = "decode"
+	du.stage = cu.comp.Name() + ".decode"
 	return du
 }
 
@@ -63,7 +63,7 @@ func (du *DecodeUnit) AcceptWave(
 func (du *DecodeUnit) Run() bool {
 	madeProgress := false
 
-	remaining := make([]waveHandle, 0, len(du.state().ToDecode))
+	remaining := du.state().ToDecode[:0]
 	for _, id := range du.state().ToDecode {
 		wave := du.cu.wave(id)
 		simdID := wave.execution().SIMDID
@@ -110,7 +110,7 @@ func (du *DecodeUnit) startDecodeSubtask(inst uint64) {
 	taskID := du.cu.comp.TaskTracker().StartTask(du.cu.comp, tasks.StartInfo{
 		ParentID: du.cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
-		What:     du.cu.comp.Name() + "." + du.stage,
+		What:     du.stage,
 	})
 	du.state().Tasks[inst] = taskID
 }
@@ -129,7 +129,7 @@ func (du *DecodeUnit) endDecodeSubtask(inst uint64) {
 	du.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: du.cu.comp.State.InstTasks[inst],
 		Kind:   tasks.MilestoneKindWork,
-		What:   du.cu.comp.Name() + "." + du.stage,
+		What:   du.stage,
 	})
 	delete(du.state().Tasks, inst)
 }
@@ -142,8 +142,7 @@ func (du *DecodeUnit) markExecUnitReady(wave *Wavefront) {
 	du.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: du.cu.comp.State.InstTasks[wave.InstID()],
 		Kind:   tasks.MilestoneKindHardwareResource,
-		What: du.cu.comp.Name() + "." +
-			du.cu.execUnitToString(wave.Inst().ExeUnit),
+		What:   du.cu.names.units[wave.Inst().ExeUnit],
 	})
 }
 

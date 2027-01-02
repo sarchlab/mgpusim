@@ -45,7 +45,7 @@ func (u *VectorMemoryUnit) startIssueSubtask(inst uint64) {
 	taskID := u.cu.comp.TaskTracker().StartTask(u.cu.comp, tasks.StartInfo{
 		ParentID: u.cu.comp.State.InstTasks[inst],
 		Kind:     "pipeline",
-		What:     u.cu.comp.Name() + ".coalesce",
+		What:     u.cu.names.coalesce,
 	})
 	u.state().IssueTasks[inst] = taskID
 }
@@ -66,7 +66,7 @@ func (u *VectorMemoryUnit) endIssueSubtask(inst uint64) {
 	u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: u.cu.comp.State.InstTasks[inst],
 		Kind:   tasks.MilestoneKindWork,
-		What:   u.cu.comp.Name() + ".coalesce",
+		What:   u.cu.names.coalesce,
 	})
 	delete(u.state().IssueTasks, inst)
 }
@@ -308,7 +308,7 @@ func (u *VectorMemoryUnit) executeVectorLoad(
 	u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: u.cu.comp.State.InstTasks[wave.InstID()],
 		Kind:   tasks.MilestoneKindHardwareResource,
-		What:   u.cu.comp.Name() + ".vmem-inflight-reg",
+		What:   u.cu.names.vectorInFlight,
 	})
 	u.startIssueSubtask(wave.InstID())
 
@@ -366,7 +366,7 @@ func (u *VectorMemoryUnit) executeVectorStore(
 	u.cu.comp.TaskTracker().AddMilestone(tasks.Milestone{
 		TaskID: u.cu.comp.State.InstTasks[wave.InstID()],
 		Kind:   tasks.MilestoneKindHardwareResource,
-		What:   u.cu.comp.Name() + ".vmem-inflight-reg",
+		What:   u.cu.names.vectorInFlight,
 	})
 	u.startIssueSubtask(wave.InstID())
 

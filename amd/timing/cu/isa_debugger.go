@@ -64,9 +64,9 @@ func (h *ISADebugger) TaskEnded(task tasks.Task) {
 		return
 	}
 
-	detail := originalTask.Detail.(map[string]interface{})
-	wf := h.cu.wavefrontByID(detail["wf"].(uint64))
-	inst := h.cu.instruction(detail["inst"].(uint64))
+	detail := originalTask.Detail.(InstTaskDetail)
+	wf := h.cu.wavefrontByID(detail.Wavefront)
+	inst := h.cu.instruction(detail.Instruction)
 
 	h.logWholeWf(inst, wf)
 

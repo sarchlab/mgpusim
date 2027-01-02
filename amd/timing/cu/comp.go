@@ -335,7 +335,7 @@ func (m *Middlewares) Initialize(c *Comp) {
 			c.Name(), len(c.Ports.InstPrefetch)))
 	}
 
-	cu := &ComputeUnit{comp: c, Decoder: c.Resources.Decoder}
+	cu := &ComputeUnit{comp: c, names: makeTaskNames(c.Name()), Decoder: c.Resources.Decoder}
 	m.CU = &cuMiddleware{cu: cu}
 	cu.initializeUnits()
 }

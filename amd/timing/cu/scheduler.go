@@ -157,7 +157,7 @@ func (s *SchedulerImpl) decodeNextInst(tickScoreboards bool) bool {
 			if len(buf) < 4 {
 				continue
 			}
-			inst, err := s.cu.Decoder.Decode(buf)
+			inst, err := s.cu.decodeNext(buf)
 			if err != nil {
 				s.mustBeSupported(wf, err)
 				continue
@@ -255,9 +255,9 @@ func (s *SchedulerImpl) sendInstFetch(wf *Wavefront, addr uint64, byteSize uint6
 	// wavefront time, such as the CPI stack tracer, must not count it as a
 	// fetch. Its parent is the wavefront whose fetch stream issued it, which
 	// may end first, as a memory request may outlive its instruction.
-	kind, location := "fetch", s.cu.comp.Name()+".InstFetcher"
+	kind, location := "fetch", s.cu.names.fetcher
 	if prefetch {
-		kind, location = "prefetch", s.cu.comp.Name()+".InstPrefetcher"
+		kind, location = "prefetch", s.cu.names.prefetcher
 	}
 	info.FetchTaskID = s.cu.comp.TaskTracker().StartTask(s.cu.comp, tasks.StartInfo{
 		ParentID: s.cu.comp.State.WFTasks[wf.UID],
@@ -278,8 +278,7 @@ func (s *SchedulerImpl) sendInstFetch(wf *Wavefront, addr uint64, byteSize uint6
 		// one with decoded/available bytes is also silent because the real
 		// blocker is the execution unit that has not accepted the ready
 		// instruction yet.)
-		s.cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource,
-			s.cu.comp.Name()+".InstFetcher")
+		s.cu.markWfMilestone(wf, tasks.MilestoneKindHardwareResource, s.cu.names.fetcher)
 	}
 	s.cu.comp.State.InstFetch = append(s.cu.comp.State.InstFetch, s.cu.fetchState(info))
 	s.cu.startRequest(req, info.FetchTaskID)

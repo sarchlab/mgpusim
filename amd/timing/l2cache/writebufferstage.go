@@ -335,7 +335,7 @@ func (wb *writeBufferStage) processDataReadyRsp(
 		wb.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: coalesced.RecvTaskID,
 			Kind:   tasks.MilestoneKindData,
-			What:   wb.cache.comp.Name() + ".Bottom",
+			What:   wb.cache.names.bottom,
 		})
 	}
 
@@ -456,7 +456,7 @@ func (wb *writeBufferStage) processWriteDoneRsp(
 			wb.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 				TaskID: e.RecvTaskID,
 				Kind:   tasks.MilestoneKindData,
-				What:   wb.cache.comp.Name() + ".evict",
+				What:   wb.cache.names.evict,
 			})
 
 			wb.cache.bottomPort().RetrieveIncoming()

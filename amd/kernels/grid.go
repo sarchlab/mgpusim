@@ -1,6 +1,8 @@
 package kernels
 
 import (
+	"slices"
+
 	"github.com/sarchlab/akita/v5/sim/timing"
 	"github.com/sarchlab/mgpusim/v5/amd/insts"
 )
@@ -46,6 +48,15 @@ func NewWorkGroup(id uint64) *WorkGroup {
 	wg.Wavefronts = make([]*Wavefront, 0)
 	wg.WorkItems = make([]*WorkItem, 0)
 	return wg
+}
+
+// addWorkItems adds the items, which stay in the array that the caller
+// allocated for all of them.
+func (wg *WorkGroup) addWorkItems(items []WorkItem) {
+	wg.WorkItems = slices.Grow(wg.WorkItems, len(items))
+	for i := range items {
+		wg.WorkItems = append(wg.WorkItems, &items[i])
+	}
 }
 
 // A Wavefront is a collection of work-items.

@@ -9,7 +9,8 @@ import (
 // pipelineMW runs the writeback cache's data pipeline. It holds only
 // references: the component, the storage, and the pipeline stages. All mutable state is in comp.State.
 type pipelineMW struct {
-	comp *Comp
+	comp  *Comp
+	names taskNames
 
 	storage *mem.Storage
 
@@ -18,6 +19,25 @@ type pipelineMW struct {
 	dirStage    *directoryStage
 	bankStages  []*bankStage
 	mshrStage   *mshrStage
+}
+
+// taskNames are the full names of the places in the cache where its tasks
+// happen. Every transaction passes several of them, observed or not, so they
+// are built once.
+type taskNames struct {
+	dirStageBuf, tagPort, dirPipeline, bank, fill, bottom, evict string
+}
+
+func makeTaskNames(owner string) taskNames {
+	return taskNames{
+		dirStageBuf: owner + ".dir_stage_buf",
+		tagPort:     owner + ".tag_port",
+		dirPipeline: owner + ".dir_pipeline",
+		bank:        owner + ".bank",
+		fill:        owner + ".fill",
+		bottom:      owner + ".Bottom",
+		evict:       owner + ".evict",
+	}
 }
 
 // createInternalStages creates the pipeline stages, one bank stage per bank.

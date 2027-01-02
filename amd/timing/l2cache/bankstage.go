@@ -216,7 +216,7 @@ func (s *bankStage) acceptIntoPipeline(next *state, spec Spec, transIdx int) {
 		trans.BankPID = s.cache.comp.TaskTracker().StartTask(s.cache.comp, tasks.StartInfo{
 			ParentID: trans.RecvTaskID,
 			Kind:     tasks.KindPipeline,
-			What:     s.cache.comp.Name() + ".bank",
+			What:     s.cache.names.bank,
 		})
 	}
 
@@ -236,7 +236,7 @@ func (s *bankStage) finishBank(trans *transactionState) {
 		s.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: trans.RecvTaskID,
 			Kind:   tasks.MilestoneKindWork,
-			What:   s.cache.comp.Name() + ".bank",
+			What:   s.cache.names.bank,
 		})
 	}
 	if trans.BankPID != 0 {

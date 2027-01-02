@@ -764,6 +764,10 @@ func (b *Builder) buildSAs() {
 		l1vBankLatency, l1vReadSlots = 13, 352
 	}
 
+	decoder := insts.NewDisassembler()
+	decoder.IsCDNA3 = b.device.ISA == arch.CDNA3
+	decoder.IsCDNA4 = b.device.ISA == arch.CDNA4
+
 	saBuilder := shaderarray.MakeBuilder().WithSampler(b.sampler).
 		WithCoherentScalar(b.coherentScalar.Ports.Top.AsRemote()).
 		WithAtomicWindow(b.atomicWindow(), b.coherentScalar.Resources.Directory).
@@ -779,12 +783,7 @@ func (b *Builder) buildSAs() {
 		// Decode with CDNA semantics so FLAT/GLOBAL SADDR addressing is
 		// resolved correctly (the default disassembler decodes as GCN3, which
 		// mis-handles SADDR=0 -> wrong address / "page not found").
-		WithDecoderBuilder(func() emu.Decoder {
-			d := insts.NewDisassembler()
-			d.IsCDNA3 = b.device.ISA == arch.CDNA3
-			d.IsCDNA4 = b.device.ISA == arch.CDNA4
-			return d
-		}).
+		WithDecoder(decoder).
 		WithWfPoolSize(8).
 		WithVGPRCount([]int{32768, 32768, 32768, 32768}).
 		WithNumSinglePrecisionUnits(16).

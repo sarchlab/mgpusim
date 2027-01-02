@@ -128,18 +128,15 @@ func (b *gridBuilderImpl) NextWG() *WorkGroup {
 }
 
 func (b *gridBuilderImpl) spawnWorkItems(wg *WorkGroup) {
+	items := make([]WorkItem, 0, wg.CurrSizeX*wg.CurrSizeY*wg.CurrSizeZ)
 	for z := 0; z < wg.CurrSizeZ; z++ {
 		for y := 0; y < wg.CurrSizeY; y++ {
 			for x := 0; x < wg.CurrSizeX; x++ {
-				wi := new(WorkItem)
-				wi.WG = wg
-				wi.IDX = x
-				wi.IDY = y
-				wi.IDZ = z
-				wg.WorkItems = append(wg.WorkItems, wi)
+				items = append(items, WorkItem{WG: wg, IDX: x, IDY: y, IDZ: z})
 			}
 		}
 	}
+	wg.addWorkItems(items)
 }
 
 func (b *gridBuilderImpl) formWavefronts(wg *WorkGroup) {

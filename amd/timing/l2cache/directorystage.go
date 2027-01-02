@@ -89,7 +89,7 @@ func (ds *directoryStage) processTransaction() bool {
 		ds.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: trans.RecvTaskID,
 			Kind:   tasks.MilestoneKindWork,
-			What:   ds.cache.comp.Name() + ".dir_pipeline",
+			What:   ds.cache.names.dirPipeline,
 		})
 
 		if !trans.MaintenanceLookup {
@@ -851,14 +851,14 @@ func (ds *directoryStage) startDirPipeline(transIdx int) {
 		ds.cache.comp.TaskTracker().AddMilestone(tasks.Milestone{
 			TaskID: trans.RecvTaskID,
 			Kind:   tasks.MilestoneKindHardwareResource,
-			What:   ds.cache.comp.Name() + ".tag_port",
+			What:   ds.cache.names.tagPort,
 		})
 	}
 
 	trans.DirPipelinePID = ds.cache.comp.TaskTracker().StartTask(ds.cache.comp, tasks.StartInfo{
 		ParentID: trans.RecvTaskID,
 		Kind:     tasks.KindPipeline,
-		What:     ds.cache.comp.Name() + ".dir_pipeline",
+		What:     ds.cache.names.dirPipeline,
 	})
 }
 
